@@ -50,8 +50,8 @@ loop, becomes the adopted measurement (no cached deck, so it needs no further
 check), or goes back one adopted design (each roll-back removes one entry of
 the adoption history).
 A run whose window holds the check but not the producer (a re-entry at the check, the sharded official
-merge) cannot loop: request_for_reentry writes the same rank-1 request the baseline would make, and the next run
-that starts at the producer applies it.
+merge) cannot loop. A sharded check adds the next ranks to the commands consumed on this route.
+Without such commands the request starts at rank one. The next run starting at the producer applies it.
 A victim standard B leaves inside its guard band (reason distributed_guard_band; not a FAIL, no PASS
 either) is repaired the same way: upsizing a holder only adds margin, and the next measurement decides it. It is
 listed at zero excess; it counts as improved when it leaves the guard-band list and every other case of it is
@@ -63,11 +63,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 from pathlib import Path
 
 import glitch_deck_cache
 import glitch_noise as glitch
+from flow_engine import write_json
 
 PRODUCER = "post_route_timing_repair"
 CHECK = "candidate_signal_integrity"
@@ -92,18 +94,57 @@ def _write(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
+def _reentry_work(project, window, work):
+    """Reading the route leaves its consumed commands intact. Rebuilding it invalidates them."""
+    if PRODUCER in window or "routing_and_cell_filler" in window:
+        return None
+    applied = work.get("applied") if isinstance(work, dict) else None
+    if not (isinstance(applied, dict) and isinstance(applied.get("victims"), dict)
+            and isinstance(applied.get("edits"), list)):
+        return None
+    # A later failure in this row can restore its unmodified input. Only a
+    # published repair on the current routed State can supply commands.
+    steps = project / "steps"
+    producer = steps / PRODUCER
+    route = _read(steps / "routing_and_cell_filler/state_out.json")
+    result = _read(producer / "result.json")
+    try:
+        metrics = result["native_metrics"]
+        repair = next(call for call in result["native_steps"] if call["name"] == "Vibeic.GlitchVictimRepair")
+        if (result["status"] != "PASS" or repair["status"] != "PASS" or repair["ran"] is not True
+                or metrics[CHANGED] != 1 or repair.get("metrics", metrics)[CHANGED] != 1
+                or metrics[EDIT_ERRORS] != 0
+                or metrics["vibeic__glitch_repair__fallback_edits"] != len(applied["edits"])
+                or _read(producer / "state_out.json")["metrics"][CHANGED] != 1
+                or not route["odb"] or route != _read(producer / "vibeic_rcxbeforerepair/state_in.json")):
+            return None
+    except (KeyError, TypeError, StopIteration):
+        return None
+    # A previously issued request may wait through a preparation run with no
+    # report. Never promote it (or an interrupted trial) to the applied inputs.
+    pending = {key: work[key] for key in ("victims", "edits") if key in work}
+    if (pending and (CHECK not in window or os.environ.get("VIBEIC_GLITCH_SHARDS"))
+            and pending == _read(project / LEDGER_DIR_REL / "reentry_request.json")):
+        return {"applied": applied, **pending}
+    return {"applied": applied}
+
+
 def begin(project: Path, window: list[str]) -> None:
     """At the start of a run. The request names nets and their drivers on one route; only a run
     that starts AT the producer reproduces that route (the producer re-runs from its own saved
-    input), so only such a run keeps it in force. Every other run drops it: one that re-derives
-    the route (whether or not it reaches the producer) would otherwise apply it by name to
-    different wires. The ledger belongs to one run."""
+    input). A sharded check can plan from the consumed commands. Any run that re-derives
+    the route discards them before it starts. The ledger belongs to one run."""
     request = project / REQUEST_REL
-    if window and window[0] == PRODUCER and request.is_file():
+    if request.is_file():
         saved = _read(request)
-        _write(request, {key: saved[key] for key in ("victims", "edits") if key in saved})
-    else:
-        request.unlink(missing_ok=True)
+        if window and window[0] == PRODUCER:
+            work = {key: saved[key] for key in ("victims", "edits") if key in saved}
+        else:
+            work = _reentry_work(project, window, saved)
+        if work is None:
+            request.unlink(missing_ok=True)
+        elif work != saved or not saved:
+            write_json(request, work)
     if PRODUCER in window:
         shutil.rmtree(project / LEDGER_DIR_REL, ignore_errors=True)
     # The deck cache (glitch_deck_cache) lives only while this run's loop can use it.
@@ -361,7 +402,6 @@ def _explain(project: Path, results: dict, text: str) -> None:
     row = results.get(CHECK)
     if row is None or not path.is_file():
         return
-    from flow_engine import write_json  # the engine's own result writer
     row["detail"] = (row.get("detail") or "") + f" Glitch repair: {text}."
     write_json(path, row)
 
@@ -369,19 +409,32 @@ def _explain(project: Path, results: dict, text: str) -> None:
 def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     """The check ran in a window that does not contain the producer: a re-entry at the check row, or the
     sharded official merge. The loop above cannot re-run the producer from there, so the victims the check
-    failed (or left in its guard band) are written as the same rank-1 request its baseline would make; a later run that starts at the
+    failed (or left in its guard band) go one rank further; a later run that starts at the
     producer keeps it (begin) and Vibeic.GlitchVictimRepair applies it. The row's verdict is unchanged. True when
     a request was written; a victim judged on a margin the repair may not chase writes none, as in the loop."""
     project = Path(project)
     if CHECK not in rows or PRODUCER in rows:
         return False
-    now = measure(project, results, [CHECK], {})
-    if now is None or not now["excess_v"] or now["unrepairable"]:
+    saved = _read(project / REQUEST_REL)
+    applied = saved.get("applied")
+    # An unsharded check still plans from rank one, without changing the route.
+    baseline = applied if os.environ.get("VIBEIC_GLITCH_SHARDS") else None
+    now = measure(project, results, [CHECK], baseline or {})
+    if now is None:
         return False
-    request = {"victims": {net: 1 for net in sorted(now["excess_v"])}}
-    _write(project / REQUEST_REL, request)
-    _write(project / LEDGER_DIR_REL / "reentry_request.json", request)
-    _explain(project, results, f"request for {len(request['victims'])} failing victim(s) written to {REQUEST_REL}; "
+    if not now["excess_v"] or now["unrepairable"]:
+        if applied and saved != {"applied": applied}:
+            write_json(project / REQUEST_REL, {"applied": applied})
+        return False
+    victims = now["victims_requested"]
+    for net in sorted(now["excess_v"]):
+        victims[net] = victims.get(net, 0) + 1
+    request = {"victims": victims, **({"edits": now["edits"]} if now["edits"] else {})}
+    work = {**request, "applied": applied} if applied else request
+    if work != saved:
+        write_json(project / REQUEST_REL, work)
+    write_json(project / LEDGER_DIR_REL / "reentry_request.json", request)
+    _explain(project, results, f"request for {len(now['excess_v'])} failing victim(s) written to {REQUEST_REL}; "
                                f"re-enter from {PRODUCER} to repair them")
     return True
 
@@ -396,6 +449,13 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
     folder = project / LEDGER_DIR_REL
     ledger = _read(folder / "ledger.json") or {"passes": [], "adopted": None}
     request = _read(project / REQUEST_REL)
+
+    def issue(pending):
+        # Until the next producer actually runs, the last repair still drives the check.
+        if "applied" in request:
+            pending["applied"] = request["applied"]
+        write_json(project / REQUEST_REL, pending)
+
     now = measure(project, results, rows, request)
     if now is None:
         if ledger["adopted"] is not None and not request.get("final"):
@@ -404,8 +464,8 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
             ledger.setdefault("discarded", []).append({
                 "victims_requested": dict(request.get("victims") or {}), "edits": list(request.get("edits") or []),
                 "trial": request.get("trial"), "decision": "no measurement: regenerate the adopted design"})
-            _write(project / REQUEST_REL, {"victims": adopted["victims_requested"], "final": True,
-                                           **({"edits": adopted["edits"]} if adopted["edits"] else {})})
+            issue({"victims": adopted["victims_requested"], "final": True,
+                   **({"edits": adopted["edits"]} if adopted["edits"] else {})})
             _write(folder / "ledger.json", ledger)
             return True
         shutil.rmtree(project / glitch_deck_cache.CACHE_REL, ignore_errors=True)
@@ -417,7 +477,7 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
         ledger.setdefault("discarded", []).append({**now, "decision": "not judged: the deck cache was "
                                                    "disabled by a self-audit difference during this pass; "
                                                    "the same request runs again without the cache"})
-        _write(project / REQUEST_REL, request or {})
+        write_json(project / REQUEST_REL, request or {})
         _write(folder / "ledger.json", ledger)
         return True
     number = len(ledger["passes"])
@@ -459,8 +519,8 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
             now["decision"] = (f"fresh check of the adopted design is worse than pass {history[-1]} it replaced: "
                                f"{'; '.join(regressions(replaced, now)) or 'no victim improved'}; back to pass "
                                f"{history[-1]}, re-measured fresh")
-            _write(project / REQUEST_REL, {"victims": back["victims_requested"], "final": True,
-                                           **({"edits": back["edits"]} if back["edits"] else {})})
+            issue({"victims": back["victims_requested"], "final": True,
+                   **({"edits": back["edits"]} if back["edits"] else {})})
             _write(folder / "ledger.json", ledger)
             return True
     elif now["final"] and not now["edit_errors"] and ledger.pop("continue_after_fresh", False):
@@ -516,13 +576,13 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
     if rewind:
         adopted = ledger["passes"][ledger["adopted"]]
         if (next_request := _next_request(ledger, now)) is not None:
-            _write(project / REQUEST_REL, next_request)
+            issue(next_request)
         elif number and adopted is not now:
             earlier_edit = (now["victims_requested"], now["edits"]) != (adopted["victims_requested"], adopted["edits"])
             if earlier_edit and (base["netlist_sha256"] is None
                                  or now["netlist_sha256"] != base["netlist_sha256"]
                                  or now["edits"] != base["edits"]):
-                _write(project / REQUEST_REL, {
+                issue({
                     "victims": adopted["victims_requested"], "final": True,
                     **({"edits": adopted["edits"]} if adopted["edits"] else {}),
                 })
@@ -542,7 +602,7 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
         # The round about to stay published, or the adopted design's measurement, used cached decks:
         # the loop ends only on one fresh check of the adopted design (every deck simulated).
         adopted = ledger["passes"][ledger["adopted"]]
-        _write(project / REQUEST_REL, {
+        issue({
             "victims": adopted["victims_requested"], "final": True,
             **({"edits": adopted["edits"]} if adopted["edits"] else {}),
         })

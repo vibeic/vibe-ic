@@ -235,6 +235,18 @@ def test_repair_step_reads_the_request_as_tcl_pairs(tmp_path):
     assert glitch_repair.REQUEST_REL == loop.REQUEST_REL and glitch_repair.CHANGED == loop.CHANGED
 
 
+def test_repair_without_a_native_result_cannot_keep_a_previous_edit(tmp_path, monkeypatch):
+    pytest.importorskip("librelane")
+    from librelane_plugins.librelane_plugin_vibeic.glitch_repair import GlitchVictimRepair, ResizerStep
+    pending = {"victims": {"new": 1}}
+    loop._write(tmp_path / loop.REQUEST_REL, {**pending, "applied": {"victims": {"old": 1}, "edits": []}})
+    monkeypatch.setattr(GlitchVictimRepair, "config", {"DESIGN_DIR": tmp_path}, raising=False)
+    monkeypatch.setattr(GlitchVictimRepair, "extract_env", lambda self, kw: (kw, {}))
+    monkeypatch.setattr(ResizerStep, "run", lambda self, state, **kw: ({}, {}))
+    GlitchVictimRepair.run(object.__new__(GlitchVictimRepair), None)
+    assert request(tmp_path) == pending
+
+
 def test_repair_uses_the_native_resizer_legalizer_and_scoped_reroute():
     text = (PLUGIN / "glitch_repair.tcl").read_text()
     assert "sta::find_equiv_cells" in text and "swapMaster" in text and "vic_pnr_excluded" in text
@@ -456,6 +468,58 @@ def test_a_check_run_without_the_producer_leaves_the_rank_one_request_for_a_run_
     assert request(tmp_path) == {"victims": {"_core_port_3\\[4\\]": 1, "net967": 1}}
     loop.begin(tmp_path, ROWS)
     assert request(tmp_path) == {"victims": {"_core_port_3\\[4\\]": 1, "net967": 1}}
+
+
+def test_sharded_check_advances_only_consumed_ranks_and_keeps_ordered_edits(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(tmp_path))
+    edits = [{"victim": net, "method": "buffer", "target": net, "attempt": 1} for net in ("z", "a")]
+    applied = {"victims": {"z": 2, "a": 1}, "edits": edits}
+    loop._write(tmp_path / loop.REQUEST_REL, {"applied": applied})
+    row = results(tmp_path, [("new", 1.5), ("z", 1.5)])
+    for _ in range(2):
+        assert loop.request_for_reentry(tmp_path, row, [loop.CHECK])
+        assert request(tmp_path) == {"applied": applied, "victims": {"z": 3, "a": 1, "new": 1}, "edits": edits}
+    assert not loop.request_for_reentry(tmp_path, results(tmp_path, [], unresolved={"deck_incomplete": 1}),
+                                         [loop.CHECK])
+    assert request(tmp_path) == {"applied": applied}
+    loop.begin(tmp_path, [loop.PRODUCER])
+    assert request(tmp_path) == {}
+
+
+def test_interrupted_request_update_leaves_the_previous_commands_intact(tmp_path, monkeypatch):
+    path = tmp_path / loop.REQUEST_REL
+    pending = {"victims": {"n": 2}}
+    loop._write(path, {**pending, "applied": {"victims": {"n": 1}, "edits": []}})
+    previous = path.read_bytes()
+    open_file = Path.open
+
+    def interrupt(target, mode="r", *args, **kwargs):
+        stream = open_file(target, mode, *args, **kwargs)
+        if target.parent == path.parent and "w" in mode:
+            stream.close()
+            raise KeyboardInterrupt
+        return stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            loop.begin(tmp_path, [loop.PRODUCER])
+    assert path.read_bytes() == previous
+    loop.begin(tmp_path, [loop.PRODUCER])
+    assert request(tmp_path) == pending
+    monkeypatch.setattr(Path, "open", interrupt)
+    loop.begin(tmp_path, [loop.PRODUCER])  # Already normalized. No write is needed.
+
+
+def test_unpublished_or_rerouted_work_cannot_supply_a_sharded_check(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(tmp_path))
+    path = tmp_path / loop.REQUEST_REL
+    for window in (["routing_and_cell_filler"], [loop.CHECK], ["candidate_parasitic_extraction"]):
+        loop._write(path, {"victims": {"pending": 1}, "applied": {"victims": {"old": 2}, "edits": []}})
+        loop.begin(tmp_path, window)
+        assert not path.exists()
+        assert loop.request_for_reentry(tmp_path, results(tmp_path, [("pending", 1.5)]), [loop.CHECK])
+        assert request(tmp_path) == {"victims": {"pending": 1}}
 
 
 def test_no_reentry_request_for_a_clean_check_a_window_with_the_producer_or_an_unrepairable_margin(tmp_path):
