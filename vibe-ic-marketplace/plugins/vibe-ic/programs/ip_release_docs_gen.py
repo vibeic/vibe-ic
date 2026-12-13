@@ -1204,7 +1204,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     import importlib
     import time
     from dataclasses import asdict
+    from flow_activity import _paths, _word
     from flow_engine import NativeChain, ToolResult
+    from flow_native_adapters import Commands
     import ip_integration_check
     import release_docs_check
 
@@ -1246,6 +1248,24 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         lef = re.sub(r"#.*", "", _read_view(views, ".lef"))
         if not re.search(rf"(?i)(?<!\S)END\s+{re.escape(macro)}(?!\S)", lef):
             return ToolResult(detail=f"The exported IP LEF is missing END {macro}.").__dict__
+    # A namesake PIN or a sibling can satisfy the text reader before macroEnd.
+    # Ask OpenDB only for completion. It coalesces repeated PIN declarations.
+    tech = _paths(config.get("TECH_LEFS"), project, config.get("DEFAULT_CORNER", ""))
+    script = "\n".join([
+        "set exit_on_error 1",
+        *("read_lef -tech " + _word(path.resolve()) for path in tech),
+        "read_lef " + _word(views[".lef"].resolve()),
+        "set master [[ord::get_db] findMaster " + _word(name) + "]",
+        'if {$master ne "NULL"} { puts "MACRO [$master getName] FROZEN [$master isFrozen]" }',
+    ])
+    commands = Commands(directory)
+    read = commands.run(["openroad", "-no_init", "-threads", "1", "-exit", "/dev/stdin"],
+                        input_text=script + "\n")
+    logs = [record["log"] for record in commands.records]
+    if read is None or read.returncode or f"MACRO {name} FROZEN 1" not in read.stdout.splitlines():
+        return ToolResult(detail=f"OpenROAD could not read a complete LEF MACRO {name}.",
+                          reports=logs, tool_seconds=commands.seconds).__dict__
+    result.reports.extend(logs)
     documents = project / doc_dir("ip") / name
     written, derived, holes = emit(project, documents, kit)
     findings, checked = release_docs_check.check_release(project, "ip", documents, name,
