@@ -1672,7 +1672,6 @@ def _native_pattern_manifest(project, directory, *, state, config):
                     "detail": "Native small-delay grading verdict " + str(verdict)})
             if not grade.get("sdd_records"):
                 raise StepException("Native small-delay grading has no path population")
-            details.append("Small-delay grading reuses the path-delay LOC population; replayed once.")
         except (StepException, OSError, ValueError) as exc:
             missing.append({"name": "small_delay native patterns", "ran": False, "exit_code": None,
                             "status": "NOT_MEASURED", "detail": str(exc)})

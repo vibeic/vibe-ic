@@ -147,3 +147,19 @@ def test_non_fault_models_do_not_acquire_an_export_or_roundtrip_claim(tmp_path, 
     # serial STIL is attempted and, without an implementation here, reported as not produced.
     assert "stuck-at" not in detail and "stuck_at" not in detail
     assert "Serial scan-protocol transition STIL not produced" in detail
+
+
+def test_small_delay_preparation_does_not_claim_a_replay_that_did_not_happen(tmp_path, monkeypatch):
+    _, state, config = _subject(tmp_path, monkeypatch, required=("transition", "small_delay"))
+    (tmp_path / "reports/phase2/dft/sdd_coverage.json").write_text(json.dumps({
+        "verdict": "PASS", "sdd_records": [{"path": 1}]}))
+    # No path-delay report exists, so nothing of the path-delay population was prepared.
+    directory = tmp_path / "prepared"
+    directory.mkdir()
+    path, missing, detail = flow_atpg._native_pattern_manifest(
+        tmp_path, directory, state=state, config=config)
+    assert [step["name"] for step in missing] == ["path_delay native patterns"]
+    assert missing[0]["status"] == "NOT_MEASURED"
+    assert [case["id"] for case in json.loads(path.read_text())["cases"]] == ["transition"]
+    # Preparing patterns is not replaying them; only the replay itself may report a replay.
+    assert "replayed once" not in detail and "Small-delay" not in detail
