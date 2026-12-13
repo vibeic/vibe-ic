@@ -1799,6 +1799,8 @@ def deck_gap(case, spef, libs, ports=None):
     for sink in victim["sinks"]:
         if _cell(libs, sink["cell"])[1] is None or (ports is not None and sink["cell"].lower() not in ports):
             return f"receiver {sink['cell']} has no library cell or PDK subcircuit"
+        if ports is not None and not case.get("endpoint_gaps") and sink["pin"] not in ports[sink["cell"].lower()]:
+            return f"receiver {sink['cell']}/{sink['pin']} at {sink['node']} has no transistor pin model"
     for agg in case["aggressors"]:
         net = agg["net"]
         entry = nets.get(net) or {}

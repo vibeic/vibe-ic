@@ -833,7 +833,8 @@ def test_incomplete_spot_checks_do_not_clear_the_row(
          "receivers": [{"inst": "rx", "pin": "A", "bound_v": 0.2}]}
         for i in range(10)
     ]
-    spef = {"nets": {c["net"]: {"driver": {"declared_ohm": 80}, "sinks": [{"cell": "INV"}]} for c in cases}}
+    spef = {"nets": {c["net"]: {"driver": {"declared_ohm": 80}, "sinks": [{"cell": "INV", "pin": "A"}]}
+                     for c in cases}}
     libs = [{"cells": {"INV": {}}}]
     monkeypatch.setattr(glitch, "spice_views", lambda *args: ("cells", "models", {"inv": ["A", "Y"]}))
     monkeypatch.setattr(glitch, "choose_samples", lambda cases, *args: [(case, "bound") for case in cases])
@@ -849,10 +850,14 @@ def test_incomplete_spot_checks_do_not_clear_the_row(
     ("", "INV"),
     (".subckt FILL VDD VSS\n.ends\n", "INV"),
     (".subckt INV A Y VDD VSS\n.ends\n", "DIODE"),
-], ids=["empty", "fill_only", "missing_load"])
+    (".subckt INV A Y VDD VSS\n.ends\n.subckt diode VDD VSS\n.ends\n", "DIODE/P"),
+    (".subckt INV A Y VDD VSS\n.ends\n.subckt diode p VDD VSS\n.ends\n", "DIODE/P"),
+], ids=["empty", "fill_only", "missing_load", "missing_load_pin", "unconnected_lowercase_pin"])
 def test_direct_spot_keeps_both_states_when_a_victim_model_is_missing(tmp_path, source, missing):
     spef = _spef("a")
-    spef["nets"]["v"] = {"driver": {"declared_ohm": 1000}, "sinks": [{"cell": "INV"}, {"cell": "DIODE"}]}
+    spef["nets"]["v"] = {"driver": {"declared_ohm": 1000},
+                         "sinks": [{"cell": "INV", "pin": "A", "node": "u_r:A"},
+                                   {"cell": "DIODE", "pin": "P", "node": "load:P"}]}
     libs = [{"cells": {"INV": {}, "DIODE": {}}, "supplies": {"VDD": 1.8, "VSS": 0},
              "path": "tt.lib", "temperature": 25}]
     cases = [dict(_case(["a"], state), reason="bound", driver={}, peak_v=0.1, bound_v=0.2,
