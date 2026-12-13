@@ -1985,6 +1985,56 @@ def test_parallel_shard_refuses_an_incomplete_walk(tmp_path, table, checks):
     assert grader.merge_fault_shards(work, [output])["status"] == "NOT_MEASURED"
 
 
+@pytest.mark.parametrize("model,site,word", [("transition", "si", 7), ("stuck_at", "si", 7)])
+def test_serial_shard_refuses_an_incomplete_walk(tmp_path, model, site, word):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    netlist, models, patterns = (tmp_path / name for name in ("chip.v", "cells.v", "program.json"))
+    netlist.write_text(PAR_NETLIST)
+    models.write_text(PAR_MODELS)
+    patterns.write_text(json.dumps(_par_program()))
+    fault = 2 * grader.fault_sites(PAR_NETLIST, "chip")[1].index(site)
+    work = tmp_path / "grade"
+    options = {"delay_ps": 2400} if model == "transition" else {}
+    prepared = grader.grade(netlist, "chip", [models], patterns, work, model=model, logic=PAR_LOGIC,
+                            fault_subset=[fault], prepare_shards=1, **options)
+    assert prepared["status"] == "NOT_MEASURED"
+    output = tmp_path / "shard.json"
+    assert grader.run_fault_shard(work, fault, fault, output)
+    assert grader.merge_fault_shards(work, [output])["status"] == "PASS"
+
+    # The merge needs the plan's compare counts and each span's native walk line.
+    plan_path = work / "fault_shards.json"
+    plan = json.loads(plan_path.read_text())
+    plan_path.write_text(json.dumps({**plan, "facts": {key: value for key, value in plan["facts"].items()
+                                                       if key != "row_checks"}}))
+    assert grader.merge_fault_shards(work, [output])["status"] == "NOT_MEASURED"
+    plan_path.write_text(json.dumps(plan))
+    document = json.loads(output.read_text())
+    for field in ("walk", None):
+        returned = {**document, "spans": [{key: value for key, value in span.items() if key != field}
+                                          for span in document["spans"]]}
+        if field is None:
+            returned["spans"][0]["walk"] = []
+        output.write_text(json.dumps(returned))
+        assert grader.merge_fault_shards(work, [output])["status"] == "NOT_MEASURED"
+    output.write_text(json.dumps(document))
+    assert grader.merge_fault_shards(work, [output])["status"] == "PASS"
+
+    # Shorten one compare event word. Icarus reads the table without a diagnostic,
+    # exits normally and prints $finish, but one compare is never made.
+    table = work / "events.hex"
+    words = table.read_text().split("\n")
+    assert words[word].startswith("44")
+    words[word] = words[word][:-1]
+    table.write_text("\n".join(words))
+    grader.run_fault_shard(work, fault, fault, output)
+    log = (tmp_path / f"vvp_{fault}_{fault}.log").read_text()
+    assert "$finish called" in log and "$readmemh" not in log
+    assert grader.merge_fault_shards(work, [output])["status"] == "NOT_MEASURED"
+
+
 @pytest.mark.parametrize("model", ["stuck_at", "transition"])
 @pytest.mark.parametrize("final_unload", [True, False], ids=["late_shift", "missing_final_unload"])
 def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unload):
