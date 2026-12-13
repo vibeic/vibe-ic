@@ -276,6 +276,24 @@ def _cid(b: str) -> str:
     return "s" + re.sub(r'\W', '_', b)
 
 
+def _output_frames(prim_out, endpoint):
+    """OpenSTA names each output bit. The cut core declares the whole port."""
+    for name, span in prim_out:
+        if not span or span == 1:
+            if endpoint == name.lstrip("\\"):
+                return f"{endpoint}_f1", f"{endpoint}_g2"
+            continue
+        if not endpoint.startswith(name + "["):
+            continue
+        bit = re.fullmatch(r"\[(-?\d+)\]", endpoint[len(name):])
+        bounds = re.fullmatch(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]", span)
+        if bit and bounds:
+            low, high = sorted(map(int, bounds.groups()))
+            if low <= int(bit[1]) <= high:
+                return f"{name}_f1{bit[0]}", f"{name}_g2{bit[0]}"
+    return None
+
+
 def build_pdf_miter(top: str, prim_in, prim_out, pairs, start_base: str,
                     end_base: str, end_is_po: bool, from_val: int,
                     robust: bool, mod_name: str) -> str:
@@ -330,7 +348,7 @@ def build_pdf_miter(top: str, prim_in, prim_out, pairs, start_base: str,
     start_f1 = f"{_cid(start_base)}_q"
     start_f2 = f"{_cid(start_base)}_f1d"
     if end_is_po:
-        end_f1, end_f2 = f"{end_base}_f1", f"{end_base}_g2"
+        end_f1, end_f2 = _output_frames(prim_out, end_base)
     else:
         end_f1, end_f2 = f"{_cid(end_base)}_f1d", f"{_cid(end_base)}_g2d"
 
@@ -621,7 +639,6 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     _top, prim_in, prim_out, pairs = _tdf.parse_cut_ports(flat_text)
     prim_in_names = [n.lstrip('\\') for n, _ in prim_in]
     pair_bases = {b for b, _, _ in pairs}
-    po_names = {n.lstrip('\\') for n, _ in prim_out}
 
     # ZERO SCAN FLOPS — the same three-way decision as DT1 (see
     # transition_fault_atpg_run): HAS_SEQUENTIAL is a failed cut, NO_SEQUENTIAL
@@ -702,7 +719,7 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     miters, specs, path_records = [], [], []
     for idx, p in enumerate(selected):
         s_base, e_base = p["startpoint"], p["endpoint"]
-        end_is_po = (e_base in po_names)
+        end_is_po = p["end_kind"] != "ff" and _output_frames(prim_out, e_base) is not None
         mappable = (s_base in pair_bases) and (end_is_po or e_base in pair_bases)
         rec = {
             "idx": idx, "startpoint": s_base, "start_edge": p["start_edge"],
