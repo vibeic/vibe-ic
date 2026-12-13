@@ -192,6 +192,55 @@ def test_pdf_requires_every_opensta_path_record(tmp_path, monkeypatch, truncated
     assert len(calls) == int(not truncated)
 
 
+@pytest.mark.parametrize("decls,endpoint,rc,verdict,sat_runs", [
+    (["output \\z[3] ;", "output [3:2] z;"], "z[3]", 2, "NOT_MEASURED", 0),
+    (["output [3:2] z;", "output \\z[3] ;"], "z[3]", 2, "NOT_MEASURED", 0),
+    (["output [2:0] \\z.b ;", "output \\z.b[1] ;"], "z.b[1]", 2, "NOT_MEASURED", 0),
+    (["output \\z[3] ;", "inout [3:2] z;"], "z[3]", 2, "NOT_MEASURED", 0),
+    (["inout [3:2] z;", "output \\z[3] ;"], "z[3]", 2, "NOT_MEASURED", 0),
+    (["output [11:4] z;", "output \\z[9] ;"], "z[9]", 2, "NOT_MEASURED", 0),
+    (["output [3:2] z;", "output \\z[9] ;"], "z[9]", 0, "PASS", 1),
+    (["output \\z[03] ;", "output [3:2] z;"], "z[03]", 0, "PASS", 1),
+    (["output \\z[03] ;", "output [3:2] z;"], "z[3]", 0, "PASS", 1),
+    (["output \\z[3] ;"], "z[3]", 0, "PASS", 1),
+    (["output [4:1] z;"], "z[3]", 0, "PASS", 1),
+    (["output [1:4] z;", "output \\z[9] ;"], "z[3]", 0, "PASS", 1),
+    (["output signed [3:2] z;", "output \\z[3] ;"], "z[3]", 2, "NOT_MEASURED", 0),
+    (["output \\z[3] ;", "output signed [3:2] z;"], "z[3]", 2, "NOT_MEASURED", 0),
+    (["output reg [3:2] z;", "output \\z[3] ;"], "z[3]", 2, "NOT_MEASURED", 0),
+    (["output wire [3:2] z;", "output \\z[3] ;"], "z[3]", 2, "NOT_MEASURED", 0),
+    (["output [W-1:0] z;", "output \\z[3] ;"], "z[3]", 2, "NOT_MEASURED", 0),
+    (["output signed [3:2] z;", "output \\z[9] ;"], "z[9]", 2, "NOT_MEASURED", 0),
+    (["(* keep *) output [3:2] z;", "output \\z[3] ;"], "z[3]", 2, "NOT_MEASURED", 0),
+])
+def test_pdf_endpoint_name_shared_by_two_declared_bits_is_not_measured(tmp_path, monkeypatch, decls, endpoint, rc, verdict, sat_runs):
+    from test_path_delay_fault_atpg import STA_RPT
+
+    report = STA_RPT.split("Startpoint: _419_", 1)[0]
+    report = report.replace("Endpoint: p (", f"Endpoint: {endpoint} (").replace("^ p (out)", f"^ {endpoint} (out)")
+    flat = ("module core(a, _392_, \\_392_.d );\n  input a;\n  input _392_;\n  output \\_392_.d ;\n"
+            + "\n".join(decls) + "\nendmodule\n")
+    for name in ("netlist.v", "clock.sdc", "routed.spef"):
+        (tmp_path / name).write_text("create_clock -period 20 [get_ports clk]\n")
+    (tmp_path / "flat.v").write_text(flat)
+    monkeypatch.setattr(pdf._tdf, "_selected_sequential_cells", lambda *a, **k: (None, "unit"))
+    monkeypatch.setattr(pdf._tdf, "_ensure_cut", lambda *a, **k: (True, "unit"))
+    monkeypatch.setattr(pdf, "_run_opensta_paths", lambda *a, **k: (True, report, "unit"))
+    calls = []
+
+    def run_sat(*args, **kwargs):
+        calls.append(args)
+        return 0, ("VIBEICPDF 0 nr\nSAT proof finished - model found: FAIL!\n"
+                   "VIBEICPDF 0 r\nSAT proof finished - model found: FAIL!\n"), ""
+
+    monkeypatch.setattr(pdf._tdf, "_run_in_docker", run_sat)
+    got, result = pdf.run_pdf_atpg(tmp_path, "netlist.v", "cut.v", "flat.v", "netlist.v",
+        "clock.sdc", "routed.spef", "cells.lib", "core", "clk", None, 0, 80, .3, None)
+    assert (got, result["verdict"], len(calls)) == (rc, verdict, sat_runs)
+    if rc:
+        assert result["unresolved_endpoints"] == [endpoint] and "path_records" not in result
+
+
 def test_refused_path_delay_attempt_does_not_leave_a_grade_for_small_delay(tmp_path, monkeypatch):
     import flow_atpg
     import sdd_atpg_run

@@ -212,6 +212,119 @@ def test_build_pdf_miter_po_endpoint_and_fall_edge():
     assert "assign ok = (s_419__q & ~s_419__f1d) & (p_f1 ^ p_g2);" in m
 
 
+def test_pdf_escaped_scalar_keeps_brackets_in_the_identifier():
+    top, pin, pout, pairs = pdf._tdf.parse_cut_ports(CUT.replace(" p", r" \p[3] "))
+    m = pdf.build_pdf_miter(top, pin, pout, pairs, "_419_", "p[3]", True, 0, False, "pdf_0_nr")
+    assert r"wire \p[3]_f1 , \p[3]_g2 ;" in m
+    assert r".\p[3] (\p[3]_f1 )" in m
+    assert r".\p[3] (\p[3]_g2 )" in m
+    assert r"(\p[3]_f1 ^ \p[3]_g2 )" in " ".join(m.split())
+    assert pdf._output_frames(pout, "p[2]") is None
+
+
+def _ports(text):
+    ports, uncertain = pdf._endpoint_ports(f"module m(a);\n{text}\nendmodule\n")
+    assert not uncertain
+    return ports
+
+
+@pytest.mark.parametrize("decls", [
+    ["output \\data[3] ;", "output [3:2] data;"],
+    ["output [3:2] data;", "output \\data[3] ;"],
+    ["output [2:0] \\a.b ;", "output \\a.b[1] ;"],
+    ["output \\a.b[1] ;", "output [0:2] \\a.b ;"],
+    ["output \\data[3] ;", "inout [3:2] data;"],
+    ["inout [3:2] data;", "output \\data[3] ;"],
+    ["output [3:2] data;", "inout \\data[3] ;"],
+    ["output [11:4] data;", "output \\data[9] ;"],
+    ["output [0:7] data;", "output \\data[7] ;"],
+    ["output [1:-2] data;", "output \\data[-1] ;"],
+    ["output [0:0] data;", "output \\data[0] ;"],
+])
+def test_pdf_endpoint_printed_by_two_declared_bits_is_ambiguous(decls):
+    ports = _ports("\n".join(decls))
+    printed, _ = pdf._printed_names(ports)
+    shared = [name for name, found in printed.items() if len(found) > 1]
+    assert len(shared) == 1
+    assert pdf._output_frames(ports, shared[0]) is None
+
+
+@pytest.mark.parametrize("decls,endpoint,frames", [
+    (["output \\data[03] ;", "output [3:2] data;"], "data[03]", (r"\data[03]_f1 ", r"\data[03]_g2 ")),
+    (["output \\data[03] ;", "output [3:2] data;"], "data[3]", ("data_f1[3]", "data_g2[3]")),
+    (["output \\data[9] ;", "output [3:2] data;"], "data[9]", (r"\data[9]_f1 ", r"\data[9]_g2 ")),
+    (["output \\data[9] ;", "output [3:2] data;"], "data[3]", ("data_f1[3]", "data_g2[3]")),
+    (["output \\data[3] ;"], "data[3]", (r"\data[3]_f1 ", r"\data[3]_g2 ")),
+    (["output [5:2] data;"], "data[5]", ("data_f1[5]", "data_g2[5]")),
+    (["output [2:5] data;"], "data[2]", ("data_f1[2]", "data_g2[2]")),
+    (["output [2:0] \\a.b ;"], "a.b[1]", (r"\a.b_f1 [1]", r"\a.b_g2 [1]")),
+    (["output [3:2] data;"], "data[4]", None),
+    (["output [3:2] data;"], "data[+3]", None),
+    (["output [3:2] data;"], "data", None),
+    (["inout [3:2] data;"], "data[3]", None),
+])
+def test_pdf_endpoint_with_one_declared_bit_maps_to_that_bit(decls, endpoint, frames):
+    # The miter connects what parse_cut_ports returns: outputs, never inout.
+    text = "module m(a);\n" + "\n".join(decls) + "\nendmodule\n"
+    _t, _i, prim_out, _p = pdf._tdf.parse_cut_ports(text)
+    assert pdf._output_frames(prim_out, endpoint) == frames
+    assert not pdf._endpoint_ports(text)[1]
+
+
+def test_pdf_inout_endpoint_is_listed_for_ambiguity_but_never_connected():
+    text = "module m(a);\ninout [3:2] data;\noutput \\data[3] ;\noutput q;\nendmodule\n"
+    ports, uncertain = pdf._endpoint_ports(text)
+    assert ports == [("data", "[3:2]"), ("\\data[3]", ""), ("q", "")] and not uncertain
+    assert len(pdf._printed_names(ports)[0]["data[3]"]) == 2
+    _t, _i, prim_out, _p = pdf._tdf.parse_cut_ports(text)
+    assert [name for name, _ in prim_out] == ["\\data[3]", "q"]
+
+
+@pytest.mark.parametrize("text", [
+    "module m(output [W-1:0] x);\nendmodule\n",
+    "module m(a);\noutput [W-1:0] x;\nendmodule\n",
+    "module m(a);\noutput x, y;\nendmodule\n",
+    "module m(a);\noutput reg x;\nendmodule\n",
+    "module m(a);\noutput \\a\\[1\\] ;\nendmodule\n",
+])
+def test_pdf_port_spelling_that_is_not_modelled_is_flagged(text):
+    ports, uncertain = pdf._endpoint_ports(text)
+    assert uncertain or pdf._printed_names(ports)[1]
+
+
+@pytest.mark.parametrize("form,text", [
+    ("signed", "module m(a, d);\n  input a;\n  output signed [3:2] d;\nendmodule\n"),
+    ("signed_scalar", "module m(a, d);\n  input a;\n  output signed d;\nendmodule\n"),
+    ("reg", "module m(a, d);\n  input a;\n  output reg d;\nendmodule\n"),
+    ("reg_range", "module m(a, d);\n  input a;\n  output reg [3:2] d;\nendmodule\n"),
+    ("wire", "module m(a, d);\n  input a;\n  output wire [3:2] d;\nendmodule\n"),
+    ("parameter_range", "module m(a, d);\n  input a;\n  output [W-1:0] d;\nendmodule\n"),
+    ("ansi_header", "module m(input a, output [3:2] d);\nendmodule\n"),
+    ("attribute_same_line", "module m(a, d);\n  input a;\n  (* keep *) output [3:2] d;\nendmodule\n"),
+    ("several_names", "module m(a, d, e);\n  input a;\n  output d, e;\nendmodule\n"),
+    ("split_line", "module m(a, d);\n  input a;\n  output\n    [3:2] d;\nendmodule\n"),
+    ("shared_line", "module m(a, d);\n  input a; output [3:2] d;\nendmodule\n"),
+    ("two_on_a_line", "module m(a, d, e);\n  input a;\n  output d; output e;\nendmodule\n"),
+    ("inner_backslash", "module m(a, d);\n  input a;\n  output \\d\\[3\\] ;\nendmodule\n"),
+])
+def test_pdf_port_declaration_forms_that_are_not_modelled_are_listed(form, text):
+    ports, unmodelled = pdf._endpoint_ports(text)
+    printed, unmodelled_names = pdf._printed_names(ports)
+    assert unmodelled or unmodelled_names, form
+
+
+@pytest.mark.parametrize("text,printed", [
+    ("module m(a, d);\n  input a;\n  output [3:2] d; // comment with output inout\nendmodule\n", {"d[3]", "d[2]"}),
+    ("/* output [9:0] x; */\nmodule m(a, d);\n(* src = \"output.v:1\" *)\n  output d;\nendmodule\n", {"d"}),
+    ("module m(a, d, e);\n  input a;\n  output d;\n  inout [1:0] e;\nendmodule\n", {"d", "e[0]", "e[1]"}),
+])
+def test_pdf_fully_modelled_declarations_print_exactly_these_names(text, printed):
+    ports, unmodelled = pdf._endpoint_ports(text)
+    names, unmodelled_names = pdf._printed_names(ports)
+    assert not unmodelled and not unmodelled_names
+    assert set(names) == printed
+
+
 @pytest.mark.parametrize("span", ["[4:1]", "[1:4]"])
 def test_pdf_output_bit_uses_the_same_lane_in_both_frames(span):
     top, pin, pout, pairs = pdf._tdf.parse_cut_ports(CUT.replace("output p;", f"output {span} p;"))

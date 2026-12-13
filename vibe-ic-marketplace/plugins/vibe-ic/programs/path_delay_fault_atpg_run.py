@@ -276,22 +276,71 @@ def _cid(b: str) -> str:
     return "s" + re.sub(r'\W', '_', b)
 
 
-def _output_frames(prim_out, endpoint):
-    """OpenSTA names each output bit. The cut core declares the whole port."""
-    for name, span in prim_out:
-        if not span or span == 1:
-            if endpoint == name.lstrip("\\"):
-                return f"{endpoint}_f1", f"{endpoint}_g2"
-            continue
-        if not endpoint.startswith(name + "["):
-            continue
-        bit = re.fullmatch(r"\[(-?\d+)\]", endpoint[len(name):])
-        bounds = re.fullmatch(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]", span)
-        if bit and bounds:
+_RANGE_RE = re.compile(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]")
+_DECL_RE = re.compile(r"^\s*(output|inout)\b(.*)$", re.MULTILINE)
+_PORT_DECL_RE = re.compile(r"(output|inout)\s+(\[[^\]]*\]\s*)?(\\?[^\s;,\\]+)\s*;")
+
+
+def _printed_names(ports):
+    """Forward map: the name OpenSTA prints for each bit of each declared port.
+
+    ports is a list of (name, span) with the name as declared (an escaped name
+    keeps its leading backslash). OpenSTA prints a scalar as its name without the
+    escape and a vector bit as name[index] for each index of the declared range.
+    Returns ({printed: [(name, index or None)]}, unmodelled) where unmodelled lists
+    the ports that cannot be enumerated (a range that is not two integers, or a
+    name with an inner backslash or comma), so their printed spelling is not known."""
+    printed, unmodelled = {}, []
+    for name, span in ports:
+        stem = name.lstrip("\\").rstrip()
+        if "\\" in stem or "," in stem:
+            unmodelled.append(f"{(span + ' ') if span else ''}{name}")
+        elif not span or span == 1:
+            printed.setdefault(stem, []).append((name, None))
+        else:
+            bounds = _RANGE_RE.fullmatch(span.strip())
+            if not bounds:
+                unmodelled.append(f"{span} {name}")
+                continue
             low, high = sorted(map(int, bounds.groups()))
-            if low <= int(bit[1]) <= high:
-                return f"{name}_f1{bit[0]}", f"{name}_g2{bit[0]}"
-    return None
+            for index in range(low, high + 1):
+                printed.setdefault(f"{stem}[{index}]", []).append((name, index))
+    return printed, unmodelled
+
+
+def _endpoint_ports(flat_text):
+    """Every output and inout port the cut core declares, in declaration order, and
+    the declarations it could not model. A declaration is modelled only in the
+    simple one-port form `output|inout [m:n] name;` that starts its line. Every other
+    use of the keyword (signed, reg, wire, attributes, several names, a statement
+    sharing the line, an ANSI header) is listed so the port list is never trusted
+    when it may be incomplete."""
+    ports, unmodelled = [], []
+    text = re.sub(r"/\*.*?\*/|//[^\n]*|\"(?:[^\"\\]|\\.)*\"", " ", flat_text, flags=re.S)
+    header = re.search(r"\bmodule\b[^;]*;", text)
+    if header is not None and re.search(r"\b(output|inout)\b", header.group(0)):
+        unmodelled.append("module header declares directions")
+    for line in _DECL_RE.finditer(text):
+        match = _PORT_DECL_RE.fullmatch(line.group(0).strip())
+        if not match:
+            unmodelled.append(line.group(0).strip()[:80])
+            continue
+        ports.append((match.group(3), (match.group(2) or "").strip()))
+    body = text[header.end():] if header is not None else text
+    if len(re.findall(r"\b(?:output|inout)\b", body)) != len(_DECL_RE.findall(body)):
+        unmodelled.append("a direction keyword not at the start of a declaration line")
+    return ports, unmodelled
+
+
+def _output_frames(prim_out, endpoint):
+    """The two frame signals of the one output bit OpenSTA's endpoint name prints
+    as, else None (no such output, or several bits print as that name)."""
+    found = _printed_names(prim_out)[0].get(endpoint, [])
+    if len(found) != 1:
+        return None
+    name, index = found[0]
+    f1, g2 = _tdf.esc_id(name + "_f1"), _tdf.esc_id(name + "_g2")
+    return (f1, g2) if index is None else (f"{f1}[{index}]", f"{g2}[{index}]")
 
 
 def build_pdf_miter(top: str, prim_in, prim_out, pairs, start_base: str,
@@ -323,7 +372,7 @@ def build_pdf_miter(top: str, prim_in, prim_out, pairs, start_base: str,
     for b, _, _ in pairs:
         L.append(f"  wire {_cid(b)}_f1d, {_cid(b)}_g2d;")
     for n, r in prim_out:
-        L.append(f"  wire {r + ' ' if r else ''}{n}_f1, {n}_g2;")
+        L.append(f"  wire {r + ' ' if r else ''}{_tdf.esc_id(n + '_f1')}, {_tdf.esc_id(n + '_g2')};")
 
     def instance(iname, q_of, dsuf, posuf):
         c = [f".{n}({n})" for n, _ in prim_in]
@@ -331,7 +380,7 @@ def build_pdf_miter(top: str, prim_in, prim_out, pairs, start_base: str,
             c.append(f".{_tdf.esc_id(pi)}({q_of(b)})")
             c.append(f".{_tdf.esc_id(po)}({_cid(b)}_{dsuf})")
         for n, _ in prim_out:
-            c.append(f".{n}({n}{posuf})")
+            c.append(f".{_tdf.esc_id(n)}({_tdf.esc_id(n + posuf)})")
         L.append(f"  {top} {iname} (" + ", ".join(c) + ");")
 
     # frame-1 good: free init state on every pseudo-PI.
@@ -638,6 +687,7 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     flat_text = (project / flat_rel).read_text(errors="replace")
     _top, prim_in, prim_out, pairs = _tdf.parse_cut_ports(flat_text)
     prim_in_names = [n.lstrip('\\') for n, _ in prim_in]
+    declared, declared_unmodelled = _endpoint_ports(flat_text)
     pair_bases = {b for b, _, _ in pairs}
 
     # ZERO SCAN FLOPS — the same three-way decision as DT1 (see
@@ -717,6 +767,21 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
 
     # 4. SENSITISE — build a non-robust + robust miter per selected path.
     miters, specs, path_records = [], [], []
+    # An endpoint is a path to one output bit only when exactly one declared port
+    # bit prints as its name; a shared or unknown spelling is not measured.
+    printed, unmodelled = _printed_names(declared)
+    unmodelled = unmodelled + declared_unmodelled
+    # The map is trusted only when every direction declaration is modelled.
+    unresolved = sorted({p["endpoint"] for p in selected if p["end_kind"] != "ff" and (
+        unmodelled or len(printed.get(p["endpoint"], ())) > 1)})
+    if unresolved:
+        why = ("; port declarations not modelled: " + " | ".join(unmodelled[:3])) if unmodelled else ""
+        base.update({
+            "verdict": "NOT_MEASURED", "status": "NOT_MEASURED",
+            "unresolved_endpoints": unresolved,
+            "reasons": [f"{len(unresolved)} selected path endpoints cannot be tied to exactly one "
+                        "output of the cut core" + why + ": " + ", ".join(unresolved)]})
+        return 2, base
     for idx, p in enumerate(selected):
         s_base, e_base = p["startpoint"], p["endpoint"]
         end_is_po = p["end_kind"] != "ff" and _output_frames(prim_out, e_base) is not None
