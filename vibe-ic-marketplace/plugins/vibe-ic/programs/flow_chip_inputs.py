@@ -829,9 +829,133 @@ def _ring(project: Path, native: dict, ports: list[dict], library: dict):
                 and "enable_connections" not in entry):
             # The one Liberty three_state literal and the level that drives the terminal.
             entry["output_enable"] = {"pin": tri[0][1], "level": 1 if tri[0][0] else 0}
+    reset_port = _declared_enable_reset_port(project)
+    if reset_port is not None:
+        _bind_reset_receiver_enable(chosen, library, reset_port, _declared_clock_ports(project, native))
     supplies = list(dict.fromkeys(str(entry["port"]) for entry in chosen.values()
                                   if entry.get("is_supply_pad")))
     return chosen, ordered, supplies, power, ground, placement
+
+
+def _declared_enable_reset_port(project: Path):
+    """The input port the design declares as the output pads' enable, or None when it declares nothing.
+
+    One structured answer of the design's own answers file (`pad_enable_reset_port`); no
+    document text is read. A declared value that is not a port name is refused, never ignored."""
+    import _submission_template as submission
+    import _tapeout_declaration as declaration
+
+    path = project / submission.DESIGN_ANSWERS_REL
+    if not path.is_file():
+        return None
+    document, error = declaration.load(path)
+    if error or not isinstance(document, dict):
+        return None
+    value = declaration.answer(document, "pad_enable_reset_port")
+    if value == declaration.NOT_DETERMINED:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"pad_enable_reset_port must name an input port, got {value!r}")
+    return value.strip()
+
+
+def _declared_clock_ports(project: Path, native: dict) -> set:
+    """Every input port the chip's constraints time as a clock: the core CLOCK_PORT(s), the source pins
+    of the declared clock domains and the declared JTAG TCK."""
+    from l_doc_consumer_contract import load_l_doc, l_doc_fields
+    from flow_config import declared_clocks
+
+    names = native.get("CLOCK_PORT") or []
+    names = {names} if isinstance(names, str) else set(names)
+    names |= {str(clock["source_pin"]) for clock in declared_clocks(project, native["PDK"])
+              if clock.get("source_pin")}
+    _, document = load_l_doc(project, "L20")
+    tap = l_doc_fields(document).get("jtag_tap") if isinstance(document, dict) else None
+    pins = (tap.get("pins") or {}) if isinstance(tap, dict) else {}
+    if pins.get("TCK"):
+        names.add(str(pins["TCK"]))
+    return names
+
+
+#: The gpiov2 model makes IN_H follow PAD only while ENABLE_H===1, DM!==000, INP_DIS!==1 and the
+#: latched controls are loaded (HLD_H_N===1): `disable_inp_buff = ENABLE_H===1 ? (dm_final===3'b000 ||
+#: inp_dis_final===1) : ENABLE_INP_H===0` and `IN_H = ... disable_inp_buff===1 ? 0 : PAD`
+#: (sky130_fd_io.v:4989-4990); LATCH_dm/LATCH_inp_dis force dm_final=000 / inp_dis_final=1 while
+#: ENABLE_H===0 and only load DM / INP_DIS while HLD_H_N===1 (:5017-5047). User guide, Tables 102/104/
+#: 108/110 (cited in _pad_ring.py): DM=001..111 enable the input buffer, DM=000 disables it.
+def _receiver_refusal(reset: dict, pins: dict, receiver: str, enable: str) -> str | None:
+    """Why IN_H of this pad does not follow its PAD, or None when every control that gates it is active."""
+    ties = reset.get("ties") or {}
+    literals = pads._product_literals((pins.get(receiver) or {}).get("function"))
+    if literals is None:
+        return f"the Liberty function of {receiver} is not a product of controls, so nothing says when it follows the pad"
+    wanted = {pin: 0 if negated else 1 for negated, pin in literals if pin != reset.get("terminal")}
+    wanted.update({enable: 1, "HLD_H_N": 1})
+    for pin, level in wanted.items():
+        if ties.get(pin) != level:
+            return (f"{pin} is {ties.get(pin, 'not tied')} on that pad, but {receiver} follows the pad only with "
+                    f"{pin}={level}")
+    dm = [ties.get(f"DM[{bit}]") for bit in (2, 1, 0)]
+    if None in dm or not any(dm):
+        return f"its DM is {''.join(str(bit) for bit in dm) if None not in dm else 'not tied'}; DM=000 disables the input buffer"
+    return None
+
+
+def _bind_reset_receiver_enable(chosen: dict, library: dict, port: str, clocks=()) -> None:
+    """Drive ENABLE_H of every output pad from the declared port's receiver output (IN_H).
+
+    Convention flow/rtl_conventions.json#pad_ring_reset_receiver_enable. Only the output pads whose
+    enable is tied to their own TIE_HI_ESD change; the declared port's pad, every input pad and every
+    other control keep the supply-tied ring. Anything the option cannot do is a refusal: the declared
+    port must be an existing scalar input that is not a clock and whose receiver follows its pad."""
+    rule = power_up.convention()["applies_to"]
+    option = power_up.reset_enable_convention()["applies_to"]
+    enable, receiver, net = option["enable_pin"], option["receiver_pin"], option["net"]
+    if enable != rule["enable_pin"]:
+        raise ValueError("The reset-receiver enable convention names another enable pin than the supply-tied ring.")
+    declaration = f"pad_enable_reset_port {port!r}"
+    source = [name for name, entry in chosen.items()
+              if entry.get("port") == port and not entry.get("is_supply_pad")]
+    if len(source) != 1:
+        bits = sorted(str(entry.get("port")) for entry in chosen.values()
+                      if str(entry.get("port")).startswith(f"{port}[") and not entry.get("is_supply_pad"))
+        hint = f" (it is a bus: {bits[0]} ... {bits[-1]}; name one scalar input port)" if bits else ""
+        raise ValueError(f"{declaration} names {len(source)} pads; it must name exactly one input port{hint}")
+    if "[" in port:
+        raise ValueError(f"{declaration} is a bit of a bus; it must name a scalar input port")
+    reset = chosen[source[0]]
+    if port in set(clocks):
+        raise ValueError(f"{declaration} is a clock port of the chip's constraints; a clock cannot be the reset enable")
+    if reset.get("direction") != "input":
+        raise ValueError(f"{declaration} is an {reset.get('direction')} port; it must be an input port")
+    pins = library["cells"].get(reset["master"], {})
+    if reset["master"] not in option["masters"] or pins.get(receiver, {}).get("direction") != "output":
+        raise ValueError(f"{declaration}: its pad {reset['master']} is not an input pad with "
+                         f"a {receiver} receiver output")
+    why = _receiver_refusal(reset, pins, receiver, enable)
+    if why:
+        raise ValueError(f"{declaration}: the receiver {receiver} of pad {reset['master']} does not follow its pad: {why}")
+    if reset.get("receiver_output") or any(net == str(other.get("port")) for other in chosen.values()):
+        raise ValueError(f"The reserved net {net} collides with a design or pad identity")
+    outputs = [(name, entry) for name, entry in chosen.items()
+               if str(entry.get("direction")).startswith("out") and entry.get("master") in option["masters"]]
+    for name, entry in outputs:
+        if (entry.get("tie_reasons") or {}).get(enable) == "declared by the design":
+            raise ValueError(f"{declaration} would replace the {enable} that the design declares for output port "
+                             f"{entry.get('port')!r}; an explicit design control is not overridden")
+        if (entry.get("ties") or {}).get(enable) != 1 or (entry.get("local_tie_sources") or {}).get(enable) != rule["supply_tie_source"]:
+            raise ValueError(f"{declaration}: output port {entry.get('port')!r} does not have a supply-tied {enable} to replace")
+    targets = [entry for _, entry in outputs]
+    if not targets:
+        raise ValueError(f"{declaration} is declared but no output pad has a supply-tied {enable} to replace")
+    reset["receiver_output"] = {receiver: net}
+    for entry in targets:
+        entry["ties"].pop(enable)
+        entry["tie_reasons"].pop(enable, None)
+        entry["local_tie_sources"].pop(enable)
+        entry["enable_net"] = {enable: net}
+        entry["enable_source"] = {"port": port, "pin": receiver,
+                                  "convention": power_up.RESET_ENABLE_CONVENTION}
 
 
 class SlotCapacityError(ValueError):
@@ -1195,6 +1319,8 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
     internal = {str(net) for entry in chosen.values() for key in ("supply_connections", "power_connections")
                 for net in entry.get(key, {}).values()} - set(supplies)
     internal |= {str(tie["net"]) for tie in used.values()}
+    internal |= {str(net) for entry in chosen.values() for key in ("enable_net", "receiver_output")
+                 for net in entry.get(key, {}).values()}
     lines.extend(f"    wire {_identifier(net)};" for net in sorted(internal))
     for tie in used.values():
         if tie.get("source") != "pad":
@@ -1213,6 +1339,8 @@ def _wrapper(core: str, top: str, ports: list[dict], chosen: dict, ordered: dict
                 pairs[entry["core_pin"]] = net_for_bit.get(port, "")
             pairs.update({pin: ("~" if invert else "") + net_for_bit[net]
                           for pin, (net, invert) in entry.get("enable_connections", {}).items()})
+            pairs.update(entry.get("enable_net", {}))
+            pairs.update(entry.get("receiver_output", {}))
             pairs.update(aux.get(instance, {}))
             pairs.update({tie["pin"]: tie["net"] for tie in used.values()
                           if tie.get("source") == "pad" and tie["instance"] == instance})
