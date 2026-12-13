@@ -650,6 +650,12 @@
         "statement": ":79-84 HLD_H_N = the pad's TIE_HI_ESD loopback, ENABLE_H = porb_h, ENABLE_VDDIO = core-domain constant; :110-115 the same for the second pad group."
       }
     ],
+    "refusals": [
+      "The declared value must be one existing scalar input port: an output or inout port, a bit of a bus (address[7]) and a name no pad carries are refused by name.",
+      "A port the chip's constraints time as a clock (CLOCK_PORT, a declared clock domain's source pin, the declared JTAG TCK) is refused.",
+      "The port's receiver must follow its pad. The gpiov2 model drives IN_H from PAD only while ENABLE_H===1, DM!==000 and INP_DIS!==1 with the controls loaded (HLD_H_N===1): sky130_fd_io.v:4989 `disable_inp_buff = ENABLE_H===1 ? (dm_final===3'b000 || inp_dis_final===1) : ENABLE_INP_H===0`, :4990 `IN_H = ... disable_inp_buff===1 ? 0 : PAD`; LATCH_dm/LATCH_inp_dis (:5017-5047) force dm_final=000 and inp_dis_final=1 while ENABLE_H===0 and load DM/INP_DIS only while HLD_H_N===1. The Liberty IN_H function is (PAD&!INP_DIS). A pad with INP_DIS=1, DM=000 (or an untied DM), ENABLE_H not 1 or HLD_H_N not 1 is refused: IN_H would stay low and every output pad would stay high impedance.",
+      "An output pad whose ENABLE_H the design declares explicitly (input/ aux-pin declaration) is never overridden; the option is refused for the chip. An output pad of the listed masters whose ENABLE_H is not the supply-tied 1 of the ring is refused, not skipped."
+    ],
     "label": "pad ring: output pads enabled by the declared reset port's receiver (IN_H)",
     "consumers": [
       "flow_chip_inputs (chip preparation, wrapper)",

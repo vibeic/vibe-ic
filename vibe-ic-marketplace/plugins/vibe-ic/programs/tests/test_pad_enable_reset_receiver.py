@@ -5,6 +5,7 @@ supply-tied enable ring and every generated record and wrapper is what it was be
 """
 import copy
 import json
+import re
 
 import pytest
 
@@ -20,7 +21,10 @@ OPTION = power_up.reset_enable_convention()["applies_to"]
 
 
 def _pad(port, direction):
-    ties = {"ENABLE_H": 1, "HLD_H_N": 1, "ENABLE_VDDIO": 1, "ENABLE_INP_H": 0}
+    receiver = direction == "input"
+    ties = {"ENABLE_H": 1, "HLD_H_N": 1, "ENABLE_VDDIO": 1, "ENABLE_INP_H": 0,
+            "INP_DIS": int(not receiver), "DM[2]": int(not receiver), "DM[1]": int(not receiver),
+            "DM[0]": int(receiver)}
     return {"port": port, "master": MASTER, "direction": direction, "terminal": "PAD",
             "core_pin": "IN" if direction == "input" else "OUT", "power_connections": dict(RAILS),
             "ties": dict(ties), "tie_reasons": {pin: "profile" for pin in ties},
@@ -33,8 +37,8 @@ def _ring():
 
 
 def _library():
-    pins = {"PAD": {"direction": "inout"}, "IN": {"direction": "output"}, "IN_H": {"direction": "output"},
-            "OUT": {"direction": "input"}}
+    pins = {"PAD": {"direction": "inout"}, "IN": {"direction": "output", "function": "(PAD&!INP_DIS)"},
+            "IN_H": {"direction": "output", "function": "(PAD&!INP_DIS)"}, "OUT": {"direction": "input"}}
     return {"cells": {MASTER: pins}, "verilog": [], "pg_pins": {MASTER: set(RAILS)}}
 
 
@@ -94,11 +98,85 @@ def test_declared_output_pads_take_their_enable_from_the_receiver_and_nothing_el
         assert pad["enable_source"]["convention"] == power_up.RESET_ENABLE_CONVENTION
 
 
-@pytest.mark.parametrize("port, message", [("nothing", "names 0 pads"), ("dout", "not an input pad")])
+@pytest.mark.parametrize("port, message", [("nothing", "names 0 pads"), ("dout", "output port; it must be an input")])
 def test_a_declared_port_that_cannot_be_a_reset_receiver_is_refused(port, message):
     chosen = _ring()
     with pytest.raises(ValueError, match=message):
         chip._bind_reset_receiver_enable(chosen, _library(), port)
+
+
+def _refused(mutate, port="run_n", clocks=(), match=""):
+    chosen = _ring()
+    mutate(chosen)
+    with pytest.raises(ValueError, match=f"pad_enable_reset_port '{re.escape(port)}'.*{match}"):
+        chip._bind_reset_receiver_enable(chosen, _library(), port, clocks)
+    assert all("enable_net" not in pad and "receiver_output" not in pad for pad in chosen.values())
+
+
+def test_an_inout_port_is_refused_as_the_reset_port():
+    _refused(lambda c: c["u_pad_signal_1"].update(direction="inout"), match="inout port; it must be an input")
+
+
+def test_a_bus_bit_is_refused_as_the_reset_port():
+    _refused(lambda c: c["u_pad_signal_1"].update(port="address[7]"), port="address[7]", match="bit of a bus")
+
+
+def test_a_bus_name_is_refused_and_says_it_is_a_bus():
+    _refused(lambda c: c["u_pad_signal_1"].update(port="address[7]"), port="address", match=r"names 0 pads.*is a bus")
+
+
+def test_the_clock_ports_are_the_constraints_clocks_the_core_clock_and_the_declared_tck(tmp_path):
+    docs = tmp_path / "phase1" / "generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L8_TIMING_WAVEFORM.json").write_text(json.dumps({"clock_domains": [
+        {"domain_kind": "primary", "name": "core", "source_pin": "tick", "period_ns": 10}]}))
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {"jtag_tap": {
+        "pins": {"TCK": "jtag_clk"}, "tck_max_hz": 1e7}}}))
+    assert chip._declared_clock_ports(tmp_path, {"PDK": "sky130A", "CLOCK_PORT": ["core_clk"]}) \
+        == {"tick", "core_clk", "jtag_clk"}
+    assert chip._declared_clock_ports(tmp_path, {"PDK": "sky130A", "CLOCK_PORT": "core_clk"}) \
+        == {"tick", "core_clk", "jtag_clk"}
+    assert "run_n" not in chip._declared_clock_ports(tmp_path, {"PDK": "sky130A"})
+
+
+def test_a_clock_port_is_refused_as_the_reset_port():
+    _refused(lambda c: None, port="tick", clocks={"tick"}, match="clock port of the chip's constraints")
+    chip._bind_reset_receiver_enable(_ring(), _library(), "run_n", {"tick"})
+
+
+@pytest.mark.parametrize("controls, match", [
+    ({"INP_DIS": 1}, "INP_DIS is 1 .* only with INP_DIS=0"),
+    ({"DM[0]": 0}, "DM is 000; DM=000 disables the input buffer"),
+    ({"DM[2]": None, "DM[1]": None, "DM[0]": None}, "DM is not tied"),
+    ({"ENABLE_H": 0}, "ENABLE_H is 0 .* only with ENABLE_H=1"),
+    ({"ENABLE_H": None}, "ENABLE_H is not tied"),
+    ({"HLD_H_N": 0}, "HLD_H_N is 0 .* only with HLD_H_N=1"),
+    ({"INP_DIS": None}, "INP_DIS is not tied")])
+def test_a_reset_pad_whose_receiver_does_not_follow_the_pad_is_refused(controls, match):
+    def mutate(chosen):
+        ties = chosen["u_pad_signal_1"]["ties"]
+        for pin, level in controls.items():
+            ties.pop(pin) if level is None else ties.__setitem__(pin, level)
+    _refused(mutate, match=match)
+
+
+def test_a_receiver_whose_function_is_not_a_product_of_controls_is_refused():
+    library = _library()
+    library["cells"][MASTER]["IN_H"]["function"] = "PAD+INP_DIS"
+    with pytest.raises(ValueError, match="not a product of controls"):
+        chip._bind_reset_receiver_enable(_ring(), library, "run_n")
+
+
+def test_an_enable_the_design_declares_on_an_output_pad_is_not_overridden():
+    _refused(lambda c: c["u_pad_signal_2"]["tie_reasons"].update(ENABLE_H="declared by the design"),
+             match="explicit design control is not overridden")
+
+
+def test_an_output_pad_without_a_supply_tied_enable_is_refused_not_skipped():
+    def mutate(chosen):
+        chosen["u_pad_signal_2"]["ties"]["ENABLE_H"] = 0
+        chosen["u_pad_signal_2"]["local_tie_sources"].pop("ENABLE_H")
+    _refused(mutate, match="does not have a supply-tied ENABLE_H")
 
 
 def test_a_master_without_the_receiver_output_is_refused():
@@ -123,7 +201,7 @@ def test_a_port_that_already_owns_the_reserved_net_name_is_refused():
 
 def _wrapper(chosen, monkeypatch):
     monkeypatch.setattr(electrical, "io_model_context", lambda *_: ([], [], []))
-    monkeypatch.setattr(electrical, "io_bus_ports", lambda *_, **_kwargs: {})
+    monkeypatch.setattr(electrical, "io_bus_ports", lambda *_, **_kwargs: {MASTER: {"DM": (2, 0)}})
     ports = [{"name": n, "direction": d, "indexed": False, "width": 1, "msb": 0, "lsb": 0}
              for n, d in (("tick", "input"), ("run_n", "input"), ("dout", "output"), ("flag", "output"))]
     native = {"SYNTH_TIEHI_CELL": "hi_cell/HI", "SYNTH_TIELO_CELL": "lo_cell/LO"}
