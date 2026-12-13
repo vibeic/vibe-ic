@@ -2574,6 +2574,9 @@ def _prepare_fault_shards(directory, report, bench, plusargs, spans, sites, fact
         "facts": {key: facts[key] for key in ("rows", "preload_cycles", "readback_strobes")},
         "crashes": crashes,
     }
+    if bench["prefix"] != "parallel" and not report.get("all_hits"):
+        # Serial scan: the merge checks each span's walk against these per-row compare counts.
+        plan["facts"]["row_checks"] = None if facts.get("row_checks") is None else list(facts["row_checks"])
     if report.get("all_hits"):
         plan["facts"]["hit_windows"] = facts["hit_windows"]
     elif bench["prefix"] == "parallel":
@@ -2607,6 +2610,7 @@ def run_fault_shard(directory, first, last, output, *, jobs=1, vvp="vvp"):
             _fault_range_header(process.stdout, span)
         item = {"span": span, "exit": process.returncode, "crashes": crashes,
                 "header": "\n".join(headers),
+                "walk": [match[0] for match in _WALK_RE.finditer(process.stdout)],
                 "records": ["FAULT_GRADE " + " ".join(record) for record in records]}
         if plan["report"].get("all_hits"):
             hits = _hit_lines(process.stdout)
@@ -2637,7 +2641,7 @@ def merge_fault_shards(directory, outputs, *, vvp="vvp"):
         dimensions = _fault_range_header(control, (-1, -1))
         golden, = _GRADE_RE.findall(serial)
         expected = {tuple(span) for span in plan["spans"]}
-        found, matrix = {}, {}
+        found, matrix, walks = {}, {}, {}
         for path in outputs:
             shard = json.loads(Path(path).read_text())
             for span in shard["spans"]:
@@ -2657,6 +2661,7 @@ def merge_fault_shards(directory, outputs, *, vvp="vvp"):
                                     fresh=plan["report"].get("fresh_replay", False))
                     matrix[key] = span["hits"]
                 found[key] = (0, groups, span["crashes"])
+                walks[key] = span.get("walk")
         if found.keys() != expected:
             raise ValueError("Missing Icarus fault spans.")
         if prefix == "parallel" and not plan["report"].get("all_hits"):
@@ -2665,6 +2670,14 @@ def merge_fault_shards(directory, outputs, *, vvp="vvp"):
             bench["stops"] = set(map(tuple, bench.get("stops", ())))
             if any(not _scan_walk(groups, None, bench, plan["facts"]) for _, groups, _ in found.values()):
                 raise ValueError("Invalid or incomplete Icarus parallel scan walk.")
+        elif prefix != "parallel" and not plan["report"].get("all_hits"):
+            if "row_checks" not in plan["facts"]:
+                raise ValueError("The prepared serial plan has no per-row compare counts to check the scan walk.")
+            if plan["facts"]["row_checks"] is not None and any(
+                    not isinstance(walks[key], list) or not _scan_walk(
+                        found[key][1], "\n".join(walks[key]), plan["bench"], plan["facts"])
+                    for key in found):
+                raise ValueError("Invalid or incomplete Icarus serial scan walk.")
         times = array("q")
         times.frombytes((directory / "fault_row_times.bin").read_bytes())
         spans = [tuple(span) for span in plan["spans"]]
