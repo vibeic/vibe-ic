@@ -1594,7 +1594,7 @@ def _scan_walk(records, transcript, bench, facts):
     """The two serial initializations can stop at different compare events."""
     from bisect import bisect_left
 
-    counts, rows = facts["row_checks"], facts["rows"]
+    counts, rows = facts.get("row_checks"), facts["rows"]
 
     def stopped(row, hard):
         return 0 < row <= rows and (counts[row] > counts[row - 1] if hard else row == rows)
@@ -2576,6 +2576,9 @@ def _prepare_fault_shards(directory, report, bench, plusargs, spans, sites, fact
     }
     if report.get("all_hits"):
         plan["facts"]["hit_windows"] = facts["hit_windows"]
+    elif bench["prefix"] == "parallel":
+        # Keep the legal compare events from preparation, before the tables go to workers.
+        plan["bench"]["stops"] = sorted(bench["stops"])
     pending = directory / "fault_shards.json.part"
     pending.write_text(json.dumps(plan) + "\n")
     pending.replace(directory / "fault_shards.json")
@@ -2656,6 +2659,12 @@ def merge_fault_shards(directory, outputs, *, vvp="vvp"):
                 found[key] = (0, groups, span["crashes"])
         if found.keys() != expected:
             raise ValueError("Missing Icarus fault spans.")
+        if prefix == "parallel" and not plan["report"].get("all_hits"):
+            bench = plan["bench"]
+            bench["checks"] = plan["report"]["fault_simulation"]["fault_free_checks"]
+            bench["stops"] = set(map(tuple, bench.get("stops", ())))
+            if any(not _scan_walk(groups, None, bench, plan["facts"]) for _, groups, _ in found.values()):
+                raise ValueError("Invalid or incomplete Icarus parallel scan walk.")
         times = array("q")
         times.frombytes((directory / "fault_row_times.bin").read_bytes())
         spans = [tuple(span) for span in plan["spans"]]
