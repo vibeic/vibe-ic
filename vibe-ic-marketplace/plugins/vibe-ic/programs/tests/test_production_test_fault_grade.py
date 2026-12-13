@@ -1568,6 +1568,22 @@ def test_parallel_plan_reads_load_window_and_unload_from_the_serial_program():
         assert rd < rf < re_ and times[re_] % 10000 == 5000      # the window ends at the next shift edge
 
 
+def test_parallel_walk_reads_one_word_per_event_without_shadowing_a_pin(tmp_path):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    # Use the proposed local name for a real output strobed at both levels.
+    (tmp_path / "cells.v").write_text(PAR_MODELS)
+    (tmp_path / "chip.v").write_text(re.sub(r"\by\b", "p_event", PAR_NETLIST))
+    (tmp_path / "program.json").write_text(re.sub(r"\by\b", "p_event", json.dumps(_par_program())))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "program.json",
+                          tmp_path / "w", logic=PAR_LOGIC, parallel_control_only=True,
+                          parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1})
+    assert report["status"] == "PASS" and report["parallel_control"]["checks"] == 12
+    bench = (tmp_path / "w/parallel_fault_grade_tb.v").read_text()
+    assert bench.count("events[row - p_offset]") == 1
+
+
 def test_serial_control_merge_checks_second_warmup_and_following_unload():
     ranges = [(0, 0, 0, 30, 34), (10, 20, 30, 60, 60)]
     warmup_strobe = (25, "SERIAL_OVERLAP 25 1 1 1")

@@ -1090,6 +1090,12 @@ def parallel_bench(serial_source, plan, chain_nets, table_path):
                for i, (_si, q) in enumerate(chain_nets)],
              "end endtask"]
     lines.insert(lines.index(walk[0]), "integer p_offset;")
+    # Read the immutable packed event once after its wait, then dispatch its pin fields in order.
+    word = "p_event"
+    while word in serial_source:  # A task local must not shadow a tester pin.
+        word += "_"
+    lines.insert(lines.index(walk[0]) + 1, f"reg [$bits(events[0])-1:0] {word};")
+    lines.insert(lines.index("#(waits[row] / 1000.0);") + 1, f"{word} = events[row - p_offset];")
     begin = lines.index("initial begin")
     lines[begin:begin] = tasks
     start = lines.index('if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;')
@@ -1116,7 +1122,7 @@ def parallel_bench(serial_source, plan, chain_nets, table_path):
         source = re.sub(rf'(^reg .* {array_name} )\[0:\d+\];$',
                         rf'\g<1>[0:{packed_rows - 1}];', source, flags=re.M)
         source = source.replace(f'$readmemh("{original}", {array_name});', f'$readmemh("{packed}", {array_name});')
-        source = source.replace(f'{array_name}[row]', f'{array_name}[row - p_offset]')
+    source = source.replace("events[row]", word).replace("waits[row]", "waits[row - p_offset]")
     return source
 
 
