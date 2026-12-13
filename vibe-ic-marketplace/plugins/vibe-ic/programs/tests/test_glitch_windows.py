@@ -256,6 +256,45 @@ def test_stimulus_corners_on_a_femtosecond_grid():
     assert all(abs(c / glitch.STIMULUS_GRID_S - round(c / glitch.STIMULUS_GRID_S)) < 1e-6 for c in corners)
 
 
+def _clock(name, end, start="6e-09"):
+    return f"VS_{name}_CLK {name}_CLK 0 PWL(0 0.0 0.5n 0.0 5.1e-10 1.8 1.5n 1.8 1.51e-09 0.0 {start} 0.0 {end} 1.8)"
+
+
+def test_clock_ramps_ending_within_a_thousandth_of_the_ramp_become_one_edge():
+    # Subservient IC net987 low, nom_tt: two flop clocks start at 6 ns, their OpenSTA ramps are 71.973 and 71.952 ps
+    later, earlier = _clock("adrv0", "6.071973e-09"), _clock("adrv1", "6.071952e-09")
+    other = "VS4 adrv2_A 0 PWL(0 0.0 6e-09 0.0 6.04329e-09 1.8)\nVR_x x 0 PWL(0 0 1n 3.3)\nR1 a b 5"
+    for text in (f"{later}\n{earlier}\n{other}", f"{earlier}\n{other}\n{later}"):
+        out = glitch.merge_close_ramp_ends(text)
+        assert out.count("6.071952e-09 1.8)") == 2 and "6.071973e-09" not in out
+        assert _clock("adrv0", "6.071952e-09") in out.splitlines() and _clock("adrv1", "6.071952e-09") in out.splitlines()
+        assert all(line in out.splitlines() for line in other.splitlines())  # a ramp 43 ps away, a supply ramp, a resistor
+        assert glitch.merge_close_ramp_ends(out) == out
+
+
+def test_clock_ramps_further_apart_than_a_thousandth_stay_byte_for_byte():
+    # 100 fs apart on a 72 ps ramp is 0.14 %: separate edges, as are equal ends, other starts and a chain's far end
+    for text in (f"{_clock('a', '6.071973e-09')}\n{_clock('b', '6.072073e-09')}",
+                 f"{_clock('a', '6.071973e-09')}\n{_clock('b', '6.071973e-09')}",
+                 f"{_clock('a', '6.071973e-09')}\n{_clock('b', '6.071952e-09', start='6.0001e-09')}",
+                 _clock("a", "6.071973e-09")):
+        assert glitch.merge_close_ramp_ends(text) == text
+    chain = [_clock(n, e) for n, e in (("a", "6.071952e-09"), ("b", "6.072002e-09"), ("c", "6.072062e-09"))]
+    out = glitch.merge_close_ramp_ends("\n".join(chain)).splitlines()
+    assert out[1] == _clock("b", "6.071952e-09") and out[2] == chain[2]  # judged against the first end, not stepwise
+
+
+def test_ramp_end_merge_leaves_missing_damaged_and_degenerate_sources_alone():
+    good = _clock("a", "6.071952e-09")
+    cases = ["", "R1 a b 5\nC1 a 0 1f",                       # missing: no PWL source, empty deck
+             f"{good}\nVS_b_CLK b 0 PWL(0 0.0 6e-09 0.0 6.071973e-09)",  # damaged: odd number of values
+             f"{good}\nVS_b_CLK b 0 PWL(0 0.0 6e-09 0.0 soon 1.8)",      # damaged: a corner time that is not a number
+             f"{good}\nVS_b_CLK b 0 PWL(0 0.0 6e-09 1.8 6.071973e-09 1.8)",  # flat final segment: no ramp
+             f"{good}\nVS_b_CLK b 0 PWL(0 0.0 6.071973e-09 0.0 6.071973e-09 1.8)"]  # zero-width ramp
+    for text in cases:
+        assert glitch.merge_close_ramp_ends(text) == text
+
+
 def test_a_clock_the_constraints_do_not_propagate_keeps_the_all_aligned_result():
     slews = _slews({"u_a/Z": (1 * NS, 2 * NS)})
     slews["_propagated"] = set()
