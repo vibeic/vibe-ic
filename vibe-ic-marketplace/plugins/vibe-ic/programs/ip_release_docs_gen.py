@@ -98,6 +98,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -236,15 +237,21 @@ class Kit:
     verilog: Dict[str, object]
     verdict_source: str = ""
 
-    def liberty_cells(self):
+    @cached_property
+    def liberty_cells_by_name(self):
         if self.lib is None:
-            return []
+            return {}
         cells = (self.lib,) if self.lib.id == "cell" else self.lib.children
-        return [cell for cell in cells if cell.id == "cell" and cell.args
-                and cell.args[0].strip('"') == self.name]
+        groups = {}
+        for cell in cells:
+            if cell.id == "cell" and cell.args:
+                groups.setdefault(cell.args[0].strip('"'), []).append(cell)
+        return groups
+
+    def liberty_cells(self):
+        return self.liberty_cells_by_name.get(self.name, [])
 
     def liberty_cell(self):
-        # OpenSTA rejects a redefinition (STA-2941), even with identical pins.
         cells = self.liberty_cells()
         return cells[0] if len(cells) == 1 else None
 
@@ -766,12 +773,13 @@ def _kit_view_conflicts(kit: Kit) -> List[str]:
                 f"{only_lef or 'none'}; only in `{kit.rel('.v')}`: "
                 f"{only_v or 'none'}")
     bus = str(kit.lef.get("bus_chars", "[]<>"))
-    cells = kit.liberty_cells()
-    if len(cells) > 1:
-        out.append(f"Liberty cell `{kit.name}` is defined more than once in `{kit.rel('.lib')}`")
+    # OpenSTA rejects any redefinition in the library (STA-2941), even with identical pins.
+    for name, cells in kit.liberty_cells_by_name.items():
+        if len(cells) > 1:
+            out.append(f"Liberty cell `{name}` is defined more than once in `{kit.rel('.lib')}`")
     if not (kit.rel(".lef") and kit.rel(".lib") and kit.lib is not None):
         return out
-    for cell in cells or [None]:
+    for cell in kit.liberty_cells() or [None]:
         lib_all = {_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports(cell)
                    for name in pin.args}
         only_lef = sorted(lef_all - lib_all)
