@@ -3826,6 +3826,21 @@ def _legality(case, spef, slews):
     return legal, "OpenSTA arrival windows"
 
 
+def _linear_offsets(screen, centres):
+    """Distinct native decision offsets, in the same order for scheduling and judgement."""
+    seen = [{}]
+    if centres is not None:
+        seen.append({k: round(v, 15) for k, v in centres.items()})
+    plans = []
+    for name, field in (("linear_worst_all", "offsets_all_s"), ("linear_worst_window", "offsets_win_s")):
+        offsets = {k: round(v, 15) for k, v in (screen.get(field) or {}).items()}
+        if field not in screen or offsets in seen:
+            continue
+        seen.append(offsets)
+        plans.append((name, offsets))
+    return plans
+
+
 def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards, *, simulate_pair=None):
     """Decision tier for a case _distributed_window() left unresolved (see the block comment)."""
     legal, legality = _legality(case, spef, slews)
@@ -3837,14 +3852,7 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
         centres = {net: (lo + hi) / 2 for net, (lo, hi) in found[0].items()}
         samples.append(("window_centres", {net: c - min(centres.values()) for net, c in centres.items()}, timed))
     passes = list(unresolved.get("passes", ()))
-    seen = [{k: round(v, 15) for k, v in o.items()} for _, o, _ in samples]
-    plans = []
-    for name, field in (("linear_worst_all", "offsets_all_s"), ("linear_worst_window", "offsets_win_s")):
-        offsets = {k: round(v, 15) for k, v in (screen.get(field) or {}).items()}
-        if field not in screen or offsets in seen:
-            continue
-        seen.append(offsets)
-        plans.append((name, offsets))
+    plans = _linear_offsets(screen, samples[1][1] if timed is not None else None)
     shifts = aligned.get("shifts")
     results = None
     if len(plans) == 2 and simulate_pair is not None and shifts is not None:
@@ -4502,35 +4510,57 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             deck_models = models_path
             aligned = original_aligned()
         stepped = stepped_aggressors(case, spef, libs, ports)
-        result = window_resolve(case, aligned,
-                                lambda offsets, shifts: replay(place_w, run, offsets, shifts, timing,
-                                                               numerics=precision, model_path=deck_models),
-                                spef, slews, waveforms=lambda period: linear_waveforms(
-                                    case, spef, place_w, run, period, timing=timing),
-                                reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
-                                stage_seconds=timing, stepped=stepped)
-        if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
-            def final(offsets, shifts):
-                return replay(place_w, run, offsets, shifts, timing, numerics=precision, model_path=deck_models)
 
-            def pair(first, last, shifts):
-                from functools import partial
-                extra = dict(deck_generation=0.0, ngspice=0.0, waveform_read=0.0)
-                future = submit_idle(partial(replay, deck_dir / "window_all", partial(run, account=extra),
-                                             first, shifts, extra, numerics=precision, model_path=deck_models))
-                if future is None:
-                    return None
-                try:
-                    last_result = final(last, shifts)
-                finally:
-                    # Join even on error before the victim's scratch is removed.
-                    first_result = future.result()
+        # A simplified pad load can converge even when the full deck needs a retry.
+        # Overlap the independent full decks instead, using only idle shard workers.
+        scheduled = []
+
+        def start_offset(offsets, shifts, name):
+            from functools import partial
+            extra = dict(deck_generation=0.0, ngspice=0.0, waveform_read=0.0)
+            future = submit_idle(partial(replay, deck_dir / name, partial(run, account=extra),
+                                         offsets, shifts, extra, numerics=precision, model_path=deck_models))
+            if future is not None:
+                scheduled.append((offsets, future, extra))
+            return future
+
+        def window(offsets, shifts):
+            if (submit_idle and shifts is not None and screen and not screen.get("error")
+                    and screen.get("io_sink_nets")):
+                for name, plan in _linear_offsets(screen, offsets):
+                    if start_offset(plan, shifts, name) is None:
+                        break
+            return replay(place_w, run, offsets, shifts, timing, numerics=precision, model_path=deck_models)
+
+        def final(offsets, shifts):
+            for plan, future, _ in scheduled:
+                if plan == offsets:
+                    return future.result()
+            return replay(place_w, run, offsets, shifts, timing, numerics=precision, model_path=deck_models)
+
+        def pair(first, last, shifts):
+            if start_offset(first, shifts, "window_all") is None:
+                return None
+            last_result = final(last, shifts)
+            return final(first, shifts), last_result
+
+        try:
+            result = window_resolve(case, aligned, window, spef, slews, waveforms=lambda period: linear_waveforms(
+                                        case, spef, place_w, run, period, timing=timing),
+                                    reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
+                                    stage_seconds=timing, stepped=stepped)
+            if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
+                result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
+                                             simulate_pair=pair if submit_idle and not scheduled else None)
+        finally:
+            if scheduled:
+                # A legal centre violation decides immediately. Drain unused work before
+                # scratch cleanup without substituting it for that native failure.
+                from concurrent.futures import wait
+                wait([future for _, future, _ in scheduled])
+                for _, _, extra in scheduled:
                     for key, elapsed in extra.items():
                         timing[key] += elapsed
-                return first_result, last_result
-
-            result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
-                                         simulate_pair=pair if submit_idle else None)
         if distributed or not two_stage:
             if judgement_shadow is not None:
                 record_shadow(aligned, result, stepped)

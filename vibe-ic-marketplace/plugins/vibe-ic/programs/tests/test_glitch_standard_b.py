@@ -373,3 +373,76 @@ def test_a_net_missing_from_the_spef_is_a_screen_error_that_never_clears(tmp_pat
                                         lambda argv, cwd: None, {})
     assert screen.get("error", "").startswith("screen: KeyError")
     assert not glitch.screen_clears(case, screen, TEST_ONLY, glitch.HOLD_DEVIATION * 1.8)
+
+
+@pytest.mark.parametrize("mode", ["retry", "serial", "low_memory", "two_workers", "duplicate",
+                                  "centre_fail", "missing", "exception"])
+def test_full_pad_windows_preserve_the_deciding_retry(tmp_path, monkeypatch, mode):
+    """Only the off-window peak needs a retry. A clean probe cannot predict it."""
+    spef, slews = _windows()
+    screen = dict(SCREEN, io_sink_nets=["a"])
+    if mode == "duplicate":
+        screen["offsets_win_s"] = {"a": 0., "b": 2e-9}
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: mode != "low_memory")
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (screen, False))
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    case = dict(_case(), bound_v=1.8, margin_v=1., pad_sink_nets=["a"])
+    calls = {}
+
+    def sample(*args, offsets=None, shifts=None, timing, numerics, **kwargs):
+        assert numerics == {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS}
+        b = round(offsets["b"], 15) if offsets else 0.
+        assert b not in calls
+        calls[b] = (args[8], threading.get_ident())
+        timing["waveform_read"] += 1
+        if b == 1e-10:
+            if mode == "exception":
+                raise OSError("native window read failed")
+            if mode == "missing":
+                return {"error": "missing retry waveform", "reason": "deck_incomplete"}
+        peak = {0.: 0.1, 2e-9: 1.1 if mode == "centre_fail" else 0.2, 1e-10: 0.8, 2.5e-9: 0.3}[b]
+        result = _level(peak, LEGAL if b == 2e-9 else ILLEGAL)
+        item, = result["passes"]
+        item.update(ngspice_seconds=1., parse_seconds=0., rows=12, columns=4, waveform_bytes=128)
+        if b == 1e-10:
+            result["passes"] = [{**item, "rows": None}, {**item, "retry": True}]
+        return result
+
+    monkeypatch.setattr(glitch, "simulate_case", sample)
+    pending = [(case, ("key", spef, [{"voltage": 1.8}], slews))]
+    workers = {"serial": 1, "two_workers": 2}.get(mode, 3)
+
+    def run():
+        return glitch.settle(pending, cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                             folder=tmp_path, run=None, seconds=None, workers=workers,
+                             prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list)
+
+    if mode == "exception":
+        with pytest.raises(OSError, match="native window read failed"):
+            run()
+        assert not list(tmp_path.iterdir())
+        return
+    records = run()
+    _, result, _, _ = records[0]
+    assert result["stage_seconds"]["waveform_read"] == len(calls) == (3 if mode == "duplicate" else 4)
+    if mode in ("serial", "low_memory"):
+        assert len({thread for _, thread in calls.values()}) == 1
+    else:
+        assert calls[1e-10][1] != calls[2e-9][1]
+        if mode == "retry":
+            assert calls[2.5e-9][1] != calls[2e-9][1]
+            assert len({folder for folder, _ in calls.values()}) == 4
+    stats = glitch.reduce_simulations(pending, records, None, workers)
+    if mode == "centre_fail":
+        assert case["verdict"] == "FAIL" and result["alignment"]["mode"] == "timing_window"
+        assert stats["passes"]["retries"] == 0
+    elif mode == "missing":
+        assert case["verdict"] == "NOT_MEASURED"
+    else:
+        assert case["verdict"] == "PASS"
+        assert result["standard_b"]["max_level_v"] == {"u_r/A": 0.8}
+        assert [p["rows"] for p in result["passes"]] == [12, 12, None, 12] + [12] * (mode != "duplicate")
+        assert stats["passes"]["retries"] == 1
+        assert stats["decided_by_numerics"] == {"reference_retry": 1}
