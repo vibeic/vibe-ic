@@ -212,6 +212,17 @@ def test_build_pdf_miter_po_endpoint_and_fall_edge():
     assert "assign ok = (s_419__q & ~s_419__f1d) & (p_f1 ^ p_g2);" in m
 
 
+@pytest.mark.parametrize("span", ["[4:1]", "[1:4]"])
+def test_pdf_output_bit_uses_the_same_lane_in_both_frames(span):
+    top, pin, pout, pairs = pdf._tdf.parse_cut_ports(CUT.replace("output p;", f"output {span} p;"))
+    m = pdf.build_pdf_miter(top, pin, pout, pairs, "_419_", "p[3]", True, 0, False, "pdf_0_nr")
+    assert "(p_f1[3] ^ p_g2[3])" in m
+    assert pdf._output_frames(pout, "p[3]") == ("p_f1[3]", "p_g2[3]")
+    for other in ("p[0]", "p[5]", "p", "p[2:1]", "other[3]"):
+        assert pdf._output_frames(pout, other) is None
+    assert pdf._output_frames([("p", "")], "p[0]") is None
+
+
 # ── classify_path (soundness core) ──────────────────────────────────────────
 
 def test_classify_robust():
