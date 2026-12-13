@@ -871,8 +871,7 @@ def test_direct_spot_keeps_both_states_when_a_victim_model_is_missing(tmp_path, 
     assert glitch.row_verdict([{"violations": 0, "judged": 2}], report) == (None, {"spot_check_incomplete": 2})
 
 
-@pytest.mark.parametrize("output", ["", "q"], ids=["missing", "unconnected_lowercase"])
-def test_direct_spot_needs_the_held_output_on_the_wire(tmp_path, output):
+def _direct_driver_spot(tmp_path, pins):
     spef = _spef("a")
     spef["node_net"] = {"u_v:Q": "v", "u_r:A": "v"}
     spef["nets"]["v"]["driver"]["cell"] = "BUF"
@@ -883,10 +882,24 @@ def test_direct_spot_needs_the_held_output_on_the_wire(tmp_path, output):
     cases = [dict(_case(["a"], state), reason="bound", driver="BUF", peak_v=0.1, bound_v=0.2,
                   margin_v=1.0, wire_ohm=20) for state in ("low", "high")]
     cell = tmp_path / "cell.spice"
-    cell.write_text(f".subckt BUF A {output} VDD VSS\n.ends\n.subckt INV A Y VDD VSS\n.ends\n")
-    report = glitch.correlate(spef, cases, libs, [cell], tmp_path, "VDD", "VSS", tmp_path / "spot", None)
+    cell.write_text(f".subckt BUF {pins} VDD VSS\n.ends\n.subckt INV A Y VDD VSS\n.ends\n")
+    return glitch.correlate(spef, cases, libs, [cell], tmp_path, "VDD", "VSS", tmp_path / "spot", None)
+
+
+@pytest.mark.parametrize("output", ["", "q"], ids=["missing", "unconnected_lowercase"])
+def test_direct_spot_needs_the_held_output_on_the_wire(tmp_path, output):
+    report = _direct_driver_spot(tmp_path, f"A {output}")
     assert [(r["net"], r["state"]) for r in report["rows"]] == [("v", "low"), ("v", "high")]
     assert all("victim driver BUF/Q" in r["error"] for r in report["rows"])
+    assert (report["decks"], report["simulated"], report["not_measured"]) == (2, 0, 2)
+    assert glitch.row_verdict([{"violations": 0, "judged": 2}], report) == (None, {"spot_check_incomplete": 2})
+
+
+@pytest.mark.parametrize("source_pin", ["", "a"], ids=["missing", "lowercase"])
+def test_direct_spot_needs_the_held_driver_input(tmp_path, source_pin):
+    report = _direct_driver_spot(tmp_path, f"{source_pin} Q")
+    assert [(r["net"], r["state"]) for r in report["rows"]] == [("v", "low"), ("v", "high")]
+    assert all("victim driver BUF/A" in r["error"] for r in report["rows"])
     assert (report["decks"], report["simulated"], report["not_measured"]) == (2, 0, 2)
     assert glitch.row_verdict([{"violations": 0, "judged": 2}], report) == (None, {"spot_check_incomplete": 2})
 
