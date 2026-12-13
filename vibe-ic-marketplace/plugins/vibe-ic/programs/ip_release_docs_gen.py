@@ -236,15 +236,21 @@ class Kit:
     verilog: Dict[str, object]
     verdict_source: str = ""
 
-    def liberty_cell(self):
+    def liberty_cells(self):
         if self.lib is None:
-            return None
+            return []
         cells = (self.lib,) if self.lib.id == "cell" else self.lib.children
-        return next((cell for cell in cells if cell.id == "cell" and cell.args
-                     and cell.args[0].strip('"') == self.name), None)
+        return [cell for cell in cells if cell.id == "cell" and cell.args
+                and cell.args[0].strip('"') == self.name]
 
-    def liberty_ports(self):
-        cell = self.liberty_cell()
+    def liberty_cell(self):
+        # OpenSTA rejects a redefinition (STA-2941), even with identical pins.
+        cells = self.liberty_cells()
+        return cells[0] if len(cells) == 1 else None
+
+    def liberty_ports(self, cell=None):
+        if cell is None:
+            cell = self.liberty_cell()
         pending = list(cell.children) if cell is not None else []
         while pending:
             node = pending.pop(0)
@@ -485,7 +491,8 @@ def name_fields(kit: Kit) -> List[Field]:
         elif not rel:
             out.append(unmeasured(label, f"no {ext} view in the delivered kit"))
         elif ext == ".lib":
-            out.append(unmeasured(label, f"the delivered Liberty declares no cell for `{kit.name}`"))
+            out.append(unmeasured(
+                label, f"the delivered Liberty contains {len(kit.liberty_cells())} definitions of `{kit.name}`"))
         else:
             out.append(unmeasured(
                 label, f"the delivered {ext} view declares no {key} name"))
@@ -581,7 +588,7 @@ def timing_fields(project: Path, kit: Kit) -> List[Field]:
         out.append(measured("Timed signal pins", len(pins), lib_rel)
                    if isinstance(pins, set)
                    else unmeasured("Timed signal pins",
-                                   f"the delivered Liberty declares no pin group for `{kit.name}`"))
+                                   f"cannot resolve the Liberty pin group for `{kit.name}`"))
     else:
         out.append(unmeasured(
             "Timed signal pins",
@@ -615,7 +622,7 @@ def power_fields(project: Path, kit: Kit) -> List[Field]:
     elif lib_rel:
         out.append(unmeasured(
             "Declared supply rails",
-            f"the delivered Liberty declares no pg_pin group for `{kit.name}`"))
+            f"cannot resolve the Liberty pg_pin group for `{kit.name}`"))
     else:
         out.append(unmeasured(
             "Declared supply rails",
@@ -759,13 +766,14 @@ def _kit_view_conflicts(kit: Kit) -> List[str]:
                 f"{only_lef or 'none'}; only in `{kit.rel('.v')}`: "
                 f"{only_v or 'none'}")
     bus = str(kit.lef.get("bus_chars", "[]<>"))
-    lib_pg = ({_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports()
-               if pin.id == "pg_pin" for name in pin.args}) if kit.lib is not None else None
-    lib_signal = ({_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports()
-                   if pin.id != "pg_pin" for name in pin.args} - lib_pg) if lib_pg is not None else None
-    if (kit.rel(".lef") and kit.rel(".lib")
-            and isinstance(lib_signal, set) and isinstance(lib_pg, set)):
-        lib_all = lib_signal | lib_pg
+    cells = kit.liberty_cells()
+    if len(cells) > 1:
+        out.append(f"Liberty cell `{kit.name}` is defined more than once in `{kit.rel('.lib')}`")
+    if not (kit.rel(".lef") and kit.rel(".lib") and kit.lib is not None):
+        return out
+    for cell in cells or [None]:
+        lib_all = {_hm.base_name(name.strip('"'), bus) for pin in kit.liberty_ports(cell)
+                   for name in pin.args}
         only_lef = sorted(lef_all - lib_all)
         only_lib = sorted(lib_all - lef_all)
         if only_lef or only_lib:
