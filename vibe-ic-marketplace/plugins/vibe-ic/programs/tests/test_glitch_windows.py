@@ -904,6 +904,27 @@ def test_direct_spot_needs_the_held_driver_input(tmp_path, source_pin):
     assert glitch.row_verdict([{"violations": 0, "judged": 2}], report) == (None, {"spot_check_incomplete": 2})
 
 
+@pytest.mark.parametrize("side", ["", "b"], ids=["missing", "lowercase"])
+def test_direct_spot_needs_the_aggressor_side_input(tmp_path, side):
+    spef = _spef("a")
+    spef["node_net"] = {"u_a:Z": "a", "u_r:A": "v"}
+    spef["nets"]["v"] = {"driver": {"declared_ohm": 1000}, "sinks": [{"cell": "INV", "pin": "A"}]}
+    spef["nets"]["a"]["driver"]["cell"] = "XOR"
+    xor = {"state": {}, "pins": {"A": {"direction": "input"}, "B": {"direction": "input"},
+                                  "Z": {"direction": "output", "function": "(A&!B) | (!A&B)"}}}
+    libs = [{"cells": {"XOR": xor, "INV": {}}, "supplies": {"VDD": 1.8, "VSS": 0},
+             "path": "tt.lib", "temperature": 25}]
+    cases = [dict(_case(["a"], state), reason="bound", driver={}, peak_v=0.1, bound_v=0.2,
+                  margin_v=1.0, wire_ohm=20) for state in ("low", "high")]
+    cell = tmp_path / "cell.spice"
+    cell.write_text(f".subckt XOR A {side} Z VDD VSS\n.ends\n.subckt INV A Y VDD VSS\n.ends\n")
+    report = glitch.correlate(spef, cases, libs, [cell], tmp_path, "VDD", "VSS", tmp_path / "spot", None)
+    assert [(r["net"], r["state"]) for r in report["rows"]] == [("v", "low"), ("v", "high")]
+    assert all("aggressor driver XOR/B" in r["error"] for r in report["rows"])
+    assert (report["decks"], report["simulated"], report["not_measured"]) == (2, 0, 2)
+    assert glitch.row_verdict([{"violations": 0, "judged": 2}], report) == (None, {"spot_check_incomplete": 2})
+
+
 @pytest.mark.parametrize("source", ["", ".subckt FILL VDD VSS\n.ends\n", ".subckt BUF A Y\n.ends\n"],
                          ids=["empty", "fill_only", "missing_receiver"])
 def test_sharded_spot_keeps_the_required_victim_when_its_receiver_is_missing(tmp_path, source):

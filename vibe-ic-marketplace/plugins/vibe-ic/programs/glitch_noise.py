@@ -4680,6 +4680,21 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
                 if pin not in ports[driver["cell"].lower()]:
                     return {"error": f"victim driver {driver['cell']}/{pin} has no transistor pin model"}
         edge = {"aggressor_rising": case["state"] == "low"} if not sharded and case["aggressors"] else {}
+        if edge:
+            stepped = stepped_aggressors(case, spef, libs, ports)
+            for agg in case["aggressors"]:
+                if agg["net"] in stepped:
+                    continue
+                # A floating side input can still give the requested output edge.
+                # Only require inputs used by this output, not unrelated cell pins.
+                adrv = _switching(spef["nets"][agg["net"]]["driver"])
+                _, cell = _cell(libs, adrv["cell"])
+                function = cell["pins"][adrv["pin"]]["function"]
+                formals = ports[adrv["cell"].lower()]
+                for pin, attrs in cell["pins"].items():
+                    if (pin not in formals and pin != adrv["pin"] and attrs["direction"] in ("input", "inout")
+                            and _names_pin(function, pin)):
+                        return {"error": f"aggressor driver {adrv['cell']}/{pin} has no transistor pin model"}
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                              directory / f"deck_{index:02d}", run, directory, slews, **edge)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
