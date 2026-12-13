@@ -700,6 +700,33 @@ def test_partial_or_aborted_transient_is_not_read(tmp_path):
     assert case["verdict"] == "NOT_MEASURED" and case["reason"] == "deck_timeout"
 
 
+def test_a_core_deck_that_only_converges_with_the_extra_aids_keeps_its_full_circuit_and_a_failing_one_stays_unresolved(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    args = (parsed, libs, "cells.sp", "models.sp", "VDD", "VSS", ports)
+    good, failing = _fake_ngspice(), _fake_ngspice(stop_at=8.5e-9, aborted=True)
+    decks = []
+
+    def aids_only(argv, cwd):
+        text = Path(argv[-1]).read_text()
+        decks.append((Path(argv[-1]).name, text))
+        return good(argv, cwd) if "rshunt=1e12" in text else failing(argv, cwd)
+
+    result = glitch.simulate_case(case, *args, tmp_path / "aids", aids_only, tmp_path)
+    assert result["receiver_max_v"] == pytest.approx(0.3)  # the partial rows of the failed attempts were not read
+    assert not any(re.search(r"(?m)^VR_", text) for _, text in decks)
+    first, retry, aids = (dict(decks)[name] for name in ("probe.sp", "probe_retry.sp", "probe_aids.sp"))
+    assert "reltol=0.003" in retry and "reltol" not in aids
+    assert aids.replace(" rshunt=1e12 gmin=1e-10 gminsteps=100 srcsteps=100 itl1=1000 itl4=1000", "") == first
+    attempts = [(p["attempt"], p["retry"]) for p in result["passes"]]
+    assert attempts[:3] == [("probe", False), ("probe", True), ("probe", True)]
+    stuck = glitch.simulate_case(case, *args, tmp_path / "stuck", failing, tmp_path)
+    assert stuck["reason"] == "deck_incomplete" and (tmp_path / "stuck" / "probe_aids.sp").is_file()
+
+
 def test_bounded_runner_stops_decks_at_the_deadline():
     import time
     seen = []

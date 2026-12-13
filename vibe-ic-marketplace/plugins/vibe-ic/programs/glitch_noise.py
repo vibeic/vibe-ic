@@ -2441,9 +2441,10 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                     process = run_pass(deck_path, wave, attempt, True)
                     if _stopped(process):
                         return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
-                if not _transient_complete(process, wave) and re.search(r"(?m)^VR_", text):
-                    # A deck with an IO cell's own rails: more of ngspice's convergence aids (node shunts, gmin and
-                    # source stepping), decision tier only; no wall-clock limit is added.
+                if not _transient_complete(process, wave):
+                    # More of ngspice's own convergence aids (node shunts, gmin and source stepping) on the full
+                    # circuit at the original accuracy options, for a deck with IO-cell rails and a core deck alike;
+                    # no wall-clock limit is added. A pass that also fails stays unresolved.
                     wave.unlink(missing_ok=True)
                     deck_path = directory / f"{attempt}_aids.sp"
                     began = time.monotonic()
