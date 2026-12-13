@@ -219,6 +219,7 @@ def test_truncated_gds_does_not_release_an_ip_kit(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("case", [
     "empty_netlist", "unfinished_lef", "commented_lef", "compact_lef", "no_cells", "empty_cell",
+    "pin_end_lef", "sibling_end_lef",
 ])
 def test_native_export_checks_view_contents(tmp_path, monkeypatch, case):
     from klayout.db import Layout
@@ -232,6 +233,12 @@ def test_native_export_checks_view_contents(tmp_path, monkeypatch, case):
         text = lef.read_text()
         if case == "unfinished_lef":
             lef.write_text(text.split(end)[0])
+        elif case == "pin_end_lef":
+            pin = text[text.index("  PIN dout"):text.index("  PIN VPWR")].replace("dout", name)
+            lef.write_text(text[:text.index("  OBS")] + pin)
+        elif case == "sibling_end_lef":
+            sibling = text[text.index("MACRO "):text.index("END LIBRARY")].replace(name, "sibling")
+            lef.write_text(text.split(end)[0].replace(f"MACRO {name}", sibling + f"MACRO {name}"))
         elif case == "commented_lef":
             lef.write_text(text.replace(end, end + " # end macro"))
         else:
