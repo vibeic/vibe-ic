@@ -538,6 +538,7 @@ def _serial_control_ranges(native, controls, shift_value, times, rows, jobs):
     inputs = {pin for pin, role in roles.items() if role == "In"}
     level, driven = {}, set()
     starts, unload_ends, full_loads, unload_checks = [0], {}, {}, {}
+    warm_starts, scan_drive = [0], None
     shifting, shifts, checks = None, 0, 0
     group = 0
     for start, _, events, _, _ in serial_scan_stil._cycle_events(native, roles):
@@ -546,6 +547,10 @@ def _serial_control_ranges(native, controls, shift_value, times, rows, jobs):
                 shift = level.get(enable) == active
                 if shift and shifting is False:
                     starts.append(bisect_left(times, int(start * 1000)))
+                    # A pulse can sample scan-in from a preceding drive cycle.
+                    # Replay that cycle for warm-up only, without moving ownership.
+                    warm_starts.append(bisect_left(times, int(scan_drive * 1000))
+                                       if scan_drive is not None else starts[-1])
                     group += 1
                     shifts, checks, driven = 0, 0, set()
                 elif not shift and shifting:
@@ -556,6 +561,8 @@ def _serial_control_ranges(native, controls, shift_value, times, rows, jobs):
                     shifts += 1
                 shifting = shift
             if pin in inputs and action in ("D", "U"):
+                if pin == scan_in:
+                    scan_drive = start
                 level[pin] = action
                 driven.add(pin)
             elif pin == scan_out and action in ("L", "H"):
@@ -574,7 +581,7 @@ def _serial_control_ranges(native, controls, shift_value, times, rows, jobs):
         tail = right == patterns
         end = rows if tail else starts[right]
         stop = rows if tail else unload_ends[right]
-        begin, compare = starts[max(0, left - 2)], starts[max(0, left - 1)]
+        begin, compare = warm_starts[max(0, left - 2)], starts[max(0, left - 1)]
         if not begin <= compare <= starts[left] < end <= stop:
             return []
         result.append((begin, compare, starts[left], end, stop))

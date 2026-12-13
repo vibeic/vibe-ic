@@ -1628,6 +1628,29 @@ def _par_long_program(loads, wrong_strobe=None, shift_outputs=True):
                              "length": 2, "cells": ['"s0"', '"s1"']}]}
 
 
+def test_serial_warmup_starts_at_the_drive_even_when_the_pulse_has_its_own_cycle():
+    import serial_scan_stil
+
+    native = _par_long_program([(1, 0, 1)] * 8)
+    roles = {json.loads(pin["name"]): pin["role"] for pin in native["signals"]}
+
+    def ranges():
+        times = sorted({int(time * 1000) for _, _, events, _, _ in serial_scan_stil._cycle_events(native, roles)
+                        for time, *_ in events})
+        return [tuple(times[row] if row < len(times) else None for row in span)
+                for span in grader._serial_control_ranges(native, PAR_CONTROLS, 1, times, len(times), 2)]
+
+    # Split the first warm-up shift at its rise, keeping every event at the same absolute time.
+    original = ranges()
+    assert original == [(0, 0, 0, 160000, 190000), (80000, 120000, 160000, None, None)]
+    pins = native["cycles"][8]["pins"]
+    drive = [_pin("clk", "0") if p["name"] == '"clk"' else p for p in pins]
+    pulse = [_pin("clk", "P", ("U", "'0ns'"), ("D", "'3ns'")) if p["name"] == '"clk"'
+             else {**p, "events": []} for p in pins]
+    native["cycles"][8:9] = [{"period": "'5ns'", "pins": p} for p in (drive, pulse)]
+    assert ranges() == original
+
+
 @pytest.mark.parametrize("wrong", [None, 30])
 def test_zero_delay_serial_control_runs_in_checked_chunks(tmp_path, wrong):
     import shutil
