@@ -1088,6 +1088,20 @@ def test_wrdata_rejects_incomplete_native_output(tmp_path, damage, target):
                                "VDD", "VSS", directory, run, directory)
 
 
+@pytest.mark.parametrize("rows,rising,falling", [
+    ([(6.591e-9, [0.89869954]), (6.593e-9, [0.90127900])], {"a": 6.593e-9}, {}),
+    ([(6.157e-9, [0.91586802]), (6.159e-9, [0.89878510])], {}, {"a": 6.159e-9}),
+    ([(6.545e-9, [0.89873744]), (6.547e-9, [0.90134845])], {"a": 6.547e-9}, {}),
+    ([(6.54456e-9, [1.8]), (6.54656e-9, [1.8])], {}, {}),
+], ids=["inverting", "noninverting", "opposite", "no_crossing"])
+def test_direct_spot_aggressor_output_crossing(rows, rising, falling):
+    # Adjacent ngspice output samples. The XOR input falls in all three switching cases.
+    case = _case(["a"])
+    assert glitch._aggressor_crossings(rows, case, [], 1.8, 3e-9, interpolate=False, rising=True) == rising
+    assert glitch._aggressor_crossings(rows, case, [], 1.8, 3e-9, interpolate=False, rising=False) == falling
+    assert glitch._aggressor_crossings(rows, case, [], 1.8, 3e-9, interpolate=False) == (rising or falling)
+
+
 @pytest.mark.parametrize("interpolate,fall", [(False, 4.0), (True, 3.0)])
 def test_first_crossing_after_repeated_boundary_time(interpolate, fall):
     case = {"aggressors": [{"net": net} for net in ("fall", "rise", "flat")]}

@@ -2254,7 +2254,7 @@ class _CandidateBatch:
         return self.run(argv, cwd)
 
 
-def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate):
+def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate, rising=None):
     midpoint = vdd / 2
     crossing = {}
     # _read_wrdata checked time order. Only the right endpoint must be after earliest.
@@ -2265,6 +2265,9 @@ def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate):
             t, current = rows[i]
             a, b = previous[column], current[column]
             if (a - midpoint) * (b - midpoint) <= 0 and a != b:
+                # Check the first output crossing, not the slope of a possibly inverted input.
+                if rising is not None and (b > a) != rising:
+                    break
                 crossing[agg["net"]] = t0 + (t - t0) * (midpoint - a) / (b - a) if interpolate else t
                 break
     return crossing
@@ -2301,7 +2304,7 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
 
 def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
                    slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None, start_delay=0.0,
-                   stop_probe=False, equivalent=frozenset()):
+                   stop_probe=False, equivalent=frozenset(), aggressor_rising=None):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
@@ -2472,9 +2475,11 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                         timing["waveform_read"] += elapsed
             simulated[(text, end)] = rows
         crossing = _aggressor_crossings(rows, case, watch, vdd, t_switch - 3e-9,
-                                        interpolate=bool(numerics))
+                                        interpolate=bool(numerics), rising=aggressor_rising)
         if len(crossing) != len(case["aggressors"]):
-            return {"passes": passes, "error": f"an aggressor driver did not switch in the {attempt} pass", "reason": "deck_incomplete",
+            direction = "" if aggressor_rising is None else " in the requested direction"
+            return {"passes": passes, "error": f"an aggressor driver did not switch{direction} in the {attempt} pass",
+                    "reason": "deck_incomplete",
                     "switched": len(crossing), "aggressors": len(case["aggressors"])}
         if attempt == "probe":
             target = max(crossing.values())
@@ -4674,8 +4679,9 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
             for pin in pins:
                 if pin not in ports[driver["cell"].lower()]:
                     return {"error": f"victim driver {driver['cell']}/{pin} has no transistor pin model"}
+        edge = {"aggressor_rising": case["state"] == "low"} if not sharded and case["aggressors"] else {}
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                             directory / f"deck_{index:02d}", run, directory, slews)
+                             directory / f"deck_{index:02d}", run, directory, slews, **edge)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = list(pool.map(deck, enumerate(samples)))
     rows = []
