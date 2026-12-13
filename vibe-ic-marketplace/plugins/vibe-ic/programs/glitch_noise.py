@@ -4661,6 +4661,10 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
         gap = deck_gap(case, spef, libs, ports)
         if gap:
             return {"error": gap}
+        # A direct probe still saves the wire when instance() cannot connect the held output.
+        driver = spef["nets"][case["net"]]["driver"]
+        if not sharded and not driver.get("declared_ohm") and driver["pin"] not in ports[driver["cell"].lower()]:
+            return {"error": f"victim driver {driver['cell']}/{driver['pin']} has no transistor pin model"}
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                              directory / f"deck_{index:02d}", run, directory, slews)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
