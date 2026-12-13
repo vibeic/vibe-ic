@@ -61,6 +61,7 @@ def test_current_views_produce_documents_without_old_records(tmp_path, monkeypat
     ("only_other", "FAIL", "NOT_MEASURED"),
     ("selected_second", "PASS", 3),
     ("other_extra_pin", "PASS", 3),
+    ("sibling_redefined", "FAIL", 3),
     ("selected_extra_pin", "FAIL", 4),
     ("duplicate_short_first", "FAIL", "NOT_MEASURED"),
     ("duplicate_short_last", "FAIL", "NOT_MEASURED"),
@@ -87,6 +88,8 @@ def test_native_docs_use_selected_liberty_cell(tmp_path, monkeypatch, case, expe
         selected = selected.replace(f"cell ({name})", f'cell ("{name}")')
     elif case == "selected_extra_pin":
         selected = selected.replace("pin (clk)", extra)
+    elif case == "sibling_redefined":
+        selected += other
     elif case.startswith("duplicate_"):
         other = selected
         short = "".join(line for line in selected.splitlines(True) if "pin (rst_n)" not in line)
@@ -111,11 +114,14 @@ def test_native_docs_use_selected_liberty_cell(tmp_path, monkeypatch, case, expe
     if expected == "FAIL":
         path = next(Path(p) for p in native.reports if Path(p).name == "ip_release_docs.json")
         report = engine.read_json(path)
+        conflicts = [f["message"] for f in report["integration"]["findings"]
+                     if f["rule"] == "IP_VIEW_CONFLICT" and f["severity"] == "ERROR"]
         if case == "only_other":
             assert "IP_SUPPLY_IDENTITY_MISMATCH" in {f["rule"] for f in report["findings"]}
+        elif case == "sibling_redefined":
+            assert len(conflicts) == 1
+            assert f"Liberty cell `{kit_fixture.CONTROL}` is defined more than once" in conflicts[0]
         elif case.startswith("duplicate_"):
-            conflicts = [f["message"] for f in report["integration"]["findings"]
-                         if f["rule"] == "IP_VIEW_CONFLICT" and f["severity"] == "ERROR"]
             assert any(name in message and "defined more than once" in message for message in conflicts)
             if case != "duplicate_identical":
                 assert any("rst_n" in message for message in conflicts)
