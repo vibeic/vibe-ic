@@ -4604,7 +4604,7 @@ def characterizer(libs, cell_sources, tech_dir, power, ground, directory, run, w
 
 
 def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, directory, run, *,
-              count=10, extra=(), slews=None, workers=1, seconds=SIMULATION_SECONDS):
+              count=10, extra=(), slews=None, workers=1, seconds=SIMULATION_SECONDS, sharded=False):
     """Spot check of the bound where it passed victims: ngspice decks of the PDK cells and the
     SPEF RC, `workers` side by side, stopped at `seconds`; at every receiver the RC bound must
     be at least the simulated bump. Any deck that contradicts it is reported, and the row then
@@ -4614,7 +4614,9 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
     directory = Path(directory)
     run = bounded(run, None if seconds is None else time.monotonic() + seconds)
     cells_path, models_path, ports = spice_views(libs, cell_sources, tech_dir, power, ground, directory)
-    samples = choose_samples(cases, spef, libs, count, ports)
+    # A prepared round's SPEF and Liberty select the victims. A missing
+    # subcircuit leaves its sample unmeasured, never replaced by another net.
+    samples = choose_samples(cases, spef, libs, count, None if sharded else ports)
     chosen = {id(c) for c, _ in samples}
     for net in extra:
         for case in cases:
@@ -4624,6 +4626,10 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
 
     def deck(indexed):
         index, (case, _) = indexed
+        if sharded:
+            gap = deck_gap(case, spef, libs, ports)
+            if gap:
+                return {"error": gap}
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                              directory / f"deck_{index:02d}", run, directory, slews)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:

@@ -581,9 +581,10 @@ class GlitchNoise(Step):
                     continue
                 began = time.monotonic()
                 try:
+                    sources = shards.spot_sources(prepared) if shards is not None else cells
                     report["spice_correlation"] = glitch.correlate(
-                        spef, cases, libraries, cells, tech, power, ground, root / "spice",
-                        deck_run, slews=slews, workers=container_cpus(), seconds=None)
+                        spef, cases, libraries, sources, tech, power, ground, root / "spice",
+                        deck_run, slews=slews, workers=container_cpus(), seconds=None, sharded=shards is not None)
                 except Exception as exc:  # no spot check: the bound's passes are not confirmed
                     report["spice_correlation_error"] = repr(exc)
                     extra["spot_check_missing"] = 1

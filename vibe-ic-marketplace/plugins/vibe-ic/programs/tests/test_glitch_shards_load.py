@@ -4,8 +4,35 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import glitch_shards
+
+
+def test_spot_sources_preserve_order_and_generated_pad_after_cleanup(tmp_path):
+    work = tmp_path / "prepare"
+    paths = [work / "b/cell.spice", work / "a/cell.spice", work / "pad_cdl_cells.spice"]
+    decks = [b".subckt inv A Y\n.ends\n", b".subckt inv B Y\n.ends\n", b".subckt pad A Y\n.ends\n"]
+    for path, deck in zip(paths, decks):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(deck)
+    shards = glitch_shards.GlitchShards(tmp_path / "round")
+    shards.save({"spice_available": True, "settings": {"cell_sources": list(map(str, paths))}})
+    work.rename(tmp_path / "gone")
+    work.mkdir()
+    paths[-1].write_bytes(decks[0])
+    assert [Path(p).read_bytes() for p in shards.spot_sources(shards.load())] == decks
+    assert paths[-1].read_bytes() == decks[0]
+
+
+def test_missing_source_at_preparation_cannot_be_replaced_by_a_later_file(tmp_path):
+    source = tmp_path / "cell.spice"
+    shards = glitch_shards.GlitchShards(tmp_path / "round")
+    shards.save({"spice_available": True, "settings": {"cell_sources": [str(source)]}})
+    source.write_text(".subckt other A Y\n.ends\n")
+    with pytest.raises(OSError, match="cell.spice"):
+        shards.spot_sources(shards.load())
 
 
 def test_a_prepared_round_loads_with_collection_paused_and_restores_it(tmp_path, monkeypatch):
