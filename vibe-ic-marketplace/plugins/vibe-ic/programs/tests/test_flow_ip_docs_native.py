@@ -258,6 +258,33 @@ def test_native_export_checks_view_contents(tmp_path, monkeypatch, case):
     assert (project / doc_dir("ip") / name).exists() == (expected == "PASS")
 
 
+@pytest.mark.parametrize("extra", [None, "dout", "diag_out"])
+def test_compact_lef_counts_declarations_not_ports(tmp_path, monkeypatch, extra):
+    project, name, state, tool = native_release(tmp_path, monkeypatch)
+    lef = Path(state.get("lef"))
+    text = lef.read_text().replace(
+        f"MACRO {name}\n  CLASS", f"PROPERTYDEFINITIONS\n  MACRO note STRING ;\n"
+        f"END PROPERTYDEFINITIONS\nMACRO {name} CLASS")
+    port = "PORT LAYER met3 ; RECT 14.0 3.0 15.0 4.0 ; END"
+    if extra:
+        pin = f"PIN {extra} DIRECTION OUTPUT ; USE SIGNAL ; {port} END {extra}"
+        text = text.replace("  OBS", f"  {pin}\n  OBS")
+    else:
+        text = text.replace("  END dout", f"  {port} END dout")
+    lef.write_text(text)
+    result = adapters.execute(project, project / "step", tool,
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    assert engine.evaluate(engine.ToolResult(**result), []) == ("FAIL" if extra else "PASS"), result
+    docs = project / doc_dir("ip") / name
+    sheet = (docs / "IP_DATASHEET.md").read_text()
+    assert f"| LEF MACRO name | {name} |" in (docs / "IP_INTEGRATION_GUIDE.md").read_text()
+    assert f"| Signal pins | {4 if extra else 3} |" in sheet
+    assert f"| dout | output | {2 if extra == 'dout' else 1} |" in sheet
+    if extra == "diag_out":
+        assert "| diag_out | output | 1 |" in sheet and result["metrics"]["ip_integration_errors"] > 0
+
+
 @pytest.mark.parametrize("case", ["only_other", "empty_with_other", "hierarchy_with_other"])
 def test_native_export_uses_the_selected_gds_top(tmp_path, monkeypatch, case):
     from klayout.db import CellInstArray, Layout, Trans

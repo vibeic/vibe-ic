@@ -282,9 +282,51 @@ def _read_view(views: Dict[str, Path], ext: str) -> str:
         return ""
 
 
-def read_kit(project: Path, name: str, views: Dict[str, Path]) -> Kit:
+def _master_lef(text: str, name: str, bus: str, native: str) -> Dict[str, object]:
+    """OpenDB merges like-named PINs and assigns a default direction if absent."""
+    from dynamic_ir_vectored_emit import _view_tokens
+
+    # Give the existing block readers token boundaries even on compact lines.
+    # Property scopes are not declarations. Hide inner PIN spans while locating
+    # the master so a namesake PIN's END cannot shorten its declaration list.
+    source = "\n".join(_view_tokens(text))
+    source = re.sub(r"(?ims)(\A|;\n|^END\n\S+\n)PROPERTYDEFINITIONS\n.*?^END\nPROPERTYDEFINITIONS$",
+                    r"\1", source)
+    pins = re.compile(_hm._LEF_PIN_BLOCK_RE.pattern, re.I | re.S)
+    macros = re.compile(_hm._LEF_MACRO_BLOCK_RE.pattern, re.I | re.S)
+    outer = pins.sub(lambda m: " " * len(m[0]), source)
+    master = next((m for m in macros.finditer(outer) if m["name"] == name), None)
+    size = re.search(r"(?m)^SIZE (\d+) (\d+) (\d+)$", native)
+    if master is None or not size:
+        return {}
+    width, height, dbu = map(int, size.groups())
+    declarations = {}
+    for pin in pins.finditer(source, *master.span("body")):
+        declarations.setdefault(pin["name"], []).append(pin["body"])
+
+    raw, pg, directions = {}, set(), {}
+    for use, io, spelled in re.findall(r"(?m)^PIN (\S+) (\S+) (.+)$", native):
+        bodies = declarations.get(spelled)
+        if not bodies:
+            return {}
+        base = _hm.base_name(spelled, bus)
+        raw.setdefault(base, []).extend([spelled] * len(bodies))
+        if use in {"POWER", "GROUND"}:
+            pg.add(base)
+        if any(_hm._LEF_DIRECTION_RE.search(body) for body in bodies):
+            directions.setdefault(base, set()).add(io.lower())
+    return dict(macro=name, raw=raw, signal=set(raw) - pg, pg=pg, bus_chars=bus,
+                size=(width / dbu, height / dbu) if width and height else None,
+                direction={b: next(iter(d)) if len(d) == 1 else "mixed" for b, d in directions.items()})
+
+
+def read_kit(project: Path, name: str, views: Dict[str, Path], *, native_lef=None) -> Kit:
     lef_text = _read_view(views, ".lef")
     bus = _hm.lef_bus_chars(lef_text) if lef_text else "[]<>"
+    if native_lef is not None:
+        lef = _master_lef(lef_text, name, bus, native_lef)
+    else:
+        lef = _hm.parse_lef(lef_text, name) if lef_text else {}
     library = None
     path = views.get(".lib")
     if path is not None:
@@ -297,7 +339,7 @@ def read_kit(project: Path, name: str, views: Dict[str, Path]) -> Kit:
     v_text = _read_view(views, ".v")
     return Kit(
         name=name, views=views, project=project,
-        lef=_hm.parse_lef(lef_text, name) if lef_text else {},
+        lef=lef,
         lib=library,
         verilog=_hm.parse_verilog(v_text, bus) if v_text else {},
     )
@@ -1239,19 +1281,17 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return result.__dict__
     destination = project / tool["destination"]
     views = {extension: destination / (name + extension) for extension in tool["formats"].values()}
-    kit = read_kit(project, name, views)
-    if not kit.verilog:
-        return ToolResult(detail="The exported IP netlist is empty.").__dict__
-    # OpenDB freezes a master at macroEnd. A pin END or another complete
-    # master is insufficient. Keep counting original PINs above, before OpenDB
-    # coalesces repeated declarations into one terminal.
+    # OpenDB freezes the selected master at macroEnd.
     tech = _paths(config.get("TECH_LEFS"), project, config.get("DEFAULT_CORNER", ""))
     script = "\n".join([
         "set exit_on_error 1",
         *("read_lef -tech " + _word(path.resolve()) for path in tech),
         "read_lef " + _word(views[".lef"].resolve()),
         "set master [[ord::get_db] findMaster " + _word(name) + "]",
-        'if {$master ne "NULL" && [$master isFrozen]} { puts "MACRO [$master getName]" }',
+        'if {$master eq "NULL" || ![$master isFrozen]} { return }',
+        'puts "SIZE [$master getWidth] [$master getHeight] [[ord::get_db_tech] getDbUnitsPerMicron]"',
+        'foreach p [$master getMTerms] { puts "PIN [$p getSigType] [$p getIoType] [$p getName]" }',
+        'puts "MACRO [$master getName]"',
     ])
     commands = Commands(directory)
     read = commands.run(["openroad", "-no_init", "-threads", "1", "-exit", "/dev/stdin"],
@@ -1261,6 +1301,12 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return ToolResult(detail=f"OpenROAD could not read a complete LEF MACRO {name}.",
                           reports=logs, tool_seconds=commands.seconds).__dict__
     result.reports.extend(logs)
+    kit = read_kit(project, name, views, native_lef=read.stdout)
+    if not kit.lef:
+        return ToolResult(detail=f"Could not read the PIN declarations of LEF MACRO {name}.",
+                          reports=logs, tool_seconds=commands.seconds).__dict__
+    if not kit.verilog:
+        return ToolResult(detail="The exported IP netlist is empty.").__dict__
     documents = project / doc_dir("ip") / name
     written, derived, holes = emit(project, documents, kit)
     findings, checked = release_docs_check.check_release(project, "ip", documents, name,
