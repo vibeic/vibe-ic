@@ -278,3 +278,90 @@ def test_native_export_uses_the_selected_gds_top(tmp_path, monkeypatch, case):
     assert engine.evaluate(engine.ToolResult(**result), checks) == expected, result
     assert checks[0]["status"] == expected
     assert (project / doc_dir("ip") / name).exists() == (expected == "PASS")
+
+
+@pytest.mark.parametrize("case", ["pin", "pin_header", "other", "extra_pin"])
+@pytest.mark.parametrize("complete", [False, True])
+def test_export_needs_the_selected_macro_end(tmp_path, monkeypatch, case, complete):
+    if case in ("pin", "pin_header"):
+        monkeypatch.setattr(kit_fixture, "SUBJECT", "VGND")  # Last pin in the kit.
+    _, name, state, _ = native_release(tmp_path / "inputs", monkeypatch)
+    project = kit_fixture.build_project(tmp_path / "project", packages=())
+    lef = Path(state.get("lef"))
+    text = lef.read_text()
+    if case == "pin_header":
+        text = text.replace(f"MACRO {name}\n", f"MACRO {name} # supply block\n")
+    elif case == "other":
+        sibling = text[text.index("MACRO "):text.index("END LIBRARY")].replace(name, "sibling")
+        text = text.replace(f"MACRO {name}", sibling + f"MACRO {name}")
+    elif case == "extra_pin":
+        pin = text[text.index("  PIN dout"):text.index("  PIN VPWR")].replace("dout", name)
+        text = text.replace("  OBS", pin + "  OBS")
+    if not complete:
+        text = text.rsplit(f"END {name}", 1)[0] if case == "other" else text.split("  OBS")[0]
+    lef.write_text(text)
+
+    row = engine.read_json(engine.TABLE)["steps"][106]
+    result = adapters.execute(project, project / "step", row["tool"],
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
+    # A complete macro exposes any extra signal absent from the other views.
+    expected = "NOT_MEASURED"
+    if complete:
+        expected = "FAIL" if case == "extra_pin" else "PASS"
+    assert engine.evaluate(engine.ToolResult(**result), checks) == expected, result
+    assert checks[0]["status"] == ("PASS" if complete else "NOT_MEASURED")
+    assert (project / doc_dir("ip") / name).exists() == complete
+    if complete and case == "extra_pin":
+        assert result["metrics"]["ip_integration_errors"] > 0
+
+
+def test_docs_count_original_pins_in_the_selected_lef_macro(tmp_path, monkeypatch):
+    monkeypatch.setattr(kit_fixture, "SUBJECT", "clk")
+    _, name, state, _ = native_release(tmp_path / "inputs", monkeypatch)
+    project = kit_fixture.build_project(tmp_path / "project", packages=())
+    lef = Path(state.get("lef"))
+    text = lef.read_text()
+    sibling = kit_fixture.LEF.format(name="sibling")
+    sibling = sibling[sibling.index("MACRO "):sibling.index("END LIBRARY")]
+    sibling = sibling.replace("120.000 BY 80.000", "150.000 BY 85.000").replace("INPUT", "OUTPUT")
+    duplicate = text[text.index("  PIN dout"):text.index("  PIN VPWR")]
+    text = text.replace("  OBS", duplicate + "  OBS")
+    lef.write_text(text.replace(f"MACRO {name}", sibling + f"MACRO {name} # selected"))
+
+    row = engine.read_json(engine.TABLE)["steps"][106]
+    result = adapters.execute(project, project / "step", row["tool"],
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
+    assert engine.evaluate(engine.ToolResult(**result), checks) == "FAIL", result
+    assert result["metrics"]["release_document_errors"] > 0
+    sheet = (project / doc_dir("ip") / name / "IP_DATASHEET.md").read_text()
+    assert "| Signal pins | 4 |" in sheet
+    assert "| dout | output | 2 |" in sheet
+    assert "| clk | input | 1 |" in sheet
+    assert "| Macro width (um) | 120 |" in sheet
+    assert "| Macro height (um) | 80 |" in sheet
+
+
+def test_selected_lef_keeps_hash_in_names_after_a_named_end(tmp_path, monkeypatch):
+    _, name, state, _ = native_release(tmp_path / "inputs", monkeypatch)
+    project = kit_fixture.build_project(tmp_path / "project", packages=())
+    lef = Path(state.get("lef"))
+    text = lef.read_text()
+    macro = text[text.index("MACRO "):text.index("END LIBRARY")]
+    old = macro.replace(name, name + "#old").replace("120.000", "150.000")
+    target = macro.replace("dout", "dout#aux").replace(f"MACRO {name}", f"MACRO {name} # target")
+    lef.write_text(text.replace(macro, old + macro.replace(name, "end") + target))
+
+    row = engine.read_json(engine.TABLE)["steps"][106]
+    result = adapters.execute(project, project / "step", row["tool"],
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    checks = engine.measure(row["checks"], result["metrics"], {}, {"ip": True}, project)
+    assert engine.evaluate(engine.ToolResult(**result), checks) == "FAIL", result
+    assert result["metrics"]["ip_integration_errors"] > 0
+    sheet = (project / doc_dir("ip") / name / "IP_DATASHEET.md").read_text()
+    assert "| dout#aux | output | 1 |" in sheet
+    assert "| Macro width (um) | 120 |" in sheet

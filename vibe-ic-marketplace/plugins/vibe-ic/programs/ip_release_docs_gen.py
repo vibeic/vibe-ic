@@ -282,9 +282,59 @@ def _read_view(views: Dict[str, Path], ext: str) -> str:
         return ""
 
 
-def read_kit(project: Path, name: str, views: Dict[str, Path]) -> Kit:
-    lef_text = _read_view(views, ".lef")
-    bus = _hm.lef_bus_chars(lef_text) if lef_text else "[]<>"
+def _lef_declarations(text: str, name: str) -> Dict[str, List[str]]:
+    """OpenDB merges repeated PINs and defaults absent directions to INPUT."""
+    from metal_fill_config_gen import _lef_tokens
+
+    # Ignore quoted properties and let the existing PIN reader see compact statements.
+    body = "\n".join(t for t in _lef_tokens(text) if not t.startswith('"'))
+    header = re.compile(r"(?im)(?:\A|;\n|^END\n\S+\n)MACRO\n(\S+)$")
+    start = next((m.end() for m in header.finditer(body) if m[1] == name), None)
+    declarations = {}
+    if start is None:
+        return declarations
+    # Look for sibling headers only between complete PIN statements.
+    pins = re.compile(_hm._LEF_PIN_BLOCK_RE.pattern, re.I | re.S)
+    for pin in pins.finditer(body, start):
+        if header.search(body, start, pin.start()):
+            break
+        declarations.setdefault(pin["name"], []).append(pin["body"])
+        start = pin.end()
+    return declarations
+
+
+def _release_lef(text: str, name: str, native: str) -> Dict[str, object]:
+    """Take the outline, electrical types and terminal names from one master."""
+    size = re.search(r"(?m)^SIZE (\d+) (\d+) (\d+)$", native)
+    if not size:
+        return {}
+    width, height, dbu = map(int, size.groups())
+    # A # inside a name is literal. Preserve quoted BUSBITCHARS.
+    text = re.sub(r'"(?:\\.|[^"\\])*"|(?<!\S)#.*', lambda m: m[0] if m[0].startswith('"') else "", text)
+    bus = _hm.lef_bus_chars(text)
+    declarations = _lef_declarations(text, name)
+    raw, pg, directions = {}, set(), {}
+    for use, io, pin in re.findall(r"(?m)^PIN (\S+) (\S+) (.+)$", native):
+        if pin not in declarations:
+            return {}
+        base = _hm.base_name(pin, bus)
+        raw.setdefault(base, []).extend([pin] * len(declarations[pin]))
+        if use in {"POWER", "GROUND"}:
+            pg.add(base)
+        if any(_hm._LEF_DIRECTION_RE.search(body) for body in declarations[pin]):
+            directions.setdefault(base, set()).add(io.lower())
+    return dict(macro=name, raw=raw, signal=set(raw) - pg, pg=pg, bus_chars=bus,
+                size=(width / dbu, height / dbu) if width and height else None,
+                direction={b: next(iter(d)) if len(d) == 1 else "mixed" for b, d in directions.items()})
+
+
+def read_kit(project: Path, name: str, views: Dict[str, Path], *, native_lef=None) -> Kit:
+    text = _read_view(views, ".lef")
+    if native_lef is not None:
+        lef = _release_lef(text, name, native_lef)
+    else:
+        lef = _hm.parse_lef(text, name) if text else {}
+    bus = str(lef.get("bus_chars", "[]<>"))
     library = None
     path = views.get(".lib")
     if path is not None:
@@ -297,7 +347,7 @@ def read_kit(project: Path, name: str, views: Dict[str, Path]) -> Kit:
     v_text = _read_view(views, ".v")
     return Kit(
         name=name, views=views, project=project,
-        lef=_hm.parse_lef(lef_text, name) if lef_text else {},
+        lef=lef,
         lib=library,
         verilog=_hm.parse_verilog(v_text, bus) if v_text else {},
     )
@@ -1204,7 +1254,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     import importlib
     import time
     from dataclasses import asdict
+    from flow_activity import _paths, _word
     from flow_engine import NativeChain, ToolResult
+    from flow_native_adapters import Commands
     import ip_integration_check
     import release_docs_check
 
@@ -1237,15 +1289,33 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         return result.__dict__
     destination = project / tool["destination"]
     views = {extension: destination / (name + extension) for extension in tool["formats"].values()}
-    kit = read_kit(project, name, views)
+    # Let read_lef finish the entire macro, including PORTs and obstructions.
+    # Run out of process because malformed LEF can abort the Python binding.
+    tech = _paths(config.get("TECH_LEFS"), project, config.get("DEFAULT_CORNER", ""))
+    script = "\n".join([
+        "set exit_on_error 1",
+        *("read_lef -tech " + _word(path.resolve()) for path in tech),
+        "read_lef " + _word(views[".lef"].resolve()),
+        "set master [[ord::get_db] findMaster " + _word(name) + "]",
+        'if {$master eq "NULL"} { return }',
+        'puts "SIZE [$master getWidth] [$master getHeight] [[ord::get_db_tech] getDbUnitsPerMicron]"',
+        'foreach p [$master getMTerms] { puts "PIN [$p getSigType] [$p getIoType] [$p getName]" }',
+        'puts "MACRO [$master getName]"',
+    ]) + "\n"
+    commands = Commands(directory)
+    read = commands.run(["openroad", "-no_init", "-threads", "1", "-exit", "/dev/stdin"],
+                        input_text=script)
+    logs = [record["log"] for record in commands.records]
+    if read is None or read.returncode or f"MACRO {name}" not in read.stdout.splitlines():
+        return ToolResult(detail=f"OpenROAD could not read the exported LEF MACRO {name}.",
+                          reports=logs, tool_seconds=commands.seconds).__dict__
+    result.reports.extend(logs)
+    kit = read_kit(project, name, views, native_lef=read.stdout)
+    if not kit.lef:
+        return ToolResult(detail=f"No declarations for the exported LEF MACRO {name}.",
+                          reports=logs, tool_seconds=commands.seconds).__dict__
     if not kit.verilog:
         return ToolResult(detail="The exported IP netlist is empty.").__dict__
-    macro = kit.lef.get("macro")
-    if macro and not kit.lef["macro_count"]:
-        # The pin reader can recover pins before EOF. END may share a line with other tokens.
-        lef = re.sub(r"#.*", "", _read_view(views, ".lef"))
-        if not re.search(rf"(?i)(?<!\S)END\s+{re.escape(macro)}(?!\S)", lef):
-            return ToolResult(detail=f"The exported IP LEF is missing END {macro}.").__dict__
     documents = project / doc_dir("ip") / name
     written, derived, holes = emit(project, documents, kit)
     findings, checked = release_docs_check.check_release(project, "ip", documents, name,
