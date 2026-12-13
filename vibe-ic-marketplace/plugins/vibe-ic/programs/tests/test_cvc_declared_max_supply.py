@@ -288,3 +288,87 @@ def test_an_instance_pin_net_is_not_bound_below_its_nominal_or_by_another_pin(mo
     assert maxima is None
     assert record["rails"]["/u_io/VDD"]["not_measured"] == "no declaration names this rail"
     assert record["rails"]["/u_io/VDDX"]["not_measured"] == "no declaration names this rail"
+
+
+SKY130_TABLE = (
+    "MN nfet_01v8 Vth=0.2 Vgs=1.8 Vds=1.8\n"
+    "MN sky130_fd_pr__nfet_01v8 Vth=0.2 Vgs=1.8 Vds=1.8\n"
+    "MP sky130_fd_pr__pfet_01v8_hvt Vth=-0.3 Vgs=1.8 Vds=1.8\n"
+    "MN sky130_fd_pr__nfet_03v3_nvt Vth=0.2 Vgs=3.3 Vds=3.3\n"
+    "MN sky130_fd_pr__nfet_g5v0d10v5 Vth=0.2\n"
+    "MN sky130_fd_pr__special_nfet_latch Vth=0.2 Vgs=1.8 Vds=1.8\n"
+    "\n# PDK alias from /pdk/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8.pm3.spice\n"
+    "MN sky130_fd_pr__special_nfet_01v8 Vth=0.2 Vgs=1.8 Vds=1.8\n"
+    "\n# PDK alias from /pdk/sky130_fd_pr/spice/sky130_fd_pr__nfet_03v3_nvt.pm3.spice\n"
+    "MN sky130_fd_pr__other_alias Vth=0.2 Vgs=3.3 Vds=3.3\n")
+
+
+def test_documented_ratings_raise_only_the_models_the_pdk_documentation_names():
+    import _cvc_pdk
+    models, record = _cvc_pdk.documented_operating_ratings(SKY130_TABLE, "sky130A")
+    lines = dict(line.split(None, 2)[1:3] for line in models.splitlines() if line.startswith(("MN", "MP")))
+    assert lines["sky130_fd_pr__nfet_01v8"] == "Vth=0.2 Vgs=1.95 Vds=1.95"
+    assert lines["sky130_fd_pr__pfet_01v8_hvt"] == "Vth=-0.3 Vgs=1.95 Vds=1.95"
+    # the PDK's own alias to a documented model follows it
+    assert lines["sky130_fd_pr__special_nfet_01v8"] == "Vth=0.2 Vgs=1.95 Vds=1.95"
+    # a bare cell name, a 3.3 V device, an unrated 5 V device, an SRAM latch and an alias of an undocumented model stay as written
+    for name in ("nfet_01v8", "sky130_fd_pr__nfet_03v3_nvt", "sky130_fd_pr__nfet_g5v0d10v5",
+                 "sky130_fd_pr__special_nfet_latch", "sky130_fd_pr__other_alias"):
+        assert lines[name] == next(line for line in SKY130_TABLE.splitlines()
+                                   if line.split()[1:2] == [name]).split(None, 2)[2]
+    assert set(record) == {"sky130_fd_pr__nfet_01v8", "sky130_fd_pr__pfet_01v8_hvt", "sky130_fd_pr__special_nfet_01v8"}
+    assert record["sky130_fd_pr__nfet_01v8"]["Vgs"] == [1.8, 1.95]
+    assert record["sky130_fd_pr__special_nfet_01v8"]["documented_as"] == "sky130_fd_pr__nfet_01v8"
+    assert "device-details.rst" in record["sky130_fd_pr__nfet_01v8"]["citation"]["document"]
+
+
+def test_documented_ratings_never_lower_a_rating_or_touch_another_pdk():
+    import _cvc_pdk
+    higher = "MN sky130_fd_pr__nfet_01v8 Vth=0.2 Vgs=2.5 Vds=2.5\n"
+    assert _cvc_pdk.documented_operating_ratings(higher, "sky130A") == (higher, {})
+    assert _cvc_pdk.documented_operating_ratings(SKY130_TABLE, "gf180mcuD") == (SKY130_TABLE, {})
+    assert _cvc_pdk.documented_operating_ratings(SKY130_TABLE, None) == (SKY130_TABLE, {})
+
+
+def test_every_documented_range_quotes_its_source_lines():
+    import json
+    import _cvc_pdk
+    table = json.loads(_cvc_pdk.DEVICE_RANGES.read_text())
+    for pdk, devices in table.items():
+        if pdk.startswith("_"):
+            continue
+        for model, item in devices.items():
+            assert item["citation"]["document"] and item["citation"]["range_lines"] and item["citation"]["model_line"], model
+            assert item["vds_max_v"] > 0 and item["vgs_max_v"] > 0, model
+
+
+def test_the_rerun_judges_the_documented_core_ratings_and_the_nominal_table_stays(monkeypatch, tmp_path):
+    pytest.importorskip("librelane")
+    import flow_ic_checks
+    stated(monkeypatch, (SENTENCE, [4.5, 5.0, 5.5]))
+    (tmp_path / "top.power").write_text("VSS power 0.0\nVDD power 5.0\n")
+    (tmp_path / "models").write_text(SKY130_TABLE)
+    cvcrc = f"CVC_MODEL_FILE = {tmp_path / 'models'}\nCVC_POWER_FILE = {tmp_path / 'top.power'}\nCVC_REPORT_FILE = {tmp_path / 'report.rpt'}\n"
+    seen = []
+
+    def run(argv):
+        seen.append(Path(argv[1]).read_text())
+        (tmp_path / "report.declared_max.rpt").write_text(report(MODELS["rated"]))
+        with gzip.open(tmp_path / "report.declared_max.rpt.error.gz", "wt") as stream:
+            stream.write("")
+        return SimpleNamespace(returncode=0)
+
+    metrics = flow_ic_checks.declared_max_supply_overvoltage(tmp_path, cvcrc, SimpleNamespace(run=run), tmp_path,
+                                                             pdk_name="sky130A")
+    assert metrics == {"cvc_overvoltage_errors_at_declared_max_supply": 0}
+    assert f"CVC_MODEL_FILE = {tmp_path / 'models.declared_max'}" in seen[0]
+    assert (tmp_path / "models").read_text() == SKY130_TABLE
+    assert "Vgs=1.95 Vds=1.95" in (tmp_path / "models.declared_max").read_text()
+    assert set(record(tmp_path)["documented_ratings"]) == {
+        "sky130_fd_pr__nfet_01v8", "sky130_fd_pr__pfet_01v8_hvt", "sky130_fd_pr__special_nfet_01v8"}
+
+
+def test_a_device_beyond_the_documented_range_is_still_an_error(monkeypatch, tmp_path):
+    pytest.importorskip("librelane")
+    metrics, _, _ = rerun(monkeypatch, tmp_path, report(MODELS["rated"], (0, 0, 0, 3)), ERROR_BLOCK)
+    assert metrics == {"cvc_overvoltage_errors_at_declared_max_supply": 3}

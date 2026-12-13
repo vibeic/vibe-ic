@@ -1,0 +1,55 @@
+{
+ "_comment": "Documented upper operating voltage per device model, used ONLY by the declared-maximum CVC rerun (flow_ic_checks.declared_max_supply_overvoltage). CVC's own table (the PDK's libs.tech/librelane/cvc/models) carries the nominal 1.8 V; the PDK documentation gives the range over which its device models are valid. A rating is only ever raised to the documented value, never lowered. The foundry's absolute-maximum document is not public; this is the documented operating range, not a reliability limit.",
+ "sky130A": {
+  "sky130_fd_pr__nfet_01v8": {
+   "vds_max_v": 1.95,
+   "vgs_max_v": 1.95,
+   "citation": {
+    "document": "SkyWater SKY130 PDK documentation, docs/rules/device-details.rst (skywater-pdk main; served as skywater-pdk.readthedocs.io/en/main/_sources/rules/device-details.rst.txt)",
+    "model_line": 11,
+    "range_lines": "13-18",
+    "text": "Operating Voltages where SPICE models are valid: V_DS = 0 to 1.95V; V_GS = 0 to 1.95V"
+   }
+  },
+  "sky130_fd_pr__nfet_01v8_lvt": {
+   "vds_max_v": 1.95,
+   "vgs_max_v": 1.95,
+   "citation": {
+    "document": "SkyWater SKY130 PDK documentation, docs/rules/device-details.rst (skywater-pdk main; served as skywater-pdk.readthedocs.io/en/main/_sources/rules/device-details.rst.txt)",
+    "model_line": 50,
+    "range_lines": "52-57",
+    "text": "Operating Voltages where SPICE models are valid: V_DS = 0 to 1.95V; V_GS = 0 to 1.95V"
+   }
+  },
+  "sky130_fd_pr__pfet_01v8": {
+   "vds_max_v": 1.95,
+   "vgs_max_v": 1.95,
+   "citation": {
+    "document": "SkyWater SKY130 PDK documentation, docs/rules/device-details.rst (skywater-pdk main; served as skywater-pdk.readthedocs.io/en/main/_sources/rules/device-details.rst.txt)",
+    "model_line": 94,
+    "range_lines": "96-101",
+    "text": "Operating Voltages where SPICE models are valid: V_DS = 0 to -1.95V; V_GS = 0 to -1.95V"
+   }
+  },
+  "sky130_fd_pr__pfet_01v8_lvt": {
+   "vds_max_v": 1.95,
+   "vgs_max_v": 1.95,
+   "citation": {
+    "document": "SkyWater SKY130 PDK documentation, docs/rules/device-details.rst (skywater-pdk main; served as skywater-pdk.readthedocs.io/en/main/_sources/rules/device-details.rst.txt)",
+    "model_line": 138,
+    "range_lines": "140-145",
+    "text": "Operating Voltages where SPICE models are valid: V_DS = 0 to -1.95V; V_GS = 0 to -1.95V"
+   }
+  },
+  "sky130_fd_pr__pfet_01v8_hvt": {
+   "vds_max_v": 1.95,
+   "vgs_max_v": 1.95,
+   "citation": {
+    "document": "SkyWater SKY130 PDK documentation, docs/rules/device-details.rst (skywater-pdk main; served as skywater-pdk.readthedocs.io/en/main/_sources/rules/device-details.rst.txt)",
+    "model_line": 182,
+    "range_lines": "184-189",
+    "text": "Operating Voltages where SPICE models are valid: V_DS = 0 to -1.95V; V_GS = 0 to -1.95V"
+   }
+  }
+ }
+}

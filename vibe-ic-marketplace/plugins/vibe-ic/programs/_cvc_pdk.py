@@ -17,6 +17,45 @@ KINDS = {"MN": "M", "MP": "M", "LDDN": "M", "LDDP": "M",
          "M": "M", "R": "R", "D": "D", "C": "C", "Q": "Q"}
 
 
+DEVICE_RANGES = Path(__file__).resolve().parent.parent / "flow/device_operating_ranges.json"
+_MODEL_LINE = re.compile(r"^(M[NP])([ \t]+)(\S+)(.*)$")
+
+
+def documented_operating_ratings(models, pdk_name, ranges=DEVICE_RANGES):
+    """(models text, record): the CVC table with Vgs/Vds raised to the PDK's documented operating range.
+
+    The PDK's CVC table (libs.tech/librelane/cvc/models) carries the nominal 1.8 V of its core devices; the
+    PDK documentation gives the voltages over which those device models are valid (flow/device_operating_ranges.json,
+    each entry quotes the file and lines). A rating is only raised, never lowered, and only for a model the
+    documentation names or that the PDK itself aliases to a named model (the "# PDK alias from <model>.pm3.spice"
+    lines normalize_cdl adds). Every other line is kept byte for byte."""
+    documented = json.loads(Path(ranges).read_text()).get(pdk_name, {})
+    record, out, alias = {}, [], None
+    for line in models.splitlines(keepends=True):
+        note = re.match(r"#\s*PDK alias from\s+(\S+)", line)
+        if note:
+            alias = Path(note[1]).name.split(".")[0]
+            out.append(line)
+            continue
+        found = _MODEL_LINE.match(line.rstrip("\r\n"))
+        if not found:
+            alias = alias if not line.strip() else None
+            out.append(line)
+            continue
+        key = found[3] if found[3] in documented else alias if alias in documented else None
+        rest = found[4]
+        if key is not None:
+            for name, limit in (("Vgs", documented[key]["vgs_max_v"]), ("Vds", documented[key]["vds_max_v"])):
+                value = re.search(rf"\b{name}=([-+0-9.eE]+)", rest)
+                if value and float(value[1]) < limit:
+                    rest = rest.replace(value[0], f"{name}={limit}")
+                    record.setdefault(found[3], {"documented_as": key, "citation": documented[key]["citation"]})[name] = [
+                        float(value[1]), limit]
+        out.append(found[1] + found[2] + found[3] + rest + line[len(line.rstrip("\r\n")):])
+        alias = None
+    return "".join(out), record
+
+
 def assemble_cdl(text, config, pdk, models, source):
     """Resolve referenced cells from the same native views as WriteCDL and LVS."""
     cdls = config.get("CELL_CDLS") or [Path(pdk) / (
