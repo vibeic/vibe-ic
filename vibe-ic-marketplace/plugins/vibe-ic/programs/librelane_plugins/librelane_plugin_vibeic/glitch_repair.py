@@ -31,7 +31,11 @@ def _request(design_dir) -> dict:
 
 def requested_victims(design_dir) -> dict:
     """{net: rank} of the flow's current request; empty without one."""
-    return {str(net): int(rank) for net, rank in (_request(design_dir).get("victims") or {}).items()
+    return _victims(_request(design_dir))
+
+
+def _victims(request):
+    return {str(net): int(rank) for net, rank in (request.get("victims") or {}).items()
             if int(rank) > 0}
 
 
@@ -51,8 +55,9 @@ class GlitchVictimRepair(ResizerStep):
 
     def run(self, state_in, **kwargs):
         design_dir = self.config.get("DESIGN_DIR")
-        victims = requested_victims(design_dir)
-        edits = _request(design_dir).get("edits") or []
+        request = _request(design_dir)
+        victims = _victims(request)
+        edits = request.get("edits") or []
         if not victims and not edits:
             return {}, {CHANGED: 0}
         kwargs, env = self.extract_env(kwargs)
@@ -62,6 +67,15 @@ class GlitchVictimRepair(ResizerStep):
         )
         env["VIBEIC_GVR_CHANGE_METRIC"] = CHANGED
         views, metrics = super().run(state_in, env=env, **kwargs)
+        # Keep the ranks actually tried (including refusals) and the ordered edits
+        # for a rebuild from the original route. A partial edit list cannot be replayed.
+        previous = request.pop("applied", None)
+        if (metrics.get(CHANGED) == 1 and metrics.get("vibeic__glitch_repair__edit_errors") == 0
+                and metrics.get("vibeic__glitch_repair__fallback_edits") == len(edits)):
+            request["applied"] = {"victims": victims, "edits": edits}
+        if previous != request.get("applied"):
+            from flow_engine import write_json
+            write_json(Path(str(design_dir)) / REQUEST_REL, request)
         if metrics.get(CHANGED) == 0:
             return {}, {key: value for key, value in metrics.items()
                         if key.startswith("vibeic__glitch_repair__")}
