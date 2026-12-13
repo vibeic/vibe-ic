@@ -73,6 +73,7 @@ def accessible(native, chosen, ordered, library, die, grid):
             boundary = (round(die[axis] * units) + edge + height if sign > 0
                         else round(die[axis + 2] * units) - edge - height)
             connected = {*entry.get("ties", {}), *entry.get("local_tie_sources", {}).values(),
+                         *entry.get("enable_net", {}), *entry.get("receiver_output", {}),
                          entry.get("core_pin"), entry.get("terminal")}
             for pin, shapes in library.get("pin_ports", {}).get(master, {}).items():
                 if pin not in connected or library["roles"].get(master, {}).get(pin, (None, None))[1] in ("POWER", "GROUND"):

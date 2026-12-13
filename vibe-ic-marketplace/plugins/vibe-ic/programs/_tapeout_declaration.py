@@ -530,9 +530,15 @@ FORBIDDEN_LAYERS_KEY = "forbidden_layers"
 SYNTHESIS_AREA_BUDGET_KEY = "synthesis_area_budget"
 AREA_BUDGET_LIMIT = "LIMIT"
 AREA_BUDGET_NOT_APPLICABLE = "NOT_APPLICABLE"
+#: One input port whose pad receiver (IN_H) enables the output pads, convention
+#: `pad_ring_reset_receiver_enable`. A contract field, not a physical-deliverable
+#: question: absent keeps the supply-tied enable ring, so no declaration written
+#: before it exists is malformed and `blank_declaration` does not pre-create it.
+PAD_ENABLE_RESET_PORT_KEY = "pad_enable_reset_port"
 EXTRA_KEYS: Tuple[str, ...] = (
     FORBIDDEN_LAYERS_KEY,
     SYNTHESIS_AREA_BUDGET_KEY,
+    PAD_ENABLE_RESET_PORT_KEY,
     TECHNOLOGY_KEY,
     # Carried, not required. `blank_declaration` does not pre-create it for
     # the same reason it does not pre-create `TECHNOLOGY_KEY`: an empty

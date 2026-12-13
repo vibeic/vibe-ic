@@ -611,5 +611,50 @@
     "g_screen": 0,
     "a_screen_margin_fraction": 0.15,
     "g_align_margin_fraction": 0.07
+  },
+  "pad_ring_reset_receiver_enable": {
+    "authority": "Vibe-IC leader as IC expert under the owner's standing fleet authorization, 2026-12-13 (SHA256 IC Step 75 block): a declared, general pad-ring option. Not the default: a chip that does not declare `pad_enable_reset_port` in input/step_0_5ic_answers.json keeps the supply-tied enable ring (pad_ring_supply_tied_enable_power_up) byte for byte. No limit, check or foundry model is changed.",
+    "applies_to": {
+      "masters": [
+        "sky130_ef_io__gpiov2_pad"
+      ],
+      "enable_pin": "ENABLE_H",
+      "receiver_pin": "IN_H",
+      "net": "_vibeic_reset_enable_h",
+      "when": "The design declares pad_enable_reset_port = <input port>. That port's pad receiver output IN_H (IO-voltage domain) drives ENABLE_H of every output pad whose enable would otherwise be tied to its own TIE_HI_ESD. The port's own pad, the input pads, HLD_H_N, ENABLE_VDDIO (core-domain constant 1) and every other control are unchanged. The core still takes the port through IN."
+    },
+    "requirement": "ENABLE_H of the output pads is low from IO power-up until the declared port is released (high), and rises only after the low-voltage controls and data are valid. The documents already require the port low at power-up (SHA256 L3_external_interface.md:32), so the order is: core supply valid, IO supply rises with the port low, the port is released, the output pads become active.",
+    "basis": "Electrically the idea of Caravel's porb_h: hold ENABLE_H low from IO power-up until a signal in the IO domain says the chip may drive. Caravel takes ENABLE_H from an on-chip power-on reset (efabless/caravel verilog/rtl/chip_io.v:108-112, mprj_io.v:80,111, simple_por.v) and keeps HLD_H_N on the pad's own TIE_HI_ESD (mprj_io.v:79,99) and ENABLE_VDDIO on a core-domain constant (mprj_io.v:84,115). A flow without a power-on-reset macro uses the reset receiver's IN_H instead. The dedicated reset pad sky130_fd_io__top_xres4v2 was measured and rejected: it needs an hvl level shifter the flow cannot place and its input filter (50-600 ns characterised range) is longer than the reset the generated testbench applies.",
+    "model_checks": [
+      "sky130_fd_io.v:5267 `wire #100 error_enable_vddio = (ENABLE_VDDIO===0 && ENABLE_H===1)`: reports an error when ENABLE_H is 1 while ENABLE_VDDIO is 0 for 100 ns; the model checks only this direction. ENABLE_VDDIO is tied to a core-domain 1, so the wiring cannot produce it.",
+      "sky130_fd_io.v:4876 $setuphold (posedge ENABLE_VDDIO, posedge ENABLE_H, 0, 5) and :4877 $setuphold (negedge ENABLE_H, negedge ENABLE_VDDIO, 0, 5): not triggered, ENABLE_VDDIO does not move.",
+      "sky130_fd_io.v:4914/4915 HLD_H_N against OUT hold (5 ns), conditioned on ENABLE_H==1: not triggered because ENABLE_H is 0 until the declared port is released."
+    ],
+    "native_evidence": "Small native cases of this option and of the supply-tied ring on the same bench: powered models, OpenSTA pad SDF, four pad corners, IO rise 6 ns, reset released 1.0 / 5.18 / 500 ns after the IO rise and a floating reset. Supply-tied ring: a hold violation of 0.64-1.80 ns against 5 ns at sky130_fd_io.v:4914 and X reads. This option: 0 model timing checks fired and the first read after release correct in all 16 cases.",
+    "simulation": "The generated gate-level bench is unchanged. The power-up phase (core before IO, port low from time 0) is the one of pad_ring_supply_tied_enable_power_up, which still applies to the input pads that keep a supply-tied enable; the chip preparation lists the pads on this option in power_up_sequence.reset_enabled_pads.",
+    "sources": [
+      {
+        "document": "google/skywater-pdk-libs-sky130_fd_io docs/user_guide.rst @ d3127132",
+        "statement": ":423-424 \"The enable_h signal is intended to be at logic 0 during the chip power-up sequence. During the power-up sequence this signal is driven low and the output driver is forced to a known state (Hi-Z).\""
+      },
+      {
+        "document": "google/skywater-pdk-libs-sky130_fd_io docs/user_guide.rst @ d3127132",
+        "statement": ":595 enable_h \"is guaranteed to establish early during the vddio power ramp ... When asserted (1), this signal guarantees that vddio is valid and that either hld_h_n=0 or all LV control signals are valid.\""
+      },
+      {
+        "document": "google/skywater-pdk-libs-sky130_fd_io docs/user_guide.rst @ d3127132",
+        "statement": ":684 enable_vddio \"lets the gpio know that VDDIO is either present (1) or absent (0) in VCCHIB domain. Currently, a skew of 100ns is allowed between enable_h and enable_vddio\""
+      },
+      {
+        "document": "efabless/caravel @ 27cbe49c90 verilog/rtl/mprj_io.v",
+        "statement": ":79-84 HLD_H_N = the pad's TIE_HI_ESD loopback, ENABLE_H = porb_h, ENABLE_VDDIO = core-domain constant; :110-115 the same for the second pad group."
+      }
+    ],
+    "label": "pad ring: output pads enabled by the declared reset port's receiver (IN_H)",
+    "consumers": [
+      "flow_chip_inputs (chip preparation, wrapper)",
+      "pad_ring_power_up.sequence (power_up_sequence.reset_enabled_pads)"
+    ],
+    "disclosure": "Outputs are high impedance for as long as the declared port is low, not only at power-up. The model checks only the ENABLE_VDDIO=0 / ENABLE_H=1 direction of the PDK manual sentence (user_guide.rst:684, 100 ns skew between enable_h and enable_vddio) and this wiring cannot produce it; read as a requirement that both rise within 100 ns, a constant ENABLE_VDDIO with a later ENABLE_H exceeds it, as Caravel's own reference does. A 10 ns delayed copy of the receiver on ENABLE_VDDIO passed the model too but needs a delay element nobody has measured; it is not part of this option. A floating declared port gives X outputs. The pad SDF of the small cases carries no routing parasitics. The reset length the generated bench applies after power-good is a separate convention."
   }
 }

@@ -27,6 +27,15 @@ def convention() -> dict:
     return json.loads(_TABLE.read_text())[KEY]
 
 
+RESET_ENABLE_KEY = "pad_ring_reset_receiver_enable"
+RESET_ENABLE_CONVENTION = "flow/rtl_conventions.json#" + RESET_ENABLE_KEY
+
+
+def reset_enable_convention() -> dict:
+    """The declared option that takes the output pads' ENABLE_H from a reset receiver."""
+    return json.loads(_TABLE.read_text())[RESET_ENABLE_KEY]
+
+
 def sequence(pads: dict) -> Optional[dict]:
     """The power-up record for the prepared ring, or None when no pad needs one.
 
@@ -64,11 +73,18 @@ def sequence(pads: dict) -> Optional[dict]:
         else:
             unclassified.append(str(port))
     entry = convention()
-    return {"convention": CONVENTION, "requirement": entry["requirement"],
-            "enable_pin": enable, "enable_source": rule["supply_tie_source"], "pads": tied,
-            "core_supply_ports": sorted(set(ports["core"])), "io_supply_ports": sorted(set(ports["io"])),
-            "ground_ports": sorted(set(ports["ground"])), "unclassified_supply_ports": sorted(unclassified),
-            "model_check": entry["model_check"], "sources": entry["sources"]}
+    reset_enabled = sorted(name for name, pad in (pads or {}).items()
+                           if isinstance(pad, dict) and enable in (pad.get("enable_net") or {}))
+    record = {"convention": CONVENTION, "requirement": entry["requirement"],
+              "enable_pin": enable, "enable_source": rule["supply_tie_source"], "pads": tied,
+              "core_supply_ports": sorted(set(ports["core"])), "io_supply_ports": sorted(set(ports["io"])),
+              "ground_ports": sorted(set(ports["ground"])), "unclassified_supply_ports": sorted(unclassified),
+              "model_check": entry["model_check"], "sources": entry["sources"]}
+    if reset_enabled:
+        # Only a chip that declares the option carries these keys; every other record is unchanged.
+        record["reset_enabled_pads"] = reset_enabled
+        record["reset_enable_convention"] = RESET_ENABLE_CONVENTION
+    return record
 
 
 def citation(record: dict) -> str:
