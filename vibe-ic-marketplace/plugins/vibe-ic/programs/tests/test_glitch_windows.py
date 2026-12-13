@@ -833,14 +833,37 @@ def test_incomplete_spot_checks_do_not_clear_the_row(
          "receivers": [{"inst": "rx", "pin": "A", "bound_v": 0.2}]}
         for i in range(10)
     ]
-    monkeypatch.setattr(glitch, "spice_views", lambda *args: ("cells", "models", {}))
+    spef = {"nets": {c["net"]: {"driver": {"declared_ohm": 80}, "sinks": [{"cell": "INV"}]} for c in cases}}
+    libs = [{"cells": {"INV": {}}}]
+    monkeypatch.setattr(glitch, "spice_views", lambda *args: ("cells", "models", {"inv": ["A", "Y"]}))
     monkeypatch.setattr(glitch, "choose_samples", lambda cases, *args: [(case, "bound") for case in cases])
     monkeypatch.setattr(glitch, "simulate_case", lambda case, *args: (
         {"receivers_v": {"rx/A": 0.1}} if int(case["net"]) < completed else {"reason": "deck_incomplete"}
     ))
-    report = glitch.correlate({}, cases, [], [], tmp_path, "VDD", "VSS", tmp_path, None)
+    report = glitch.correlate(spef, cases, libs, [], tmp_path, "VDD", "VSS", tmp_path, None)
     assert (report["decks"], report["simulated"], report["not_measured"]) == (10, completed, 10 - completed)
     assert glitch.row_verdict([{"violations": failures, "judged": 10}], report) == (count, reasons)
+
+
+@pytest.mark.parametrize("source, missing", [
+    ("", "INV"),
+    (".subckt FILL VDD VSS\n.ends\n", "INV"),
+    (".subckt INV A Y VDD VSS\n.ends\n", "DIODE"),
+], ids=["empty", "fill_only", "missing_load"])
+def test_direct_spot_keeps_both_states_when_a_victim_model_is_missing(tmp_path, source, missing):
+    spef = _spef("a")
+    spef["nets"]["v"] = {"driver": {"declared_ohm": 1000}, "sinks": [{"cell": "INV"}, {"cell": "DIODE"}]}
+    libs = [{"cells": {"INV": {}, "DIODE": {}}, "supplies": {"VDD": 1.8, "VSS": 0},
+             "path": "tt.lib", "temperature": 25}]
+    cases = [dict(_case(["a"], state), reason="bound", driver={}, peak_v=0.1, bound_v=0.2,
+                  margin_v=1.0, wire_ohm=20) for state in ("low", "high")]
+    cell = tmp_path / "cell.spice"
+    cell.write_text(source)
+    report = glitch.correlate(spef, cases, libs, [cell], tmp_path, "VDD", "VSS", tmp_path / "spot", None)
+    assert [(r["net"], r["state"]) for r in report["rows"]] == [("v", "low"), ("v", "high")]
+    assert all(f"receiver {missing}" in r["error"] for r in report["rows"])
+    assert (report["decks"], report["simulated"], report["not_measured"]) == (2, 0, 2)
+    assert glitch.row_verdict([{"violations": 0, "judged": 2}], report) == (None, {"spot_check_incomplete": 2})
 
 
 @pytest.mark.parametrize("source", ["", ".subckt FILL VDD VSS\n.ends\n", ".subckt BUF A Y\n.ends\n"],
