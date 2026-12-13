@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,8 @@ def test_only_native_chip_pad_rejection_uses_complete_icarus_population(tmp_path
         compiled = tool.get('simulator') == 'verilator'
         launched.append((compiled, [Path(b).name for b in tool['testbenches']]))
         log = directory / 'compiler.log'
-        log.write_text(f'%Error-UNSUPPORTED: {pads if error_source == "pad" else tmp_path / "cells.v"}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n')
+        log.write_text(f'%Error-UNSUPPORTED: {pads if error_source == "pad" else tmp_path / "cells.v"}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n'
+                       '%Error: Exiting due to 1 error(s)\n')
         rows = [{'name': 'Verilator.GLS' if compiled else 'Icarus.GLS',
                  'testbench': b, 'status': 'FAIL' if compiled else 'PASS',
                  'ran': True, 'exit_code': 1 if compiled else 0,
@@ -46,7 +48,7 @@ def test_only_native_chip_pad_rejection_uses_complete_icarus_population(tmp_path
         Commands(tmp_path), state={'nl': str(nl), 'sdf': {'nom': 'chip.sdf'}}, config=config)
     from flow_engine import ToolResult
     ToolResult(**result)  # the real table adapter's result contract
-    fallback = chip and error_source == 'pad' and not compiled_tests and compile_exit != 0
+    fallback = chip and not compiled_tests and compile_exit != 0
     if chip:
         assert launched[0][1] == ['short.v', 'extra.v']
     if fallback:
@@ -108,7 +110,8 @@ def test_a_replay_after_release_keeps_the_pad_model_disclosure(tmp_path, monkeyp
     def simulate(project, directory, tool, commands, *, state, config, first_stage_selection=None):
         compiled = tool.get('simulator') == 'verilator'
         log = directory / 'compiler.log'
-        log.write_text(f'%Error-UNSUPPORTED: {pads}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n')
+        log.write_text(f'%Error-UNSUPPORTED: {pads}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n'
+                       '%Error: Exiting due to 1 error(s)\n')
         rows = []
         for b in tool['testbenches']:
             if 'vibeic_ate_trace' in b:
@@ -175,13 +178,12 @@ def test_explicit_benches_leave_nothing_out(tmp_path):
 
 @pytest.mark.parametrize('other', [
     '%Error: {tb}:3:1: syntax error, unexpected IDENTIFIER',
-    '%Error-UNSUPPORTED: {tb}:7:5: Unsupported: fork statements',
     "%Error: Cannot find file containing module: 'missing_macro'",
     '%Error-PINNOTFOUND: {tb}:9:10: Pin not found: \'q\''])
 def test_a_pad_model_rejection_is_waived_only_when_it_is_the_only_compile_error(tmp_path, monkeypatch, other):
-    # The waiver says the compiled arm could not model the PDK pads. A compile
-    # error of anything else (the bench, a missing module, a pin) is the compile's
-    # own failure and must stay a FAIL, not ride along with the pad rejection.
+    # An UNSUPPORTED report says the compiled arm could not model a construct. A compile
+    # error of any other class (the bench, a missing module, a pin) is the compile's
+    # own failure and must stay a FAIL, not ride along with the UNSUPPORTED report.
     benches = declared_project(tmp_path, ['short.v'])
     folder = tmp_path / 'work/flow/chip'
     folder.mkdir(parents=True)
@@ -214,20 +216,268 @@ def test_a_pad_model_rejection_is_waived_only_when_it_is_the_only_compile_error(
     assert 'Verilator simulation not run' not in result['detail']
 
 
+_RMOS = '%Error-UNSUPPORTED: {pads}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n'
+
+
+def _compiled_failure(tmp_path, *logs):
+    """What the compiled arm returns for a failed compile whose reports are the given log texts."""
+    reports = []
+    for number, text in enumerate(logs):
+        log = tmp_path / f'compiler{number}.log'
+        log.write_text(text)
+        reports.append(str(log))
+    return {'native_steps': [{'status': 'FAIL', 'tests': 0, 'compile_exit_code': 1}], 'reports': reports}
+
+
 def test_the_native_pad_rejection_with_verilators_exit_summary_is_still_waived(tmp_path):
-    # Verilator closes every failed compile with an "Exiting due to N error(s)"
-    # line; that summary is not another error.
+    # Verilator closes every failed compile with an "Exiting due to N error(s)" line; that summary is not another error.
     pads = tmp_path / 'pads.v'
-    pads.write_text('module PAD(input A, output Y); assign Y=A; endmodule')
-    nl = tmp_path / 'chip.v'
-    nl.write_text('module chip(input a,output y); PAD p(a,y); endmodule')
-    log = tmp_path / 'compiler.log'
-    log.write_text(f'%Error-UNSUPPORTED: {pads}:85:12: Unsupported: Verilog 1995 gate primitive: rmos\n'
-                   '   85 |   rmos (Y, A, EN);\n      |   ^~~~\n%Error: Exiting due to 1 error(s)\n')
-    rows = [{'status': 'FAIL', 'tests': 0, 'compile_exit_code': 1}]
-    reason = gls_workload._pad_model_rejection(tmp_path, {'nl': str(nl)}, {'PAD_VERILOG_MODELS': [str(pads)]},
-                                               {'native_steps': rows, 'reports': [str(log)]})
+    log = _RMOS.format(pads=pads) + '   85 |   rmos (Y, A, EN);\n      |   ^~~~\n%Error: Exiting due to 1 error(s)\n'
+    reason = gls_workload._unsupported_only_compile(_compiled_failure(tmp_path, log))
     assert reason and 'rmos' in reason
+
+
+def test_a_compile_that_fails_with_only_unsupported_errors_is_not_measured_and_lists_every_one(tmp_path):
+    # Verilator names legal Verilog it does not implement %Error-UNSUPPORTED (warnings.rst, option
+    # UNSUPPORTED): a tool limit, so the arm measured nothing. Every message is kept verbatim.
+    first = '%Error-UNSUPPORTED: /pdk/pads.v:85:12: Unsupported: Verilog 1995 gate primitive: rmos'
+    second = '%Error-UNSUPPORTED: /work/chip.v:3:6: Unsupported: switch terminal connected to a non-scalar net reference'
+    log = (first + '\n   85 |   rmos (Y, A, EN);\n      |   ^~~~\n' + second + '\n%Error: Exiting due to 2 error(s)\n')
+    reason = gls_workload._unsupported_only_compile(_compiled_failure(tmp_path, log))
+    assert reason.splitlines() == [first, second]
+
+
+@pytest.mark.parametrize('log', [
+    # another error class beside the unsupported one
+    _RMOS + '%Error: {tb}:3:1: syntax error, unexpected IDENTIFIER\n%Error: Exiting due to 2 error(s)\n',
+    _RMOS + "%Error-PINNOTFOUND: {tb}:9:10: Pin not found: 'q'\n%Error: Exiting due to 2 error(s)\n",
+    _RMOS + "%Error: Cannot find file containing module: 'missing_macro'\n%Error: Exiting due to 2 error(s)\n",
+    # an error class alone
+    "%Error-PINNOTFOUND: {tb}:9:10: Pin not found: 'q'\n%Error: Exiting due to 1 error(s)\n",
+    # Verilator stopped at its error limit: later errors, of any class, were never printed
+    _RMOS + '%Error: Exiting due to too many errors encountered; --error-limit=50\n',
+    # a crash or internal error
+    _RMOS + '%Error: Internal Error: {tb}:1:1: bad tree\n%Error: Exiting due to 2 error(s)\n',
+    # the count of errors is not exactly the unsupported lines shown
+    _RMOS + '%Error: Exiting due to 2 error(s)\n',
+    _RMOS,
+    # a warning made fatal is a failure of its own
+    _RMOS + '%Error: Exiting due to 1 error(s), 3 warning(s)\n',
+    # a summary with nothing unsupported
+    '%Error: Exiting due to 1 error(s)\n', ''])
+def test_any_other_compile_outcome_stays_a_failure(tmp_path, log):
+    tb = tmp_path / 'tb.v'
+    pads = tmp_path / 'pads.v'
+    assert gls_workload._unsupported_only_compile(
+        _compiled_failure(tmp_path, log.format(tb=tb, pads=pads))) is None
+
+
+def test_every_compile_log_must_be_unsupported_only(tmp_path):
+    clean = _RMOS.format(pads='/pdk/pads.v') + '%Error: Exiting due to 1 error(s)\n'
+    bad = "%Error-PINNOTFOUND: /work/tb.v:9:10: Pin not found: 'q'\n%Error: Exiting due to 1 error(s)\n"
+    assert gls_workload._unsupported_only_compile(_compiled_failure(tmp_path, clean, clean))
+    assert gls_workload._unsupported_only_compile(_compiled_failure(tmp_path, clean, bad)) is None
+
+
+@pytest.mark.parametrize('row', [
+    {'status': 'PASS', 'tests': 3, 'compile_exit_code': 0},
+    {'status': 'FAIL', 'tests': 3, 'compile_exit_code': 0},
+    {'status': 'FAIL', 'tests': 0, 'compile_exit_code': 0}])
+def test_a_compile_that_did_not_fail_is_never_not_measured(tmp_path, row):
+    result = _compiled_failure(tmp_path, _RMOS.format(pads='/pdk/pads.v') + '%Error: Exiting due to 1 error(s)\n')
+    assert gls_workload._unsupported_only_compile({**result, 'native_steps': [row]}) is None
+
+
+def _chip_arm(tmp_path, monkeypatch, log_text):
+    """Run the GLS row for a routed chip whose compiled arm leaves `log_text`; returns (result, workload.json)."""
+    benches = declared_project(tmp_path, ['short.v'])
+    folder = tmp_path / 'work/flow/chip'
+    folder.mkdir(parents=True)
+    (folder / 'preparation.json').write_text('{}')
+    (folder / 'config.json').write_text(json.dumps({'DESIGN_NAME': 'chip'}))
+    nl = tmp_path / 'chip.v'
+    nl.write_text('module chip(input a,output y); assign y=a; endmodule')
+
+    def simulate(project, directory, tool, commands, *, state, config, first_stage_selection=None):
+        compiled = tool.get('simulator') == 'verilator'
+        log = directory / 'compiler.log'
+        log.write_text(log_text if compiled else '')
+        rows = [{'name': 'Verilator.GLS' if compiled else 'Icarus.GLS', 'testbench': b,
+                 'status': 'FAIL' if compiled else 'PASS', 'ran': True, 'exit_code': 1 if compiled else 0,
+                 'compile_exit_code': 1 if compiled else 0, 'tests': 0 if compiled else 1,
+                 'passed': 0 if compiled else 1} for b in tool['testbenches']]
+        return {'metrics': {'gls_failures': len(rows) if compiled else 0,
+                            'sdf_delays_applied': 0 if compiled else 20, 'sdf_annotation_errors': 0},
+                'reports': [log], 'tool_seconds': 0, 'exit_code': 1 if compiled else 0, 'native_steps': rows}
+
+    monkeypatch.setattr(flow_native_verification, 'gls', simulate)
+    result = gls_workload.run(tmp_path, tmp_path, {'testbenches': list(map(str, benches))},
+        Commands(tmp_path), state={'nl': str(nl), 'sdf': {'nom': 'chip.sdf'}}, config={'DESIGN_NAME': 'chip'})
+    return result, json.loads((tmp_path / 'workload.json').read_text())
+
+
+def _assert_not_measured_with_disclosure(result, summary, log_text):
+    """The compiled arm earns no credit, lists every UNSUPPORTED message, and Icarus alone decides the row."""
+    errors = [line for line in log_text.splitlines() if line.startswith('%Error-UNSUPPORTED')]
+    assert errors
+    arms = summary['not_run_arms']
+    assert arms and all(r['status'] == 'NOT_MEASURED' and not r['ran'] and r['exit_code'] is None for r in arms)
+    for line in errors:
+        assert all(line in r['detail'] for r in arms) and line in result['detail']
+    assert 'Verilator simulation not run' in result['detail']
+    assert all(r['name'] == 'Icarus.GLS' and r['status'] == 'PASS' for r in result['native_steps'])
+    assert summary['metric_engines']['gls_failures'] == ['Icarus.GLS']
+    assert result['metrics']['gls_failures'] == 0
+    assert not any(r['name'] == 'Verilator.GLS' and r['ran'] for r in summary['native_steps'])
+
+
+def test_the_real_chips_pad_model_errors_leave_the_arm_not_measured_and_icarus_decides(tmp_path, monkeypatch):
+    # The shape of the routed Subservient chip: 5 errors in the PDK pad model file, 36 at the netlist pins.
+    pdk = '/pdk/sky130A/libs.ref/sky130_fd_io/verilog/sky130_fd_io.v'
+    lines = [f'%Error-UNSUPPORTED: {pdk}:{n}:9: Unsupported: switch terminal must be a scalar net'
+             for n in (5679, 5680, 5681, 5947, 5948)]
+    lines += [f'%Error-UNSUPPORTED: /work/chip.v:{100 + 7 * n}:6: Unsupported: switch terminal connected '
+              'to a non-scalar net reference' for n in range(36)]
+    log = '\n'.join(lines) + '\n%Error: Exiting due to 41 error(s)\n'
+    result, summary = _chip_arm(tmp_path, monkeypatch, log)
+    _assert_not_measured_with_disclosure(result, summary, log)
+
+
+def test_an_icarus_failure_still_fails_the_row_when_the_compiled_arm_is_not_measured(tmp_path, monkeypatch):
+    # The verdict is the SDF replay's: NOT_MEASURED on one arm never turns a failing replay into a pass.
+    log = _RMOS.format(pads='/pdk/pads.v') + '%Error: Exiting due to 1 error(s)\n'
+
+    def simulate(project, directory, tool, commands, *, state, config, first_stage_selection=None):
+        compiled = tool.get('simulator') == 'verilator'
+        (directory / 'compiler.log').write_text(log if compiled else '')
+        rows = [{'name': 'Verilator.GLS' if compiled else 'Icarus.GLS', 'testbench': b,
+                 'status': 'FAIL', 'ran': True, 'exit_code': 1, 'compile_exit_code': 1 if compiled else 0,
+                 'tests': 0 if compiled else 4, 'passed': 0 if compiled else 3, 'failures': 0 if compiled else 1}
+                for b in tool['testbenches']]
+        return {'metrics': {'gls_failures': len(rows) if compiled else 1, 'sdf_delays_applied': 20,
+                            'sdf_annotation_errors': 0}, 'reports': [directory / 'compiler.log'],
+                'tool_seconds': 0, 'exit_code': 1, 'native_steps': rows}
+
+    benches = declared_project(tmp_path, ['short.v'])
+    (tmp_path / 'work/flow/chip').mkdir(parents=True)
+    (tmp_path / 'work/flow/chip/preparation.json').write_text('{}')
+    (tmp_path / 'work/flow/chip/config.json').write_text(json.dumps({'DESIGN_NAME': 'chip'}))
+    nl = tmp_path / 'chip.v'
+    nl.write_text('module chip(input a,output y); assign y=a; endmodule')
+    monkeypatch.setattr(flow_native_verification, 'gls', simulate)
+    result = gls_workload.run(tmp_path, tmp_path, {'testbenches': list(map(str, benches))},
+        Commands(tmp_path), state={'nl': str(nl), 'sdf': {'nom': 'chip.sdf'}}, config={'DESIGN_NAME': 'chip'})
+    assert result['metrics']['gls_failures'] == 1
+    assert any(r['name'] == 'Icarus.GLS' and r['status'] == 'FAIL' for r in result['native_steps'])
+
+
+# ---- real Verilator: every reviewer counterexample of the earlier ownership rules ----
+
+needs_verilator = pytest.mark.skipif(not shutil.which('verilator'), reason='needs the EDA image (verilator)')
+_BODY = '(inout A, inout PAD, input S); tran sw (PAD, A); endmodule\n'
+_NETLIST = "module chip(inout [3:0] v, inout a);\n PADCELL u_pad (.A(a), .S(1'b0),\n    .PAD(v[1]));\nendmodule\n"
+
+
+def _real_compile(tmp_path, netlist, **files):
+    """Compile with the compiled arm's own argv shape on real Verilator; returns the compile log text."""
+    import subprocess
+    nl = tmp_path / 'chip.v'
+    nl.write_text(netlist)
+    paths = []
+    for name, text in files.items():
+        path = tmp_path / 'src' / f'{name}.v'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+        paths.append(str(path))
+    run = subprocess.run(['verilator', '--binary', '--timing', '-j', '1', '-Wno-fatal', '--threads', '1',
+                          '-DFUNCTIONAL', '-DUNIT_DELAY=', '--Mdir', str(tmp_path / 'build'), '-o', 'sim_gls',
+                          '--top-module', 'chip', str(nl), *paths], cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode, 'Verilator must really reject the design'
+    return run.stdout + run.stderr
+
+
+_SWITCH = 'switch terminal connected to a non-scalar net reference'
+# (name, netlist, source files): each is a case an earlier ownership rule judged by "whose module is it".
+_COUNTEREXAMPLES = {
+    'line_directive_in_a_user_file': (
+        _NETLIST.replace('PADCELL', 'NONPAD'),
+        {'pads': 'module PADCELL' + _BODY, 'user': '`line 1 "{src}/pads.v" 0\nmodule NONPAD' + _BODY}),
+    'line_directive_in_the_netlist': (
+        _NETLIST.replace('PADCELL', 'NONPAD') + '`line 1 "{src}/pads.v" 0\nmodule NONPAD' + _BODY,
+        {'pads': 'module PADCELL' + _BODY}),
+    'line_directive_relative_path': (
+        _NETLIST.replace('PADCELL', 'NONPAD'),
+        {'pads': 'module PADCELL' + _BODY, 'user': '`line 1 "src/pads.v" 0\nmodule NONPAD' + _BODY}),
+    'declared_pad_instantiates_a_user_module_with_the_tran': (
+        _NETLIST,
+        {'pads': 'module PADCELL(inout A, inout PAD, input S); INNER i (.A(A), .PAD(PAD), .S(S)); endmodule\n',
+         'user': 'module INNER' + _BODY}),
+    'plain_non_pad_module': (
+        _NETLIST.replace('PADCELL', 'NONPAD'),
+        {'pads': 'module PADCELL' + _BODY, 'user': 'module NONPAD' + _BODY}),
+    'user_module_takes_a_pad_name_from_an_inactive_ifdef': (
+        _NETLIST,
+        {'pads': '`ifndef FUNCTIONAL\nmodule PADCELL' + _BODY + '`endif\n', 'user': 'module PADCELL' + _BODY}),
+    'user_module_included_by_the_declared_file': (
+        _NETLIST.replace('PADCELL', 'NONPAD'),
+        {'pads': '`include "{src}/u.vh"\nmodule PADCELL' + _BODY, 'u': 'module NONPAD' + _BODY}),
+    'parameterised_pad': (
+        _NETLIST.replace('PADCELL u_pad', 'PADCELL #(.W(2)) u_pad'),
+        {'pads': 'module PADCELL #(parameter W = 1)(inout A, inout PAD, input S); tran sw (PAD, A); endmodule\n'}),
+    'tran_directly_in_the_netlist': (
+        'module chip(inout [3:0] v, inout a);\n tran t (v[1], a);\nendmodule\n', {}),
+    'pad_model_without_a_tran_beside_a_user_tran': (
+        _NETLIST.replace('PADCELL', 'NONPAD'),
+        {'pads': 'module PADCELL' + _BODY.replace(' tran sw (PAD, A);', ''), 'user': 'module NONPAD' + _BODY})}
+
+
+@needs_verilator
+@pytest.mark.parametrize('name', list(_COUNTEREXAMPLES))
+def test_every_earlier_counterexample_is_not_measured_with_full_disclosure_and_no_credit(tmp_path, monkeypatch, name):
+    netlist, files = _COUNTEREXAMPLES[name]
+    src = tmp_path / 'src'
+    files = {key: text.replace('{src}', str(src)) for key, text in files.items()}
+    if 'u' in files:      # `include target, not a compile source
+        (src).mkdir()
+        (src / 'u.vh').write_text(files.pop('u'))
+    netlist = netlist.replace('{src}', str(src))
+    log = _real_compile(tmp_path, netlist, **files)
+    errors = [x for x in log.splitlines() if x.startswith('%Error') and not x.startswith('%Error: Exiting')]
+    assert errors and all(x.startswith('%Error-UNSUPPORTED') for x in errors), log
+    work = tmp_path / 'arm'
+    work.mkdir()
+    result, summary = _chip_arm(work, monkeypatch, log)
+    _assert_not_measured_with_disclosure(result, summary, log)
+
+
+@needs_verilator
+@pytest.mark.parametrize('name,netlist,files,kind', [
+    ('pin_not_found', "module chip(inout a, output y);\n USER u (.nope(a), .y(y));\nendmodule\n",
+     {'user': 'module USER(input a, output y); assign y = a; endmodule\n'}, 'PINNOTFOUND'),
+    ('missing_module', 'module chip(input a, output y);\n GONE g (.a(a), .y(y));\nendmodule\n', {}, 'Cannot find'),
+    ('syntax_error', 'module chip(input a, output y);\n assign y = ;\nendmodule\n', {}, 'syntax error')])
+def test_a_design_error_that_is_not_unsupported_still_fails(tmp_path, name, netlist, files, kind):
+    log = _real_compile(tmp_path, netlist, **files)
+    assert kind in log
+    assert gls_workload._unsupported_only_compile(_compiled_failure(tmp_path, log)) is None
+
+
+@needs_verilator
+def test_a_real_design_error_printed_beside_or_instead_of_unsupported_decides_the_arm(tmp_path):
+    # Verilator may stop at the design error (a pin that does not exist) before it reaches the pad's unsupported
+    # switch, as it does here: what it printed decides. Any class besides UNSUPPORTED means FAIL; a log with
+    # nothing else would mean the arm measured nothing, and the Icarus replay (which compiles the whole
+    # design) still decides.
+    netlist = ("module chip(inout [3:0] v, inout a);\n PADCELL u_pad (.A(a), .S(1'b0),\n    .PAD(v[1]));\n"
+               ' USER u (.nope(a));\nendmodule\n')
+    log = _real_compile(tmp_path, netlist, pads='module PADCELL' + _BODY,
+                        user='module USER(input a); endmodule\n')
+    classes = {x.split(':')[0] for x in log.splitlines()
+               if x.startswith('%Error') and not x.startswith('%Error: Exiting')}
+    assert '%Error-PINNOTFOUND' in classes
+    reason = gls_workload._unsupported_only_compile(_compiled_failure(tmp_path, log))
+    assert (reason is None) == (classes != {'%Error-UNSUPPORTED'})
+    assert reason is None
 
 
 def test_a_replay_does_not_judge_case_benches_a_later_row_wrote(tmp_path):

@@ -146,32 +146,47 @@ def _produce_directed_benches(project, directory):
     return selected, path
 
 
-def _pad_model_rejection(project, state, config, result):
-    """Read Verilator's native unsupported-model errors, never infer capability."""
-    import sdf_gate_sim as native
+def _unsupported_only_compile(result):
+    """Verilator's own "not implemented" verdict, read from its compile logs.
 
+    `%Error-UNSUPPORTED` is Verilator's name for an error that "a construct
+    might be legal according to IEEE but is not currently supported by
+    Verilator" (Verilator docs/guide/warnings.rst, option UNSUPPORTED; code
+    E_UNSUPPORTED in src/V3Error.h): a tool limit, not a finding about the
+    design. Verilator ends every failed compile with `Exiting due to N
+    error(s)` (src/V3Error.cpp) or, at --error-limit (default 50,
+    docs/guide/exe_verilator.rst), `Exiting due to too many errors`. A compile that
+    fails with nothing but that class measured nothing, so the arm is
+    NOT_MEASURED (no credit); the Icarus SDF replay still simulates every
+    construct and decides the row. Anything else (another %Error class, the
+    `too many errors` stop, a crash, an error count that is not exactly the
+    UNSUPPORTED lines, a fatal warning) returns None: the compile failed as on main.
+    """
     rows = result.get('native_steps') or []
     if not rows or any(row['status'] != 'FAIL' or row.get('tests')
                        or not row.get('compile_exit_code') for row in rows):
         return None
-    declared = [Path(p) if Path(p).is_absolute() else project / p
-                for p in config.get('PAD_VERILOG_MODELS') or []]
-    closure = native.verilog_model_closure(declared,
-        native.netlist_used_cells(Path(state['nl']).read_text()))
-    pads = {path.resolve() for path in [*declared, *map(Path, closure['files'])]}
     errors = []
     for report in result.get('reports', []):
         path = Path(report)
         if path.suffix != '.log' or not path.is_file():
             continue
+        found, summary = [], []
         for line in path.read_text(errors='replace').splitlines():
-            if not re.match(r'%Error\b', line) or re.match(r'%Error: Exiting due to \d+ error', line):
+            if not re.match(r'%Error\b', line):
                 continue
-            match = re.match(r'%Error-UNSUPPORTED:\s+(.+?):\d+(?::\d+)?:', line)
-            if not match or Path(match[1]).resolve() not in pads:
-                # Any other compile error is the compile's own failure: nothing is waived.
+            exiting = re.fullmatch(r'%Error: Exiting due to (\d+) error\(s\)', line)
+            if exiting:
+                summary.append(int(exiting[1]))
+            elif re.match(r'%Error-UNSUPPORTED:\s+.+?:\d+(?::\d+)?:\s', line):
+                found.append(line)
+            else:
                 return None
-            errors.append(line)
+        if found and summary != [len(found)]:
+            return None
+        if summary and not found:
+            return None
+        errors.extend(found)
     return '\n'.join(dict.fromkeys(errors)) or None
 
 
@@ -257,21 +272,21 @@ def run(project, directory, tool, commands, *, state, config):
              'dump_activity': False,
              'testbenches': list(map(str, benches))}, type(commands)(functional_dir),
             state=state, config=config)
-        reason = _pad_model_rejection(project, state, config, functional) if chip else None
+        reason = _unsupported_only_compile(functional) if chip else None
         if reason:
             # The compiler ran; the compiled simulation did not. Its rejected
             # models and error remain in the native reports, with no PASS credit.
             functional = {**functional, 'metrics': {}, 'exit_code': None,
-                'pad_models_unsupported': reason,
+                'unsupported_compile': reason,
                 'native_steps': [{**row, 'native_compile_status': row['status'],
                     'native_compile_exit_code': row.get('compile_exit_code'), 'compile_ran': row['ran'],
                     'status': 'NOT_MEASURED', 'ran': False, 'exit_code': None,
                     'detail': reason} for row in functional['native_steps']]}
         results.append(functional)
-    measured = [result for result in results if not result.get('pad_models_unsupported')]
+    measured = [result for result in results if not result.get('unsupported_compile')]
     rows, not_run = [], []
     for result in results:
-        selected = not_run if result.get('pad_models_unsupported') else rows
+        selected = not_run if result.get('unsupported_compile') else rows
         selected.extend(result.get('native_steps') or [{'name': 'GLS', 'ran': False, 'exit_code': None,
                                                    'status': 'NOT_MEASURED', 'detail': result.get('detail', '')}])
         reports.extend(result['reports'])
@@ -338,9 +353,9 @@ def run(project, directory, tool, commands, *, state, config):
                  'whole suite: ' + ', '.join(bench.name for bench in replayed) + '. No bench runs at zero delay only.')
     combined = commands.result(metrics, [*reports, summary],
         scope + ' Corners replayed with SDF: ' + (', '.join(corners) or 'none')
-        + ('. Verilator simulation not run: ' + results[-1]['pad_models_unsupported']
+        + ('. Verilator simulation not run: ' + results[-1]['unsupported_compile']
            + '. Failures and native case population come from the complete Icarus replay.'
-           if results[-1].get('pad_models_unsupported') else
+           if results[-1].get('unsupported_compile') else
            '. The whole suite also runs in compiled zero-delay simulation. Both arms must pass; '
            'unexecuted or undecided checks remain NOT_MEASURED.')
         + ' Failure counts cover completed runs only.' + left_out_detail(left_out)
