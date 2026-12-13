@@ -1953,6 +1953,38 @@ def test_fault_matrix_refuses_swapped_preload_flags(state):
         grader._matrix_records(hits, [swapped], 4, "vvp")
 
 
+@pytest.mark.parametrize("table,checks", [("parallel_events.hex", 12), ("p_rows.hex", 18)])
+def test_parallel_shard_refuses_an_incomplete_walk(tmp_path, table, checks):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    program = (_par_program() if table == "parallel_events.hex" else
+               _par_long_program([(1, 0, 1), (0, 1, 1), (1, 1, 0)], shift_outputs=False))
+    netlist, models, patterns = (tmp_path / name for name in ("chip.v", "cells.v", "program.json"))
+    netlist.write_text(PAR_NETLIST)
+    models.write_text(PAR_MODELS)
+    patterns.write_text(json.dumps(program))
+    fault = 2 * grader.fault_sites(PAR_NETLIST, "chip")[1].index("si")
+    work = tmp_path / "grade"
+    prepared = grader.grade(netlist, "chip", [models], patterns, work, model="transition", delay_ps=2400,
+                            logic=PAR_LOGIC, parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1},
+                            fault_subset=[fault], prepare_shards=1)
+    assert prepared["fault_simulation"]["fault_free_checks"] == checks
+    output = tmp_path / "shard.json"
+    assert grader.run_fault_shard(work, fault, fault, output)
+    complete = grader.merge_fault_shards(work, [output])
+    assert complete["status"] == "PASS" and complete["classes"]["undetected"] == ["si str"]
+
+    # A partial final hex word still fills the array. Losing the strobe shortens a miss.
+    # Losing the offset produces a hard hit outside the program's compare events.
+    path = work / table
+    path.write_bytes(path.read_bytes()[:-2])
+    grader.run_fault_shard(work, fault, fault, output)
+    log = (tmp_path / f"parallel_{fault}_{fault}.log").read_text()
+    assert "$finish called" in log and "$readmemh" not in log
+    assert grader.merge_fault_shards(work, [output])["status"] == "NOT_MEASURED"
+
+
 @pytest.mark.parametrize("model", ["stuck_at", "transition"])
 @pytest.mark.parametrize("final_unload", [True, False], ids=["late_shift", "missing_final_unload"])
 def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unload):
