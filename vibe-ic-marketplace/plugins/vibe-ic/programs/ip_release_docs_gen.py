@@ -1204,7 +1204,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     import importlib
     import time
     from dataclasses import asdict
+    from flow_activity import _paths, _word
     from flow_engine import NativeChain, ToolResult
+    from flow_native_adapters import Commands
     import ip_integration_check
     import release_docs_check
 
@@ -1240,12 +1242,25 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     kit = read_kit(project, name, views)
     if not kit.verilog:
         return ToolResult(detail="The exported IP netlist is empty.").__dict__
-    macro = kit.lef.get("macro")
-    if macro and not kit.lef["macro_count"]:
-        # The pin reader can recover pins before EOF. END may share a line with other tokens.
-        lef = re.sub(r"#.*", "", _read_view(views, ".lef"))
-        if not re.search(rf"(?i)(?<!\S)END\s+{re.escape(macro)}(?!\S)", lef):
-            return ToolResult(detail=f"The exported IP LEF is missing END {macro}.").__dict__
+    # OpenDB freezes a master at macroEnd. A pin END or another complete
+    # master is insufficient. Keep counting original PINs above, before OpenDB
+    # coalesces repeated declarations into one terminal.
+    tech = _paths(config.get("TECH_LEFS"), project, config.get("DEFAULT_CORNER", ""))
+    script = "\n".join([
+        "set exit_on_error 1",
+        *("read_lef -tech " + _word(path.resolve()) for path in tech),
+        "read_lef " + _word(views[".lef"].resolve()),
+        "set master [[ord::get_db] findMaster " + _word(name) + "]",
+        'if {$master ne "NULL" && [$master isFrozen]} { puts "MACRO [$master getName]" }',
+    ])
+    commands = Commands(directory)
+    read = commands.run(["openroad", "-no_init", "-threads", "1", "-exit", "/dev/stdin"],
+                        input_text=script + "\n")
+    logs = [record["log"] for record in commands.records]
+    if read is None or read.returncode or f"MACRO {name}" not in read.stdout.splitlines():
+        return ToolResult(detail=f"OpenROAD could not read a complete LEF MACRO {name}.",
+                          reports=logs, tool_seconds=commands.seconds).__dict__
+    result.reports.extend(logs)
     documents = project / doc_dir("ip") / name
     written, derived, holes = emit(project, documents, kit)
     findings, checked = release_docs_check.check_release(project, "ip", documents, name,
