@@ -59,12 +59,36 @@ class GlitchShards:
 
     def save(self, data):
         self.root.mkdir(parents=True, exist_ok=True)
+        # Only the coordinator builds the spot decks. Keep its ordered sources,
+        # including generated pad cells, before the preparation directory goes away.
+        if data.get("spice_available"):
+            try:
+                sources = [Path(p).read_bytes() for p in data["settings"]["cell_sources"]]
+            except OSError as exc:
+                data = dict(data, cell_spice_error=str(exc))
+            else:
+                data = dict(data, cell_spice=sources)
 
         def write(stream):
             with gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=1) as compressed:
                 pickle.dump(data, compressed, protocol=5)
 
         _publish(self.prepared, write)
+
+    def spot_sources(self, prepared):
+        if "cell_spice_error" in prepared:
+            raise OSError(prepared["cell_spice_error"])
+        if "cell_spice" not in prepared:  # path-only rounds
+            return prepared["settings"]["cell_sources"]
+        import vibeic_temp
+
+        folder = Path(vibeic_temp.mkdtemp(prefix="glitch-cells-"))
+        sources = []
+        for index, content in enumerate(prepared["cell_spice"]):
+            path = folder / f"{index}.spice"
+            path.write_bytes(content)
+            sources.append(str(path))
+        return sources
 
     def load(self):
         # The round is millions of long-lived objects: collecting garbage while they load costs as much as

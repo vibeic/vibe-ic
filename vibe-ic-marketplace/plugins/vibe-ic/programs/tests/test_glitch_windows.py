@@ -843,6 +843,33 @@ def test_incomplete_spot_checks_do_not_clear_the_row(
     assert glitch.row_verdict([{"violations": failures, "judged": 10}], report) == (count, reasons)
 
 
+@pytest.mark.parametrize("source", ["", ".subckt FILL VDD VSS\n.ends\n", ".subckt BUF A Y\n.ends\n"],
+                         ids=["empty", "fill_only", "missing_receiver"])
+def test_sharded_spot_keeps_the_required_victim_when_its_receiver_is_missing(tmp_path, source):
+    from glitch_shards import GlitchShards
+
+    spef = _spef("a")
+    spef["nets"]["v"] = {"driver": {"declared_ohm": 1000}, "sinks": [{"cell": "INV"}]}
+    spef["nets"]["w"] = {"driver": {"declared_ohm": 500}, "sinks": [{"cell": "BUF"}]}
+    libs = [{"cells": {"INV": {}, "BUF": {}}, "supplies": {"VDD": 1.8, "VSS": 0},
+             "path": "tt.lib", "temperature": 25}]
+    worst = dict(_case(["a"]), reason="bound", driver={}, peak_v=0.1, bound_v=0.2, margin_v=1.0, wire_ohm=20)
+    other = dict(worst, net="w", bound_v=0.1, wire_ohm=10, holding_ohm=500,
+                 receivers=[dict(worst["receivers"][0], cell="BUF")])
+    cell = tmp_path / "cell.spice"
+    cell.write_text(source)
+    shards = GlitchShards(tmp_path / "shards")
+    shards.save({"spice_available": True, "settings": {"cell_sources": [str(cell)]}})
+    cell.rename(tmp_path / "gone")
+    sources = shards.spot_sources(shards.load())
+    report = glitch.correlate(spef, [worst, other], libs, sources, tmp_path, "VDD", "VSS",
+                              tmp_path / "spot", None, count=1, sharded=True)
+    assert [row["net"] for row in report["rows"]] == ["v"]
+    assert "receiver INV" in report["rows"][0]["error"]
+    assert (report["decks"], report["simulated"], report["not_measured"]) == (1, 0, 1)
+    assert glitch.row_verdict([{"violations": 0, "judged": 2}], report) == (None, {"spot_check_incomplete": 1})
+
+
 @pytest.mark.parametrize("original, expected", [
     (None, None),
     ("option klu", "option klu\nset num_threads=1\n"),
