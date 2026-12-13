@@ -364,12 +364,13 @@ def strip_comments(text: str) -> str:
 
 # ── LEF ───────────────────────────────────────────────────────────────────
 _LEF_MACRO_RE = re.compile(r"(?m)^\s*MACRO\s+(\S+)")
-#: `MACRO n … END n`, name back-referenced so the block cannot run past its own
-#: END into the next macro. Pin parsing is scoped to this block: an unscoped
-#: scan over the whole file merges two macros' interfaces into one set.
+#: Take the last matching END before the next MACRO. An earlier END can
+#: close a namesake PIN. A header comment needs whitespace before the
+#: hash, which is also legal inside a name.
 _LEF_MACRO_BLOCK_RE = re.compile(
-    r"(?m)^[ \t]*MACRO\s+(?P<name>\S+)[ \t]*$(?P<body>.*?)"
-    r"^[ \t]*END\s+(?P=name)[ \t]*$", re.S)
+    r"(?m)^[ \t]*MACRO\s+(?P<name>\S+)(?:[ \t]+#.*)?[ \t]*\n"
+    r"(?P<body>(?:(?![ \t]*MACRO\s).*\n)*)"
+    r"^[ \t]*END\s+(?P=name)(?!\S)")
 #: Pin geometry. A `PIN` carries its routable area as `RECT`/`POLYGON` inside
 #: one or more `PORT` groups. UPSTREAM CONTEXT (`librelane/scripts/magic/
 #: lef.tcl`, read out of the pinned image): the LEF is written by
@@ -388,11 +389,11 @@ _LEF_OBS_RE = re.compile(r"(?m)^[ \t]*OBS\b")
 _LEF_FOREIGN_STRIP_RE = re.compile(r"\bFOREIGN\b[^;]*;", re.IGNORECASE)
 _LEF_BUSBITCHARS_RE = re.compile(
     r"BUSBITCHARS\s+\"(..)\"\s*;", re.IGNORECASE)
-#: A PIN block: `PIN <n> … END <n>`. Non-greedy body, name back-referenced so
-#: the block cannot run past its own END into the next pin.
+#: Keep each PIN declaration, including one written on a single line.
+#: A PORT's unnamed END does not close the PIN.
 _LEF_PIN_BLOCK_RE = re.compile(
-    r"(?m)^[ \t]*PIN\s+(?P<name>\S+)[ \t]*$(?P<body>.*?)"
-    r"^[ \t]*END\s+(?P=name)[ \t]*$", re.S)
+    r"(?m)^[ \t]*PIN\s+(?P<name>\S+)(?=\s)(?P<body>.*?)"
+    r"(?<!\S)END\s+(?P=name)[ \t]*$", re.S)
 _LEF_USE_RE = re.compile(r"\bUSE\s+(\w+)\s*;", re.IGNORECASE)
 _LEF_DIRECTION_RE = re.compile(
     r"\bDIRECTION\s+(INPUT|OUTPUT|INOUT|FEEDTHRU)\s*;", re.IGNORECASE)

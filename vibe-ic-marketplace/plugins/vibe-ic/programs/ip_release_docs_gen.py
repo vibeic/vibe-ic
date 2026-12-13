@@ -1265,6 +1265,9 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     if read is None or read.returncode or f"MACRO {name} FROZEN 1" not in read.stdout.splitlines():
         return ToolResult(detail=f"OpenROAD could not read a complete LEF MACRO {name}.",
                           reports=logs, tool_seconds=commands.seconds).__dict__
+    if macro and macro != name:
+        return ToolResult(detail=f"The LEF pin reader selected {macro} instead of OpenROAD's {name}.",
+                          reports=logs, tool_seconds=commands.seconds).__dict__
     result.reports.extend(logs)
     documents = project / doc_dir("ip") / name
     written, derived, holes = emit(project, documents, kit)

@@ -285,3 +285,51 @@ def test_native_export_uses_the_selected_gds_top(tmp_path, monkeypatch, case):
     assert engine.evaluate(engine.ToolResult(**result), checks) == expected, result
     assert checks[0]["status"] == expected
     assert (project / doc_dir("ip") / name).exists() == (expected == "PASS")
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("selected", "PASS"), ("duplicate", "FAIL"), ("other", "NOT_MEASURED"),
+    ("compact_duplicate", "FAIL"), ("compact_extra", "FAIL"),
+])
+def test_commented_lef_master_selection(tmp_path, monkeypatch, case, expected):
+    monkeypatch.setattr(kit_fixture, "SUBJECT", "clk")
+    project, name, state, tool = native_release(tmp_path, monkeypatch)
+    lef = Path(state.get("lef"))
+    text = lef.read_text()
+    macro = text[text.index("MACRO "):text.index("END LIBRARY")]
+    sibling = kit_fixture.LEF.format(name="other")
+    sibling = sibling[sibling.index("MACRO "):sibling.index("END LIBRARY")]
+    sibling = sibling.replace("120.000 BY 80.000", "150.000 BY 85.000")
+    sibling = sibling.replace("DIRECTION INPUT", "DIRECTION OUTPUT")
+    selected = macro.replace(f"MACRO {name}", f"MACRO {name} # selected")
+    if case == "other":
+        # Only the sibling has a standalone header the pin reader can scope.
+        sibling = sibling.replace("MACRO other", "MACRO other # sibling")
+        selected = macro.replace(f"MACRO {name}\n  CLASS", f"MACRO {name} CLASS").replace("dout", "diag_out")
+    elif case != "selected":
+        pin = macro[macro.index("  PIN dout"):macro.index("  PIN VPWR")]
+        if case.startswith("compact_"):
+            pin = "  " + " ".join(pin.split()) + "\n"
+            if case == "compact_extra":
+                pin = pin.replace("dout", "diag_out")
+        selected = selected.replace("  OBS", pin + "  OBS")
+    lef.write_text(text.replace(macro, sibling + selected))
+
+    result = adapters.execute(project, project / "step", tool,
+        {"delivery_target": "ip_hardmacro"}, state=state,
+        config={"DESIGN_NAME": name, "DEFAULT_CORNER": "nominal"})
+    assert engine.evaluate(engine.ToolResult(**result), []) == expected, result
+    docs = project / doc_dir("ip") / name
+    if case == "other":
+        assert not docs.exists()
+        return
+    sheet = (docs / "IP_DATASHEET.md").read_text()
+    guide = (docs / "IP_INTEGRATION_GUIDE.md").read_text()
+    for doc in (sheet, guide):
+        assert f"| LEF MACRO name | {name} |" in doc
+        assert "| Macro width (um) | 120 |" in doc and "| Macro height (um) | 80 |" in doc
+    assert "120 x 80 um outline" in guide
+    assert "| clk | input | 1 |" in sheet
+    assert f"| dout | output | {2 if case.endswith('duplicate') else 1} |" in sheet
+    if case == "compact_extra":
+        assert "| diag_out | output | 1 |" in sheet
