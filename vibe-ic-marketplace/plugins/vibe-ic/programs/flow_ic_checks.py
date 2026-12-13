@@ -122,7 +122,8 @@ class ElectricalRules(Step):
             if parsed[name] is not None:
                 metrics[f"cvc_{name}"] = parsed[name]
         if parsed["result"] in {"PASS", "FAIL"}:
-            metrics.update(declared_max_supply_overvoltage(root, text, commands, self.config.get("DESIGN_DIR")))
+            metrics.update(declared_max_supply_overvoltage(root, text, commands, self.config.get("DESIGN_DIR"),
+                                                           pdk_name=self.config.get("PDK")))
         return {}, metrics
 
 
@@ -186,8 +187,11 @@ def overvoltage_coverage(parsed, text):
     return 0, None
 
 
-def declared_max_supply_overvoltage(root, cvcrc, commands, project):
-    """Rerun the same native CVC deck and rating table with each rail at its declared maximum."""
+def declared_max_supply_overvoltage(root, cvcrc, commands, project, pdk_name=None):
+    """Rerun the same native CVC deck with each rail at its declared maximum.
+
+    The table is the PDK's own, with the core devices' ratings raised to the operating range the PDK documents
+    (documented_operating_ratings); the nominal run keeps the PDK table unchanged."""
     import gzip
     from flow109_final_perc import _parse_native_cvc_report
     from signoff_inputs import declared_supply_maxima
@@ -210,8 +214,15 @@ def declared_max_supply_overvoltage(root, cvcrc, commands, project):
     report.unlink(missing_ok=True)
     Path(f"{report}.error.gz").unlink(missing_ok=True)
     config = root / "cvcrc.declared_max"
-    config.write_text(cvcrc.replace(str(root / "top.power"), str(root / "top.declared_max.power"))
-                      .replace(str(root / "report.rpt"), str(report)))
+    from _cvc_pdk import documented_operating_ratings
+    deck = cvcrc.replace(str(root / "top.power"), str(root / "top.declared_max.power")).replace(str(root / "report.rpt"), str(report))
+    models, documented = documented_operating_ratings(
+        (root / "models").read_text() if (root / "models").is_file() else "", pdk_name)
+    record["documented_ratings"] = documented
+    if documented:
+        (root / "models.declared_max").write_text(models)
+        deck = deck.replace(str(root / "models"), str(root / "models.declared_max"))
+    config.write_text(deck)
     try:
         completed(commands.run(["cvc_rv", config]), "CVC at the declared maximum supply")
     except (StepError, StepException) as exc:
