@@ -4614,9 +4614,9 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
     directory = Path(directory)
     run = bounded(run, None if seconds is None else time.monotonic() + seconds)
     cells_path, models_path, ports = spice_views(libs, cell_sources, tech_dir, power, ground, directory)
-    # A prepared round's SPEF and Liberty select the victims. A missing
-    # subcircuit leaves its sample unmeasured, never replaced by another net.
-    samples = choose_samples(cases, spef, libs, count, None if sharded else ports)
+    # SPEF and Liberty select the same victims with or without sharding.
+    # A missing subcircuit leaves its sample unmeasured, never replaced.
+    samples = choose_samples(cases, spef, libs, count)
     chosen = {id(c) for c, _ in samples}
     for net in extra:
         for case in cases:
@@ -4626,10 +4626,9 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
 
     def deck(indexed):
         index, (case, _) = indexed
-        if sharded:
-            gap = deck_gap(case, spef, libs, ports)
-            if gap:
-                return {"error": gap}
+        gap = deck_gap(case, spef, libs, ports)
+        if gap:
+            return {"error": gap}
         return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
                              directory / f"deck_{index:02d}", run, directory, slews)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
