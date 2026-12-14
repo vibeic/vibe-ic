@@ -567,6 +567,7 @@ def test_incomplete_l9_cannot_clear_an_async_capture(tmp_path, monkeypatch, l9_c
     "duplicate_member", "duplicate_first", "duplicate_last", "wrong_top", "foreign",
     "stale_after_refusal", "stale_width", "short_core_l9", "missing_core_top",
     "short_normalized", "foreign_register", "opaque_pad", "stale_package_copy", "missing_handoff",
+    "project_only", "neither", "chip_only",
     "stale_top_ports_alias", "stale_ports_alias", "stale_top_module_pins_alias",
     "short_timing_record", "empty_timing_sources", "missing_timing_class",
     "unknown_timing_class", "short_timing_source", "async_without_source",
@@ -602,7 +603,16 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
     assert active == published and published["top_module"] == "unit_chip"
     assert published["top_ports"][1] == timing
 
-    if damage == "missing":
+    if damage in {"project_only", "neither"}:
+        active = None
+        publication.unlink()
+        if damage == "project_only":
+            canonical.write_text(json.dumps({**authored, "top_module": "unit_chip"}))
+        else:
+            canonical.unlink()
+    elif damage == "chip_only":
+        canonical.unlink()
+    elif damage == "missing":
         canonical.unlink()
     elif damage == "empty":
         canonical.write_text("")
@@ -695,7 +705,7 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
     cells = {"capture": flop(3 if unsafe else 2, 4), "other": flop(2, 5)}
     # An independent native violation remains observable when L9 can't be read.
     if unsafe and damage in {"missing", "empty", "nan", "truncated", "duplicate_member",
-                            "wrong_top", "foreign", "stale_after_refusal", "missing_handoff"}:
+                            "wrong_top", "foreign", "stale_after_refusal", "missing_handoff", "neither"}:
         native_ports["external_async"] = {"direction": "input", "bits": [6]}
         cells["capture"] = flop(6, 4)
     timing_record_cases = {
@@ -705,7 +715,7 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
         "unused_input_bad_record", "output_unused_record", "unclassified_through_logic",
     }
     unchanged_zero = {
-        "none", "stale_package_copy", "missing_timing_clock", "nan_timing_clock",
+        "none", "project_only", "chip_only", "stale_package_copy", "missing_timing_clock", "nan_timing_clock",
         "unused_input_without_class", "unused_input_bad_record", "output_unused_record",
     }
     if damage in timing_record_cases:
@@ -749,7 +759,8 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
     liberty = tmp_path / "pads.lib"
     liberty.write_text("library(example) {}\n")
     result = execute(tmp_path, tmp_path / "reports", {"adapter": "implemented_cdc"},
-                     {"delivery_target": "gds"}, state={"nl": str(routed)},
+                     {"delivery_target": "shippable_gds" if damage in {"project_only", "neither", "chip_only"} else "gds"},
+                     state={"nl": str(routed)},
                      config={"DESIGN_NAME": "unit_chip", "PAD_LIBS": [str(liberty)]},
                      chip_l9=active)
     assert commands_run == ["elaborate.ys", "normalize.ys"], result

@@ -183,12 +183,17 @@ def inputs(project, tool):
     return RTLInputs(files or produced, selected, parameters)
 
 
+# Keep chip-level validation when the project itself declares the routed top.
+_PROJECT_CHIP_L9 = object()
+
+
 def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
     """Use the current chip declaration or read Phase 1 for the logical top."""
     from _specrtl_common import _norm_dir
     from l_doc_consumer_contract import L9_INTERFACE, generated_docs_dir, read_l9_interface
 
-    path = ((project / "work/flow/chip") if chip_l9 is not None
+    published = chip_l9 is not None and chip_l9 is not _PROJECT_CHIP_L9
+    path = ((project / "work/flow/chip") if published
             else generated_docs_dir(Path(project))) / L9_INTERFACE
     design_input = any((project / root).is_dir() for root in ("input", "phase1/input_doc", "input_doc"))
     problem = None
@@ -197,7 +202,7 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
 
     try:
         if chip_l9 is not None or path.exists() or design_input:
-            fields = chip_l9 if chip_l9 is not None else read_l9_interface(path)
+            fields = chip_l9 if published else read_l9_interface(path)
             row_list = fields.get("top_ports", fields.get("ports"))
             hint = fields.get("top_module")
             if chip_l9 is None and not design_input and fields.keys() == {"top_module"} and isinstance(hint, str) and hint:
@@ -2176,7 +2181,10 @@ def execute(project, directory, tool, route, *, state=None, config=None, chip_l9
     if tool.get("adapter") in {"implemented_cdc", "cdc"}:
         chip_route = (tool["adapter"] == "implemented_cdc"
                       and route.get("delivery_target") in {"gds", "shippable_gds", "foundry_handoff"})
-        chip_l9 = (chip_l9 or {}) if chip_route else None
+        if not chip_route:
+            chip_l9 = None
+        elif chip_l9 is None:
+            chip_l9 = _PROJECT_CHIP_L9
         return cdc(project, work, tool, commands, state=state, config=config or {}, chip_l9=chip_l9)
     adapter = ADAPTERS.get(tool.get("adapter"))
     if adapter is None:
