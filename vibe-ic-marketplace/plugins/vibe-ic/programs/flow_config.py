@@ -558,10 +558,28 @@ def declared_fanout_checks(project: Path, *, config: dict | None = None, metrics
         check["source"] = {"file": str(path.relative_to(project)), "field": "fields.constraint_declarations"}
         return [check]
 
-    sdc = (config or {}).get("SIGNOFF_SDC_FILE")
-    if not sdc or not (Path(project) / sdc).is_file():
+    if not config or "SIGNOFF_SDC_FILE" not in config:
         return []
-    text = (Path(project) / sdc).read_text().replace("\\\n", " ")
+    sdc = config["SIGNOFF_SDC_FILE"]
+    try:
+        if isinstance(sdc, list):
+            sdc, = sdc
+        if isinstance(sdc, str) and sdc.startswith("dir::"):
+            from flow_macro_views import resolve_config, supplied_configs
+
+            # Wrapper inputs are relative to their own config, while inline
+            # flow settings use LibreLane's design directory.
+            origin = Path(config.get("DESIGN_DIR") or project) / "config.json"
+            wrapper = supplied_configs(Path(project)).get(config.get("DESIGN_NAME"))
+            if wrapper and wrapper[1].get("SIGNOFF_SDC_FILE") in (sdc, [sdc]):
+                origin = wrapper[0]
+            sdc = resolve_config(origin, {"SIGNOFF_SDC_FILE": sdc}, pdk)["SIGNOFF_SDC_FILE"]
+            if isinstance(sdc, list):
+                sdc, = sdc
+        sdc = Path(project) / sdc
+        text = sdc.read_text().replace("\\\n", " ")
+    except (OSError, TypeError, ValueError) as exc:
+        return [{**check, "limit": None, "missing": f"Cannot read SIGNOFF_SDC_FILE {sdc!r}: {exc}"}]
     for token in re.findall(r"(?m)^[ \t]*set_max_fanout[ \t]+([^\s;]+)", text):
         variable = re.fullmatch(r"\$::env\((\w+)\)", token)
         value = config.get(variable[1]) if variable else token

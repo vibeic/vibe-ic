@@ -1034,3 +1034,40 @@ def test_signoff_sdc_without_fanout_ignores_config_default(tmp_path):
     _write(sdc, '# set_max_fanout 7 [current_design]\nset_max_transition 2 [current_design]\n')
     config = {'SIGNOFF_SDC_FILE': str(sdc), 'MAX_FANOUT_CONSTRAINT': 10}
     assert declared_fanout_checks(tmp_path, config=config) == []
+
+
+def test_signoff_sdc_relative_to_wrapper_config(tmp_path):
+    from flow_config import declared_fanout_checks
+
+    path = tmp_path / 'input/design_src/openlane/top/config.json'
+    _write(path, json.dumps({'DESIGN_NAME': 'top', 'SIGNOFF_SDC_FILE': 'dir::signoff.sdc'}))
+    _write(path.with_name('signoff.sdc'), 'set_max_fanout $::env(MAX_FANOUT_CONSTRAINT) [current_design]\n')
+    _write(tmp_path / 'signoff.sdc', 'set_max_fanout 99 [current_design]\n')
+    config = {**json.loads(path.read_text()), 'MAX_FANOUT_CONSTRAINT': 10, 'PDK': 'sky130A'}
+    check, = declared_fanout_checks(tmp_path, config=config)
+    assert check['declared_max_fanout'] == 10
+
+
+def test_signoff_sdc_preprocessed_list(tmp_path):
+    from flow_config import declared_fanout_checks
+
+    sdc = tmp_path / 'wrapper/signoff.sdc'
+    _write(sdc, 'set_max_fanout $::env(MAX_FANOUT_CONSTRAINT) [current_design]\n')
+    config = {'SIGNOFF_SDC_FILE': [str(sdc)], 'MAX_FANOUT_CONSTRAINT': 10}
+    check, = declared_fanout_checks(tmp_path, config=config)
+    assert check['declared_max_fanout'] == 10
+
+
+@pytest.mark.parametrize('sdc', ['dir::missing.sdc', [], ['one.sdc', 'two.sdc'], None, 'invalid.sdc'])
+def test_declared_signoff_sdc_unreadable(tmp_path, sdc):
+    from flow_config import declared_fanout_checks
+    from flow_engine import ToolResult, evaluate, measure
+
+    (tmp_path / 'invalid.sdc').write_bytes(b'\xff')
+    config = {'SIGNOFF_SDC_FILE': sdc}
+    checks = declared_fanout_checks(tmp_path, config=config)
+    check, = checks
+    assert check['limit'] is None and check['missing']
+    metrics = {'design__max_fanout_violation__count': 0}
+    observations = measure(checks, metrics, config, {'always': True}, project=tmp_path)
+    assert evaluate(ToolResult(ran=True, exit_code=0), observations) == 'NOT_MEASURED'
