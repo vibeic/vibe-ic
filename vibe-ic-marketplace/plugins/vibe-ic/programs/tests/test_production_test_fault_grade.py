@@ -1609,8 +1609,9 @@ def _slow_control(tmp_path, data_at):
 def test_parallel_control_does_not_release_the_forced_state_before_the_clock_reaches_the_cells(tmp_path):
     report, control = _slow_control(tmp_path, "'2ns'")
     why = (report["detail"], report["fault_simulation"].get("why"))
+    assert control["timing_violation_lines"] == [], (len(control["timing_violation_lines"]),
+                                                    control["timing_violation_lines"][:2])
     assert report["status"] == "PASS" and control["mode"] == "parallel_scan_load", why
-    assert control["timing_violation_lines"] == [], control["timing_violation_lines"][:3]
 
 
 def test_parallel_control_still_reports_a_setup_violation_the_tester_timing_causes(tmp_path):
