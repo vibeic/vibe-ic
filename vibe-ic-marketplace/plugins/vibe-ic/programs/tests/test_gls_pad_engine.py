@@ -51,7 +51,12 @@ def test_only_native_chip_pad_rejection_uses_complete_icarus_population(tmp_path
         assert launched[0][1] == ['short.v', 'extra.v']
     if fallback:
         assert result['metrics']['gls_failures'] == 0
-        assert all(r['name'] == 'Icarus.GLS' for r in result['native_steps'])
+        # The compiled arm is a required arm: its rows stay in the row and are not run.
+        assert {r['name'] for r in result['native_steps']} == {'Icarus.GLS', 'Verilator.GLS'}
+        assert all(r['status'] == 'NOT_MEASURED' and not r['ran']
+                   for r in result['native_steps'] if r['name'] == 'Verilator.GLS')
+        from flow_engine import ToolResult, evaluate
+        assert evaluate(ToolResult(**result), []) == 'NOT_MEASURED'
         summary = json.loads((tmp_path / 'workload.json').read_text())
         compiled = summary['not_run_arms']
         assert len(compiled) == len(benches)
@@ -129,7 +134,12 @@ def test_a_replay_after_release_keeps_the_pad_model_disclosure(tmp_path, monkeyp
         state={'nl': str(nl), 'sdf': {'nom': 'chip.sdf'}},
         config={'DESIGN_NAME': 'chip', 'PAD_VERILOG_MODELS': [str(pads)]})
     assert result['metrics']['gls_failures'] == 0
-    assert all(r['name'] == 'Icarus.GLS' and r['status'] == 'PASS' for r in result['native_steps'])
+    assert all(r['status'] == 'PASS' for r in result['native_steps'] if r['name'] == 'Icarus.GLS')
+    # The disclosed rejection is the compiled arm's own not-run rows, one per real bench and
+    # none for the trace dumper.
+    not_run = [r for r in result['native_steps'] if r['name'] == 'Verilator.GLS']
+    assert not_run and all(r['status'] == 'NOT_MEASURED' and not r['ran'] for r in not_run)
+    assert all('vibeic_ate_trace' not in r['testbench'] for r in result['native_steps'])
     assert 'Verilator simulation not run' in result['detail']
 
 
