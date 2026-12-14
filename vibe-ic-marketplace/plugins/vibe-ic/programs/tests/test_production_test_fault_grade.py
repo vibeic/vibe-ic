@@ -1571,16 +1571,20 @@ def test_parallel_plan_keeps_the_testers_own_data_timing_in_the_capture_window(t
             assert window[-1] % 10000 == 0                   # the next shift edge ends the window
 
 
-# A slow clock path: the cells see the tester's clock 5 ns after the tester drives it (a clock tree behind a pad
-# on a slow corner); the scan-in pad is 5 ns late too. A scan-in change within 4 ns before a cell's clock edge is
-# a setup violation, printed the way the simulator prints one.
-SLOW_NETLIST = (PAR_NETLIST.replace("SDFF s0 (.D(a), .SI(si),", "PADIN p0 (.PAD(si), .Y(si_core));\n  SDFFX s0 (.D(a), .SI(si_core),")
-                .replace("SDFF s1", "SDFFX s1"))
+# A slow clock path: the cells see the tester's clock 5 ns after the tester drives it (a clock tree behind a pad on
+# a slow corner); every tester input is 5 ns late too (its pad). A data change within 4 ns before a cell's clock
+# edge is a setup violation, printed the way the simulator prints one.
+SLOW_NETLIST = (PAR_NETLIST
+                .replace("SDFF s0 (.D(a), .SI(si), .SE(se),",
+                         "PADIN pa (.PAD(a), .Y(a_core));\n  PADIN ps (.PAD(si), .Y(si_core));\n"
+                         "  PADIN pe (.PAD(se), .Y(se_core));\n  SDFFX s0 (.D(a_core), .SI(si_core), .SE(se_core),")
+                .replace("AND2 g0 (.A1(q0), .A2(a)", "AND2 g0 (.A1(q0), .A2(a_core)")
+                .replace("SDFF s1 (.D(d1), .SI(q0), .SE(se),", "SDFFX s1 (.D(d1), .SI(q0), .SE(se_core),"))
 SLOW_MODELS = PAR_MODELS + """module PADIN (input PAD, output Y); assign #5 Y = PAD; endmodule
 module SDFFX (input D, input SI, input SE, input CLK, output reg Q);
-  wire #5 clock = CLK; realtime changed = -100.0; always @(SI) changed = $realtime;
+  wire #5 clock = CLK; realtime changed = -100.0; always @(D or SI or SE) changed = $realtime;
   always @(posedge clock) begin
-    if ($realtime - changed < 4.0) $display("Timing violation: $setup SI at %0t, scope=%m", $realtime);
+    if ($realtime - changed < 4.0) $display("Timing violation: $setup at %0t, scope=%m", $realtime);
     Q <= SE ? SI : D;
   end
 endmodule
@@ -1604,15 +1608,18 @@ def _slow_control(tmp_path, data_at):
 
 def test_parallel_control_does_not_release_the_forced_state_before_the_clock_reaches_the_cells(tmp_path):
     report, control = _slow_control(tmp_path, "'2ns'")
-    assert report["status"] == "PASS" and control["mode"] == "parallel_scan_load", report
-    assert control["timing_violation_lines"] == []
+    why = (report["detail"], report["fault_simulation"].get("why"))
+    assert report["status"] == "PASS" and control["mode"] == "parallel_scan_load", why
+    assert control["timing_violation_lines"] == [], control["timing_violation_lines"][:3]
 
 
 def test_parallel_control_still_reports_a_setup_violation_the_tester_timing_causes(tmp_path):
-    # The tester itself drives scan-in 3 ns before the cell's clock edge (7 ns + the 5 ns pad, edge at 15 ns).
+    # The tester itself drives the capture edge's inputs 3 ns before the cell's clock edge (7 ns + the 5 ns pad,
+    # the edge reaches the cells at 15 ns): a violation of the tester's own timing, in the capture window.
     report, control = _slow_control(tmp_path, "'7ns'")
-    assert control["mode"] == "parallel_scan_load", report
-    assert control["timing_violation_lines"] and all("$setup SI" in line for line in control["timing_violation_lines"])
+    why = (report["detail"], report["fault_simulation"].get("why"))
+    assert control["mode"] == "parallel_scan_load", why
+    assert control["timing_violation_lines"] and all("$setup" in line for line in control["timing_violation_lines"])
 
 
 def test_scan_chain_nets_trace_the_buffer_path_and_refuse_anything_else():
