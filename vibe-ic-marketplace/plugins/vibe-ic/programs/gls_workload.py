@@ -271,9 +271,13 @@ def run(project, directory, tool, commands, *, state, config):
     measured = [result for result in results if not result.get('pad_models_unsupported')]
     rows, not_run = [], []
     for result in results:
-        selected = not_run if result.get('pad_models_unsupported') else rows
-        selected.extend(result.get('native_steps') or [{'name': 'GLS', 'ran': False, 'exit_code': None,
-                                                   'status': 'NOT_MEASURED', 'detail': result.get('detail', '')}])
+        arm = result.get('native_steps') or [{'name': 'GLS', 'ran': False, 'exit_code': None,
+                                              'status': 'NOT_MEASURED', 'detail': result.get('detail', '')}]
+        # The row requires both arms. An arm that did not compile stays a row of its own, so the
+        # verdict sees it and is NOT_MEASURED; it is never dropped to leave the other arm's PASS.
+        rows.extend(arm)
+        if result.get('pad_models_unsupported'):
+            not_run.extend(arm)
         reports.extend(result['reports'])
         commands.seconds += result['tool_seconds']
     rows.extend({'name': 'GLS case subset', 'testbench': str(bench), 'ran': False, 'exit_code': None,
@@ -339,7 +343,7 @@ def run(project, directory, tool, commands, *, state, config):
     combined = commands.result(metrics, [*reports, summary],
         scope + ' Corners replayed with SDF: ' + (', '.join(corners) or 'none')
         + ('. Verilator simulation not run: ' + results[-1]['pad_models_unsupported']
-           + '. Failures and native case population come from the complete Icarus replay.'
+           + '. The row requires this arm, so it is NOT_MEASURED; the Icarus replay population is complete.'
            if results[-1].get('pad_models_unsupported') else
            '. The whole suite also runs in compiled zero-delay simulation. Both arms must pass; '
            'unexecuted or undecided checks remain NOT_MEASURED.')
