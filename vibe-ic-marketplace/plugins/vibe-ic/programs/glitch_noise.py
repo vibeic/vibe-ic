@@ -926,7 +926,7 @@ def macro_connections(macros, directory, run):
                 for pin, bits in cell["connections"].items():
                     for bit in bits:
                         if isinstance(bit, int):
-                            loads.setdefault(bit, set()).add((cell["type"], pin))
+                            loads.setdefault(bit, []).append((cell["type"], pin))
             for port, info in module["ports"].items():
                 if info["direction"] not in ("input", "inout"):
                     continue
@@ -940,13 +940,38 @@ def macro_connections(macros, directory, run):
     return connections
 
 
-def _internal_receivers(sink, connections, libs):
+def _internal_receivers(sink, connections, libs, *, include_loads=False):
     for name, pin in (connections or {}).get((sink["cell"], _plain(sink["pin"])), ()):
         lib, cell = _cell(libs, name)
         port = cell["pins"].get(pin) if cell else None
-        if port and (port["direction"] == "output" or not logic_receiver(cell, pin)):
+        if port and (port["direction"] == "output" or (not include_loads and not logic_receiver(cell, pin))):
             continue
         yield name, pin, lib, cell, port
+
+
+def _macro_deck_loads(spef, connections, libs):
+    """Keep the SPEF pin for measurement. Only the transistor loads expand at that node."""
+    for entry in spef["nets"].values():
+        loads = []
+        for sink in entry["sinks"]:
+            key = sink["cell"], _plain(sink["pin"])
+            if key not in connections:
+                loads.append(sink)
+                continue
+            # Each connected input loads the pin, even repeated instances of the same cell.
+            inputs = list(_internal_receivers(sink, connections, libs, include_loads=True))
+            if (connections[key] and not inputs) or any(port is None for _, _, _, _, port in inputs):
+                loads.append(sink)  # unresolved fanout cannot substitute for the macro
+                continue
+            for i, (name, pin, _, _, _) in enumerate(inputs):
+                loads.append({"cell": name, "pin": pin, "node": sink["node"],
+                              "inst": f"{sink['node']}/load{i}"})
+        if loads != entry["sinks"]:
+            entry["deck_sinks"] = loads
+
+
+def _deck_sinks(entry):
+    return entry.get("deck_sinks", entry["sinks"])
 
 
 def judge(cases, libs, margins=None, design=None, connections=None):
@@ -1677,7 +1702,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     loads = {}
     if full_loads:
         for net in wired:
-            for sink in nets[net]["sinks"]:
+            for sink in _deck_sinks(nets[net]):
                 cell, connections = loads.setdefault(sink["inst"], (sink["cell"], {}))
                 connections[sink["pin"]] = _node(sink["node"])
 
@@ -1719,7 +1744,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
             lines.append(f"* driver_inputs {drv['inst']}: " + "; ".join(notes))
         instance("vdrv", drv["cell"], driver_connections(drv, kept), plan, None)
     if not full_loads:
-        for k, sink in enumerate(victim["sinks"]):
+        for k, sink in enumerate(_deck_sinks(victim)):
             instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None, sink.get("inst"))
     for k, agg in enumerate(case["aggressors"]):
         entry = nets[agg["net"]]
@@ -1867,7 +1892,7 @@ def deck_gap(case, spef, libs, ports=None):
             ties=_ties_of(spef, libs, victim["driver"])):
         drv = victim["driver"] or {}
         return f"victim driver {drv.get('cell')}/{drv.get('pin')} has no drive plan or PDK subcircuit"
-    for sink in victim["sinks"]:
+    for sink in _deck_sinks(victim):
         if _cell(libs, sink["cell"])[1] is None or (ports is not None and sink["cell"].lower() not in ports):
             return f"receiver {sink['cell']} has no library cell or PDK subcircuit"
         if ports is not None and not case.get("endpoint_gaps") and sink["pin"] not in ports[sink["cell"].lower()]:
@@ -1888,7 +1913,7 @@ def deck_gap(case, spef, libs, ports=None):
             if switching and not _modelled(driver, libs, ports, int(case["state"] == "low"), toggle=True,
                                            ties=_ties_of(spef, libs, driver)):
                 return f"aggressor {net} has no transistor driver or drive plan"
-            pins = [*entry["sinks"]]
+            pins = list(_deck_sinks(entry))
             if not driver.get("declared_ohm"):
                 pins.append(driver)
                 inst = _instance(driver)
@@ -4001,6 +4026,8 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
         raise RuntimeError("OpenSTA noise_glitch_peak (openroad) did not complete")
     collect(cases, process.stdout)
     judge(cases, libs, margins, design, connections)
+    if connections:
+        _macro_deck_loads(spef, connections, libs)
     voltage = max(lib["voltage"] for lib in libs)
     linear = tighten(cases, spef, directory / "linear", deck_run or run, reach=HOLD_DEVIATION * voltage,
                      workers=workers)
@@ -4296,7 +4323,7 @@ def prepare_candidate_models(place, cells, models, ports, spefs, libs, power, gr
     used_cells = set()
     for spef in spefs:
         for net in spef["nets"].values():
-            for device in (net["driver"], *net["sinks"]):
+            for device in (net["driver"], *_deck_sinks(net)):
                 if device and device.get("cell"):
                     used_cells.add(device["cell"].lower())
     used_cells.intersection_update(ports)
