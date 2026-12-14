@@ -90,6 +90,9 @@ def _declared_input_timing(sdc, config, directory, commands, link):
     from librelane.steps.tclstep import TclStep
 
     source = config.get("PNR_SDC_FILE") or config.get("FALLBACK_SDC")
+    # LibreLane dir:: expansion can leave a single match in a list.
+    if isinstance(source, list) and len(source) == 1:
+        source = source[0]
     if not source or not Path(source).is_file() or Path(source).samefile(sdc):
         return ""
     script = directory / "declared_input_delays.tcl"
