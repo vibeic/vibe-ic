@@ -2159,7 +2159,13 @@ def execute(project, directory, tool, route, *, state=None, config=None, chip_l9
         from dfm_screen_check import execute as dfm
         return dfm(project, work, tool, route, state=state, config=config)
     if tool.get("adapter") == "physical_state":
-        return physical_state(project, work, tool, commands, route, state=state, config=config)
+        result = physical_state(project, work, tool, commands, route, state=state, config=config)
+        if tool.get("step") == "candidate_signal_integrity":
+            # Standalone adapter calls can discard the run directory after reading reports.
+            for i, path in enumerate(result.get("reports", [])):
+                if Path(path).name == "glitch_noise.json" and Path(path).is_file():
+                    result["reports"][i] = str(shutil.copy2(path, directory))
+        return result
     if tool.get("adapter") == "ir_drop":
         from flow_ir_corners import execute as ir_drop
         return ir_drop(project, work, tool, route, state=state, config=config)

@@ -1625,3 +1625,60 @@ def test_a_deck_with_io_rails_gets_ngspices_extra_convergence_aids_before_the_mo
     aids = (tmp_path / "aids" / "probe_aids.sp").read_text()
     assert "rshunt=1e12" in aids and "gminsteps=100" in aids and "srcsteps=100" in aids
     assert "VR_adrv0_VIO" in aids and result["aggressor_model"]["model"] == "liberty_equivalent pad driver"
+
+
+@pytest.mark.parametrize("view,second,expected", [
+    ("nl", "", 1.2), ("pnl", "NAND2 n(.B(alias_wire));", 0.7),
+    ("missing", "", None), ("unused", "", None), ("nl", "UNKNOWN u(.A(alias_wire));", None),
+])
+def test_macro_receiver_margin(tmp_path, monkeypatch, view, second, expected):
+    from flow_ic_checks import GlitchNoise, DesignFormat
+    from flow_native_adapters import Commands
+
+    nl = tmp_path / "child.v"
+    nl.write_text(f"""module child(input [2:1] data);
+        wire alias_wire;
+        assign alias_wire = data[1];
+        INV i(.A(alias_wire));
+        {second}
+    endmodule
+    """)
+    bit = 2 if view == "unused" else 1
+    path = spef(tmp_path)
+    path.write_text(SPEF.replace("*4:A I *D INV", f"*4:data[{bit}] I *D child")
+                    .replace("*4:A", f"*4:data[{bit}]"))
+    lib = library(tmp_path)
+    lib["levels"]["input_voltage"]["tight"] = {"vil": 0.7, "vih": 4.3}
+    lib["cells"]["NAND2"]["pins"]["B"]["input_voltage"] = "tight"
+    macro = SimpleNamespace(nl=[] if view in ("missing", "pnl") else [nl],
+                            pnl=[nl] if view == "pnl" else [])
+    (tmp_path / "test/libs.tech/ngspice").mkdir(parents=True)
+    owner = SimpleNamespace(config={"MACROS": {"child": macro}, "DEFAULT_CORNER": "nom",
+        "STA_CORNERS": ["nom"], "PDK_ROOT": tmp_path, "PDK": "test", "CELL_SPICE_MODELS": ["cells.sp"],
+        "VDD_PIN": "VDD", "GND_PIN": "VSS"}, toolbox=SimpleNamespace(
+            get_timing_files_categorized=lambda *_: (None, ["probe.lib"], None, None),
+            filter_views=lambda *_: [path]))
+    def characterize(receivers, drivers):
+        return {(cell, pin, state): (1.2 if cell == "INV" else 2.0)
+                for cell, pin in receivers if cell in ("INV", "DFF")
+                for state in ("low", "high")}, {}, {}
+
+    run = Commands.run
+    monkeypatch.setattr(Commands, "run", lambda self, argv, cwd:
+                        engine(argv, cwd) if argv[0] == "openroad" else run(self, argv, cwd))
+    monkeypatch.setattr(glitch, "read_liberty", lambda _: lib)
+    monkeypatch.setattr(glitch, "characterizer", lambda *args: characterize)
+    monkeypatch.setattr("sdc_environment.glitch_input_driver", lambda *_: None)
+    prepared = GlitchNoise.prepare(owner, {DesignFormat.SPEF: {"nom": path}}, tmp_path, 1, engine)
+    cases = prepared["analysed"][0][2]
+    assert {case["state"] for case in cases} == {"low", "high"}
+    for case in cases:
+        receiver = next(r for r in case["receivers"] if r["cell"] == "child")
+        if expected is None:
+            assert receiver["margin_v"] is None
+            assert (case["verdict"], case["reason"]) == ("NOT_MEASURED", "no_margin")
+        else:
+            assert case["margin_v"] == pytest.approx(expected)
+            assert case["margin_basis"] == "macro_internal_receiver"
+            assert receiver["internal_cell"] == ("NAND2" if second else "INV")
+            assert receiver["internal_pin"] == ("B" if second else "A")
