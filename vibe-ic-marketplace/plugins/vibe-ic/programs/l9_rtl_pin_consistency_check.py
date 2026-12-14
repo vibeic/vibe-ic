@@ -1237,7 +1237,7 @@ def _rtl_power_pin_face(rtl_path: Path,
         if isinstance(top_name, str) and top_name.strip():
             anchor = re.search(
                 r"\bmodule\s+%s\s*[(#]" % re.escape(top_name.strip()), text)
-        if anchor is None:
+        else:
             anchor = re.search(r"\bmodule\s+\w+\s*[(#]", text)
         if anchor is None:
             return set()

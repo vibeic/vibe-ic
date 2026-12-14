@@ -1519,6 +1519,19 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
         if owners and content.get("top_module") and owners != {content["top_module"]}:
             continue
         lines = text.splitlines()
+        # OpenLane may pass CLOCK_PORT to create_clock indirectly via Tcl.
+        # Only a literal binding for this top is a declaration.
+        if Path(source).name == "config.json" and content.get("top_module"):
+            try:
+                config = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(config, dict) and config.get("DESIGN_NAME") == content["top_module"]:
+                clock = config.get("CLOCK_PORT")
+                if isinstance(clock, str) and re.fullmatch(r"[A-Za-z_]\w*", clock):
+                    match = re.search(r'"CLOCK_PORT"\s*:\s*"' + re.escape(clock) + '"', text)
+                    if match:
+                        add(clock, "clock", [{"file": source, "line": text.count("\n", 0, match.start()) + 1}])
         for name, row in _signal_table_rows(text).items():
             cell = _TIMING_CELL.fullmatch(_strip_md_emphasis(row.get("timing_cell") or ""))
             if cell:

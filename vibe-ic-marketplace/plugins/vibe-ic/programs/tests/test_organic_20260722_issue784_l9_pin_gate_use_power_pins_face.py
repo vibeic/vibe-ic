@@ -187,3 +187,8 @@ def test_power_face_helper_empty_without_arm(tmp_path):
 
 def test_power_face_helper_degrades_on_missing_file(tmp_path):
     assert G._rtl_power_pin_face(tmp_path / "nope.v", TOP) == set()
+
+
+def test_power_face_does_not_fall_back_to_unrelated_module(tmp_path):
+    path = _mk(tmp_path) / "phase2" / "stage1" / "rtl" / f"{TOP}.v"
+    assert G._rtl_power_pin_face(path, "another_top") == set()
