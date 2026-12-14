@@ -711,3 +711,25 @@ def test_spacing_only_search_never_replays_port_as_cell(tmp_path):
             {"victim": "a", "target": "a", "method": "spacing", "attempt": rank}]}
         assert loop.after_check(tmp_path, data, ROWS)
     assert request(tmp_path) == {"victims": {}, "final": True}
+
+
+def test_only_single_input_can_bypass_cell_check_for_spacing(tmp_path):
+    import subprocess
+    text = (PLUGIN / "glitch_repair.tcl").read_text()
+    start = text.index("proc vic_port_source")
+    script = tmp_path / "ports.tcl"
+    script.write_text(text[start:text.index("\n}\n", start) + 3] + """
+proc net {method} {return $::terms($method)}
+proc input {method} {return INPUT}
+proc output {method} {return OUTPUT}
+proc bidir {method} {return INOUT}
+proc sink {method} {return input}
+proc source_cell {method} {return output}
+foreach {ports pins} {{input} sink {input input} sink bidir sink input source_cell output sink} {
+    set terms(getBTerms) $ports
+    set terms(getITerms) $pins
+    puts [vic_port_source net]
+}
+""")
+    assert subprocess.check_output(["tclsh", str(script)], text=True).split() == [
+        "input", "invalid", "invalid", "invalid", "none"]
