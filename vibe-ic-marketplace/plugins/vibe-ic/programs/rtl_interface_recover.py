@@ -345,7 +345,10 @@ def _parse_one_span(span: str, target: str) -> List[dict]:
     close = _balanced(span, op)
     if close is None:
         return []
-    header = span[op + 1:close]
+    # Conditional directives are not part of the next comma-separated
+    # declaration. Keep both arms and leave range macros intact.
+    header = re.sub(r"`(?:(?:ifdef|ifndef|elsif)\s+[A-Za-z_]\w*|else\b|endif\b)",
+                    " ", span[op + 1:close])
     params = _module_params(span)
     if _PORT_KW.search(header):
         ports = _parse_ansi_ports(header, params)

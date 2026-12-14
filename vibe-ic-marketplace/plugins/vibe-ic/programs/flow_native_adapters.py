@@ -199,6 +199,7 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
     problem = None
     rows = {}
     incomplete_timing = set()
+    supplies = set()
 
     try:
         if chip_l9 is not None or path.exists() or design_input:
@@ -242,9 +243,21 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
                             # Still inspect an explicit async declaration for violations.
                             port = {**port, "timing_class_sources": []}
                 rows[name] = port
+            # The project RTL can expose optional supply pins absent from
+            # the unpowered netlist. Never apply its face to a published chip.
+            if not published and hint == netlist.top:
+                from l9_rtl_pin_consistency_check import find_rtl_top, _rtl_power_pin_face
+
+                rtl = find_rtl_top(project, fields)
+                if rtl:
+                    supplies = {name for name in _rtl_power_pin_face(rtl, hint)
+                                if name in rows and rows[name].get("direction") == "inout"
+                                and rows[name].get("width") == 1
+                                and "timing_class" not in rows[name]
+                                and "timing_class_sources" not in rows[name]}
             if chip_l9 is not None:
                 shape = {name: (_norm_dir(str(row.get("direction") or "")), row.get("width"))
-                         for name, row in rows.items()}
+                         for name, row in rows.items() if name not in supplies or name in netlist.ports}
                 if (shape != {name: (direction, len(bits)) for name, (direction, bits) in netlist.ports.items()}
                         or any(type(width) is not int for _, width in shape.values())):
                     problem = problem or "incomplete chip top port list"
@@ -271,7 +284,8 @@ def declared_async_input_ports(project, netlist, *, chip_l9=None) -> dict:
     explicit_async = set(ports)
     if chip_l9 is not None:
         ports = {name: sources for name, sources in ports.items() if sources}
-    undeclared = [name for name, row in rows.items() if ("timing_class" not in row or name in incomplete_timing)
+    undeclared = [name for name, row in rows.items() if name not in supplies
+                  and ("timing_class" not in row or name in incomplete_timing)
                   and _norm_dir(str(row.get("direction") or row.get("mode") or row.get("dir") or ""))
                   in {"input", "inout"}]
     return {"file": str(path) if path.is_file() else None, "ports": ports,

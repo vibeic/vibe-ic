@@ -772,3 +772,30 @@ def test_packaged_cdc_reads_the_published_routed_interface(tmp_path, monkeypatch
         cdc = json.loads(report.read_text())
         assert cdc["async_input_synchronisers"]["sampled_unclassified"] == (
             ["datum"] if damage in sampled else [])
+
+
+@pytest.mark.parametrize("powered", [False, True])
+def test_project_supply_face_only_exempts_guarded_inouts(tmp_path, powered):
+    from types import SimpleNamespace
+    from flow_native_adapters import declared_async_input_ports, _PROJECT_CHIP_L9
+
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "unit.v").write_text("""module unit (
+        `ifdef USE_POWER_PINS
+        inout rail,
+        `endif
+        inout vdd, input datum);
+        endmodule""")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    rows = [{"name": name, "direction": direction, "width": 1}
+            for name, direction in (("rail", "inout"), ("vdd", "inout"), ("datum", "input"))]
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({"top_module": "unit", "top_ports": rows}))
+    ports = {p["name"]: (p["direction"], [i]) for i, p in enumerate(rows) if powered or i}
+    graph = SimpleNamespace(top="unit", ports=ports)
+    result = declared_async_input_ports(tmp_path, graph, chip_l9=_PROJECT_CHIP_L9)
+    assert result["problem"] is None
+    assert result["undeclared"] == ["vdd", "datum"]
+    del ports["vdd"]
+    assert declared_async_input_ports(tmp_path, graph, chip_l9=_PROJECT_CHIP_L9)["problem"]

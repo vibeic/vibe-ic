@@ -227,3 +227,15 @@ def test_a_record_dict_is_accepted_as_well_as_bare_prompt_text():
 def test_the_result_is_json_serialisable():
     # the CLI writes this out; a non-serialisable width would fail there, not here.
     json.dumps(R.recover_interface_from_text(ANSI_RTL, "alu"))
+
+
+def test_conditional_header_does_not_inherit_direction_across_directives():
+    ports = R.recover_interface_from_text("""module unit (
+        `ifdef USE_POWER_PINS
+        inout rail, return_pin,
+        `endif
+        input [3:0] bus, output ready);
+        endmodule""", "unit")
+    assert [(p["name"], p["dir"], p["width"]) for p in ports] == [
+        ("rail", "inout", 1), ("return_pin", "inout", 1),
+        ("bus", "input", 4), ("ready", "output", 1)]

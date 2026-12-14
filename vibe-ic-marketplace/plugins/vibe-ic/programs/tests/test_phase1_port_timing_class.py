@@ -168,3 +168,19 @@ def test_expert_quote_must_name_the_port_it_classifies(tmp_path):
     body, ports = refresh(tmp_path)
     assert "timing_class" not in ports["quiet"]
     assert [r["port"] for r in body["timing_class_authoring"]["refused"]] == ["quiet"]
+
+
+def test_only_matching_design_config_declares_clock(tmp_path):
+    from phase1_port_extract import annotate_timing_ports
+
+    for top, pin in (("unit", "tick"), ("other", "clk")):
+        config = tmp_path / "input/design_src/openlane" / top / "config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"DESIGN_NAME": top, "CLOCK_PORT": pin}, indent=2))
+    tick, clk = [{"name": n, "direction": "input"} for n in ("tick", "clk")]
+    body = {"top_module": "unit", "top_ports": [tick, clk]}
+    annotate_timing_ports(tmp_path, body)
+    assert tick["timing_class"] == "clock"
+    assert tick["timing_class_sources"] == [
+        {"file": "input/design_src/openlane/unit/config.json", "line": 3}]
+    assert body["timing_class_authoring"]["undeclared_inputs"] == ["clk"]
