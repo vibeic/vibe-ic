@@ -145,6 +145,8 @@ def test_input_driver_resolution_rejects_an_sdc_for_another_top(tmp_path):
 
 @pytest.mark.parametrize("case,complete", [
     ("driver_only", True),
+    ("PNR_SDC_FILE", True),
+    ("FALLBACK_SDC", True),
     ("specified_slew", False),
     ("specified_fall_min", False),
     ("specified_fall_min_zero_drive", False),
@@ -231,6 +233,8 @@ def test_input_driver_completion_uses_native_timing(tmp_path, case, complete):
     toolbox = SimpleNamespace(get_timing_files_categorized=lambda *_: (None, ["cells.lib"], None, None))
     config = {"DEFAULT_CORNER": "nom", "DESIGN_NAME": "candidate", "SYNTH_DRIVING_CELL": "buf/Y",
               "PNR_SDC_FILE": str(source)}
+    if case in ("PNR_SDC_FILE", "FALLBACK_SDC"):
+        config[case] = [config.pop("PNR_SDC_FILE")]
 
     def run(argv):
         if argv[-1].name == "declared_input_delays.tcl":
