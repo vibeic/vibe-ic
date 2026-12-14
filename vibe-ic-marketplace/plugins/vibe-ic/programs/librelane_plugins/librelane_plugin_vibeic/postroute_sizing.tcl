@@ -37,8 +37,8 @@ append_if_exists_argument sizing_args VIBEIC_PRR_LIMIT_SIZING_AREA -limit_sizing
 append_if_exists_argument sizing_args VIBEIC_PRR_LIMIT_SIZING_LEAKAGE -limit_sizing_leakage
 if {[llength $sizing_args]} {log_cmd set_opt_config {*}$sizing_args}
 
-# Clock edits in a closing design-rule pass can leave a routed hold violation.
-# Repair that violation with the same scoped reroute as its other edits.
+# Buffer insertion and clock edits in a closing pass can leave negative setup
+# or hold slack. Repair either violation with the same scoped reroute.
 set rules_only [expr {[info exists ::env(VIBEIC_PRR_DESIGN_RULES_ONLY)]
     && $::env(VIBEIC_PRR_DESIGN_RULES_ONLY)}]
 if {$rules_only} {
@@ -79,6 +79,9 @@ if {!$rules_only} {
         append_if_exists_argument power_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
         log_cmd repair_timing {*}$power_args
     }
+}
+
+if {!$rules_only || [worst_slack -max] < 0} {
     set setup_args [list -setup -verbose \
         -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN) \
         -max_buffer_percent $::env(VIBEIC_PRR_SETUP_MAX_BUFFER_PCT)]
