@@ -93,6 +93,32 @@ def test_missing_native_si_import_is_not_measured(tmp_path, monkeypatch):
     assert "sta-si unavailable" in result["detail"]
 
 
+def test_input_drivers_use_macro_liberty_from_saved_config(tmp_path):
+    from sdc_environment import complete_input_drivers
+
+    common = pytest.importorskip("librelane.common")
+    fmt = pytest.importorskip("librelane.state").DesignFormat
+    sdc = tmp_path / "candidate.sdc"
+    sdc.write_text("current_design candidate\n")
+    netlist = tmp_path / "candidate.v"
+    netlist.write_text("module candidate(); endmodule\n")
+    for name in ("block.gds", "block.lef", "block.lib", "cells.lib"):
+        (tmp_path / name).touch()
+    macro = {"gds": [str(tmp_path / "block.gds")], "lef": [str(tmp_path / "block.lef")],
+             "lib": {"nom": [str(tmp_path / "block.lib")]}}
+    config = {"DEFAULT_CORNER": "nom", "DESIGN_NAME": "candidate",
+              "LIB": {"nom": [str(tmp_path / "cells.lib")]}, "MACROS": {"block": macro}}
+
+    def run(argv):
+        assert str(tmp_path / "block.lib") in argv[-1].read_text()
+        (tmp_path / "input_driver_resolved.sdc").write_text(sdc.read_text())
+        return SimpleNamespace(returncode=0, stdout="INPUT_DRIVER_PORTS_COMPLETE\n", stderr="")
+
+    complete_input_drivers({fmt.SDC: sdc, fmt.NETLIST: netlist}, config,
+                           common.Toolbox(str(tmp_path)), tmp_path, SimpleNamespace(run=run))
+    assert config["MACROS"]["block"] is macro
+
+
 def test_input_driver_resolution_rejects_an_sdc_for_another_top(tmp_path):
     from sdc_environment import complete_input_drivers
 
