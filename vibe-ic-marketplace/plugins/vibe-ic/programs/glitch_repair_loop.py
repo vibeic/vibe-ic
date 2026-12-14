@@ -437,8 +437,10 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
         return False
     saved = _read(project / REQUEST_REL)
     applied = saved.get("applied")
-    # An unsharded check still plans from rank one, without changing the route.
-    baseline = applied if os.environ.get("VIBEIC_GLITCH_SHARDS") else None
+    # Replay the consumed route edits when widening a spacing rule, even for
+    # a standalone check. Pending requests have not changed the measured route.
+    spaced = any(e["method"] == "spacing" for e in (applied or {}).get("edits", []))
+    baseline = applied if spaced or os.environ.get("VIBEIC_GLITCH_SHARDS") else None
     now = measure(project, results, [CHECK], baseline or {})
     if now is None:
         return False
