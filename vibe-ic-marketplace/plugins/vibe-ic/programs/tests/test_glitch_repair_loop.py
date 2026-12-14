@@ -733,3 +733,21 @@ foreach {ports pins} {{input} sink {input input} sink bidir sink input source_ce
 """)
     assert subprocess.check_output(["tclsh", str(script)], text=True).split() == [
         "input", "invalid", "invalid", "invalid", "none"]
+
+
+def test_unsharded_port_reentry_widens_only_remaining_failures(tmp_path, monkeypatch):
+    monkeypatch.delenv("VIBEIC_GLITCH_SHARDS", raising=False)
+    data = results(tmp_path, [("b", 1.6)])
+    path = Path(data[loop.CHECK]["reports"][-1])
+    doc = json.loads(path.read_text())
+    doc["corners"]["c"]["input_drivers"] = {"b": {"cell": "inv", "pin": "Y"}}
+    loop._write(path, doc)
+    first = [{"victim": n, "target": n, "method": "spacing", "attempt": 1} for n in ("a", "b")]
+    applied = {"victims": {}, "edits": first}
+    loop._write(tmp_path / loop.REQUEST_REL, {"applied": applied})
+    wider = [first[0], {**first[1], "attempt": 2}]
+    for _ in range(2):
+        assert loop.request_for_reentry(tmp_path, data, [loop.CHECK])
+        assert request(tmp_path) == {"applied": applied, "victims": {}, "edits": wider}
+    loop._write(tmp_path / loop.REQUEST_REL, {"applied": {"victims": {}, "edits": wider}})
+    assert not loop.request_for_reentry(tmp_path, data, [loop.CHECK])
