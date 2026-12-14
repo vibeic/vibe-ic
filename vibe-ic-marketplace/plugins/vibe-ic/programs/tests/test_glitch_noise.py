@@ -1698,3 +1698,71 @@ def test_macro_receiver_margin(tmp_path, monkeypatch, view, second, expected):
         report = glitch.summary(cases, 5)
         assert report["judged"] == report["not_measured"] == 0
         assert [c["margin_basis"] for c in report["not_applicable_list"]] == ["macro_pin_unloaded"] * 2
+
+
+@pytest.fixture
+def macro_deck(tmp_path):
+    from copy import deepcopy
+
+    lib = library(tmp_path, vil=1.5, vih=3.5)
+    lib["cells"]["child"] = deepcopy(lib["cells"]["INV"])
+    lib["cells"]["BUF"] = deepcopy(lib["cells"]["INV"])
+    lib["cells"]["BUF"]["pins"]["Y"]["function"] = "A"
+    path = spef(tmp_path)
+    path.write_text(SPEF.replace("*4:A I *D INV", "*4:A I *D child").replace("*I *6:CLK I *D DFF\n", ""))
+    nl = tmp_path / "child.v"
+    nl.write_text("module child(input A); BUF b0(.A(A)); BUF b1(.A(A)); endmodule\n")
+    connections = glitch.macro_connections({"child": SimpleNamespace(nl=[nl], pnl=[])},
+                                            tmp_path, glitch.subprocess_runner)
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "buf": ["A", "Y", "VDD", "VSS"]}
+
+    def analyze(known=True):
+        parsed, cases, _ = glitch.analyze_corner(path, [lib], engine, tmp_path / "run", pdk_holding(100.0),
+                                                 connections=connections if known else {})
+        case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+        return parsed, case, [lib], ports
+    return analyze
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_macro_deck_keeps_both_buffer_inputs(macro_deck, full):
+    parsed, case, libs, ports = macro_deck()
+    if full:
+        case["endpoint_gaps"] = True
+    assert glitch.deck_gap(case, parsed, libs, ports) is None
+    text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
+    inputs = [line.split()[1] for line in text.splitlines() if line.startswith("X") and line.endswith(" BUF")]
+    assert inputs == [glitch._node("u_rcv:A")] * 2
+
+
+@pytest.mark.parametrize("missing", ["connection", "subckt", "pin"])
+def test_macro_missing_model_has_no_deck(tmp_path, macro_deck, missing):
+    parsed, case, libs, ports = macro_deck(known=missing != "connection")
+    if missing == "subckt":
+        del ports["buf"]
+    if missing == "pin":
+        ports["buf"].remove("A")
+    glitch.settle([(case, ("corner", parsed, libs, None))], cell_sources=[], tech_dir=tmp_path,
+                  power="VDD", ground="VSS", folder=tmp_path, run=glitch.subprocess_runner,
+                  seconds=None, workers=1, prepared_views={"corner": (tmp_path, "c", "m", ports)})
+    assert (case["verdict"], case["reason"]) == ("NOT_MEASURED", "no_deck")
+
+
+def test_macro_spot_check_measures_extracted_pin(tmp_path, monkeypatch, macro_deck):
+    parsed, case, libs, ports = macro_deck()
+    cells, models = tmp_path / "cells.sp", tmp_path / "models.sp"
+    models.write_text("* Linear test cells\n")
+    cells.write_text(""".subckt INV A Y VDD VSS
+Edrive n VSS VDD A 1
+Rout n Y 100
+.ends INV
+.subckt BUF A Y VDD VSS
+Cin A VSS 2f
+Edrive Y VSS A VSS 1
+.ends BUF
+""")
+    monkeypatch.setattr(glitch, "spice_views", lambda *_: (cells, models, ports))
+    result = glitch.correlate(parsed, [case], libs, [cells], tmp_path, "VDD", "VSS", tmp_path,
+                              glitch.subprocess_runner, seconds=None)
+    assert result["decks"] == result["simulated"] == 1, result
+    assert result["rows"][0]["receivers_v"]["u_rcv/A"] > 0
