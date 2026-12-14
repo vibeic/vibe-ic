@@ -126,6 +126,14 @@ def complete_input_drivers(state, config, toolbox, directory, commands):
     if not original.strip():
         raise ValueError("The routed SDC is empty")
     corner = config["DEFAULT_CORNER"]
+    if config.get("MACROS"):
+        # Saved State configs bypass Step initialization. Restore LibreLane's typed macro views.
+        from librelane.common import GenericDict
+        from librelane.config import universal_flow_config_variables
+
+        variable = next(v for v in universal_flow_config_variables if v.name == "MACROS")
+        _, macros = variable.compile(GenericDict(config), [])
+        config = {**config, "MACROS": macros}
     _, libs, _, _ = toolbox.get_timing_files_categorized(config, corner)
     if not libs:
         raise ValueError(f"No timing libraries for input drivers at {corner}")
