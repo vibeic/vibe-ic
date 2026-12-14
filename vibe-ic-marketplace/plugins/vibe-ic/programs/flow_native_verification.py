@@ -2259,6 +2259,17 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         tb_text, row["output_samples"] = native.bind_bench_output_samples(
                             tb_text, instance, clocks, sdc_text,
                             producer_text=bench.read_text(), port_ranges=load_port_ranges)
+                bound_to_chip = row.get("dut_binding") or {}
+                if instance and not (plan or generated) and not arm.owns_timing and bound_to_chip.get("rebound"):
+                    # A compiled simulator's replay of a routed chip: its input pads are inout ports, which
+                    # take a net (IEEE 1800), not the bench's variable. The timing arm bridges the same way.
+                    from _specrtl_common import parse_rtl_ports
+                    _, ports = parse_rtl_ports(signal_text, top)
+                    declared_inputs = native.declared_dut_binding(project, bound_to_chip["from"], text).get("input_ports") or {}
+                    pad_inputs = {port.name: port.width for port in ports
+                                  if port.direction == "inout" and port.name in declared_inputs}
+                    tb_text, row["input_driver_bridges"] = native.bridge_bench_inputs(
+                        tb_text, top, instance, pad_inputs, signal_text)
                 if instance and not (plan or generated) and arm.owns_timing:
                     from _specrtl_common import parse_rtl_ports
                     _, ports = parse_rtl_ports(signal_text, top)
