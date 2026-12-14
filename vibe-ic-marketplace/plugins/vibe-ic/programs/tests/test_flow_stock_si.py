@@ -516,3 +516,24 @@ def test_io_cell_spice_joins_the_deck_cells_only_when_the_design_places_io_cells
     GlitchNoise.run(owner, {DesignFormat.SPEF: {corner: "design.spef"}, DesignFormat.NETLIST: str(netlist)})
     expected = ["cells.sp", "io.spice"] if places_io_cell else ["cells.sp"]
     assert seen["settle"] == expected and seen["characterizer"] == expected
+
+
+def test_glitch_report_survives_adapter_scratch(tmp_path, monkeypatch):
+    import flow_native_adapters as adapters
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(adapters.tempfile, "current_run", lambda *_: scratch)
+    monkeypatch.setattr(adapters.tempfile, "mkdtemp", lambda **kwargs: scratch)
+    def physical(project, work, *args, **kwargs):
+        report = work / "glitch_noise.json"
+        report.write_text("{}")
+        return {"reports": [str(report)]}
+
+    monkeypatch.setattr(adapters, "physical_state", physical)
+    row = tmp_path / "steps/candidate_signal_integrity"
+    result = adapters.execute(tmp_path, row, {"adapter": "physical_state",
+                              "step": row.name}, {})
+    scratch.rename(tmp_path / "retired")
+    assert len(result["reports"]) == 1
+    assert Path(result["reports"][0]).read_text() == "{}"

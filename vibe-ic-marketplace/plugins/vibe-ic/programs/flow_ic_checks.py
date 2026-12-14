@@ -385,6 +385,7 @@ class GlitchNoise(Step):
         extra = {}
         if design_note.startswith("conflicting"):
             extra["design_margin_conflict"] = 1
+        connections = glitch.macro_connections(self.config.get("MACROS"), root, Commands(root).run)
         groups, spef_paths = {}, {}
         corners = list(self.config["STA_CORNERS"])
         for position, corner in enumerate(corners):
@@ -441,7 +442,7 @@ class GlitchNoise(Step):
                     spef, cases, result = glitch.analyze_corner(path, libraries, run, directory,
                                                                 characterization, slews, pads=corner_pads,
                                                                 design=design, workers=workers,
-                                                                deck_run=deck_run)
+                                                                deck_run=deck_run, connections=connections)
                 except RuntimeError as exc:
                     raise StepException(f"NOT_MEASURED: {exc}") from exc
                 results[position] = (corner, spef, cases, libraries, key, result, slews)

@@ -903,7 +903,48 @@ MARGIN_QUANTITY = ("simulated receiver voltage (its quiet level plus the bump) a
                    "against the receiver's threshold from that rail: VIL for a low victim, VDD - VIH for a high one")
 
 
-def judge(cases, libs, margins=None, design=None):
+def macro_connections(macros, directory, run):
+    """Yosys bit IDs resolve net aliases and bus ordering without changing the routed network."""
+    connections = {}
+    for index, (name, macro) in enumerate((macros or {}).items()):
+        for view in (macro.nl, macro.pnl):
+            if not view or not all(Path(path).is_file() for path in view):
+                continue
+            output = directory / f"macro_{index}.json"
+            process = run(["yosys", "-p", f"write_json {output.name}", *map(str, view)], directory)
+            if process is None or process.returncode or not output.is_file():
+                continue
+            module = json.loads(output.read_text())["modules"].get(name)
+            if not module:
+                continue
+            loads = {}
+            for cell in module["cells"].values():
+                for pin, bits in cell["connections"].items():
+                    for bit in bits:
+                        if isinstance(bit, int):
+                            loads.setdefault(bit, set()).add((cell["type"], pin))
+            for port, info in module["ports"].items():
+                if info["direction"] not in ("input", "inout"):
+                    continue
+                bits = info["bits"]
+                for i, bit in enumerate(reversed(bits) if info.get("upto") else bits):
+                    number = info.get("offset", 0) + i
+                    pin = port if len(bits) == 1 else f"{port}[{number}]"
+                    connections[name, pin] = sorted(loads.get(bit, ()))
+            break
+    return connections
+
+
+def _internal_receivers(sink, connections, libs):
+    for name, pin in (connections or {}).get((sink["cell"], _plain(sink["pin"])), ()):
+        lib, cell = _cell(libs, name)
+        port = cell["pins"].get(pin) if cell else None
+        if port and (port["direction"] == "output" or not logic_receiver(cell, pin)):
+            continue
+        yield name, pin, lib, cell, port
+
+
+def judge(cases, libs, margins=None, design=None, connections=None):
     """Verdict per case, scope first. Out-of-scope cases are OBSERVED. A core case needs a
     margin at EVERY receiver: the design's stated margin, else the library's own groups, else
     `margins` (the PDK-curve convention keyed by (cell, pin, state)); a receiver without one
@@ -928,10 +969,25 @@ def judge(cases, libs, margins=None, design=None):
                 if found is not None:
                     margin, basis = found, CONVENTION_LABEL
             sequential = bool(pin and (pin["clock"] or state_changing(cell, sink["pin"])))
+            internal = {}
+            if margin is None and connections:
+                for name, port, inner_lib, inner_cell, inner_pin in _internal_receivers(sink, connections, libs):
+                    value = library_margin(inner_lib, inner_pin, case["state"]) if inner_pin else None
+                    source = "liberty"
+                    if value is None and inner_pin:
+                        value = (margins or {}).get((name, port, case["state"]))
+                        source = CONVENTION_LABEL
+                    if value is None:  # A partial fanout cannot establish clearance.
+                        margin, basis, internal = None, None, {}
+                        break
+                    sequential |= inner_pin["clock"] or state_changing(inner_cell, port)
+                    if margin is None or value < margin:
+                        margin, basis = value, "macro_internal_receiver"
+                        internal = {"internal_cell": name, "internal_pin": port, "internal_basis": source}
             bound = (case.get("rc_bound") or {}).get("nodes", {}).get(sink["node"])
             receivers.append({"cell": sink["cell"], "inst": sink["inst"], "pin": sink["pin"], "node": sink["node"],
                               "margin_v": margin, "margin_basis": basis, "bound_v": bound,
-                              "state_changing_input": sequential})
+                              "state_changing_input": sequential, **internal})
         case["receivers"] = receivers
         known = [r for r in receivers if r["margin_v"] is not None]
         weakest = min(known, key=lambda r: r["margin_v"], default=None)
@@ -1129,6 +1185,8 @@ def summary(cases, voltage):
             "state_changing_violations": len(sequential),
             "peak_max_v": ranked[0]["peak_v"] if ranked else 0.0,
             "peak_max_ratio": (ranked[0]["peak_v"] / voltage) if ranked and voltage else None,
+            "macro_internal_receivers": [{"net": c["net"], "state": c["state"], **r}
+                                         for c in core for r in c.get("receivers", []) if "internal_cell" in r],
             "worst": [_brief(c) for c in ranked[:20]],
             "violation_list": [{**_brief(c), "failing_receivers": c.get("failing_receivers"),
                                 "aggressor_nets": [a["net"] for a in c["aggressors"]]}
@@ -2892,7 +2950,7 @@ def hold_resistance(libs, cells_path, models_path, devices, drivers, power, grou
 
 
 # ------------------------------------------------------------- orchestration
-def needs(spef, libs, pads=frozenset()):
+def needs(spef, libs, pads=frozenset(), connections=None):
     """Core receiver pins whose library states no margin, and every core victim driver's held state."""
     receivers, drivers = set(), set()
     for case in victims(spef, libs, pads=pads):
@@ -2907,6 +2965,9 @@ def needs(spef, libs, pads=frozenset()):
             pin = cell["pins"].get(sink["pin"]) if cell else None
             if pin is not None and library_margin(lib, pin, case["state"]) is None:
                 receivers.add((sink["cell"], sink["pin"]))
+            for name, port, inner_lib, _, inner_pin in _internal_receivers(sink, connections, libs):
+                if inner_pin and library_margin(inner_lib, inner_pin, case["state"]) is None:
+                    receivers.add((name, port))
     return receivers, drivers
 
 
@@ -3901,7 +3962,7 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
 
 
 def analyze_corner(spef_path, libs, run, directory, characterization=None, slews=None, *,
-                   pads=frozenset(), design=None, workers=1, deck_run=None):
+                   pads=frozenset(), design=None, workers=1, deck_run=None, connections=None):
     """SI2 engine over every victim of one corner; returns (spef, cases, summary). Scope is
     decided first from the cells on each net (`pads`: IO pad cell names). `characterization
     (receivers, drivers)` supplies the PDK-cell DC margins and holding resistances (the
@@ -3915,7 +3976,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     margins = holding = None
     detail = None
     if characterization is not None:
-        margins, holding, detail = characterization(*needs(spef, libs, pads))
+        margins, holding, detail = characterization(*needs(spef, libs, pads, connections))
     unannotated = (slews or {}).get("_unannotated")
     cases = victims(spef, libs, holding, slews, pads, unannotated or frozenset())
     tcl = directory / "glitch_engine.tcl"
@@ -3926,7 +3987,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     if process is None or process.returncode:
         raise RuntimeError("OpenSTA noise_glitch_peak (openroad) did not complete")
     collect(cases, process.stdout)
-    judge(cases, libs, margins, design)
+    judge(cases, libs, margins, design, connections)
     voltage = max(lib["voltage"] for lib in libs)
     linear = tighten(cases, spef, directory / "linear", deck_run or run, reach=HOLD_DEVIATION * voltage,
                      workers=workers)
