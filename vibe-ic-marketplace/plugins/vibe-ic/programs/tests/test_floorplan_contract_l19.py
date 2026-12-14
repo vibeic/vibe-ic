@@ -1004,3 +1004,33 @@ def test_synthesis_only_fanout_does_not_infer_bound_from_sdc_text(tmp_path, line
     observations = measure(declared_fanout_checks(tmp_path, config=config, metrics=metrics),
                            metrics, config, {'always': True}, project=tmp_path)
     assert [item['status'] for item in observations] == [expected]
+
+
+@pytest.mark.parametrize('argument,bound', [
+    ('7', 7),
+    ('$::env(MAX_FANOUT_CONSTRAINT)', 10),
+    ('$::env(UNSET)', None),
+], ids=['literal', 'config', 'unresolved'])
+def test_signoff_sdc_fanout_without_l19(tmp_path, argument, bound):
+    from flow_config import declared_fanout_checks
+    from flow_engine import ToolResult, evaluate, measure
+
+    sdc = tmp_path / 'signoff.sdc'
+    _write(sdc, f'set_max_fanout {argument} [current_design]\n')
+    config = {'SIGNOFF_SDC_FILE': str(sdc), 'MAX_FANOUT_CONSTRAINT': 10}
+    checks = declared_fanout_checks(tmp_path, config=config)
+    assert [check['declared_max_fanout'] for check in checks] == [bound]
+    for count, expected in [(0, 'PASS'), (18, 'FAIL')]:
+        metrics = {'design__max_fanout_violation__count__corner:slow': count}
+        observations = measure(checks, metrics, config, {'always': True}, project=tmp_path)
+        assert evaluate(ToolResult(ran=True, exit_code=0), observations) == (
+            'NOT_MEASURED' if bound is None else expected)
+
+
+def test_signoff_sdc_without_fanout_ignores_config_default(tmp_path):
+    from flow_config import declared_fanout_checks
+
+    sdc = tmp_path / 'signoff.sdc'
+    _write(sdc, '# set_max_fanout 7 [current_design]\nset_max_transition 2 [current_design]\n')
+    config = {'SIGNOFF_SDC_FILE': str(sdc), 'MAX_FANOUT_CONSTRAINT': 10}
+    assert declared_fanout_checks(tmp_path, config=config) == []

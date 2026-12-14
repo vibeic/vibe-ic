@@ -10,7 +10,7 @@ import re
 import shlex
 import subprocess
 import vibeic_temp as tempfile
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -547,17 +547,36 @@ def _input_docs(project: Path) -> dict[str, str]:
 
 
 def declared_fanout_checks(project: Path, *, config: dict | None = None, metrics: dict | None = None) -> list[dict]:
-    """Require zero native fanout violations only for a document-declared bound."""
+    """Require zero native fanout violations for L19 or an explicit sign-off SDC bound."""
     path = Path(project) / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"
     fields = _load(path).get("fields", {})
     pdk = (config or {}).get("PDK") or fields.get("pdk_target") or ""
     declared = _settings(fields, pdk).get("MAX_FANOUT_CONSTRAINT")
-    if declared is None:
-        return []
     check = {"metric": "design__max_fanout_violation__count*", "operator": "==", "limit": 0,
-             "unit": "count", "declared_max_fanout": declared,
-             "source": {"file": str(path.relative_to(project)), "field": "fields.constraint_declarations"}}
-    return [check]
+             "unit": "count", "declared_max_fanout": declared}
+    if declared is not None:
+        check["source"] = {"file": str(path.relative_to(project)), "field": "fields.constraint_declarations"}
+        return [check]
+
+    sdc = (config or {}).get("SIGNOFF_SDC_FILE")
+    if not sdc or not (Path(project) / sdc).is_file():
+        return []
+    text = (Path(project) / sdc).read_text().replace("\\\n", " ")
+    for token in re.findall(r"(?m)^[ \t]*set_max_fanout[ \t]+([^\s;]+)", text):
+        variable = re.fullmatch(r"\$::env\((\w+)\)", token)
+        value = config.get(variable[1]) if variable else token
+        source = {"file": str(sdc), "field": "set_max_fanout", "argument": token}
+        try:
+            bound = Decimal(str(value))
+        except InvalidOperation:
+            bound = None
+        if bound is None or not bound.is_finite() or bound < 0:
+            # A missing limit makes measure() retain NOT_MEASURED even for a zero count.
+            return [{**check, "source": source, "limit": None, "declared_max_fanout": None,
+                     "missing": f"Unresolved set_max_fanout {token} in {sdc}"}]
+        if check["declared_max_fanout"] is None or bound < check["declared_max_fanout"]:
+            check.update(source=source, declared_max_fanout=bound)
+    return [check] if "source" in check else []
 
 
 def declared_power_checks(project: Path, *, config: dict | None = None, metrics: dict | None = None) -> list[dict]:
