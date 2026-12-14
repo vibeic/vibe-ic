@@ -679,3 +679,35 @@ def test_the_reentry_request_includes_guard_band_victims(tmp_path):
     with_guard_band(tmp_path, ["g1"])
     assert loop.request_for_reentry(tmp_path, {loop.CHECK: row[loop.CHECK]}, [loop.CHECK]) is True
     assert request(tmp_path) == {"victims": {"f": 1, "g1": 1}}
+
+
+@pytest.mark.parametrize("reentry", [False, True])
+def test_input_victims_only_request_spacing(tmp_path, reentry):
+    data = results(tmp_path, [("a", 1.6), ("b", 1.5), ("core", 1.7)])
+    path = Path(data[loop.CHECK]["reports"][-1])
+    doc = json.loads(path.read_text())
+    corner = doc["corners"]["c"]
+    corner["input_drivers"] = {net: {"source": "librelane_pdk_default", "cell": "inv", "pin": "Y"}
+                               for net in ("a", "b")}
+    corner["violation_list"][0]["margin_basis"] = "macro_internal_receiver"
+    loop._write(path, doc)
+    if reentry:
+        assert loop.request_for_reentry(tmp_path, data, [loop.CHECK])
+    else:
+        assert loop.after_check(tmp_path, data, ROWS)
+    edits = [{"victim": net, "target": net, "method": "spacing", "attempt": 1} for net in ("a", "b")]
+    assert request(tmp_path) == {"victims": {"core": 1}, "edits": edits}
+
+
+def test_spacing_only_search_never_replays_port_as_cell(tmp_path):
+    data = results(tmp_path, [("a", 1.6)])
+    path = Path(data[loop.CHECK]["reports"][-1])
+    doc = json.loads(path.read_text())
+    doc["corners"]["c"]["input_drivers"] = {"a": {"cell": "inv", "pin": "Y"}}
+    loop._write(path, doc)
+    assert loop.after_check(tmp_path, data, ROWS)
+    for rank in (1, 2):
+        assert request(tmp_path) == {"victims": {}, "edits": [
+            {"victim": "a", "target": "a", "method": "spacing", "attempt": rank}]}
+        assert loop.after_check(tmp_path, data, ROWS)
+    assert request(tmp_path) == {"victims": {}, "final": True}
