@@ -93,7 +93,9 @@ def test_what_cannot_be_read_is_refused(tmp_path, case, code):
 
 
 # ---------------------------------------------------------------- DT2
-def test_sta_reads_every_corner_library(tmp_path, monkeypatch):
+@pytest.mark.parametrize("local", [False, True], ids=["container", "local"])
+def test_sta_reads_every_corner_library(tmp_path, monkeypatch, local):
+    monkeypatch.setattr(PDF._tdf._CE, "no_container_route", lambda: local)
     seen = {}
 
     def fake_docker(project, cmd, timeout, pdk_dir=None, extra_mounts=None):
@@ -111,7 +113,8 @@ def test_sta_reads_every_corner_library(tmp_path, monkeypatch):
     lines = seen["tcl"].splitlines()
     assert lines[:2] == ["read_liberty /pdk/a.lib", "read_liberty /pdk/b.lib"]
     assert "read_liberty /pdk/typ.lib" not in lines
-    assert "read_spef /work/m.spef" in lines
+    root = tmp_path if local else "/work"
+    assert f"read_spef {root}/m.spef" in lines
 
 
 def test_the_report_names_its_timing_source(tmp_path):
