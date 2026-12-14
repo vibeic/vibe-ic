@@ -1874,11 +1874,12 @@ def stepped_aggressors(case, spef, libs, ports):
 
 
 def _instance(pin):
-    """The instance a deck pin belongs to: its extracted instance, or for an input port the driving cell
-    its constraints declare (set_driving_cell; declare_port_drivers), which the deck instantiates on its own."""
+    """Use the extracted instance or the resolved input cell instantiated separately per port."""
     if pin.get("inst"):
         return pin["inst"]
-    return f"port {pin['port']}" if pin.get("declared") == "set_driving_cell" and pin.get("port") else None
+    if pin.get("declared") in ("set_driving_cell", "design_config", "librelane_pdk_default") and pin.get("port"):
+        return f"port {pin['port']}"
+    return None
 
 
 def deck_gap(case, spef, libs, ports=None):
