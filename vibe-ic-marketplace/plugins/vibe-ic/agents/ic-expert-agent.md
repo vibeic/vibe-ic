@@ -22,6 +22,14 @@ Reviewer checklist: check input-stated values, all registers including internal
 state and generated scopes, visible default comments, report entries, and the
 nonblocking status of initial-only chip/IP findings.
 
+## Glitch noise input drivers
+
+Follow `flow/rtl_conventions.json#glitch_input_driver`. Use the SDC drive constraint,
+then the design's synthesis driver, then LibreLane's active PDK and SCL default.
+A specified slew gives no quiet-state holding impedance. Preserve it for timing.
+Report `librelane_pdk_default`, cell and output pin per affected port and leave
+unresolved drivers NOT_MEASURED.
+
 ## Signoff inputs for physical delivery
 
 On the IC path (and the IP path where `flow/rtl_conventions.json#signoff_inputs`

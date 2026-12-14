@@ -5,7 +5,7 @@ every coupled net switches in the direction that pushes it off that rail.
 
 Scope first: a net whose driver or receiver is an IO pad cell is observed; every other net
 with a receiver is core and must be resolved. A net driven from an input port is held by the
-driver its constraints declare (set_driving_cell, set_drive); undeclared, it is unresolved. Per core case, in order:
+driver its constraints declare, then the configured or LibreLane PDK holding cell if available. Per core case, in order:
   * margin at EVERY receiver: the design documents' stated margin, else the Liberty's own
     input_voltage group (VIL, VDD - VIH), else the PDK cell's DC transfer curve (convention);
   * tier 1, the bound (rc_bound): the charge-sharing bound, sum over aggressors of swing x the
@@ -509,16 +509,16 @@ def resolved_sdc_drivers(text):
     return out
 
 
-def declare_port_drivers(spef, libs, declared, time_s=1e-9, cap_f=1e-12):
+def declare_port_drivers(spef, libs, declared, time_s=1e-9, cap_f=1e-12, fallback=None):
     """Give every port-driven net the driver its constraints declare: a set_driving_cell cell
     (its pin; the cell's only output when no pin is named) or a set_drive resistance (in the
-    library's resistance unit: time / capacitance). Undeclared ports keep no driver."""
+    library's resistance unit: time / capacitance). Only ports without a drive constraint use the fallback."""
     for entry in spef["nets"].values():
         driver = entry["driver"]
-        if not driver or driver.get("cell") or not entry["sinks"]:
+        if not driver or driver.get("cell") or driver.get("inst") or not entry["sinks"]:
             continue
         port = _plain(driver["node"])
-        found = (declared or {}).get(port)
+        found = (declared or {}).get(port, fallback)
         driver["port"] = port
         if not found:
             continue
@@ -528,11 +528,11 @@ def declare_port_drivers(spef, libs, declared, time_s=1e-9, cap_f=1e-12):
                 lib, cell = _cell(libs, name)
                 outputs = [p for p, a in (cell or {"pins": {}})["pins"].items() if a["direction"] == "output"]
                 pin = named_pin or (outputs[0] if len(outputs) == 1 else None)
-                if cell is not None and pin in cell["pins"]:
+                if cell is not None and pin in cell["pins"] and (not found.get("source") or pin in outputs):
                     ohm = [holding_ohm(lib, cell["pins"][pin], state) for state in ("low", "high")]
                     options.append((name, pin, None if None in ohm else ohm))
             if len(options) == 1:
-                driver.update(cell=options[0][0], pin=options[0][1], declared="set_driving_cell")
+                driver.update(cell=options[0][0], pin=options[0][1], declared=found.get("source", "set_driving_cell"))
             elif options and all(o[2] is not None for o in options):
                 # The weakest holds a victim; the strongest (lowest drive resistance) switches an aggressor.
                 weak = max(options, key=lambda o: max(o[2]))
@@ -2968,16 +2968,17 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
     process = run(["sta", "-no_init", "-no_splash", "-exit", tcl], directory)
     if process is None or process.returncode:
         return {}
+    readback = resolved.read_text().strip() if resolved.is_file() else ""
     slews = {"_unannotated": unannotated_drivers(process.stdout),
              "_drivers": {_plain(pin): (int(loads), cell) for pin, loads, cell
                           in re.findall(r"^DRV (\S+) (\d+) (\S+)$", process.stdout, re.M)},
-             "_ports": resolved_sdc_drivers(resolved.read_text()) if resolved.is_file() else {},
-             "_port_loads": resolved_sdc_loads(resolved.read_text()) if resolved.is_file() else {},
+             "_ports": resolved_sdc_drivers(readback) if readback else None,
+             "_port_loads": resolved_sdc_loads(readback) if readback else {},
              "_port_pins": {_plain(pin): _plain(port) for port, pin
                             in re.findall(r"^PORTPIN (\S+) (\S+)$", process.stdout, re.M)}}
     slews["_clocks"] = {name: float(period) * time_s
                         for name, period in re.findall(r"^CLK (\S+) ([-+\d.eE]+)$", process.stdout, re.M)}
-    slews["_propagated"] = propagated_clocks(resolved.read_text(), slews["_clocks"]) if resolved.is_file() else None
+    slews["_propagated"] = propagated_clocks(readback, slews["_clocks"]) if readback else None
     slews["_windows"], slews["_unbounded_arrival_pins"] = _sta_arrivals(process.stdout, time_s)
     for name, rise, fall in re.findall(r"^SLEW (\S+) (\S+) (\S+)$", process.stdout, re.M):
         try:
@@ -3909,7 +3910,8 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     spef = read_spef(spef_path)
-    declare_port_drivers(spef, libs, (slews or {}).get("_ports"), libs[0]["time_s"], libs[0]["cap_f"])
+    declare_port_drivers(spef, libs, (slews or {}).get("_ports"), libs[0]["time_s"], libs[0]["cap_f"],
+                         fallback=(slews or {}).get("_input_driver"))
     margins = holding = None
     detail = None
     if characterization is not None:
@@ -3931,6 +3933,11 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     result = summary(cases, voltage)
     result["linear"] = linear
     result["stage_seconds"] = {"openroad": engine_seconds}
+    result["input_drivers"] = {
+        d["port"]: {"source": d["declared"], "cell": d["cell"], "pin": d["pin"]}
+        for net in spef["nets"].values() if (d := net["driver"])
+        and d.get("port") and d.get("cell")
+    }
     result["annotation"] = annotation_gaps(spef, slews, pads)
     result["non_receiver_loads"] = non_receiver_loads(spef, libs, pads)
     if detail is not None:

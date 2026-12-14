@@ -377,6 +377,8 @@ class GlitchNoise(Step):
             if pad_cdl:
                 (Path(root) / "pad_cdl_cells.spice").write_text(pad_cdl)
                 cells.append(str(Path(root) / "pad_cdl_cells.spice"))
+        from sdc_environment import glitch_input_driver
+        input_driver = glitch_input_driver(getattr(self, "rcx_config", self.config), root)
         design, design_note = design_margin(self.config.get("DESIGN_DIR"))
         report["design_margin"] = {"value": design, "note": design_note}
 
@@ -431,6 +433,8 @@ class GlitchNoise(Step):
                     slews = glitch.sta_slews(key, str(netlist), str(sdc) if sdc else None, str(path),
                                              self.config["DESIGN_NAME"], libraries[0]["time_s"],
                                              run, directory)
+                    if input_driver and sdc and slews and slews.get("_ports") is not None:
+                        slews["_input_driver"] = input_driver
                 sta_seconds = time.monotonic() - began if netlist else None
                 began = time.monotonic()
                 try:
@@ -624,7 +628,7 @@ class GlitchNoise(Step):
             report["judgement_shadow"] = {"evidence_class": "diagnostic", "corners": {}}
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
-            for name in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
+            for name in ("input_drivers", "characterization", "aggressor_edges", "annotation", "non_receiver_loads",
                                  "zero_couplings", "linear"):
                 if name in first:
                     result[name] = first[name]

@@ -114,6 +114,37 @@ def _declared_input_timing(sdc, config, directory, commands, link):
     return resolved.read_text()
 
 
+def glitch_input_driver(config, directory):
+    """Resolve a holding cell without overriding a design's STA input transition."""
+    from librelane.config import Config, universal_flow_config_variables
+
+    def driver(settings, source):
+        cell, _, pin = (settings.get("SYNTH_DRIVING_CELL") or "").partition("/")
+        pin = pin or settings.get("SYNTH_DRIVING_CELL_PIN")
+        if cell and (pin or source == "design_config"):
+            return {"cell": cell, "pin": pin, "source": source}
+
+    configured = driver(config, "design_config")
+    if not all(config.get(k) for k in ("PDK_ROOT", "PDK", "STD_CELL_LIBRARY")):
+        return configured
+    # The native flow can already have merged the SCL default into the State.
+    # A project override remains explicit even when equal to that default.
+    if configured and config.get("DESIGN_DIR"):
+        from flow_config import _load
+        if _load(Path(config["DESIGN_DIR"]) / "work/flow/native_overrides.json").get("SYNTH_DRIVING_CELL"):
+            return configured
+    try:
+        pdk, _ = Config.load({"DESIGN_NAME": config["DESIGN_NAME"]}, universal_flow_config_variables,
+                             design_dir=str(directory), pdk_root=str(config["PDK_ROOT"]),
+                             pdk=config["PDK"], scl=config["STD_CELL_LIBRARY"])
+    except (OSError, ValueError, KeyError):
+        return configured
+    default = driver(pdk, "librelane_pdk_default")
+    if configured and (not default or any(configured[k] != default[k] for k in ("cell", "pin"))):
+        return configured
+    return default
+
+
 def complete_input_drivers(state, config, toolbox, directory, commands):
     """Supply LibreLane's port drivers to the shared post-route SI SDC."""
     from librelane.state import DesignFormat
