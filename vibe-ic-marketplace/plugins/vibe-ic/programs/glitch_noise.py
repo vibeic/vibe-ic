@@ -1466,6 +1466,51 @@ def on_stimulus_grid(text):
     return re.sub(r"EXP\(([^)]*)\)", exp, re.sub(r"PWL\(([^)]*)\)", pwl, text))
 
 
+#: Two sources that start a ramp at the same instant and end it within this fraction of the shorter
+#: of the two ramps are one edge: the later end is written at the earlier one. The ramps come from
+#: OpenSTA slews that differ by a few femtoseconds between two clock pins (71.952 and 71.973 ps), far
+#: below the accuracy of the slew itself and of the 0.3 % retry tolerance. ngspice restarts at a tenth
+#: of the gap after each breakpoint, and Subservient IC net987 and _core_port_3[7] pad decks (gaps
+#: 3-38 fs) then stopped with "timestep too small" in the retry; `.option minbreak` did not help
+#: because the kink is still there. A deck-construction setting, not a verdict limit.
+RAMP_END_MERGE = 1e-3
+
+_PWL_SOURCE = re.compile(r"(V\S*\s+\S+\s+\S+\s+PWL\()([^)]*)(\).*)", re.I)
+
+
+def _spice_seconds(token):
+    return float(token[:-1]) * 1e-9 if token[-1:] in "nN" else float(token)
+
+
+def merge_close_ramp_ends(text):
+    """`text` with the final ramp end of a PWL source moved onto the earlier end of another source that
+    starts its final ramp at the same instant, when the two ends differ by at most RAMP_END_MERGE of the
+    shorter ramp. Starts, levels, ramps further apart and every other line stay byte for byte."""
+    lines = text.split("\n")
+    groups = {}
+    for index, line in enumerate(lines):
+        match = _PWL_SOURCE.fullmatch(line)
+        values = match[2].split() if match else []
+        if len(values) < 4 or len(values) % 2:
+            continue
+        try:
+            times = [_spice_seconds(v) for v in values[0::2]]
+            levels = [float(v) for v in values[1::2]]
+        except ValueError:
+            continue
+        if times[-1] > times[-2] and levels[-1] != levels[-2]:
+            groups.setdefault(times[-2], []).append((times[-1], index, match, values))
+    for start, ramps in groups.items():
+        anchor = None
+        for end, index, match, values in sorted(ramps, key=lambda ramp: ramp[:2]):
+            if anchor is not None and end > anchor and end - anchor <= RAMP_END_MERGE * (anchor - start):
+                values[-2] = f"{anchor:.9g}"
+                lines[index] = match[1] + " ".join(values) + match[3]
+            elif anchor is None or end > anchor:
+                anchor = end
+    return "\n".join(lines)
+
+
 def _node(name):
     return "n_" + re.sub(r"[^A-Za-z0-9_]", "_", name)
 
@@ -1822,7 +1867,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     watch = sorted({_node(n) for n in [drv["node"], *(s["node"] for s in victim["sinks"]),
                                        *(n for n, _ in victim["caps"])]})
     drivers = [sourced.get(a["net"]) or _node(nets[a["net"]]["driver"]["node"]) for a in case["aggressors"]]
-    return on_stimulus_grid("\n".join(lines)), watch, drivers
+    return merge_close_ramp_ends(on_stimulus_grid("\n".join(lines))), watch, drivers
 
 
 def pad_cdl_cells(cdls, spice_sources, netlist_text):
