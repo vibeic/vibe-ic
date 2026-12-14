@@ -846,6 +846,22 @@ def test_zero_drive_with_partial_transition_does_not_hold_a_port(tmp_path, coupl
     assert {(c["verdict"], c["reason"]) for c in victim} == {("NOT_MEASURED", "no_declared_port_driver")}
 
 
+@pytest.mark.parametrize("source", ["design_config", "librelane_pdk_default"])
+def test_distributed_port_driver_identity(tmp_path, source):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    path = tmp_path / "port.spef"
+    path.write_text(PORT_SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.002\n5 *1:1 *5:Y 0.002")
+                    .replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.002\n3 *5:Y *1:1 0.002"))
+    parsed = glitch.read_spef(path)
+    glitch.declare_port_drivers(parsed, libs, {}, fallback={"cell": "INV", "pin": "Y", "source": source})
+    case = next(c for c in glitch.victims(parsed, libs) if c["net"] == "victim")
+    assert case["endpoint_gaps"]["aggr"]["reason"] == "coupling terminals are distinct in the extracted circuit"
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    assert glitch.deck_gap(case, parsed, libs, ports) is None
+    del parsed["nets"]["victim"]["driver"]["declared"]
+    assert "inconsistent extracted instance" in glitch.deck_gap(case, parsed, libs, ports)
+
+
 def test_declared_port_driver_holds_the_victim(tmp_path):
     libs = [library(tmp_path, vil=1.5, vih=3.5)]
     path = tmp_path / "port.spef"
