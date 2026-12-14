@@ -1782,3 +1782,28 @@ Edrive Y VSS A VSS 1
                               glitch.subprocess_runner, seconds=None)
     assert result["decks"] == result["simulated"] == 1, result
     assert result["rows"][0]["receivers_v"]["u_rcv/A"] > 0
+
+
+@pytest.mark.parametrize("drivers", [1, 0, 2])
+@pytest.mark.parametrize("victim", [False, True])
+def test_macro_output_deck_requires_unique_internal_driver(tmp_path, macro_deck, drivers, victim):
+    parsed, case, libs, ports = macro_deck()
+    entry = parsed["nets"]["victim" if victim else "aggr"]
+    driver = entry["driver"]
+    node = driver["node"]
+    driver.update(cell="child", pin="out[3]")
+    case["endpoint_gaps"] = True
+    nl = tmp_path / "output.v"
+    cells = " ".join(f"BUF b{i}(.A(A), .Y(out[3]));" for i in range(drivers))
+    nl.write_text(f"module child(input A, output [4:3] out); {cells} INV load(.A(out[3])); endmodule\n")
+    connections = glitch.macro_connections({"child": SimpleNamespace(nl=[nl], pnl=[])},
+                                            tmp_path, glitch.subprocess_runner)
+    glitch._macro_deck_loads(parsed, connections, libs)
+    if drivers != 1:
+        assert glitch.deck_gap(case, parsed, libs, ports)
+        return
+    assert entry["driver"]["node"] == node
+    assert entry["driver"]["cell"] == "BUF" and entry["driver"]["pin"] == "Y"
+    assert glitch.deck_gap(case, parsed, libs, ports) is None
+    text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
+    assert any(line.endswith(" BUF") and line.split()[2] == glitch._node(node) for line in text.splitlines())
