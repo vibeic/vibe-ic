@@ -99,6 +99,24 @@ proc vic_buffer_victim {net driver attempt serial} {
     return 1
 }
 
+# Only a single block input driving loads can use spacing without a cell driver.
+proc vic_port_source {net} {
+    set inputs 0
+    foreach port [$net getBTerms] {
+        switch -- [$port getIoType] {
+            INPUT {incr inputs}
+            OUTPUT {}
+            default {return invalid}
+        }
+    }
+    if {!$inputs} {return none}
+    if {$inputs != 1} {return invalid}
+    foreach it [$net getITerms] {
+        if {[[$it getMTerm] getIoType] ne "INPUT"} {return invalid}
+    }
+    return input
+}
+
 proc vic_space_victim {net attempt serial} {
     set prior [$net getNonDefaultRule]
     if {[$net getWire] eq "NULL" ||
@@ -134,7 +152,7 @@ foreach {net_name rank} $::env(VIBEIC_GVR_VICTIMS) {
     foreach it [$net getITerms] {
         if {[[$it getMTerm] getIoType] eq "OUTPUT"} { lappend drivers [$it getInst] }
     }
-    if {[llength $drivers] != 1} {
+    if {[vic_port_source $net] ne "none" || [llength $drivers] != 1} {
         vic_say "GVR_REFUSED net=$net_name: [llength $drivers] cell drivers"
         incr refused
         continue
@@ -183,7 +201,10 @@ foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
         if {[[$it getMTerm] getIoType] eq "OUTPUT"} {lappend drivers [$it getInst]}
     }
     set driver [lindex $drivers 0]
-    if {[llength $drivers] != 1 || [$driver isDoNotTouch] || [[$driver getMaster] getType] ne "CORE"} {
+    set source_type [vic_port_source $net]
+    if {!( $method eq "spacing" && $source_type eq "input" ) &&
+        ($source_type ne "none" || [llength $drivers] != 1 ||
+         [$driver isDoNotTouch] || [[$driver getMaster] getType] ne "CORE")} {
         vic_say "GVR_REFUSED $method net=$net_name: no editable core driver"
         continue
     }

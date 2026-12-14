@@ -189,8 +189,8 @@ def unproven(report: dict) -> tuple[set, bool]:
 #: Margins the repair may chase: every basis judge() decides a core case on -- the design's
 #: stated margin, the receiver pin's own Liberty input_voltage level (VIL, or VDD - VIH, judged on
 #: the receiver's absolute level from the held rail), or the receiving PDK cell's DC transfer
-#: curve. A failing victim on any other basis is not one the repair may chase.
-REPAIRABLE_MARGINS = (glitch.DESIGN_LABEL, "liberty", glitch.CONVENTION_LABEL)
+#: curve, including a resolved macro internal receiver. A failing victim on any other basis is not one the repair may chase.
+REPAIRABLE_MARGINS = (glitch.DESIGN_LABEL, "liberty", glitch.CONVENTION_LABEL, "macro_internal_receiver")
 
 
 def unrepairable(report: dict) -> dict:
@@ -228,6 +228,7 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
             "edit_errors": (producer.get("native_metrics") or {}).get(EDIT_ERRORS) or 0,
             "netlist_sha256": producer.get("power_netlist_sha256"),
             "corners": sorted(corners),
+            "input_ports": sorted({port for c in corners.values() for port in c.get("input_drivers", {})}),
             "excess_v": excess(report),
             "guard_band": sorted(guard_band(report)),
             "unproven": sorted(unproven(report)[0]),
@@ -309,7 +310,10 @@ def _main_order(ledger):
     base = passes[0]
     while base["excess_v"]:
         victims = dict(base["victims_requested"])
-        for net in base["excess_v"]:
+        cells = base["excess_v"].keys() - set(base.get("input_ports", []))
+        if not cells:
+            return None
+        for net in cells:
             victims[net] = int(victims.get(net, 0)) + 1
         key = _request_key(victims, base["edits"])
         if key not in measured:
@@ -358,6 +362,19 @@ def _fallback(ledger, adopted, net, record):
     return None
 
 
+def _port_spacing(adopted, passes):
+    """Replay one NDR per failing input, using the existing two spacing attempts."""
+    ports = adopted["excess_v"].keys() & set(adopted.get("input_ports", []))
+    edits = list(adopted["edits"])
+    for net in sorted(ports):
+        previous = max((edit["attempt"] for item in passes for edit in item["edits"]
+                        if edit["method"] == "spacing" and edit["target"] == net), default=0)
+        if previous < 2:
+            edits = [e for e in edits if not (e["method"] == "spacing" and e["target"] == net)]
+            edits.append({"victim": net, "target": net, "method": "spacing", "attempt": previous + 1})
+    return edits
+
+
 def _next_request(ledger, now):
     """The next request from the adopted pass, never one already measured.
 
@@ -372,10 +389,13 @@ def _next_request(ledger, now):
     victims = dict(adopted["victims_requested"])
     edits = list(adopted["edits"])
     stopped = ledger.get("upsizing_stopped", {})
-    failing = sorted(adopted["excess_v"])
+    spaced = _port_spacing(adopted, ledger["passes"])
+    failing = sorted(adopted["excess_v"].keys() - set(adopted.get("input_ports", [])))
     upsize = {net: int(victims.get(net, 0)) + 1 for net in failing
               if net not in stopped or _fallback(ledger, adopted, net, record=False) is None}
     request = {**victims, **upsize}
+    if spaced != edits:
+        return {"victims": request, "edits": spaced}
     measured = tried.get(_request_key(request, edits))
     if upsize and measured is None:
         return {"victims": request, **({"edits": edits} if edits else {})}
@@ -427,9 +447,13 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
             write_json(project / REQUEST_REL, {"applied": applied})
         return False
     victims = now["victims_requested"]
-    for net in sorted(now["excess_v"]):
+    edits = _port_spacing(now, [now])
+    cells = now["excess_v"].keys() - set(now["input_ports"])
+    if not cells and edits == now["edits"]:
+        return False
+    for net in sorted(cells):
         victims[net] = victims.get(net, 0) + 1
-    request = {"victims": victims, **({"edits": now["edits"]} if now["edits"] else {})}
+    request = {"victims": victims, **({"edits": edits} if edits else {})}
     work = {**request, "applied": applied} if applied else request
     if work != saved:
         write_json(project / REQUEST_REL, work)
