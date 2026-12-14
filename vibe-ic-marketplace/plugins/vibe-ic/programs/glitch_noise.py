@@ -921,21 +921,25 @@ def macro_connections(macros, directory, run):
             # Only an explicit empty list proves no receiver. A missing key is unknown.
             exposed = {bit for port in module["ports"].values() if port["direction"] != "input"
                        for bit in port["bits"]}
+            inputs = {bit for port in module["ports"].values() if port["direction"] != "output"
+                      for bit in port["bits"]}
             loads = {}
-            for cell in module["cells"].values():
+            for inst, cell in module["cells"].items():
                 for pin, bits in cell["connections"].items():
                     for bit in bits:
                         if isinstance(bit, int):
-                            loads.setdefault(bit, []).append((cell["type"], pin))
+                            loads.setdefault(bit, []).append((inst, cell["type"], pin))
             for port, info in module["ports"].items():
-                if info["direction"] not in ("input", "inout"):
-                    continue
                 bits = info["bits"]
                 for i, bit in enumerate(reversed(bits) if info.get("upto") else bits):
                     number = info.get("offset", 0) + i
                     pin = port if len(bits) == 1 else f"{port}[{number}]"
-                    if isinstance(bit, int) and bit not in exposed:
-                        connections[name, pin] = sorted(loads.get(bit, ()))
+                    if not isinstance(bit, int):
+                        continue
+                    if info["direction"] == "output" and bit not in inputs:
+                        connections[name, pin, "output"] = loads.get(bit, [])
+                    elif bit not in exposed:
+                        connections[name, pin] = sorted((cell, p) for _, cell, p in loads.get(bit, ()))
             break
     return connections
 
@@ -950,8 +954,22 @@ def _internal_receivers(sink, connections, libs, *, include_loads=False):
 
 
 def _macro_deck_loads(spef, connections, libs):
-    """Keep the SPEF pin for measurement. Only the transistor loads expand at that node."""
+    """Keep extracted nodes and STA slews. Resolve internal cells only for transistor decks."""
     for entry in spef["nets"].values():
+        driver = entry.get("driver")
+        if driver and driver.get("inst"):
+            outputs = []
+            for inst, name, pin in connections.get((driver["cell"], _plain(driver["pin"]), "output"), ()):
+                _, cell = _cell(libs, name)
+                direction = cell and cell["pins"].get(pin, {}).get("direction")
+                if direction == "output":
+                    outputs.append((inst, name, pin))
+                elif direction != "input":
+                    break  # Unknown pins and bidirectional cells could also drive the bit.
+            else:
+                if len(outputs) == 1:
+                    inst, name, pin = outputs[0]
+                    entry["driver"] = {**driver, "inst": f"{driver['inst']}/{inst}", "cell": name, "pin": pin}
         loads = []
         for sink in entry["sinks"]:
             key = sink["cell"], _plain(sink["pin"])
@@ -1874,11 +1892,12 @@ def stepped_aggressors(case, spef, libs, ports):
 
 
 def _instance(pin):
-    """The instance a deck pin belongs to: its extracted instance, or for an input port the driving cell
-    its constraints declare (set_driving_cell; declare_port_drivers), which the deck instantiates on its own."""
+    """Use the extracted instance or the resolved input cell instantiated separately per port."""
     if pin.get("inst"):
         return pin["inst"]
-    return f"port {pin['port']}" if pin.get("declared") == "set_driving_cell" and pin.get("port") else None
+    if pin.get("declared") in ("set_driving_cell", "design_config", "librelane_pdk_default") and pin.get("port"):
+        return f"port {pin['port']}"
+    return None
 
 
 def deck_gap(case, spef, libs, ports=None):
