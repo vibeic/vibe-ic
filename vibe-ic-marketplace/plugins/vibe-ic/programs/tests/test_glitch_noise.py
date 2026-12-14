@@ -1629,23 +1629,26 @@ def test_a_deck_with_io_rails_gets_ngspices_extra_convergence_aids_before_the_mo
 
 @pytest.mark.parametrize("view,second,expected", [
     ("nl", "", 1.2), ("pnl", "NAND2 n(.B(alias_wire));", 0.7),
-    ("missing", "", None), ("unused", "", None), ("nl", "UNKNOWN u(.A(alias_wire));", None),
+    ("missing", "", None), ("unused", "", "mixed"), ("nl", "UNKNOWN u(.A(alias_wire));", None),
+    ("alone", "", "unloaded"), ("feedthrough", "assign y = data[2];", None),
 ])
 def test_macro_receiver_margin(tmp_path, monkeypatch, view, second, expected):
     from flow_ic_checks import GlitchNoise, DesignFormat
     from flow_native_adapters import Commands
 
     nl = tmp_path / "child.v"
-    nl.write_text(f"""module child(input [2:1] data);
+    output = ", output y" if view == "feedthrough" else ""
+    nl.write_text(f"""module child(input [2:1] data{output});
         wire alias_wire;
         assign alias_wire = data[1];
         INV i(.A(alias_wire));
         {second}
     endmodule
     """)
-    bit = 2 if view == "unused" else 1
+    bit = 2 if view in ("unused", "alone", "feedthrough") else 1
     path = spef(tmp_path)
-    path.write_text(SPEF.replace("*4:A I *D INV", f"*4:data[{bit}] I *D child")
+    network = SPEF.replace("*I *6:CLK I *D DFF\n", "") if view == "alone" else SPEF
+    path.write_text(network.replace("*4:A I *D INV", f"*4:data[{bit}] I *D child")
                     .replace("*4:A", f"*4:data[{bit}]"))
     lib = library(tmp_path)
     lib["levels"]["input_voltage"]["tight"] = {"vil": 0.7, "vih": 4.3}
@@ -1673,6 +1676,15 @@ def test_macro_receiver_margin(tmp_path, monkeypatch, view, second, expected):
     cases = prepared["analysed"][0][2]
     assert {case["state"] for case in cases} == {"low", "high"}
     for case in cases:
+        if expected == "unloaded":
+            assert (case["verdict"], case["reason"]) == ("NOT_APPLICABLE", "no_receiver")
+            assert not case["receivers"]
+            continue
+        if expected == "mixed":
+            assert [r["cell"] for r in case["receivers"]] == ["DFF"]
+            assert case["margin_v"] == 2.0
+            assert case["reason"] not in ("no_receiver", "no_margin")
+            continue
         receiver = next(r for r in case["receivers"] if r["cell"] == "child")
         if expected is None:
             assert receiver["margin_v"] is None
@@ -1682,3 +1694,7 @@ def test_macro_receiver_margin(tmp_path, monkeypatch, view, second, expected):
             assert case["margin_basis"] == "macro_internal_receiver"
             assert receiver["internal_cell"] == ("NAND2" if second else "INV")
             assert receiver["internal_pin"] == ("B" if second else "A")
+    if expected == "unloaded":
+        report = glitch.summary(cases, 5)
+        assert report["judged"] == report["not_measured"] == 0
+        assert [c["margin_basis"] for c in report["not_applicable_list"]] == ["macro_pin_unloaded"] * 2

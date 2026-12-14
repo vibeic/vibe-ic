@@ -916,8 +916,11 @@ def macro_connections(macros, directory, run):
             if process is None or process.returncode or not output.is_file():
                 continue
             module = json.loads(output.read_text())["modules"].get(name)
-            if not module:
+            if not module or module.get("attributes", {}).get("blackbox"):
                 continue
+            # Only an explicit empty list proves no receiver. A missing key is unknown.
+            exposed = {bit for port in module["ports"].values() if port["direction"] != "input"
+                       for bit in port["bits"]}
             loads = {}
             for cell in module["cells"].values():
                 for pin, bits in cell["connections"].items():
@@ -931,7 +934,8 @@ def macro_connections(macros, directory, run):
                 for i, bit in enumerate(reversed(bits) if info.get("upto") else bits):
                     number = info.get("offset", 0) + i
                     pin = port if len(bits) == 1 else f"{port}[{number}]"
-                    connections[name, pin] = sorted(loads.get(bit, ()))
+                    if isinstance(bit, int) and bit not in exposed:
+                        connections[name, pin] = sorted(loads.get(bit, ()))
             break
     return connections
 
@@ -956,7 +960,11 @@ def judge(cases, libs, margins=None, design=None, connections=None):
     reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
     for case in cases:
         receivers = []
+        unloaded = False
         for sink in (s for s in case["sinks"] if s.get("receiver", True)):
+            if connections and connections.get((sink["cell"], _plain(sink["pin"]))) == []:
+                unloaded = True
+                continue
             lib, cell = _cell(libs, sink["cell"])
             pin = cell["pins"].get(sink["pin"]) if cell else None
             margin, basis = None, None
@@ -998,6 +1006,9 @@ def judge(cases, libs, margins=None, design=None, connections=None):
         case["bound_v"] = max(bounds) if bounds else None
         if case["scope"] != "core":
             _set(case, "OBSERVED", case["scope"], f"{case['scope']} victim: observed, outside the judged core scope")
+        elif unloaded and not receivers and case["spef_complete"]:
+            case["margin_basis"] = "macro_pin_unloaded"
+            _set(case, "NOT_APPLICABLE", "no_receiver", "macro_pin_unloaded")
         elif not (case["driver"] or case.get("declared_driver")):
             if case.get("port"):
                 _set(case, "NOT_MEASURED", "no_declared_port_driver",
@@ -1163,7 +1174,8 @@ def summary(cases, voltage):
         if case["verdict"] == "OBSERVED":
             observed[case["scope"]] = observed.get(case["scope"], 0) + 1
     return {"victims": len({c["net"] for c in cases}), "cases": len(cases),
-            "judged": len(core),
+            "judged": sum(c["verdict"] != "NOT_APPLICABLE" for c in core),
+            "not_applicable_list": [_brief(c) for c in core if c["verdict"] == "NOT_APPLICABLE"],
             "observed": sum(observed.values()), "observed_by_scope": observed,
             "uncoupled": sum(c["reason"] == "uncoupled" for c in core),
             "safe_by_bound": sum(c["reason"] in ("bound", "linear_bound") for c in core),
