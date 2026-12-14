@@ -276,22 +276,41 @@ def _cid(b: str) -> str:
     return "s" + re.sub(r'\W', '_', b)
 
 
+def _pdf_ports(module):
+    """Use the elaborated cut interface, including inout observation points."""
+    inputs, outputs = {}, {}
+    for name, port in module["ports"].items():
+        width = len(port["bits"])
+        low = port.get("offset", 0)
+        high = low + width - 1
+        left, right = (low, high) if port.get("upto") else (high, low)
+        span = f"[{left}:{right}]" if width > 1 or low else ""
+        if port["direction"] == "input":
+            inputs[name] = span
+        elif port["direction"] in ("output", "inout"):
+            outputs[name] = span
+    pairs = [(n[:-2], n[:-2], n) for n in outputs if n.endswith(".d") and n[:-2] in inputs]
+    for _, pi, po in pairs:
+        del inputs[pi], outputs[po]
+    return list(inputs.items()), list(outputs.items()), pairs
+
+
 def _output_frames(prim_out, endpoint):
-    """OpenSTA names each output bit. The cut core declares the whole port."""
+    """Match exact printed selectors. A literal bracketed name can collide with a bit."""
+    match = None
     for name, span in prim_out:
-        if not span or span == 1:
-            if endpoint == name.lstrip("\\"):
-                return f"{endpoint}_f1", f"{endpoint}_g2"
-            continue
-        if not endpoint.startswith(name + "["):
-            continue
-        bit = re.fullmatch(r"\[(-?\d+)\]", endpoint[len(name):])
-        bounds = re.fullmatch(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]", span)
-        if bit and bounds:
-            low, high = sorted(map(int, bounds.groups()))
-            if low <= int(bit[1]) <= high:
-                return f"{name}_f1{bit[0]}", f"{name}_g2{bit[0]}"
-    return None
+        if span and span != 1:
+            left, right = map(int, span[1:-1].split(":"))
+            selectors = (f"[{i}]" for i in range(min(left, right), max(left, right) + 1))
+        else:
+            selectors = ("",)
+        for selector in selectors:
+            if name + selector != endpoint:
+                continue
+            if match is not None:
+                return None
+            match = tuple(_tdf.esc_id(name + suffix) + selector for suffix in ("_f1", "_g2"))
+    return match
 
 
 def build_pdf_miter(top: str, prim_in, prim_out, pairs, start_base: str,
@@ -312,26 +331,27 @@ def build_pdf_miter(top: str, prim_in, prim_out, pairs, start_base: str,
     frame2==~from) AND the endpoint transitions between frame1 and frame2.
     `sat -prove ok 0`: a model (FAIL) is the sensitising 2-pattern; no model
     (SUCCESS) means the path is functionally false / held → non-covered."""
-    hdr = ([n for n, _ in prim_in]
+    esc = _tdf.esc_id
+    hdr = ([esc(n) for n, _ in prim_in]
            + [_cid(b) + "_q" for b, _, _ in pairs] + ["ok"])
     L = [f"module {mod_name}(" + ", ".join(hdr) + ");"]
     for n, r in prim_in:
-        L.append(f"  input {r + ' ' if r else ''}{n};")
+        L.append(f"  input {r + ' ' if r else ''}{esc(n)};")
     for b, _, _ in pairs:
         L.append(f"  input {_cid(b)}_q;")
     L.append("  output ok;")
     for b, _, _ in pairs:
         L.append(f"  wire {_cid(b)}_f1d, {_cid(b)}_g2d;")
     for n, r in prim_out:
-        L.append(f"  wire {r + ' ' if r else ''}{n}_f1, {n}_g2;")
+        L.append(f"  wire {r + ' ' if r else ''}{esc(n + '_f1')}, {esc(n + '_g2')};")
 
     def instance(iname, q_of, dsuf, posuf):
-        c = [f".{n}({n})" for n, _ in prim_in]
+        c = [f".{esc(n)}({esc(n)})" for n, _ in prim_in]
         for b, pi, po in pairs:
             c.append(f".{_tdf.esc_id(pi)}({q_of(b)})")
             c.append(f".{_tdf.esc_id(po)}({_cid(b)}_{dsuf})")
         for n, _ in prim_out:
-            c.append(f".{n}({n}{posuf})")
+            c.append(f".{esc(n)}({esc(n + posuf)})")
         L.append(f"  {top} {iname} (" + ", ".join(c) + ");")
 
     # frame-1 good: free init state on every pseudo-PI.
@@ -635,8 +655,13 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
             base.update({"verdict": "ERROR", "status": "ERROR", "reasons": [msg]})
             return 1, base
 
-    flat_text = (project / flat_rel).read_text(errors="replace")
-    _top, prim_in, prim_out, pairs = _tdf.parse_cut_ports(flat_text)
+    try:
+        module = _tdf._native_fault_module(project, flat_rel, top, timeout, pdk_dir)
+        prim_in, prim_out, pairs = _pdf_ports(module)
+    except (_tdf._FaultSiteError, KeyError, TypeError, ValueError) as exc:
+        base.update(verdict="NOT_MEASURED", status="NOT_MEASURED",
+                    reasons=[f"Cannot read cut-core ports: {exc}"])
+        return 2, base
     prim_in_names = [n.lstrip('\\') for n, _ in prim_in]
     pair_bases = {b for b, _, _ in pairs}
 
@@ -719,8 +744,9 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
     miters, specs, path_records = [], [], []
     for idx, p in enumerate(selected):
         s_base, e_base = p["startpoint"], p["endpoint"]
-        end_is_po = p["end_kind"] != "ff" and _output_frames(prim_out, e_base) is not None
-        mappable = (s_base in pair_bases) and (end_is_po or e_base in pair_bases)
+        end_is_po = p["end_kind"] != "ff"
+        mapped = _output_frames(prim_out, e_base) is not None if end_is_po else e_base in pair_bases
+        mappable = s_base in pair_bases and mapped
         rec = {
             "idx": idx, "startpoint": s_base, "start_edge": p["start_edge"],
             "endpoint": e_base, "end_kind": p["end_kind"],
@@ -730,6 +756,10 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
                            for pin, cell, edge, _t in p["hops"]],
             "loc_testable": bool(mappable),
         }
+        if end_is_po and not mapped:
+            rec.update(status="NOT_MEASURED", note="No unique cut-core output bit")
+            path_records.append(rec)
+            continue
         if not mappable:
             rec.update({"covered": False, "robust": False,
                         "status": "unmappable",
@@ -740,13 +770,19 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
         for variant, robust in (("nr", False), ("r", True)):
             mod = f"pdf_{idx}_{variant}"
             miters.append(build_pdf_miter(
-                _top, prim_in, prim_out, pairs, s_base, e_base, end_is_po,
+                top, prim_in, prim_out, pairs, s_base, e_base, end_is_po,
                 from_val, robust, mod))
             specs.append((str(idx), variant, mod))
         rec["from_value"] = from_val
         path_records.append(rec)
 
     testable_specs = [r for r in path_records if r.get("loc_testable")]
+    unresolved = [r["endpoint"] for r in path_records if r.get("status") == "NOT_MEASURED"]
+    if unresolved:
+        base.update(verdict="NOT_MEASURED", status="NOT_MEASURED", path_records=path_records,
+                    reasons=[f"No unique cut-core output bit for {unresolved}"])
+        if not testable_specs:
+            return 2, base
     if not testable_specs:
         base.update({
             "verdict": "NOT_APPLICABLE", "status": "NOT_APPLICABLE",
@@ -803,6 +839,8 @@ def run_pdf_atpg(project: Path, netlist_rel: str, cut_rel: str, flat_rel: str,
         if idx in examples and rec.get("covered"):
             rec["example_two_pattern"] = examples[idx]
 
+    if unresolved:
+        return 2, base  # Retain resolved grades without reporting partial coverage.
     cov = pdf_coverage_math(path_records, period_ns, timing_fraction)
     base.update(cov)
     sens_cov = cov["pdf_sensitised_coverage_pct"]
