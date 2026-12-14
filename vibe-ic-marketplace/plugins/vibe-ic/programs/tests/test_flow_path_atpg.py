@@ -64,6 +64,11 @@ def test_generated_sta_script_uses_local_input_paths(tmp_path, monkeypatch, fres
     assert text == ("Startpoint: ff0\n" if fresh else "")
 
 
+def _core_ports(flop, *outputs):
+    return {"ports": {name: {"direction": "input" if name in ("a", flop) else "output", "bits": [i]}
+                      for i, name in enumerate(("a", flop, flop + ".d", *outputs), 2)}}
+
+
 @pytest.mark.parametrize("complete,code,floor,grade,expected,coverage", [
     (True, 0, 80, "DET", 0, 100), (False, 0, 80, "DET", 2, None),
     (True, 0, 80, "truncated", 2, None),
@@ -75,7 +80,7 @@ def test_pdf_requires_native_grades_before_reporting_coverage(tmp_path, monkeypa
         (tmp_path / name).write_text("create_clock -period 20 [get_ports clk]\n")
     monkeypatch.setattr(pdf._tdf, "_selected_sequential_cells", lambda *a, **k: (None, "unit"))
     monkeypatch.setattr(pdf._tdf, "_ensure_cut", lambda *a, **k: (True, "unit"))
-    monkeypatch.setattr(pdf._tdf, "parse_cut_ports", lambda *a: ("core", [("a", 1)], [("z", 1)], [("ff0", "d", "q")]))
+    monkeypatch.setattr(pdf._tdf, "_native_fault_module", lambda *a: _core_ports("ff0", "z"))
     monkeypatch.setattr(pdf, "_run_opensta_paths", lambda *a, **k: (True, "", "unit"))
     monkeypatch.setattr(pdf, "parse_sta_paths", lambda *a: [{"startpoint": "ff0", "endpoint": "z",
         "start_kind": "ff", "start_edge": "^", "end_kind": "po", "end_edge": "^", "arrival": 8,
@@ -173,8 +178,7 @@ def test_pdf_requires_every_opensta_path_record(tmp_path, monkeypatch, truncated
         (tmp_path / name).write_text("create_clock -period 20 [get_ports clk]\n")
     monkeypatch.setattr(pdf._tdf, "_selected_sequential_cells", lambda *a, **k: (None, "unit"))
     monkeypatch.setattr(pdf._tdf, "_ensure_cut", lambda *a, **k: (True, "unit"))
-    monkeypatch.setattr(pdf._tdf, "parse_cut_ports",
-                        lambda *a: ("core", [("a", "")], [("p", ""), ("q", "")], [("_392_", "d", "q")]))
+    monkeypatch.setattr(pdf._tdf, "_native_fault_module", lambda *a: _core_ports("_392_", "p", "q"))
     monkeypatch.setattr(pdf, "_run_opensta_paths", lambda *a, **k: (True, report, "unit"))
     calls = []
 
