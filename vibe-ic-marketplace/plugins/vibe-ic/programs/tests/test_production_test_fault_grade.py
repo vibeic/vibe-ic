@@ -1509,6 +1509,112 @@ def _par_program(cells=("s0", "s1")):
                              "length": len(cells), "cells": [f'"{cell}"' for cell in cells]}]}
 
 
+def _edge_first(program, data_at="'2ns'", fall_at="'6ns'", strobe_at="'9ns'", data_pins=("se", "si", "a")):
+    """The same program with the tester timing of a real scan program: the clock rises at the start of the
+    cycle and the tester drives the next edge's inputs a little later, before the clock fall. Cycle k pulses
+    when cycle k-1 did, drives cycle k's inputs, and strobes what the edge at its start left."""
+    cycles = program["cycles"]
+    out = []
+    for index in range(len(cycles) + 1):
+        data = cycles[min(index, len(cycles) - 1)]
+        pulse = index and any(pin["name"] == '"clk"' and pin["wfc"] == "P" for pin in cycles[index - 1]["pins"])
+        pins = []
+        for pin in data["pins"]:
+            name = json.loads(pin["name"])
+            if name == "clk":
+                pins.append(_pin("clk", "P", ("U", "'0ns'"), ("D", fall_at)) if pulse else _pin("clk", "0"))
+            elif name in data_pins:
+                pins.append(_pin(name, pin["wfc"], (pin["wfc"] if pin["wfc"] in "DU" else
+                                                    ("U" if pin["wfc"] == "1" else "D"), data_at)))
+            else:
+                strobed = index < len(cycles) and pin["wfc"] in "HL"
+                pins.append(_pin(name, pin["wfc"], (pin["wfc"], strobe_at)) if strobed else _pin(name, "X"))
+        out.append({"period": "'10ns'", "pins": pins})
+    return {**program, "cycles": out}
+
+
+def _plan_of(native, tmp_path):
+    ports = [{"name": n, "direction": "input", "left": None, "right": None} for n in ("clk", "se", "si", "a")]
+    ports += [{"name": n, "direction": "output", "left": None, "right": None} for n in ("so", "y")]
+    _, facts = grader.bench(native, "chip", ports, ["a"], tmp_path / "events.hex")
+    nets = grader.scan_chain_nets(PAR_NETLIST, "chip", PAR_LOGIC, "si", "so", ["s0", "s1"])
+    return grader.parallel_scan_plan(native, PAR_CONTROLS, 1, nets, facts["times_ps"], facts["rows"]), facts["times_ps"]
+
+
+def test_parallel_plan_releases_the_forced_state_at_the_testers_clock_fall(tmp_path):
+    """The scan state is forced across the load edge and released once the tester's clock has fallen, not at
+    the next replay row: with the tester driving its next inputs between the rise and the fall (4.8 ns after a
+    rise, fall at 12 ns on the real programs), the next row is that data change, which reaches the cells
+    before the clock does on a slow corner (interval 0.207 ns against a 0.89 ns setup)."""
+    plan, times = _plan_of(_edge_first(_par_program()), tmp_path)
+    assert plan["patterns"]
+    for pattern in plan["patterns"]:
+        rd, rf, re_ = pattern["rows"]
+        assert times[rf - 2] % 10000 == 2000                # the tester's data change, which was the old release
+        assert times[rf - 1] % 10000 == 6000                # the clock fall: the last row run with the state forced
+        assert rd < rf - 1 < rf < re_
+    # the tester timing the existing programs have (data before the rise, fall right after it) is unchanged
+    old, old_times = _plan_of(_par_program(), tmp_path)
+    for pattern in old["patterns"]:
+        assert old_times[pattern["rows"][1] - 1] % 10000 == 8000
+
+
+def test_parallel_plan_keeps_the_testers_own_data_timing_in_the_capture_window(tmp_path):
+    """Only the release moves. The rows of a pattern's launch/capture window keep the tester's spacing, so a
+    data change the tester puts inside a capture edge's setup window is replayed where the tester has it."""
+    for data_at in ("'2ns'", "'9.8ns'"):
+        plan, times = _plan_of(_edge_first(_par_program(), data_at=data_at, strobe_at="'9.9ns'"), tmp_path)
+        for pattern in plan["patterns"]:
+            _, rf, re_ = pattern["rows"]
+            window = times[rf:re_ + 1]
+            assert any(time % 10000 == round(float(data_at.strip("'ns")) * 1000) for time in window[:-1]), (data_at, window)
+            assert window[-1] % 10000 == 0                   # the next shift edge ends the window
+
+
+# A slow clock path: the cells see the tester's clock 5 ns after the tester drives it (a clock tree behind a pad
+# on a slow corner); the scan-in pad is 5 ns late too. A scan-in change within 4 ns before a cell's clock edge is
+# a setup violation, printed the way the simulator prints one.
+SLOW_NETLIST = (PAR_NETLIST.replace("SDFF s0 (.D(a), .SI(si),", "PADIN p0 (.PAD(si), .Y(si_core));\n  SDFFX s0 (.D(a), .SI(si_core),")
+                .replace("SDFF s1", "SDFFX s1"))
+SLOW_MODELS = PAR_MODELS + """module PADIN (input PAD, output Y); assign #5 Y = PAD; endmodule
+module SDFFX (input D, input SI, input SE, input CLK, output reg Q);
+  wire #5 clock = CLK; realtime changed = -100.0; always @(SI) changed = $realtime;
+  always @(posedge clock) begin
+    if ($realtime - changed < 4.0) $display("Timing violation: $setup SI at %0t, scope=%m", $realtime);
+    Q <= SE ? SI : D;
+  end
+endmodule
+"""
+SLOW_LOGIC = {**PAR_LOGIC, "SDFFX": {"outputs": {"Q"}, "sequential": True},
+              "PADIN": {"outputs": {"Y"}, "reads": {"Y": {"PAD"}}}}
+
+
+def _slow_control(tmp_path, data_at):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    (tmp_path / "cells.v").write_text(SLOW_MODELS)
+    (tmp_path / "chip.v").write_text(SLOW_NETLIST)
+    (tmp_path / "program.json").write_text(json.dumps(_edge_first(_par_program(), data_at=data_at)))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "program.json", tmp_path / "w",
+                          jobs=1, logic=SLOW_LOGIC, parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1},
+                          parallel_control_only=True)
+    return report, report["parallel_control"]
+
+
+def test_parallel_control_does_not_release_the_forced_state_before_the_clock_reaches_the_cells(tmp_path):
+    report, control = _slow_control(tmp_path, "'2ns'")
+    assert report["status"] == "PASS" and control["mode"] == "parallel_scan_load", report
+    assert control["timing_violation_lines"] == []
+
+
+def test_parallel_control_still_reports_a_setup_violation_the_tester_timing_causes(tmp_path):
+    # The tester itself drives scan-in 3 ns before the cell's clock edge (7 ns + the 5 ns pad, edge at 15 ns).
+    report, control = _slow_control(tmp_path, "'7ns'")
+    assert control["mode"] == "parallel_scan_load", report
+    assert control["timing_violation_lines"] and all("$setup SI" in line for line in control["timing_violation_lines"])
+
+
 def test_scan_chain_nets_trace_the_buffer_path_and_refuse_anything_else():
     assert grader.scan_chain_nets(PAR_NETLIST, "chip", PAR_LOGIC, "si", "so", ["s0", "s1"]) == [("si", "q0"), ("q0", "so")]
     inverted = PAR_NETLIST.replace("SDFF s1 (.D(d1), .SI(q0)", "INV i0 (.I(q0), .ZN(qn));\n  SDFF s1 (.D(d1), .SI(qn)")

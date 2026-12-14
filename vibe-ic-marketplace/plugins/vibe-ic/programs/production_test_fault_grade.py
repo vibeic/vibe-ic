@@ -895,9 +895,9 @@ def scan_chain_nets(netlist_text, top, logic, scan_in, scan_out, cells):
 
 def parallel_scan_plan(native, controls, shift_value, chain_nets, times_ps, rows):
     """Per pattern of the serial program (serial_scan_stil.rebuild, the tester's own view): the
-    scan state its load leaves, the replay rows of its last two shift cycles (rd..rf, the load
-    edge and the clock fall after it), of its launch/capture window (rf..re, up to the next
-    shift edge) and the cell values its unload compares (all but the cell next to scan-out,
+    scan state its load leaves, the replay rows of its last two shift cycles (rd..rf, through the
+    clock fall after the load edge, where the forced state is released), of its launch/capture
+    window (rf..re, up to the next shift edge) and the cell values its unload compares (all but the cell next to scan-out,
     whose first unload strobe lies in the window), with those unload strobes' times
     (`observed_ps`). ValueError when a pattern does not fit.
     The window starts after the clock has returned to rest, so setting the tester inputs there
@@ -945,7 +945,14 @@ def parallel_scan_plan(native, controls, shift_value, chain_nets, times_ps, rows
         rest = falls[fall] if fall < len(falls) else None
         if rest is None or rest >= last_shift:
             raise ValueError("the clock does not return to rest between the last two shift edges")
-        rd, rf = bisect_right(times_ps, rest), last + 2
+        # The forced scan state is released only after the tester's own clock fall that follows the load
+        # edge: by then the edge has reached every cell through its clock path (the tester timing, not
+        # the next replay row, decides it; a data change between rise and fall is not the release).
+        after = bisect_right(falls, last_shift)
+        fell = bisect_left(times_ps, falls[after]) if after < len(falls) else len(times_ps)
+        if fell >= len(times_ps) or times_ps[fell] != falls[after]:
+            raise ValueError("the clock fall after a load edge is not a replay row")
+        rd, rf = bisect_right(times_ps, rest), fell + 1
         re_ = bisect_left(times_ps, next_shift) if next_shift is not None else rows
         if not rd <= last < rf <= bisect_left(times_ps, launch) < re_ <= rows:
             raise ValueError("a load or launch/capture window does not fit the replay rows")
