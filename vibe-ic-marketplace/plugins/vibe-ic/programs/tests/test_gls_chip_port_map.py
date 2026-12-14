@@ -119,3 +119,28 @@ def test_multiple_scan_chains_do_not_refuse_a_bench_driven_interface(tmp_path):
     bound, _ = sim.bind_dut_module(text, 'core', 'dut', routed, binding)
     assert '.shift_a(first)' in bound and '.shift_b(second)' in bound
     assert binding['functional_values'] == {'shift_a':0,'shift_b':1}
+
+
+def test_inout_chip_inputs_are_driven_from_nets_without_a_delay():
+    """The zero-delay replay bridges inout pads the way the timing arm does: net plus assign, no delay."""
+    import shutil, subprocess
+    netlist = ('module chip(i_clk,rd,o); inout i_clk; inout [7:0] rd; output o;\n'
+               ' tran t0(i_clk, rd[0]); assign o = rd[1]; endmodule\n')
+    text = ('`timescale 1ns/1ps\nmodule bench; reg clk = 0; reg [7:0] rdata = 8\'h02; wire o;\n'
+            'chip u_dut (.i_clk(clk), .rd(rdata), .o(o));\n'
+            'initial begin #1 $display("O=%b", o); $finish; end endmodule\n')
+    bridged, wires = sim.bridge_bench_inputs(text, 'chip', 'u_dut', {'i_clk': 1, 'rd': 8}, netlist)
+    assert wires == {'i_clk': 'flow_input_0', 'rd': 'flow_input_1'}
+    assert 'assign flow_input_0 = clk;' in bridged and 'assign flow_input_1 = rdata;' in bridged
+    assert '.i_clk(flow_input_0)' in bridged and '.rd(flow_input_1)' in bridged
+    assert '#(' not in bridged.split('chip u_dut')[0]
+    if shutil.which('iverilog') and shutil.which('vvp'):
+        import tempfile, pathlib
+        with tempfile.TemporaryDirectory() as tmp:
+            src = pathlib.Path(tmp) / 'a.v'
+            src.write_text(bridged + netlist)
+            built = subprocess.run(['iverilog', '-g2012', '-s', 'bench', '-o', str(pathlib.Path(tmp) / 'a.vvp'), str(src)],
+                                   capture_output=True, text=True)
+            assert built.returncode == 0, built.stderr
+            ran = subprocess.run(['vvp', str(pathlib.Path(tmp) / 'a.vvp')], capture_output=True, text=True)
+            assert 'O=1' in ran.stdout
