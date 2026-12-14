@@ -1,4 +1,11 @@
 {
+  "glitch_input_driver": {
+    "when": "No SDC drive constraint or design SYNTH_DRIVING_CELL for an input port",
+    "source": "librelane_pdk_default",
+    "value": "LibreLane SYNTH_DRIVING_CELL and output pin for the active PDK and standard cell library",
+    "rationale": "An input transition specifies slew but supplies no holding impedance for quiet-victim noise analysis.",
+    "report": "Disclose source, cell and pin per port. Leave unresolved inputs NOT_MEASURED."
+  },
   "register_initial_value": {
     "authority": "Owner ruling 2026-11-14 B. Original design input has priority.",
     "rows": [

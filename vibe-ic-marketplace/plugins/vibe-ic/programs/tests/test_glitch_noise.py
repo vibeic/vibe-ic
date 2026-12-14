@@ -757,6 +757,64 @@ def test_linear_rc_bound_tier(tmp_path):
 PORT_SPEF = SPEF.replace("*I *3:Y O *D INV", "*P in_a I").replace("*3:Y", "in_a")
 
 
+@pytest.mark.parametrize("case", ["pdk", "split_pin", "sdc", "config", "unavailable", "no_readback"])
+def test_glitch_input_driver_precedence(tmp_path, monkeypatch, case):
+    Config = pytest.importorskip("librelane.config").Config
+    from flow_ic_checks import DesignFormat, GlitchNoise
+    from flow_native_adapters import Commands
+
+    def load(data, variables, **kwargs):
+        assert (kwargs["pdk_root"], kwargs["pdk"], kwargs["scl"]) == (str(tmp_path), "test", "logic")
+        if case == "unavailable":
+            raise ValueError("missing PDK")
+        if case == "split_pin":
+            return {"SYNTH_DRIVING_CELL": "INV", "SYNTH_DRIVING_CELL_PIN": "Y"}, None
+        return {"SYNTH_DRIVING_CELL": "DFF/Q" if case in ("sdc", "config") else "INV/Y"}, None
+
+    monkeypatch.setattr(Config, "load", staticmethod(load))
+    config = dict(PDK_ROOT=tmp_path, PDK="test", STD_CELL_LIBRARY="logic", DESIGN_NAME="top",
+                  DEFAULT_CORNER="nom", STA_CORNERS=["nom"], VDD_PIN="VDD", GND_PIN="VSS")
+    if case == "config":
+        config["SYNTH_DRIVING_CELL"] = "INV/Y"
+    text = "set_input_transition 0.1 [get_ports {in_a}]\n"
+    if case == "sdc":
+        text += "set_driving_cell -lib_cell INV -pin Y [get_ports {in_a}]\n"
+    ports = glitch.resolved_sdc_drivers(text) if case != "no_readback" else None
+    monkeypatch.setattr(glitch, "sta_slews", lambda *a: {"_ports": ports, "_unannotated": set()})
+    monkeypatch.setattr(Commands, "run", staticmethod(engine))
+    path = tmp_path / "input.spef"
+    path.write_text(PORT_SPEF)
+    library(tmp_path, vil=1.5, vih=3.5)
+    owner = SimpleNamespace(config=config, toolbox=SimpleNamespace(
+        get_timing_files_categorized=lambda *_: (None, [str(tmp_path / "probe.lib")], None, None),
+        filter_views=lambda *_: [path]))
+    state = {DesignFormat.SPEF: {"nom": path}, DesignFormat.NETLIST: "top.v", DesignFormat.SDC: "top.sdc"}
+    prepared = GlitchNoise.prepare(owner, state, tmp_path, 1, engine)
+    _, _, cases, _, _, result, _ = prepared["analysed"][0]
+    victim = [c for c in cases if c["port"] == "in_a"]
+    if case in ("unavailable", "no_readback"):
+        assert {(c["verdict"], c["reason"]) for c in victim} == {("NOT_MEASURED", "no_declared_port_driver")}
+    else:
+        source = {"sdc": "set_driving_cell", "config": "design_config"}.get(case, "librelane_pdk_default")
+        assert {(c["declared_driver"], c["driver"], c["driver_pin"]) for c in victim} == {(source, "INV", "Y")}
+        if case != "sdc":
+            assert result["input_drivers"]["in_a"] == {"source": source, "cell": "INV", "pin": "Y"}
+
+
+def test_glitch_input_driver_installed_scl(tmp_path):
+    import os
+    pytest.importorskip("librelane")
+    root = os.environ.get("PDK_ROOT")
+    if not root or not (Path(root) / "sky130A").is_dir():
+        pytest.skip("needs the installed sky130A PDK")
+    from sdc_environment import glitch_input_driver
+
+    driver = glitch_input_driver(dict(PDK_ROOT=root, PDK="sky130A", STD_CELL_LIBRARY="sky130_fd_sc_hd",
+                                      DESIGN_NAME="top"), tmp_path)
+    assert driver["source"] == "librelane_pdk_default"
+    assert driver["cell"].startswith("sky130_fd_sc_hd__") and driver["pin"]
+
+
 def test_input_port_net_without_a_declared_driver_is_unresolved(tmp_path):
     libs = [library(tmp_path, vil=1.5, vih=3.5)]
     path = tmp_path / "port.spef"
