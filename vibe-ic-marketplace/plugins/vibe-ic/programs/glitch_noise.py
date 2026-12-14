@@ -911,7 +911,8 @@ def macro_connections(macros, directory, run):
             if not view or not all(Path(path).is_file() for path in view):
                 continue
             output = directory / f"macro_{index}.json"
-            process = run(["yosys", "-p", f"write_json {output.name}", *map(str, view)], directory)
+            # Positional Verilog inputs can remain abstract until hierarchy elaborates the top.
+            process = run(["yosys", "-r", name, "-p", f"write_json {output.name}", *map(str, view)], directory)
             if process is None or process.returncode or not output.is_file():
                 continue
             module = json.loads(output.read_text())["modules"].get(name)
