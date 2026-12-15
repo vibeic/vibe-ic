@@ -2006,6 +2006,19 @@ def custom_family_context(res: Dict[str, Any],
     device_map, unresolved, notes, election = elect_device_roles(
         union_subckts, required, domain)
 
+    # A mixed-voltage sampler needs both core and thick-oxide devices.
+    # Keep the normal core election and bind explicit HV roles by exact name.
+    for role in ("nmos_hv", "pmos_hv"):
+        if family and role in unresolved:
+            import pdk_device_map
+            target = pdk_device_map.device_map(str(family)).get(role)
+            if target and union_subckts.get(target) == 4:
+                device_map[role] = target
+                unresolved.remove(role)
+                election["roles"][role] = {
+                    "elected": target, "basis": "curated_device_map_and_parsed_library",
+                    "rejected": [], "voltage_domains": []}
+
     # A family may explicitly map roles the name heuristics do not recognize.
     # Only bind a two-terminal diode when that exact subcircuit is present in
     # a sectioned library the resulting SPICE deck can actually load.

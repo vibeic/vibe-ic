@@ -170,6 +170,8 @@ _DECLARED_ANALOG = "phase1/analog"
 # net-count mistake is caught at production time and not by ngspice aborting
 # "Too few parameters for subcircuit".
 ROLE_TERMINALS = {
+    "nmos_hv": 4,
+    "pmos_hv": 4,
     "nmos": 4,      # d g s b
     "pmos": 4,      # d g s b
     "res": 3,       # r0 r1 sub
@@ -7085,6 +7087,35 @@ def ciff_library(lib, spec_values):
     return _ota_bias.prepare_library(specialized)
 
 
+def _bootstrap_vin(devices, internal_nets):
+    """Track Vin with the lower plate so the sampler sees nearly constant Vgs."""
+    # The series recharge path isolates A during boost. The floating inverter
+    # drives G back to B during hold. mr and mt require isolated B-tied wells.
+    devices[:] = [d for d in devices if d["name"] not in ("mn_smp1", "mp_smp1")]
+    internal_nets.extend(["a_b1", "b_b1", "g_b1", "gon_b1", "n1_b1", "ctrl_b1"])
+
+    def add(name, role, nets, w, l, function):
+        devices.append({"name": name, "role": role, "nets": nets.split(),
+                        "w": w, "l": l, "function": function})
+
+    add("msw_b1", "nmos_hv", "nsmp1 g_b1 vin vss", 4, 0.6, "sample Vin")
+    add("cb_b1", "cap", "a_b1 b_b1", 10, 28, "bootstrap capacitor")
+    add("mc1_b1", "nmos", "b_b1 nph1db vss vss", 2, 0.15, "reset bottom plate")
+    add("mbn_b1", "nmos", "b_b1 nph1d vin vss", 2, 0.15, "track Vin")
+    add("mbp_b1", "pmos", "b_b1 nph1db vin vdd", 4, 0.15, "track Vin")
+    add("mon_b1", "pmos", "g_b1 gon_b1 a_b1 a_b1", 4, 0.15, "connect boosted plate")
+    add("mkn_b1", "nmos", "gon_b1 nph1d b_b1 vss", 2, 0.15, "track bottom plate")
+    add("mkp_b1", "pmos", "gon_b1 nph1db b_b1 vdd", 2, 0.15, "track bottom plate")
+    add("mqn_b1", "nmos", "vdd nph1db gon_b1 vss", 1, 0.15, "disable boost")
+    add("mqp_b1", "pmos", "vdd nph1d gon_b1 vdd", 2, 0.15, "disable boost")
+    add("mc2a_b1", "pmos", "n1_b1 g_b1 a_b1 a_b1", 2, 0.15, "isolate top plate")
+    add("mc2b_b1", "pmos_hv", "vdd nph1d n1_b1 a_b1", 2, 0.5, "recharge top plate")
+    add("mu_b1", "pmos", "ctrl_b1 gon_b1 a_b1 a_b1", 1, 0.15, "floating inverter pull-up")
+    add("mr_b1", "nmos", "ctrl_b1 gon_b1 b_b1 b_b1", 1, 0.15, "floating inverter pull-down")
+    add("md_b1", "pmos", "b_b1 ctrl_b1 g_b1 a_b1", 1, 0.15, "discharge gate to bottom plate")
+    add("mt_b1", "nmos", "g_b1 gon_b1 b_b1 b_b1", 1, 0.15, "discharge gate to bottom plate")
+
+
 def build_ir(block: str, btype: str, entry: Dict[str, Any],
              lib: Dict[str, Any], spec_values: Dict[str, float],
              spec_path: Optional[str], project: Path,
@@ -7167,6 +7198,12 @@ def build_ir(block: str, btype: str, entry: Dict[str, Any],
         lib, spec_values)
     if lib.get("sc_loop"):
         stage_rec = lib["sc_loop_stages"]
+    # Only the 1.2 V incremental CIFB input uses this mixed-voltage switch.
+    if (btype == "delta_sigma" and not lib.get("sc_loop")
+            and pdk_family == "ihp-sg13g2" and spec_values.get("vdd") == 1.2
+            and spec_values.get("order") == 2 and spec_values.get("osr") == 512):
+        _bootstrap_vin(devices, internal_nets)
+        lib = dict(lib, rails=dict(lib["rails"], boost_high="a_b1", boost_low="b_b1"))
     startup_reset = _ciff.add_startup_reset(lib, spec_values, stage_rec,
         devices, internal_nets, param_exprs, cap_l_expr, SAMPLING_CAP_FF_EXPR)
     try:

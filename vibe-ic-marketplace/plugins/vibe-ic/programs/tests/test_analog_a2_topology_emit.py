@@ -188,3 +188,37 @@ def test_authored_ldo_pin_roles_follow_declared_port_renaming(tmp_path):
     assert set(pins) == set(ir['ports']) == {'vin', 'vss', 'vref', 'vout'}
     assert pins['vin']['type'] == 'power'
     assert pins['vout']['direction'] == 'output'
+
+
+def test_cifb_bootstrap_tracks_first_input_only(tmp_path):
+    import analog_a2_topology_emit as a2
+
+    family, params = a2.pdk_device_params("ihp-sg13g2")
+    measured, provenance = a2.pdk_measured_params(family, tmp_path)
+    spec = dict(order=2., osr=512., enob=14., vref=1., vdd=1.2,
+                vindiff=1., fclk=1., fclk_min=1., fclk_max=1.)
+
+    def emit(osr):
+        ir = a2.build_ir("loop", "delta_sigma", {}, a2.LIBRARY["delta_sigma"],
+                         dict(spec, osr=osr), None, tmp_path, family, params,
+                         measured_params=measured, measured_provenance=provenance)
+        return ir["rails"], {d["name"]: d for d in ir["devices"]}
+
+    rails, devices = emit(512)
+    assert not ({"mn_smp1", "mp_smp1"} & devices.keys())
+    assert devices["msw_b1"]["role"] == "nmos_hv"
+    assert devices["msw_b1"]["nets"] == ["nsmp1", "g_b1", "vin", "vss"]
+    assert devices["mc2b_b1"]["role"] == "pmos_hv"
+    assert devices["mc2a_b1"]["nets"][0] == devices["mc2b_b1"]["nets"][2]
+    cap = devices["cb_b1"]
+    assert (cap["w"], cap["l"]) == (10, 28)
+    assert cap["nets"] == [rails["boost_high"], rails["boost_low"]]
+    for name in ("mt_b1", "mr_b1"):
+        assert devices[name]["nets"][2:] == ["b_b1", "b_b1"]
+    assert devices["mt_b1"]["nets"][:2] == ["g_b1", "gon_b1"]
+    assert devices["mc1_b1"]["nets"] == ["b_b1", "nph1db", "vss", "vss"]
+    other_rails, other = emit(256)
+    assert "boost_high" not in other_rails and "msw_b1" not in other
+    assert {"mn_smp1", "mp_smp1"} <= other.keys()
+    for name in ("mn_smp2", "mp_smp2", "mn_smpb1", "mp_smpb1"):
+        assert devices[name] == other[name]
