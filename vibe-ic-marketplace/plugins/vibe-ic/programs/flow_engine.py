@@ -794,6 +794,8 @@ class NativeChain:
                                        + (f"_round{round_number}" if round_number > 1 else ""))
             from timing_corner_coverage import timeable_config
             config = timeable_config(self.owner.config, self.state)
+            from macro_fanout_scope import scoped_config
+            config = scoped_config(self.project, config, name)
             if name == "OpenROAD.GeneratePDN":
                 from flow_config import filled_pitch_pdn
                 from librelane.common import Path as NativePath
