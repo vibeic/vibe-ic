@@ -376,9 +376,11 @@ def _fallback(ledger, adopted, net, record):
     return None
 
 
-def _port_spacing(adopted, passes):
-    """Replay one NDR per failing input, using the existing two spacing attempts."""
-    ports = adopted["excess_v"].keys() & set(adopted.get("input_ports", []))
+def _port_spacing(adopted, passes, only_failing=False):
+    """Replay one NDR per failing input, using the existing two spacing attempts. Past a kept pass
+    (_partial_progress) only a FAIL goes to the next attempt: a guard-band victim keeps the one it has."""
+    ports = {net for net, value in adopted["excess_v"].items() if value > 0 or not only_failing}
+    ports &= set(adopted.get("input_ports", []))
     edits = list(adopted["edits"])
     for net in sorted(ports):
         previous = max((edit["attempt"] for item in passes for edit in item["edits"]
@@ -397,6 +399,7 @@ def _next_request(ledger, now, adopted=None):
     whose last upsize gained under 10 % is first given its native edits (buffer, spacing, weaken,
     at most two each); once those are used up it is upsized again. Before the loop would end with
     a victim still failing, main's own search order is tried from the baseline (_main_order)."""
+    kept = adopted is not None
     adopted = adopted or ledger["passes"][ledger["adopted"]]
     if not adopted["excess_v"]:
         return None
@@ -404,7 +407,7 @@ def _next_request(ledger, now, adopted=None):
     victims = dict(adopted["victims_requested"])
     edits = list(adopted["edits"])
     stopped = ledger.get("upsizing_stopped", {})
-    spaced = _port_spacing(adopted, ledger["passes"])
+    spaced = _port_spacing(adopted, ledger["passes"], only_failing=kept)
     failing = sorted(adopted["excess_v"].keys() - set(adopted.get("input_ports", [])))
     upsize = {net: int(victims.get(net, 0)) + 1 for net in failing
               if net not in stopped or _fallback(ledger, adopted, net, record=False) is None}

@@ -810,3 +810,11 @@ def test_no_escalation_without_progress_on_every_other_count(tmp_path, now, othe
     loop.after_check(tmp_path, with_ports(results(tmp_path, now, netlist="b", **other), ports), ROWS)
     assert "escalation" not in ledger(tmp_path)
     assert request(tmp_path) == {"victims": {}, "edits": spacing(ports, {n: 2 for n in ports})}
+
+
+def test_escalation_leaves_a_guard_band_victim_on_the_attempt_it_has(tmp_path):
+    ports = baseline_of_three_ports(tmp_path)
+    data = with_ports(results(tmp_path, [("c", 1.7)], netlist="b"), ports)
+    with_guard_band(tmp_path, ["b"])
+    assert loop.after_check(tmp_path, data, ROWS)
+    assert request(tmp_path) == {"victims": {}, "edits": spacing(ports, {"c": 2})}
