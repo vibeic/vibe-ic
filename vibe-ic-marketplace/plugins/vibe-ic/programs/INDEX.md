@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 757
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 757)
+- **Total programs (excluding helpers / shims):** 758
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 758)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 756 |
+| `any` | 757 |
 
 ## Alphabetical listing
 
@@ -477,6 +477,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `lvs_power_aware_netlist_emit` | any | — | the LVS ROOT FIX: power-aware gate netlist. |
 | `lvs_tapeout_signoff_check` | any | — | the TAPEOUT-tier LVS gate. |
 | `lvs_verdict_tokens` | any | — | single source of truth for netgen LVS terminal- verdict classification (ORGANIC #524, extends #507/#477). |
+| `macro_fanout_scope` | any | — | A hard macro's internal nets are judged against the macro's own declared fanout limit. |
 | `macro_non_seq_arc_contract_check` | any | — | a staged macro's NON-SEQUENTIAL timing requirement must reach the integration BEFORE post-CTS. |
 | `magic_extract_spice_emit` | any | — | Magic parasitic-RC extraction: emit, validate, audit. |
 | `magic_gencell_layout_lib` | any | — | chip-AGNOSTIC deterministic core of the Magic-gencell analog layout path (skill `analog-layout`, step A5). |
@@ -809,7 +810,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (756 programs)
+### `any` (757 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1262,6 +1263,7 @@ _(no programs in this group)_
 - `lvs_power_aware_netlist_emit` — the LVS ROOT FIX: power-aware gate netlist.
 - `lvs_tapeout_signoff_check` — the TAPEOUT-tier LVS gate.
 - `lvs_verdict_tokens` — single source of truth for netgen LVS terminal- verdict classification (ORGANIC #524, extends #507/#477).
+- `macro_fanout_scope` — A hard macro's internal nets are judged against the macro's own declared fanout limit.
 - `macro_non_seq_arc_contract_check` — a staged macro's NON-SEQUENTIAL timing requirement must reach the integration BEFORE post-CTS.
 - `magic_extract_spice_emit` — Magic parasitic-RC extraction: emit, validate, audit.
 - `magic_gencell_layout_lib` — chip-AGNOSTIC deterministic core of the Magic-gencell analog layout path (skill `analog-layout`, step A5).
