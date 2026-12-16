@@ -230,6 +230,8 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
             "corners": sorted(corners),
             "input_ports": sorted({port for c in corners.values() for port in c.get("input_drivers", {})}),
             "excess_v": excess(report),
+            "violations": sum(max(c.get("violations") or 0, len(c.get("violation_list") or []))
+                              for c in corners.values()),
             "guard_band": sorted(guard_band(report)),
             "unproven": sorted(unproven(report)[0]),
             "unproven_complete": unproven(report)[1],
@@ -326,6 +328,18 @@ def _main_order(ledger):
     return None
 
 
+def _partial_progress(base: dict, now: dict) -> bool:
+    """A spacing pass the strict adoption rule rejected for one victim (worse, or newly unresolved)
+    but that lowers the total violations, with no new failing net and no other row worse. Its edits are
+    kept as the base of the next request, so that only the victims still failing go to the next
+    spacing attempt. It never becomes the adopted pass by this."""
+    return (not now["final"] and not now["edit_errors"] and now["corners"] == base["corners"]
+            and any(edit["method"] == "spacing" for edit in now["edits"])
+            and now["violations"] < base["violations"]
+            and now["excess_v"].keys() <= base["excess_v"].keys()
+            and not [item for item in regressions(base, now) if not item.startswith(("victim ", "unresolved"))])
+
+
 def _differs(adopted: dict, fresh: dict) -> bool:
     """Whether a fresh measurement of the adopted design disagrees with the one it was adopted on."""
     return (fresh["excess_v"] != adopted["excess_v"] or fresh["unresolved"] != adopted["unresolved"]
@@ -375,14 +389,15 @@ def _port_spacing(adopted, passes):
     return edits
 
 
-def _next_request(ledger, now):
-    """The next request from the adopted pass, never one already measured.
+def _next_request(ledger, now, adopted=None):
+    """The next request from the adopted pass (or from the pass whose spacing edits are kept, see
+    _partial_progress), never one already measured.
 
     Upsizing is main's search: every failing victim one rank above its adopted rank. A victim
     whose last upsize gained under 10 % is first given its native edits (buffer, spacing, weaken,
     at most two each); once those are used up it is upsized again. Before the loop would end with
     a victim still failing, main's own search order is tried from the baseline (_main_order)."""
-    adopted = ledger["passes"][ledger["adopted"]]
+    adopted = adopted or ledger["passes"][ledger["adopted"]]
     if not adopted["excess_v"]:
         return None
     tried = {_request_key(item["victims_requested"], item["edits"]): item for item in ledger["passes"]}
@@ -592,16 +607,23 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
                         "pass": number, "previous_v": previous, "current_v": current})
         if improved and not worse:
             ledger["adopted"] = number
+            ledger.pop("escalation", None)
             history.append(number)
             now["aggressors"] = _aggressors(native_report)
             now["decision"] = f"adopted: improved {improved}"
         else:
             now["decision"] = "not adopted: " + ("; ".join(worse) if worse else "no victim improved")
+            kept = ledger["passes"][ledger["escalation"]] if "escalation" in ledger else base
+            if _partial_progress(kept, now):
+                ledger["escalation"] = number
+                now["decision"] += (f"; {now['violations']} violation(s) against {kept['violations']}: its spacing "
+                                    "edits stay, the victims still failing go to the next attempt")
         rewind = True
 
     if rewind:
         adopted = ledger["passes"][ledger["adopted"]]
-        if (next_request := _next_request(ledger, now)) is not None:
+        kept = ledger["passes"][ledger["escalation"]] if "escalation" in ledger else None
+        if (next_request := _next_request(ledger, now, kept)) is not None:
             issue(next_request)
         elif number and adopted is not now:
             earlier_edit = (now["victims_requested"], now["edits"]) != (adopted["victims_requested"], adopted["edits"])

@@ -751,3 +751,62 @@ def test_unsharded_port_reentry_widens_only_remaining_failures(tmp_path, monkeyp
         assert request(tmp_path) == {"applied": applied, "victims": {}, "edits": wider}
     loop._write(tmp_path / loop.REQUEST_REL, {"applied": {"victims": {}, "edits": wider}})
     assert not loop.request_for_reentry(tmp_path, data, [loop.CHECK])
+
+
+def with_ports(data, nets):
+    path = Path(data[loop.CHECK]["reports"][-1])
+    doc = json.loads(path.read_text())
+    doc["corners"]["c"]["input_drivers"] = {net: {"cell": "inv", "pin": "Y"} for net in nets}
+    loop._write(path, doc)
+    return data
+
+
+def spacing(nets, attempts):
+    return [{"victim": net, "target": net, "method": "spacing", "attempt": attempts.get(net, 1)}
+            for net in nets]
+
+
+def baseline_of_three_ports(tmp_path):
+    ports = ("a", "b", "c")
+    data = with_ports(results(tmp_path, [("a", 1.6), ("b", 1.5), ("c", 1.5)]), ports)
+    assert loop.after_check(tmp_path, data, ROWS)
+    assert request(tmp_path) == {"victims": {}, "edits": spacing(ports, {})}
+    return ports
+
+
+def test_a_pass_with_fewer_violations_that_worsens_one_victim_escalates_only_the_failing_victims(tmp_path):
+    ports = baseline_of_three_ports(tmp_path)
+    # a and b are repaired. c still fails, by more than before, and one case turns unresolved.
+    data = with_ports(results(tmp_path, [("c", 1.7)], netlist="b", unresolved={"no_deck": 1}), ports)
+    assert loop.after_check(tmp_path, data, ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+    assert "victim c" in ledger(tmp_path)["passes"][1]["decision"]
+    assert request(tmp_path) == {"victims": {}, "edits": spacing(ports, {"c": 2})}
+
+
+def test_an_escalated_pass_is_adopted_by_the_strict_rule(tmp_path):
+    ports = baseline_of_three_ports(tmp_path)
+    loop.after_check(tmp_path, with_ports(results(tmp_path, [("c", 1.7)], netlist="b"), ports), ROWS)
+    assert loop.after_check(tmp_path, with_ports(results(tmp_path, [], netlist="c"), ports), ROWS) is False
+    assert ledger(tmp_path)["adopted"] == 2 and "escalation" not in ledger(tmp_path)
+
+
+def test_an_escalated_pass_worse_than_the_adopted_one_is_not_adopted(tmp_path):
+    ports = baseline_of_three_ports(tmp_path)
+    loop.after_check(tmp_path, with_ports(results(tmp_path, [("c", 1.7)], netlist="b"), ports), ROWS)
+    # c is now worse than in the adopted baseline: the strict rule keeps the baseline.
+    assert loop.after_check(tmp_path, with_ports(results(tmp_path, [("c", 1.75)], netlist="c"), ports), ROWS)
+    assert ledger(tmp_path)["adopted"] == 0
+    assert request(tmp_path) == {"victims": {}, "final": True}
+
+
+@pytest.mark.parametrize("now, other", [
+    ([("c", 1.7), ("z", 1.5)], {}),  # a new failing net
+    ([("c", 1.7)], {"middle": "FAIL"}),  # another row got worse
+    ([("a", 1.6), ("b", 1.5), ("c", 1.7)], {}),  # no violation fewer
+])
+def test_no_escalation_without_progress_on_every_other_count(tmp_path, now, other):
+    ports = baseline_of_three_ports(tmp_path)
+    loop.after_check(tmp_path, with_ports(results(tmp_path, now, netlist="b", **other), ports), ROWS)
+    assert "escalation" not in ledger(tmp_path)
+    assert request(tmp_path) == {"victims": {}, "edits": spacing(ports, {n: 2 for n in ports})}
