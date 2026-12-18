@@ -172,7 +172,8 @@ def interconnect_delays(sdf_text, mtm):
     return delays
 
 
-def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=None, consumed=None):
+def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=None, consumed=None,
+                       fault_range=None):
     """The netlist with a gross-delay element at every transition fault site.
 
     Transition fault 2k is slow-to-rise at sites[k], 2k+1 slow-to-fall. Every
@@ -188,6 +189,7 @@ def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=No
     `wire_delays` {load pin or output port: (rise ps, fall ps)} (the SDF's INTERCONNECT, which
     Icarus cannot attach once the pin is on its own wire) become the base delays of the
     assignment feeding that pin or port; each one used is added to `consumed`.
+    If supplied, fault_range must cover every fault the bench can inject.
     Returns (text, unmodeled sites).
     """
     import sdf_gate_sim as native
@@ -248,7 +250,10 @@ def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=No
             consumed.add(key)
         if not numbers and not (base_rise or base_fall):
             return f"assign {target} = {source};"
-        if not numbers:
+        # A shared assignment stays selectable if either edge of any stem or
+        # branch can be injected. Keep even a zero base delay explicit here.
+        if not numbers or (fault_range is not None and not any(
+                2 * n in fault_range or 2 * n + 1 in fault_range for n in numbers)):
             return f"assign #({base_rise}, {base_fall}) {target} = {source};"
         rise = " || ".join(f"__tf_fault == {2 * number}" for number in numbers)
         fall = " || ".join(f"__tf_fault == {2 * number + 1}" for number in numbers)
@@ -1824,7 +1829,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                 wire_delays = interconnect_delays(Path(sdf["path"]).read_text(), sdf["mtm"])
             except ValueError as exc:
                 return {"tool": "Icarus Verilog", "model": model, "status": "NOT_MEASURED", "detail": str(exc) + "."}
-        delayed, unmodeled = transition_netlist(text, top, logic, sites, delay_ps, wire_delays, consumed)
+        fault_range = None
+        if fault_subset is not None and not gross and sdf and parallel_scan:
+            fault_range = range(fault_subset[0], fault_subset[-1] + 1)
+        delayed, unmodeled = transition_netlist(text, top, logic, sites, delay_ps, wire_delays, consumed,
+                                                fault_range)
         if sdf:
             # Only the records an assignment took leave the SDF; the simulator applies or refuses the rest.
             sdf_rest = _INTERCONNECT_RE.sub(lambda m: "" if m[2].replace("\\", "") in consumed else m[0],

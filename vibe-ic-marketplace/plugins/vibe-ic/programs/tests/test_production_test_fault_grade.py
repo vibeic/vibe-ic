@@ -1049,6 +1049,23 @@ def test_transition_netlist_puts_a_selectable_delay_on_every_reader_of_a_site():
     assert "g0.Z" not in unmodeled and "y" not in unmodeled and "a" not in unmodeled and "g0.A1" not in unmodeled
 
 
+def test_transition_range_keeps_shared_stems_and_both_base_delays():
+    _, sites = grader.fault_sites(NETLIST, "chip")
+    args = NETLIST, "chip", LOGIC, sites, 36000, {"g0.A1": (7, 11)}
+    full, missing = grader.transition_netlist(*args)
+    shared = next(line for line in full.splitlines() if "? 36007 : 7" in line)
+    for site in ("pa.Y", "g0.A1"):
+        for edge in (0, 1):
+            fault = 2 * sites.index(site) + edge
+            consumed = set()
+            text, other = grader.transition_netlist(*args, consumed, fault_range=range(fault, fault + 1))
+            assert shared in text and "assign #(0, 0)" in text
+            assert missing == other and consumed == {"g0.A1"}
+    outside = 2 * sites.index("bt.Z")
+    text, _ = grader.transition_netlist(*args, fault_range=range(outside, outside + 1))
+    assert shared not in text and "assign #(7, 11)" in text
+
+
 def test_a_site_read_outside_the_delay_elements_is_unmodeled():
     netlist = NETLIST.replace("  FILL fill0 ();", "  MYSTERY m0 (.A(ai));\n  assign extra = t1;")
     _ports, sites = grader.fault_sites(netlist, "chip")
