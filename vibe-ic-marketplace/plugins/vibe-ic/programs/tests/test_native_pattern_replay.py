@@ -392,4 +392,5 @@ def _stub_final_transition(monkeypatch, verdict, final_netlist):
         assert canonical_report is False
         (directory / "transition_fault_atpg_run.json").write_text(json.dumps({"verdict": verdict}))
         return {"native_steps": []}
+    monkeypatch.setattr("atpg_pattern_replay._context", lambda *args: None)
     monkeypatch.setattr(flow_atpg, "transition", generate)
