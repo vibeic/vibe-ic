@@ -332,7 +332,8 @@ def test_generation_command_carries_the_flag_only_when_set(tmp_path, monkeypatch
     monkeypatch.setattr(flow_atpg, "transition", lambda *args, **kwargs: seen.append(kwargs) or real(*args, **kwargs))
     (tmp_path / "steps").mkdir()
     sdf = tmp_path / "nom.sdf"
-    sdf.write_text("")
+    sdf.write_text("(DELAYFILE)")
+    (tmp_path / "n.v").write_text("module core; endmodule")
     flow_atpg._native_small_delay(tmp_path, tmp_path / "steps", state={"nl": str(tmp_path / "n.v"), "sdf": {"nom_tt": str(sdf)}},
                                   config={"CLOCK_PORT": "clk", "DESIGN_NAME": "core", "DEFAULT_CORNER": "nom_tt"},
                                   margin_ns=4.0, **({"fault_dropping": True} if flag else {}))

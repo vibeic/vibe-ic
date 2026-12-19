@@ -788,7 +788,13 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     try:
         # Resolve the same scan inputs as export before the expensive SAT run.
         from atpg_pattern_replay import _context
+        import sdf_gate_sim as native_sdf
+
         _context(project, state, config)
+        cells = native_sdf.netlist_used_cells(Path(state["nl"]).read_text())
+        if native_sdf.gf180_timing_families(cells):
+            deck = Path(sdfs[corner])
+            native_sdf._check_sdf_state_owner(project, deck, state["nl"], corner, deck.read_text())
         (folder / "atpg").mkdir(parents=True)
         generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False,
                                 **({"fault_dropping": True} if fault_dropping else {}))

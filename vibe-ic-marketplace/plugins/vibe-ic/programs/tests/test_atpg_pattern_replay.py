@@ -479,3 +479,19 @@ def test_missing_replay_input_precedes_transition_generation(tmp_path, monkeypat
     step, = steps
     assert step["status"] == "NOT_MEASURED" and not step["ran"]
     assert missing.upper() in step["detail"]
+
+
+def test_missing_sdf_producer_precedes_transition_generation(tmp_path, monkeypatch):
+    import flow_atpg
+
+    state, config, _ = _fixture(tmp_path, monkeypatch)
+    sdf = tmp_path / "steps/sta/core__nom_tt.sdf"
+    sdf.parent.mkdir(parents=True)
+    sdf.write_text("(DELAYFILE)")
+    state["sdf"] = {"nom_tt": str(sdf)}
+    config["DEFAULT_CORNER"] = "nom_tt"
+    monkeypatch.setattr("sdf_gate_sim.gf180_timing_families", lambda cells: {"gf180mcu_fd_sc_mcu7t5v0"})
+    monkeypatch.setattr(flow_atpg, "transition", lambda *a, **kw: pytest.fail("started SAT"))
+    _, steps, detail = flow_atpg._native_small_delay(tmp_path, tmp_path / "sdd", state=state, config=config, margin_ns=4)
+    assert steps[0]["status"] == "NOT_MEASURED" and not steps[0]["ran"]
+    assert "result.json" in detail
