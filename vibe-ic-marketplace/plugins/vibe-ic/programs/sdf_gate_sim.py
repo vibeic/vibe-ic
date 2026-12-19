@@ -2931,6 +2931,11 @@ def bind_sdf_model_scopes(sdf_text: str, models: Dict[str, str], *, bound_scopes
 
 _SDF_SPLIT_INFO = re.compile(
     r"^SDF INFO: (.+\.sdf):(\d+): (SETUP|HOLD|RECOVERY|REMOVAL|WIDTH|PERIOD) .+ limit (\S+)$", re.M)
+# Recent Icarus identifies the standalone declaration and instance. A signed
+# probe reports the explicit zero disposition instead of a numeric limit.
+_SDF_STANDALONE_INFO = re.compile(
+    r"^SDF INFO: (.+\.sdf):(\d+): (SETUP|HOLD|RECOVERY|REMOVAL) \S+ -> \S+ "
+    r"(?:requested limit (\S+)|negative \3 set to zero) \(\$(\w+) in [^\n]+\)$", re.M)
 # SDF 3.0 port_edge; a timing-check port written without one covers every edge.
 _SDF_PORT_EDGE = re.compile(r"\(\s*(?:posedge|negedge|01|10|0z|z1|1z|z0)\s", re.I)
 
@@ -2991,7 +2996,14 @@ def _sdf_split_annotation(path, mtm, transcript, inventory, *, skipped=0, row=No
         expected_lines = {line for line, _ in expected}
         limits = {}
         foreign_updates = 0
-        for deck, line, kind, value in _SDF_SPLIT_INFO.findall(transcript):
+        updates = _SDF_SPLIT_INFO.findall(transcript)
+        for deck, line, kind, value, declaration in _SDF_STANDALONE_INFO.findall(transcript):
+            if declaration != kind.lower():
+                raise ValueError(f"Icarus reported a different declaration at {line}")
+            if not value and (zero_override is None or (int(line), kind) not in zero):
+                raise ValueError(f"Unexpected standalone zero disposition at {line}")
+            updates.append((deck, line, kind, value or "0"))
+        for deck, line, kind, value in updates:
             if deck != str(path):
                 raise ValueError("Icarus reported a timing update from another SDF deck")
             check = int(line), kind
