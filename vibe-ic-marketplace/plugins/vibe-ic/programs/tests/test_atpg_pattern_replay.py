@@ -450,3 +450,32 @@ def test_two_pattern_replay_reads_the_cut_its_models_were_generated_on(tmp_path,
             replay._two_pattern_vectors(tmp_path, None, {**metadata, "cut_netlist": bad})
     with pytest.raises(StepException, match="cut-state port identities"):
         replay._two_pattern_vectors(tmp_path, None, {**metadata, "cut_netlist": "reports/missing/cut_netlist.v"})
+
+
+@pytest.mark.parametrize("final", [False, True])
+@pytest.mark.parametrize("missing", ["odb", "sdc"])
+def test_missing_replay_input_precedes_transition_generation(tmp_path, monkeypatch, final, missing):
+    import flow_atpg
+
+    chain = replay._native_chain
+    state, config, _ = _fixture(tmp_path, monkeypatch)
+    if missing == "odb":
+        monkeypatch.setattr(replay, "_native_chain", chain)
+    else:
+        state["sdc"] = str(tmp_path / "absent.sdc")
+    monkeypatch.setattr(flow_atpg, "transition", lambda *a, **kw: pytest.fail("started SAT"))
+    if final:
+        doc = tmp_path / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json"
+        data = json.loads(doc.read_text())
+        data["fields"]["fault_models"] = ["transition"]
+        doc.write_text(json.dumps(data))
+        _, steps, _ = flow_atpg._native_pattern_manifest(tmp_path, tmp_path / "final", state=state, config=config)
+    else:
+        sdf = tmp_path / "nom.sdf"
+        sdf.write_text("(DELAYFILE)")
+        state["sdf"] = {"nom_tt": str(sdf)}
+        config["DEFAULT_CORNER"] = "nom_tt"
+        _, steps, _ = flow_atpg._native_small_delay(tmp_path, tmp_path / "sdd", state=state, config=config, margin_ns=4)
+    step, = steps
+    assert step["status"] == "NOT_MEASURED" and not step["ran"]
+    assert missing.upper() in step["detail"]

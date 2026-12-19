@@ -786,6 +786,9 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
 
     folder = Path(directory) / "transition"
     try:
+        # Resolve the same scan inputs as export before the expensive SAT run.
+        from atpg_pattern_replay import _context
+        _context(project, state, config)
         (folder / "atpg").mkdir(parents=True)
         generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False,
                                 **({"fault_dropping": True} if fault_dropping else {}))
@@ -1619,6 +1622,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
             folder = directory / model
             folder.mkdir(parents=True, exist_ok=True)
             if model == "transition":
+                producer._context(project, state, config)
                 # Physical stitching can move scan_out to a different state bit.
                 native_folder = folder / "atpg"
                 details.append("Transition patterns generated on the final implementation; early coverage retained.")

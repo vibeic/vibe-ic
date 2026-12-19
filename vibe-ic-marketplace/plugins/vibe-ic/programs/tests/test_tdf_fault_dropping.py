@@ -327,6 +327,7 @@ def test_generation_command_carries_the_flag_only_when_set(tmp_path, monkeypatch
     monkeypatch.setattr(flow_atpg, "_capture_controls", lambda *args: {})
     monkeypatch.setattr(adapters.Commands, "run", lambda self, argv, **kwargs: argvs.append(list(map(str, argv))))
     seen = []
+    monkeypatch.setattr("atpg_pattern_replay._context", lambda *args: None)
     real = flow_atpg.transition
     monkeypatch.setattr(flow_atpg, "transition", lambda *args, **kwargs: seen.append(kwargs) or real(*args, **kwargs))
     (tmp_path / "steps").mkdir()

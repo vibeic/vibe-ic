@@ -42,6 +42,7 @@ def _subject(tmp_path, monkeypatch, required=("stuck_at", "transition")):
             "testbench": str(directory / "native_tb.v"), "vector_count": 2}]}))
         return path
 
+    monkeypatch.setattr(producer, "_context", lambda *args: None)
     monkeypatch.setattr(producer, "prepare_stuck_at_replay", prepare)
     monkeypatch.setattr(producer, "prepare_two_pattern_replay", prepare)
 
