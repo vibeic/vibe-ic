@@ -90,8 +90,10 @@ SIMULATION_SECONDS = None
 TWO_STAGE = {
     "gf180mcuD": {"candidate": "C2", "tmax": "50p", "options": "trtol=1 reltol=1e-4 chgtol=1e-16",
                   "candidate_error_v": 5.7526e-3, "base_error_v": 71.2676e-3, "decision_tier": True,
-                  "evidence": ["decision tier: PWM4-DFT IC (gf180mcuD) standard B decision-tier decks, C2 vs REF-B: "
-                               "every saved vector within 0.14 mV, C2 at 0.20-0.27 of the REF-B CPU",
+                  "evidence": ["decision tier: 10 standard B decision-tier decks (6 aligned, 4 window) of one design, "
+                               "PWM4-DFT IC (gf180mcuD), first-vector holding plan, run on image 0.5.38: every saved "
+                               "vector within 0.14 mV of REF-B; C2 CPU 0.20-0.27 of REF-B on the aligned decks and "
+                               "0.28-0.90 on the window decks; a case C2 does not clear costs C2 plus REF-B",
                                "tuning set: 150 cases of the SPM-DFT IC (gf180mcuD)",
                                "outlier sets: the 40 largest |C1 - tran 2p| cases of the SPM-DFT IC, all near-step",
                                "base_error_v = max(64.8984 mV measured vs REF-B, 65.515 mV max |C2 - tran 2p| over the "
