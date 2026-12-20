@@ -433,7 +433,7 @@ def _loc_selection(project, report):
 
     return {"loc_compaction": report.get("loc_compaction"),
             "models": [hashlib.sha256((Path(project) / model["path"]).read_bytes()).hexdigest()
-                       for model in report["native_two_pattern_models"]["models"]]}
+                       for model in (report.get("native_two_pattern_models") or {}).get("models") or []]}
 
 
 def _loc_note(report):
