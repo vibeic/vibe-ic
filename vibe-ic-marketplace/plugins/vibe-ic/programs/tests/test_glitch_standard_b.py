@@ -446,3 +446,75 @@ def test_full_pad_windows_preserve_the_deciding_retry(tmp_path, monkeypatch, mod
         assert [p["rows"] for p in result["passes"]] == [12, 12, None, 12] + [12] * (mode != "duplicate")
         assert stats["passes"]["retries"] == 1
         assert stats["decided_by_numerics"] == {"reference_retry": 1}
+
+
+CANDIDATE = {**glitch.TWO_STAGE["gf180mcuD"], "decision_tier": True}
+
+
+def _standard_b_pass(level, retry=False):
+    return {"standard_b": {"tier": "decision", "verdict": "PASS", "max_level_v": {"u_r/A": level}},
+            "passes": [{"attempt": "window", "retry": retry, "reused_probe": False}]}
+
+
+def test_the_candidate_decides_only_a_standard_b_pass_clear_of_guard_and_band():
+    band = max(2 * CANDIDATE["candidate_error_v"], 0.01)  # margin 1.0
+    edge = 1.0 - TEST_ONLY["g_align_v"] - band
+    assert glitch.candidate_standard_b_decides(_case(), _standard_b_pass(edge - 1e-6), CANDIDATE, TEST_ONLY)
+    assert not glitch.candidate_standard_b_decides(_case(), _standard_b_pass(edge + 1e-6), CANDIDATE, TEST_ONLY)
+    assert not glitch.candidate_standard_b_decides(_case(), _standard_b_pass(0.1, retry=True), CANDIDATE, TEST_ONLY)
+    for verdict in ("FAIL", "NOT_MEASURED"):
+        result = _standard_b_pass(0.1)
+        result["standard_b"]["verdict"] = verdict
+        assert not glitch.candidate_standard_b_decides(_case(), result, CANDIDATE, TEST_ONLY)
+    screen_pass = _standard_b_pass(0.1)
+    screen_pass["standard_b"]["tier"] = "screen"
+    assert not glitch.candidate_standard_b_decides(_case(), screen_pass, CANDIDATE, TEST_ONLY)
+
+
+@pytest.mark.parametrize("mode", ["clear", "close", "fail", "off"])
+def test_the_decision_tier_runs_the_candidate_first_and_ref_b_decides_the_rest(tmp_path, monkeypatch, mode):
+    spef, slews = _windows()
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: True)
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (dict(SCREEN), False))
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    reference = {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS}
+    two_stage = CANDIDATE if mode != "off" else {k: v for k, v in CANDIDATE.items() if k != "decision_tier"}
+    calls = []
+
+    def sample(*args, offsets=None, shifts=None, timing, numerics, **kwargs):
+        candidate = numerics is two_stage
+        assert candidate or numerics == reference
+        assert (args[8].name == "candidate" or args[8].parent.name == "candidate") == candidate
+        b = round(offsets["b"], 15) if offsets else None
+        calls.append(("candidate" if candidate else "ref_b", b))
+        peak = 0.2
+        if candidate and b == 1e-10:
+            peak = {"close": 0.94, "fail": 1.2}.get(mode, 0.3)
+        return _level(peak, LEGAL)
+
+    monkeypatch.setattr(glitch, "simulate_case", sample)
+    case = {**_case(), "bound_v": 1, "margin_v": 1}
+    pending = [(case, ("key", spef, [{"voltage": 1.8}], slews))]
+    (_, result, _, _), = glitch.settle(pending, cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                                       folder=tmp_path, run=None, seconds=None, workers=2, two_stage=two_stage,
+                                       prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list)
+    tried = [b for arm, b in calls if arm == "candidate"]
+    measured = [b for arm, b in calls if arm == "ref_b"]
+    record = result["standard_b"]
+    assert record["verdict"] == "PASS"
+    assert [s["sample"] for s in record["samples"]] == [
+        "all_aligned", "window_centres", "linear_worst_all", "linear_worst_window"]
+    if mode == "clear":
+        assert result["numerics"] == "C2" and not measured and sorted(tried, key=str) == sorted(
+            [None, 2e-9, 1e-10, 2.5e-9], key=str)
+        assert all(p["attempt"].startswith("candidate_") for p in result["passes"])
+        assert record["max_level_v"] == {"u_r/A": 0.3}
+    else:
+        assert result["numerics"] == "REF-B" and len(measured) == 4
+        assert len(tried) == (0 if mode == "off" else 4)
+        assert record["max_level_v"] == {"u_r/A": 0.2}  # REF-B's own levels decide
+        assert all(p["attempt"].startswith("reference_") for p in result["passes"])
+        assert ("candidate_passes" in result) == (mode != "off")
+    assert not list(tmp_path.iterdir())

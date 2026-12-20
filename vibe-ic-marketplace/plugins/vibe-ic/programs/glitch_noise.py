@@ -89,8 +89,10 @@ SIMULATION_SECONDS = None
 #: original decks only.
 TWO_STAGE = {
     "gf180mcuD": {"candidate": "C2", "tmax": "50p", "options": "trtol=1 reltol=1e-4 chgtol=1e-16",
-                  "candidate_error_v": 5.7526e-3, "base_error_v": 71.2676e-3,
-                  "evidence": ["tuning set: 150 cases of the SPM-DFT IC (gf180mcuD)",
+                  "candidate_error_v": 5.7526e-3, "base_error_v": 71.2676e-3, "decision_tier": True,
+                  "evidence": ["decision tier: PWM4-DFT IC (gf180mcuD) standard B decision-tier decks, C2 vs REF-B: "
+                               "every saved vector within 0.13 mV, C2 at 0.22-0.27 of the REF-B CPU",
+                               "tuning set: 150 cases of the SPM-DFT IC (gf180mcuD)",
                                "outlier sets: the 40 largest |C1 - tran 2p| cases of the SPM-DFT IC, all near-step",
                                "base_error_v = max(64.8984 mV measured vs REF-B, 65.515 mV max |C2 - tran 2p| over the "
                                "SPM-DFT IC's full Step 70 A/B + 5.7526 mV)"]},
@@ -3580,6 +3582,10 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
 #                  arrival-window centres and the linear model's worst offsets (all-alignment and
 #                  window versions); the highest receiver level + g_align within every margin -> PASS;
 #                  a legal sample above a margin -> FAIL; otherwise NOT_MEASURED (inside a guard).
+#                  Where the PDK's TWO_STAGE entry sets "decision_tier", the same samples run first under
+#                  its candidate numerics, which decide only a PASS clear of every margin by g_align plus
+#                  the candidate band (candidate_standard_b_decides); every other case is decided by the
+#                  REF-B decks exactly as above.
 # Limits are unchanged: the receiver INPUT level (quiet level plus bump) against its margin.
 GUARD_CONVENTION = "distributed_glitch_guard_bands"
 _CONVENTIONS = Path(__file__).resolve().parent.parent / "flow" / "rtl_conventions.json"
@@ -4510,6 +4516,28 @@ def candidate_decides(case, result, two_stage):
     return True
 
 
+def candidate_standard_b_decides(case, result, two_stage, guards):
+    """A candidate-numerics standard B decision decides only a clear PASS (TWO_STAGE "decision_tier"): every sample
+    complete with no retry, and every receiver's highest sampled level plus the declared alignment guard farther than
+    the candidate band, max(2 x candidate_error_v, 1 % of its margin), below its margin. A FAIL, NOT_MEASURED or any
+    closer case is decided by the REF-B decision tier."""
+    record = result.get("standard_b") or {}
+    if record.get("tier") != "decision" or record.get("verdict") != "PASS" or not case["receivers"]:
+        return False
+    if any(item["retry"] for item in result.get("passes", ())):
+        return False
+    level = record.get("max_level_v") or {}
+    for r in case["receivers"]:
+        key = f"{r['inst']}/{r['pin']}"
+        margin = r.get("margin_v")
+        if key not in level or margin is None:
+            return False
+        band = max(2 * two_stage["candidate_error_v"], 0.01 * margin)
+        if level[key] + _align_guard(guards, margin) > margin - band:
+            return False
+    return True
+
+
 def reference_decides(case, result, base_error_v):
     """An original PASS closer to a receiver's margin than the original numerics' own error, where that
     error exceeds 1 % of the margin, is decided by REF-B (TWO_STAGE, WP5.7)."""
@@ -4712,73 +4740,94 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 if judgement_shadow is not None:
                     record_shadow(trial, trial, (), numerics=two_stage, model_path=candidate_models)
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
-        def original_aligned():
-            return simulate_case(case, spef, libs, cells_path, deck_models, power, ground, ports,
-                                 deck_dir, run, place, slews, timing=timing, numerics=precision,
-                                 **({"stop_probe": True} if distributed and len(case["aggressors"]) > 1 else {}))
-        aligned = original_aligned()
-        if has_reduced_models and deck_models != models_path and aligned.get("error"):
-            deck_models = models_path
+        def aligned_and_decision(numerics, root):
+            """The all-aligned deck, the window stage and standard B's decision tier, all under `numerics`, in
+            `root`: (aligned, result, stepped, the model file the decks used). Each call starts from the corner's
+            reduced model file, so a candidate deck that needs the full file never moves the REF-B decks to it."""
+            models = deck_models
+            place_w = root / "window"
+            def original_aligned():
+                return simulate_case(case, spef, libs, cells_path, models, power, ground, ports,
+                                     root, run, place, slews, timing=timing, numerics=numerics,
+                                     **({"stop_probe": True} if distributed and len(case["aggressors"]) > 1 else {}))
             aligned = original_aligned()
-        stepped = stepped_aggressors(case, spef, libs, ports)
+            if has_reduced_models and models != models_path and aligned.get("error"):
+                models = models_path
+                aligned = original_aligned()
+            stepped = stepped_aggressors(case, spef, libs, ports)
 
-        # A simplified pad load can converge even when the full deck needs a retry.
-        # Overlap the independent full decks instead, using only idle shard workers.
-        scheduled = []
+            # A simplified pad load can converge even when the full deck needs a retry.
+            # Overlap the independent full decks instead, using only idle shard workers.
+            scheduled = []
 
-        def start_offset(offsets, shifts, name):
-            from functools import partial
-            extra = dict(deck_generation=0.0, ngspice=0.0, waveform_read=0.0)
-            future = submit_idle(partial(replay, deck_dir / name, partial(run, account=extra),
-                                         offsets, shifts, extra, numerics=precision, model_path=deck_models))
-            if future is not None:
-                scheduled.append((offsets, future, extra))
-            return future
+            def start_offset(offsets, shifts, name):
+                from functools import partial
+                extra = dict(deck_generation=0.0, ngspice=0.0, waveform_read=0.0)
+                future = submit_idle(partial(replay, root / name, partial(run, account=extra),
+                                             offsets, shifts, extra, numerics=numerics, model_path=models))
+                if future is not None:
+                    scheduled.append((offsets, future, extra))
+                return future
 
-        def window(offsets, shifts):
-            if (submit_idle and shifts is not None and screen and not screen.get("error")
-                    and screen.get("io_sink_nets")):
-                for name, plan in _linear_offsets(screen, offsets):
-                    if start_offset(plan, shifts, name) is None:
-                        break
-            return replay(place_w, run, offsets, shifts, timing, numerics=precision, model_path=deck_models)
+            def window(offsets, shifts):
+                if (submit_idle and shifts is not None and screen and not screen.get("error")
+                        and screen.get("io_sink_nets")):
+                    for name, plan in _linear_offsets(screen, offsets):
+                        if start_offset(plan, shifts, name) is None:
+                            break
+                return replay(place_w, run, offsets, shifts, timing, numerics=numerics, model_path=models)
 
-        def final(offsets, shifts):
-            for plan, future, _ in scheduled:
-                if plan == offsets:
-                    return future.result()
-            return replay(place_w, run, offsets, shifts, timing, numerics=precision, model_path=deck_models)
+            def final(offsets, shifts):
+                for plan, future, _ in scheduled:
+                    if plan == offsets:
+                        return future.result()
+                return replay(place_w, run, offsets, shifts, timing, numerics=numerics, model_path=models)
 
-        def pair(first, last, shifts):
-            if start_offset(first, shifts, "window_all") is None:
-                return None
-            last_result = final(last, shifts)
-            return final(first, shifts), last_result
+            def pair(first, last, shifts):
+                if start_offset(first, shifts, "window_all") is None:
+                    return None
+                last_result = final(last, shifts)
+                return final(first, shifts), last_result
 
-        try:
-            result = window_resolve(case, aligned, window, spef, slews, waveforms=lambda period: linear_waveforms(
-                                        case, spef, place_w, run, period, timing=timing),
-                                    reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
-                                    stage_seconds=timing, stepped=stepped)
-            if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
-                result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
-                                             simulate_pair=pair if submit_idle and not scheduled else None)
-        finally:
-            if scheduled:
-                # A legal centre violation decides immediately. Drain unused work before
-                # scratch cleanup without substituting it for that native failure.
-                from concurrent.futures import wait
-                wait([future for _, future, _ in scheduled])
-                for _, _, extra in scheduled:
-                    for key, elapsed in extra.items():
-                        timing[key] += elapsed
+            try:
+                result = window_resolve(case, aligned, window, spef, slews, waveforms=lambda period: linear_waveforms(
+                                            case, spef, place_w, run, period, timing=timing),
+                                        reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
+                                        stage_seconds=timing, stepped=stepped)
+                if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
+                    result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
+                                                 simulate_pair=pair if submit_idle and not scheduled else None)
+            finally:
+                if scheduled:
+                    # A legal centre violation decides immediately. Drain unused work before
+                    # scratch cleanup without substituting it for that native failure.
+                    from concurrent.futures import wait
+                    wait([future for _, future, _ in scheduled])
+                    for _, _, extra in scheduled:
+                        for key, elapsed in extra.items():
+                            timing[key] += elapsed
+            return aligned, result, stepped, models
+
+        if distributed and two_stage and two_stage.get("decision_tier") and screen is not None \
+                and not screen.get("error"):
+            # The candidate numerics first (TWO_STAGE "decision_tier"): they decide only a standard B PASS that clears
+            # every margin by the alignment guard plus the candidate band; everything else is decided by the unchanged
+            # REF-B decision tier below, as before.
+            trial_aligned, trial, trial_stepped, trial_models = aligned_and_decision(two_stage, deck_dir / "candidate")
+            spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
+            if candidate_standard_b_decides(case, trial, two_stage, guards):
+                if judgement_shadow is not None:
+                    record_shadow(trial_aligned, trial, trial_stepped, numerics=two_stage, model_path=trial_models)
+                return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
+        aligned, result, stepped, deck_models = aligned_and_decision(precision, deck_dir)
         if distributed or not two_stage:
             if judgement_shadow is not None:
                 record_shadow(aligned, result, stepped)
             if distributed:
                 result = {**result, "numerics": "REF-B",
                           "passes": [{**item, "attempt": "reference_" + item["attempt"]}
-                                     for item in result.get("passes", ())]}
+                                     for item in result.get("passes", ())],
+                          **({"candidate_passes": spent} if spent else {})}
             return {**result, "stage_seconds": timing}
         passes = [*spent, *result.get("passes", ())]
         if not reference_decides(case, result, two_stage["base_error_v"]):
