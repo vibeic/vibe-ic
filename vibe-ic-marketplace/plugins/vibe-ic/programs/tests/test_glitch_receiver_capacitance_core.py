@@ -38,3 +38,16 @@ def test_measured_network_needs_all_alignment_and_keeps_liberty_offsets(tmp_path
     libs[0]["receiver_capacitance"].clear()
     result, cleared = glitch.screen_tier(*args)
     assert not cleared and result["unmeasured_receivers"]
+
+
+def test_old_prepared_round_cannot_clear_on_liberty_alone(tmp_path, monkeypatch):
+    case, spef, libs, ports, _, _ = _setup(tmp_path)
+    assert "receiver_capacitance" not in libs[0]
+    stock = {"U_all_v": {"root": 0.1, "u_rcv:A": 0.2}, "offsets_all_s": {"aggr": 2e-10}}
+    guards = {"g_screen": 0.0, "a_screen_margin_fraction": 0.15}
+    assert glitch.screen_clears(case, stock, guards, 1.0)
+    monkeypatch.setattr(glitch, "full_network_screen", lambda *args, **kwargs: stock)
+    for slews in ({}, {"_measured": {"Y": (1, 1)}}):
+        result, cleared = glitch.screen_tier(case, spef, libs, ports, {}, tmp_path, None, slews, {}, guards, 1.0)
+        assert not cleared and result["unmeasured_receivers"]
+        assert result["offsets_all_s"] == stock["offsets_all_s"]

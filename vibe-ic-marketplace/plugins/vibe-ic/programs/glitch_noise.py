@@ -4398,8 +4398,11 @@ def _receiver_screen_caps(case, spef, libs, ports, guards):
 def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach):
     """Keep the Liberty screen and its decision offsets. Measured receivers add a second necessary test."""
     screen, cleared = _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach)
-    if not cleared or not libs or "receiver_capacitance" not in libs[0]:
-        return screen, cleared
+    if not cleared:
+        return screen, False
+    # Older prepared rounds carry only Liberty loads. Keep their offsets but require a native decision.
+    if not libs or not libs[0].get("receiver_capacitance"):
+        return {**screen, "unmeasured_receivers": True}, False
     caps = _receiver_screen_caps(case, spef, libs, ports, guards)
     if caps is None or not (slews or {}).get("_measured"):
         return {**screen, "unmeasured_receivers": True}, False
