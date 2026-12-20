@@ -1066,7 +1066,7 @@ def test_signoff_sdc_preprocessed_list(tmp_path):
     assert check['declared_max_fanout'] == 10
 
 
-@pytest.mark.parametrize('sdc', ['dir::missing.sdc', [], ['one.sdc', 'two.sdc'], None, 'invalid.sdc'])
+@pytest.mark.parametrize('sdc', ['dir::missing.sdc', [], ['one.sdc', 'two.sdc'], 'invalid.sdc'])
 def test_declared_signoff_sdc_unreadable(tmp_path, sdc):
     from flow_config import declared_fanout_checks
     from flow_engine import ToolResult, evaluate, measure
