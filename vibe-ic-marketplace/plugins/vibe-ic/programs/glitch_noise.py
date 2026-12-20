@@ -1291,6 +1291,7 @@ def _brief(case):
 
 def _standard_b_brief(record):
     return {**{k: record.get(k) for k in ("tier", "verdict", "decided_by", "screen_v", "max_level_v", "decks", "legality")},
+            **({"rule": record["rule"], "bands_v": record.get("bands_v")} if record.get("rule") else {}),
             **({"screen_excluded": record["screen_excluded"]} if record.get("screen_excluded") else {}),
             **({"candidate": record["candidate"]} if record.get("candidate") else {})}
 
@@ -1308,7 +1309,9 @@ def _standard_b_summary(cases):
     return {"standard_b": {"guards": decided[0]["standard_b"]["guards"],
                            "statement": "PASS here rests on the owner's declared guard bands over a calibrated "
                                         "method (standard B), not on a proof; a decision-tier PASS names the numerics "
-                                        "that decided it (REF-B, or the PDK's candidate with its band and clearance)",
+                                        "that decided it (REF-B, or the PDK's candidate with its band and clearance) "
+                                        "and, where g_two_sample is declared, the rule (two_sample or all_samples) "
+                                        "with the bands it used",
                            "by_tier_and_verdict": dict(sorted(counts.items())),
                            "cases": [_brief(c) for c in decided]}}
 
@@ -2256,10 +2259,17 @@ def _decide(case, result):
             closest = min(standard["candidate"].items(), key=lambda item: item[1]["clearance_v"] - item[1]["band_v"])
             _set(case, "PASS", "standard_b_decision",
                  f"decided by the {standard['decided_by']} candidate numerics: highest receiver level over the "
-                 "decision-tier native samples + declared g_align within every receiver margin by at least the "
+                 + ("two-sample rule's native samples + declared g_align + g_two_sample"
+                    if standard.get("rule") == "two_sample" else "decision-tier native samples + declared g_align")
+                 + " within every receiver margin by at least the "
                  f"candidate band (closest {closest[0]}: level {closest[1]['level_v']:.4g} V, band "
                  f"{closest[1]['band_v']:.4g} V, clearance {closest[1]['clearance_v']:.4g} V; standard B: a "
                  "calibrated method, not a proof)")
+        elif standard.get("rule") == "two_sample":
+            _set(case, "PASS", "standard_b_decision",
+                 "two-sample rule: higher receiver level of the all-aligned and linear worst all-alignment native "
+                 "decks + declared g_align + declared g_two_sample within every receiver margin under REF-B numerics "
+                 "(standard B: a calibrated method, not a proof)")
         else:
             _set(case, "PASS", "standard_b_decision",
                  "highest receiver level over the decision-tier native samples + declared g_align within every "
@@ -3604,6 +3614,11 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
 #                  NOT_MEASURED, and an incomplete candidate deck (never retried) are decided by the REF-B
 #                  decks exactly as above. A candidate decision names the candidate as decided_by, with
 #                  each receiver's level, band and clearance.
+#                  Where the declaration also sets g_two_sample, the all-aligned and the linear worst
+#                  all-alignment decks run first and decide a PASS alone when every receiver's higher level of
+#                  the two + g_align + g_two_sample is within its margin (rule "two_sample", with its bands);
+#                  otherwise the remaining samples run and the case is decided exactly as above (rule
+#                  "all_samples"). A FAIL still needs its legal witness among the samples.
 # Limits are unchanged: the receiver INPUT level (quiet level plus bump) against its margin.
 GUARD_CONVENTION = "distributed_glitch_guard_bands"
 _CONVENTIONS = Path(__file__).resolve().parent.parent / "flow" / "rtl_conventions.json"
@@ -3629,7 +3644,8 @@ def declared_guards(path=_CONVENTIONS):
       {"authority": "<who declared it, when, from which calibration>",
        "g_screen": <relative, >= 0>,
        optional "a_screen_v": <volts, >= 0>  or  "a_screen_margin_fraction": <of each receiver's margin, >= 0>,
-       "g_align_v": <volts, >= 0>  or  "g_align_margin_fraction": <of each receiver's margin, >= 0>}"""
+       "g_align_v": <volts, >= 0>  or  "g_align_margin_fraction": <of each receiver's margin, >= 0>,
+       optional "g_two_sample_margin_fraction": <of each receiver's margin, >= 0> (two samples first)}"""
     try:
         table = json.loads(Path(path).read_text())
     except (OSError, ValueError):
@@ -3643,15 +3659,22 @@ def declared_guards(path=_CONVENTIONS):
         return value if ok else None
     align = [name for name in ("g_align_v", "g_align_margin_fraction") if name in entry]
     offset = [name for name in ("a_screen_v", "a_screen_margin_fraction") if name in entry]
+    two = [name for name in ("g_two_sample_margin_fraction",) if name in entry]
     if (number(entry.get("g_screen")) is None or len(align) != 1 or number(entry[align[0]]) is None
-            or len(offset) > 1 or any(number(entry[name]) is None for name in offset)):
+            or len(offset) > 1 or any(number(entry[name]) is None for name in (*offset, *two))):
         return None
-    return {"g_screen": entry["g_screen"], **{name: entry[name] for name in (*offset, align[0])},
+    return {"g_screen": entry["g_screen"], **{name: entry[name] for name in (*offset, align[0], *two)},
             "authority": entry["authority"], "declaration": f"flow/rtl_conventions.json#{GUARD_CONVENTION}"}
 
 
 def _align_guard(guards, margin):
     return guards["g_align_v"] if "g_align_v" in guards else guards["g_align_margin_fraction"] * margin
+
+
+def _decision_guard(guards, margin, record):
+    """The guard a decision-tier PASS cleared: g_align, plus g_two_sample when the two-sample rule decided it."""
+    two = guards.get("g_two_sample_margin_fraction", 0.0) * margin if record.get("rule") == "two_sample" else 0.0
+    return _align_guard(guards, margin) + two
 
 
 def _screen_offset(guards, margin):
@@ -4067,6 +4090,55 @@ def _linear_offsets(screen, centres):
     return plans
 
 
+def two_sample_plan(case, aligned, screen, guards):
+    """The linear worst all-alignment offsets the two-sample rule simulates next to the all-aligned deck, or None
+    when the rule does not apply: no declared g_two_sample, no usable screen offsets, no deck shifts, or an
+    all-aligned level that already leaves no room for the two guards (that case runs every sample as before)."""
+    if "g_two_sample_margin_fraction" not in guards or "offsets_all_s" not in (screen or {}) \
+            or aligned.get("shifts") is None:
+        return None
+    levels = aligned.get("receivers_level_v") or {}
+    for r in case["receivers"]:
+        key = f"{r['inst']}/{r['pin']}"
+        if key not in levels or r.get("margin_v") is None or levels[key] + _decision_guard(
+                guards, r["margin_v"], {"rule": "two_sample"}) > r["margin_v"]:
+            return None
+    return {k: round(v, 15) for k, v in screen["offsets_all_s"].items()}
+
+
+def two_sample_decision(case, aligned, linear_all, offsets, screen, guards):
+    """Standard B's two-sample rule: a PASS on the all-aligned and the linear worst all-alignment decks alone when
+    every receiver's higher level of the two + g_align + g_two_sample is within its margin; else None, and the
+    decision tier runs its remaining samples and decides exactly as before."""
+    keys = {f"{r['inst']}/{r['pin']}": r for r in case["receivers"]}
+    samples = [("all_aligned", {}, aligned), ("linear_worst_all", offsets, linear_all)]
+    if not keys or not all(keys.keys() <= (s[2].get("receivers_level_v") or {}).keys()
+                           and keys.keys() <= (s[2].get("receivers_v") or {}).keys() for s in samples):
+        return None
+    level = {key: max(s[2]["receivers_level_v"][key] for s in samples) for key in keys}
+    record = {"rule": "two_sample"}
+    if not all(level[key] + _decision_guard(guards, r["margin_v"], record) <= r["margin_v"] for key, r in keys.items()):
+        return None
+    bump = {key: max(s[2]["receivers_v"][key] for s in samples) for key in keys}
+    passes = [*aligned.get("passes", ()), *({**item, "attempt": "window"} for item in linear_all.get("passes", ()))]
+    worst = max(samples, key=lambda s: max(s[2]["receivers_level_v"][k] / keys[k]["margin_v"] for k in keys))
+    record = {"tier": "decision", "rule": "two_sample", "guards": dict(guards),
+              **({"screen_excluded": f"IO pad cell sink on screened net(s) {', '.join(screen['io_sink_nets'])}: "
+                                     "its Liberty pin capacitance is not an upper bound for the linear screen"}
+                 if screen.get("io_sink_nets") else {}),
+              "screen_v": {key: screen_value(screen, r["node"]) for key, r in keys.items()},
+              "samples": [{"sample": name, "offsets_s": offs, "receivers_level_v": result.get("receivers_level_v"),
+                           "error": result.get("error")} for name, offs, result in samples],
+              "bands_v": {key: {"g_align_v": _align_guard(guards, r["margin_v"]),
+                                "g_two_sample_v": guards["g_two_sample_margin_fraction"] * r["margin_v"]}
+                          for key, r in keys.items()},
+              "max_level_v": level, "decks": sum(1 for item in passes if not item.get("reused_probe")),
+              "verdict": "PASS"}
+    return {**worst[2], "receivers_level_v": level, "receivers_v": bump, "receiver_level_max_v": max(level.values()),
+            "receiver_max_v": max(bump.values()), "passes": passes, "standard_b": record,
+            "alignment": {"mode": "standard_b", "samples": [s[0] for s in samples]}}
+
+
 def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards, *, simulate_pair=None):
     """Decision tier for a case _distributed_window() left unresolved (see the block comment)."""
     legal, legality = _legality(case, spef, slews)
@@ -4097,6 +4169,9 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
                            "receivers_level_v": result.get("receivers_level_v"),
                            "error": result.get("error")} for name, offsets, result in samples],
               "decks": sum(1 for item in passes if not item.get("reused_probe"))}
+    if "g_two_sample_margin_fraction" in guards:  # the two-sample rule did not decide: every sample, as before
+        record["rule"] = "all_samples"
+        record["bands_v"] = {key: {"g_align_v": _align_guard(guards, r["margin_v"])} for key, r in keys.items()}
     for name, offsets, result in samples:
         levels = result.get("receivers_level_v") or {}
         if legal(result) and any(levels.get(key, -math.inf) > r["margin_v"] for key, r in keys.items()):
@@ -4538,7 +4613,7 @@ def candidate_standard_b_clearance(case, result, two_stage, guards):
     """{receiver: {level_v, guard_v, band_v, clearance_v}} of a candidate-numerics standard B decision that may decide
     (TWO_STAGE "decision_tier"), else None. It may decide only a PASS with every sample complete and no retry;
     clearance_v = margin - (highest sampled level + declared alignment guard), band_v = max(2 x candidate_error_v,
-    1 % of the margin)."""
+    1 % of the margin); under the two-sample rule the guard is g_align + g_two_sample."""
     record = result.get("standard_b") or {}
     if record.get("tier") != "decision" or record.get("verdict") != "PASS" or not case["receivers"]:
         return None
@@ -4551,7 +4626,7 @@ def candidate_standard_b_clearance(case, result, two_stage, guards):
         margin = r.get("margin_v")
         if key not in level or margin is None:
             return None
-        guard = _align_guard(guards, margin)
+        guard = _decision_guard(guards, margin, record)
         out[key] = {"level_v": level[key], "guard_v": guard,
                     "band_v": max(2 * two_stage["candidate_error_v"], 0.01 * margin),
                     "clearance_v": margin - (level[key] + guard)}
@@ -4804,21 +4879,40 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 if (submit_idle and shifts is not None and screen and not screen.get("error")
                         and screen.get("io_sink_nets")):
                     for name, plan in _linear_offsets(screen, offsets):
+                        if json.dumps(plan, sort_keys=True) in known:
+                            continue
                         if start_offset(plan, shifts, name) is None:
                             break
                 return replay(place_w, run, offsets, shifts, timing, numerics=numerics, model_path=models)
 
+            known = {}  # decks the two-sample rule already ran, by offsets: never simulated twice
+
             def final(offsets, shifts):
+                key = json.dumps(offsets, sort_keys=True)
+                if key in known:
+                    return known[key]
                 for plan, future, _ in scheduled:
                     if plan == offsets:
                         return future.result()
                 return replay(place_w, run, offsets, shifts, timing, numerics=numerics, model_path=models)
 
             def pair(first, last, shifts):
+                if json.dumps(first, sort_keys=True) in known:
+                    return final(first, shifts), final(last, shifts)
                 if start_offset(first, shifts, "window_all") is None:
                     return None
                 last_result = final(last, shifts)
                 return final(first, shifts), last_result
+
+            if screen is not None and not screen.get("error"):
+                offsets = two_sample_plan(case, aligned, screen, guards)
+                if offsets is not None:
+                    # Standard B's two samples first: the all-aligned and the linear worst all-alignment decks.
+                    linear_all = aligned if not offsets else final(offsets, aligned["shifts"])
+                    known[json.dumps(offsets, sort_keys=True)] = linear_all
+                    decided = two_sample_decision(case, aligned, linear_all, offsets, screen, guards)
+                    if decided is not None:
+                        return aligned, decided, stepped, models
 
             try:
                 result = window_resolve(case, aligned, window, spef, slews, waveforms=lambda period: linear_waveforms(
