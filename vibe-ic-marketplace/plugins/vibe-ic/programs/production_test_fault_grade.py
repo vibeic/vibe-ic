@@ -2348,7 +2348,7 @@ def shift_cone(netlist_text, top, logic, native, controls, shift_value):
 
 
 def serial_prefix_regrade(report, netlist, top, models, expanded, directory, parallel_scan, *,
-                          whole_directory=None, **options):
+                          whole_directory=None, whole_decided=None, **options):
     """Re-grade every fault a parallel scan-load grade left without a hard detection on the opening
     part of the same serial program (serial_prefix_cycles), each fault stopping at its first hard
     mismatch, with main's serial bench. A mismatch in a prefix replayed from time zero is a
@@ -2364,7 +2364,9 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     shorter than every load's last shift edge to its capture (else a late shift transition could
     still be seen at the capture); otherwise every fault left counts. When the prefix is the whole
     program, everything is graded. With whole_directory, run the original serial
-    program from time zero on just the IDs that still need a shift replay."""
+    program from time zero on just the IDs that still need a shift replay. `whole_decided(classes,
+    not_graded)` may return the faults whose replay cannot change the declared verdict, with the
+    reason; they stay not graded on the whole program and are not replayed."""
     from native_stil_readback import read_expanded
 
     directory = Path(directory)
@@ -2441,10 +2443,21 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     else:
         not_graded = [fault for fault in rest if cone is None or cone(fault.rsplit(" ", 1)[0])]
         if not_graded and whole_directory is not None:
-            full = report["serial_whole_regrade"] = {"faults": len(not_graded), "detected": 0}
-            replay(expanded, whole_directory, sorted(ids[name] for name in not_graded), full)
+            skipped, decided = [], None
+            if whole_decided is not None:
+                now = {name: [fault for fault in faults if fault not in gained] for name, faults in classes.items()}
+                now["detected"] = classes["detected"] + sorted(gained)
+                skipped, decided = whole_decided(now, not_graded)
+            replayed = [fault for fault in not_graded if fault not in set(skipped)]
+            full = report["serial_whole_regrade"] = {"faults": len(replayed), "detected": 0}
+            if skipped:
+                full.update(skipped=len(skipped), skipped_why=decided)
+            if replayed:
+                replay(expanded, whole_directory, sorted(ids[name] for name in replayed), full)
+            else:
+                full["status"] = "PASS"
             if full["status"] == "PASS":
-                not_graded = []
+                not_graded = list(skipped)
     for name in ("undetected", "possibly_detected"):
         classes[name] = [fault for fault in classes[name] if fault not in gained]
     classes["detected"] = classes["detected"] + sorted(gained)

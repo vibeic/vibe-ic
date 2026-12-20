@@ -2920,3 +2920,109 @@ def test_scan_control_fallback_keeps_observations(tmp_path, monkeypatch, damage,
                           parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1})
     assert report["serial_control_fallback"]
     assert report["status"] == expected
+
+
+@pytest.mark.parametrize("decision", ["skip", "replay", "none"])
+def test_whole_program_replay_is_skipped_only_for_faults_the_decision_names(tmp_path, monkeypatch, decision):
+    (tmp_path / "chip.v").write_text(PAR_NETLIST)
+    (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
+    _, sites = grader.fault_sites(PAR_NETLIST, "chip")
+    names = [f"{site} {end}" for site in sites for end in ("str", "stf")]
+    report = {"model": "transition", "faults": len(names), "fault_coverage_pct": 0.0, "detected": 0,
+              "classes": {"detected": [], "possibly_detected": [], "undetected": list(names), "not_modeled": []}}
+    subsets, seen = [], []
+
+    def grade(*args, **kwargs):
+        subsets.append(kwargs["fault_subset"])
+        return {"status": "PASS", "classes": {"detected": [], "possibly_detected": [], "undetected": []}}
+
+    def decided(classes, not_graded):
+        seen.append((len(classes["detected"]), list(not_graded)))
+        return (list(not_graded), "already decided") if decision == "skip" else ([], None)
+    monkeypatch.setattr(grader, "grade", grade)
+    out = grader.serial_prefix_regrade(report, tmp_path / "chip.v", "chip", [], tmp_path / "chip.json", tmp_path / "w",
+                                       {"controls": PAR_CONTROLS, "shift_value": 1}, whole_directory=tmp_path / "whole",
+                                       logic=CONE_LOGIC, model="transition", delay_ps=15000,
+                                       **({} if decision == "none" else {"whole_decided": decided}))
+    shift = subsets[0]
+    if decision == "skip":
+        # Only the prefix ran; the named faults stay not graded on the whole program, with the reason.
+        assert len(subsets) == 1 and seen == [(0, sorted(names[f] for f in shift))]
+        assert out["serial_whole_regrade"] == {"faults": 0, "detected": 0, "skipped": len(shift),
+                                               "skipped_why": "already decided", "status": "PASS"}
+        assert out["not_graded_on_serial_program"] == len(shift)
+    else:
+        # Undecided or no decision: every remaining shift fault is replayed on the whole program, as before.
+        assert subsets == [shift, shift] and out["not_graded_on_serial_program"] == 0
+        assert "skipped" not in out["serial_whole_regrade"]
+
+
+def _decide(monkeypatch, verdicts, target, total=10):
+    import flow_atpg
+
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {
+        fault: verdicts.get(fault.rsplit(" ", 1)[0], "testable") for fault in faults})
+    return flow_atpg._whole_replay_decided(target, total, "", "chip", {}, [])
+
+
+def test_whole_replay_decision_follows_the_declared_bounds_only(monkeypatch):
+    detected = [f"d{i} str" for i in range(6)]
+    classes = {"detected": detected, "possibly_detected": [], "undetected": ["a str", "b str", "t str", "u str"],
+               "not_modeled": []}
+    # 10 faults, 6 detected, t tied (design 1), a b u unclassified: lower 6/9 = 66.7 %.
+    decide = _decide(monkeypatch, {"t": "tied"}, 60)
+    skipped, why = decide(classes, ["a str", "t str"])
+    # Decided pass. The tied fault is still replayed, so a contradiction shows exactly as in a full replay.
+    assert skipped == ["a str"] and why == f"the lower bound {600 / 9} % already meets the declared 60 % target"
+    decide = _decide(monkeypatch, {"t": "tied"}, 90)
+    assert decide(classes, ["a str", "t str"]) == ([], None)          # undecided: 66.7 % < 90 % <= 100 % upper
+    # Decided fail: with faults outside every class (total 14) even detecting a keeps the upper bound low.
+    decide = _decide(monkeypatch, {"t": "tied"}, 90, total=14)
+    skipped, why = decide(classes, ["a str"])
+    assert skipped == ["a str"] and why == ("with all 1 of them detected the upper bound "
+                                            f"{100.0 * 7 / 11} % is still below the declared 90 % target")
+    assert decide(classes, ["t str"]) == ([], None)                    # nothing unclassified to skip
+
+
+def test_whole_replay_decision_needs_a_declared_number(tmp_path, monkeypatch):
+    import flow_atpg
+    import signoff_inputs
+
+    monkeypatch.setattr(signoff_inputs, "resolve", lambda *a, **k: {"inputs": {"fault_coverage_targets": {
+        "value": {"transition": 80, "stuck_at": "none_stated"}, "pending_models": {"path_delay": {}}}}})
+    assert flow_atpg._declared_coverage_target(tmp_path, "transition") == 80
+    assert flow_atpg._declared_coverage_target(tmp_path, "stuck_at") is None
+    assert flow_atpg._declared_coverage_target(tmp_path, "path_delay") is None
+    seen = []
+    monkeypatch.setattr(grader, "serial_prefix_regrade", lambda report, *a, **options: seen.append(options) or report)
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *_: ())
+    import flow_native_verification
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, *_: (nl, ()))
+    monkeypatch.setattr(grader, "liberty_logic", lambda *_: {})
+    monkeypatch.setattr(grader, "merge_fault_shards", lambda work, paths: {
+        "status": "PASS", "faults": 2, "fault_simulation": {"mode": "parallel_scan_load"}, "gross_delay_ps": 15000,
+        "classes": {"detected": [], "possibly_detected": [], "undetected": [], "not_modeled": []}})
+    monkeypatch.setattr(flow_atpg, "_transition_coverage", lambda report, *_a, **_k: ({}, [], ""))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    for target in (None, 80):
+        flow_atpg._grade_production_set(tmp_path / "x.json", tmp_path / f"w{target}", state={"nl": netlist},
+                                        config={"DESIGN_NAME": "chip"}, model="transition", chain=[],
+                                        parallel_scan={"controls": {}, "shift_value": 1}, serial_prefix=True,
+                                        fault_shards=[], coverage_target=target)
+    assert "whole_decided" not in seen[0] and callable(seen[1]["whole_decided"])
+
+
+def test_skipped_whole_replay_is_disclosed_in_the_row_text():
+    import flow_atpg
+
+    metrics = {}
+    report = {"not_graded_on_serial_program": 3,
+              "serial_prefix_regrade": {"faults": 5, "detected": 1, "regraded": 4, "cycles": 9, "status": "PASS"},
+              "serial_whole_regrade": {"faults": 0, "detected": 0, "skipped": 3, "status": "PASS",
+                                       "skipped_why": "the lower bound 85.0 % already meets the declared 80 % target"}}
+    text = flow_atpg._serial_prefix_note(report, "production_test_transition_", metrics)
+    assert metrics["production_test_transition_serial_whole_skipped"] == 3
+    assert ("3 unclassified shift faults were not replayed on the original serial program because the declared "
+            "target is already decided: the lower bound 85.0 % already meets the declared 80 % target") in text
+    assert "upper bound detected" in text and "The original serial program detected" not in text
