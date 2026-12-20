@@ -944,6 +944,14 @@ def test_child_config_cannot_declare_its_parents_fanout(tmp_path):
     assert declared_fanout_checks(tmp_path, config={'PDK': 'sky130A'}) == []
 
 
+def test_unset_signoff_sdc_declares_no_fanout_bound(tmp_path):
+    from flow_config import declared_fanout_checks
+
+    _seed_l19(tmp_path)
+    # A resolved LibreLane config lists every variable; an unset one is None.
+    assert declared_fanout_checks(tmp_path, config={'PDK': 'sky130A', 'SIGNOFF_SDC_FILE': None}) == []
+
+
 def test_same_fanout_in_prose_and_supplied_config_is_corroboration(tmp_path):
     from flow_config import declared_fanout_checks
 
