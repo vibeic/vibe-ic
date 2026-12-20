@@ -616,6 +616,11 @@ def stuck_at(project, directory, *, state, config):
         "judged on the production test set by the final test-pattern replay row.")
     if unreadable:
         result["detail"] += " The current fault coverage report is unreadable."
+    if "cell_model_zero_delay" in data:
+        import cell_model_zero_delay
+        disclosed = cell_model_zero_delay.disclosure(data["cell_model_zero_delay"])
+        if disclosed:
+            result["detail"] += " " + disclosed
     status, code = _stuck_at_status(process.returncode if process else None, data, valid)
     if process is not None and code != process.returncode:
         result["exit_code"] = code

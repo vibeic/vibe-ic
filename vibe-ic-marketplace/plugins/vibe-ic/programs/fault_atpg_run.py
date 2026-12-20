@@ -1105,6 +1105,23 @@ def _zero_delay_count(report: Path) -> "int | None":
         return None
 
 
+def _zero_delay_summary(report: Path) -> "dict | None":
+    """What cell_model_zero_delay.py did to the model Fault simulates: the copy's
+    path, delays removed, modules stripped and modules kept with their reason.
+    None if its report is missing or damaged."""
+    import cell_model_zero_delay as _czd
+    data = _czd.read_report(report)
+    if data is None:
+        return None
+    return {"simulated_model": _COMBINED_CELL_MODEL,
+            "simulated_by": "fault atpg fault simulation and its output-activation recovery",
+            "zero_delay_copy": data["primitive_delays_removed"] > 0,
+            "primitive_delays_removed": data["primitive_delays_removed"],
+            "modules_stripped": data["modules_stripped"],
+            "modules_kept": data["modules_kept"],
+            "report": "phase2/stage2/dft/cell_model_zero_delay.json"}
+
+
 def _cell_model_prep(cell_model: str) -> tuple[str, str]:
     """Return (effective_cell_model_container_path, prep_shell_snippet).
 
@@ -2341,6 +2358,9 @@ def run_fault(
             "faults_total_source": faults_total_source,
             "cell_model": cell_model,
             "cell_model_primitive_delays_removed": _zero_delay_count(zero_delay_report),
+            # Which model Fault (and its output-activation recovery) actually
+            # simulated; every other consumer reads the models in cell_model.
+            "cell_model_zero_delay": _zero_delay_summary(zero_delay_report),
             "dff_cells": dff_cells,
             "target_pct": min_coverage,
             "generation_target_pct": generation_target,
