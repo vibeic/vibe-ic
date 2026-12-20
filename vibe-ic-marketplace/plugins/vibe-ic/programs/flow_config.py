@@ -558,8 +558,8 @@ def declared_fanout_checks(project: Path, *, config: dict | None = None, metrics
         check["source"] = {"file": str(path.relative_to(project)), "field": "fields.constraint_declarations"}
         return [check]
 
-    if not config or "SIGNOFF_SDC_FILE" not in config:
-        return []
+    if not config or config.get("SIGNOFF_SDC_FILE") is None:
+        return []  # LibreLane's resolved config carries unset variables as None: nothing is declared.
     sdc = config["SIGNOFF_SDC_FILE"]
     try:
         if isinstance(sdc, list):
