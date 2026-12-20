@@ -334,12 +334,16 @@ def test_a_netlist_tie_on_the_victim_driver_reaches_the_screen_kept_set(tmp_path
     case = next(c for c in cases if c["net"] == "victim" and c["state"] == "high")
     ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"],
              "or2": ["A", "B", "Y", "VDD", "VSS"]}
-    assert glitch.victim_kept_inputs(case, spef, libs, ports) == []  # no tie: A = 0, B = 1 holds it; B can change it
+    # No tie: the default plan holds A = 0, B = 1 (B split, it can change the output); the scenario A = 1 holds it
+    # whatever B does, so B also switches with its net there (hold_scenarios).
+    assert [kept for _, kept in glitch.victim_hold_scenarios(case, spef, libs, ports)] == [[], ["B"]]
+    assert glitch.victim_kept_inputs(case, spef, libs, ports) == ["B"]
     spef["nets"]["one"] = {"driver": {"cell": "TIEH", "pin": "Y", "inst": "u_tie"}, "sinks": [], "res": [], "caps": [],
                            "pairs": [], "ports": []}
     spef["node_net"][f"u_drv{spef.get('divider', ':')}A"] = "one"
     assert glitch.netlist_ties(spef, libs, spef["nets"]["victim"]["driver"]) == {"A": 1}
     assert glitch.victim_kept_inputs(case, spef, libs, ports) == ["B"]
+    assert [kept for _, kept in glitch.victim_hold_scenarios(case, spef, libs, ports)] == [["B"]]  # the tie: one way
     deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
     assert "real B" in next(r for r in deck.splitlines() if r.startswith("* driver_inputs u_drv"))
 
