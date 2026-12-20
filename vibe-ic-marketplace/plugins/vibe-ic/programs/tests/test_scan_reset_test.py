@@ -1,4 +1,5 @@
-"""Static reset test: document decision, good-machine expectation, serial program and read-back."""
+"""Static reset test: document decision, design checks, good-machine expectation, native confirmation,
+serial program and read-back."""
 import hashlib
 import json
 import shutil
@@ -10,13 +11,16 @@ import scan_reset_test as subject
 import serial_scan_stil
 
 FF = {"kind": "ff", "vars": ("IQ", "IQN"), "clocked_on": "CLK", "next_state": "((D&!SE)|(SE&SI))"}
+ARCS = {"recovery": 0.4, "removal": 0.6}
 MODELS = {
     "BUF": {"inputs": {"I"}, "outputs": {"Z": {"function": "I"}}, "state": None, "opaque": False},
     "SDFFRN": {"inputs": {"D", "SE", "SI", "CLK", "RN"}, "outputs": {"Q": {"function": "IQ"}},
-               "state": {**FF, "clear": "(!RN)"}, "opaque": False},
+               "state": {**FF, "clear": "(!RN)"}, "opaque": False, "async_arcs": ARCS},
     "SDFFSN": {"inputs": {"D", "SE", "SI", "CLK", "SETN"}, "outputs": {"Q": {"function": "IQ"}},
-               "state": {**FF, "preset": "(!SETN)"}, "opaque": False},
+               "state": {**FF, "preset": "(!SETN)"}, "opaque": False, "async_arcs": ARCS},
     "DFF": {"inputs": {"D", "CLK"}, "outputs": {"Q": {"function": "IQ"}}, "state": dict(FF), "opaque": False},
+    "DFFRN": {"inputs": {"D", "CLK", "RN"}, "outputs": {"Q": {"function": "IQ"}},
+              "state": {**FF, "next_state": "D", "clear": "(!RN)"}, "opaque": False, "async_arcs": ARCS},
 }
 NETLIST = """module chip (clk, rst_n, se, si, a, so);
  input clk; input rst_n; input se; input si; input a; output so;
@@ -28,11 +32,13 @@ NETLIST = """module chip (clk, rst_n, se, si, a, so);
 endmodule
 """
 CONTROLS = {"clock": "clk", "scan_enable": "se", "scan_in": "si", "scan_out": "so"}
+NAMES = ["se", "si", "so"]          # the test-only pins: the clock is a functional pin too
+INPUTS = ["rst_n", "se", "si", "a"]
 RESET = {"signal": "rst_n", "shift_value": 1}
 DOCS = ("| rst_n | input | 1 | Active-low asynchronous reset. |\n\n"
         "During scan shifting, hold the reset `rst_n` at 1. Reset assertion lasts at least two system clock periods. "
-        "Reset release occurs with A high. Reset release is stable at least 10 ns before and after a rising system "
-        "clock edge.\n")
+        "Reset release occurs with A high, at least 100 ns before any transaction. Reset release is stable at least "
+        "10 ns before and after a rising system clock edge.\n")
 
 
 def _docs(tmp_path, text):
@@ -40,6 +46,10 @@ def _docs(tmp_path, text):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "design.md").write_text(text)
     return tmp_path
+
+
+def _decide(tmp_path, text, inputs=INPUTS):
+    return subject.decide(_docs(tmp_path, text), RESET, 40.0, controls=NAMES, inputs=inputs)
 
 
 @pytest.mark.parametrize("expression, values, result", [
@@ -54,39 +64,184 @@ def test_liberty_functions_evaluate_in_three_values_with_liberty_precedence(expr
     assert subject.evaluate(subject.parse_function(expression), values) == result
 
 
-def test_the_longest_documented_minimum_assertion_counts_in_clock_periods_or_time(tmp_path):
-    project = _docs(tmp_path, "Reset assertion lasts at least two system clock periods. Reset release is stable "
-                              "at least 10 ns before a rising clock edge. Drive rst_n low for at least 50 ns.\n")
-    assert subject.documented_minimum_ns(project, "rst_n", 40.0)[0] == 80.0
-    project = _docs(tmp_path, "Drive `rst_n` low for at least 120 ns, then release it.\n")
-    assert subject.documented_minimum_ns(project, "rst_n", 40.0)[0] == 120.0
-    project = _docs(tmp_path, "Reset release is stable at least 10 ns before a rising clock edge.\n")
-    minimum, reason = subject.documented_minimum_ns(project, "rst_n", 40.0)
-    assert minimum is None and "no minimum assertion time" in reason
-
-
-def test_the_level_minimum_and_shift_constraint_are_quoted_from_the_documents(tmp_path):
-    record = subject.decide(_docs(tmp_path, DOCS), RESET, 40.0)
+# ----------------------------------------------------------------------------- documents
+def test_every_reset_sentence_is_classified_and_every_rule_is_quoted(tmp_path):
+    record = _decide(tmp_path, DOCS)
     assert record["assert_cycles"] == 2 and record["reset"] == {"signal": "rst_n", "active": 0}
     assert record["minimum_assertion_ns"] == 80.0
-    assert any("two system clock periods" in quote for quote in record["minimum_sources"])
+    assert record["minimum_sources"] == [
+        "input/docs/design.md: Reset assertion lasts at least two system clock periods."]
     assert record["polarity_sources"] == ["input/docs/design.md: | rst_n | input | 1 | Active-low asynchronous reset."]
-    assert record["shift_constraint_sources"] == [
-        "input/docs/design.md: During scan shifting, hold the reset `rst_n` at 1."]
+    assert record["release_levels"] == {"a": "1"} and record["release_bindings"] == {"a": "A"}
+    assert record["release_margin_ns"] == 10.0 and record["release_quiet_ns"] == 100.0
+    assert record["quiet_cycles"] == 3
+    classes = {item["source"].split(": ", 1)[1]: item["class"] for item in record["sentences"]}
+    assert classes["During scan shifting, hold the reset `rst_n` at 1."] == "shift-only hold"
+    assert classes["Reset assertion lasts at least two system clock periods."] == "functional reset rule"
+
+
+@pytest.mark.parametrize("sentence", [
+    "Hold rst_n at 1 during scan shifting and capture.",
+    "Keep rst_n high for the entire test, including shift.",
+    "rst_n must remain deasserted for the whole production test.",
+    "The reset rst_n must not be asserted while scan_enable is used for test.",
+    "rst_n is driven only by the on-board power-on reset circuit; the tester never toggles it.",
+    "The reset must never be asserted during test.",
+    "Hold the reset inactive during capture.",
+])
+def test_a_reset_sentence_about_test_or_restricting_the_pin_forbids_the_test_and_is_named(tmp_path, sentence):
+    record = _decide(tmp_path, DOCS + sentence + "\n")
+    assert record["built"] is False and "assert_cycles" not in record
+    assert "forbids the test" in record["reason"] and sentence[:30] in record["reason"]
+
+
+def test_a_functional_power_up_rule_is_a_minimum_not_a_prohibition(tmp_path):
+    record = _decide(tmp_path, DOCS.replace("Reset assertion lasts at least two system clock periods. ", "")
+                     + "Hold rst_n low for at least 120 ns at power-up.\n")
+    assert record["minimum_assertion_ns"] == 120.0 and record["assert_cycles"] == 3
+
+
+def test_a_minimum_comes_only_from_a_sentence_about_the_reset_assertion(tmp_path):
+    record = _decide(tmp_path, DOCS.replace("Reset assertion lasts at least two system clock periods. ", "")
+                     + "After reset, data_out stays low for at least 2 clock periods.\n")
+    assert record["built"] is False and "minimum assertion time" in record["reason"]
 
 
 @pytest.mark.parametrize("text, reason", [
-    ("rst_n is active-low. Hold `rst_n` at 1 throughout production test. Reset assertion lasts at least two clock "
-     "periods.\n", "outside scan shifting"),
-    ("rst_n is active-low. Keep rst_n high during capture. Reset assertion lasts at least two clock periods.\n",
-     "outside scan shifting"),
-    ("rst_n is an active-low asynchronous reset.\n", "no minimum assertion time"),
+    ("rst_n is an active-low asynchronous reset.\n", "minimum assertion time"),
     ("Reset assertion lasts at least two clock periods.\n", "states rst_n's active level"),
     ("rst_n is an active-high reset. Reset assertion lasts at least two clock periods.\n", "not the opposite"),
 ])
-def test_documents_that_do_not_allow_the_test_build_none_and_say_why(tmp_path, text, reason):
-    record = subject.decide(_docs(tmp_path, text), RESET, 40.0)
+def test_documents_without_a_level_or_a_minimum_build_no_test_and_say_why(tmp_path, text, reason):
+    record = _decide(tmp_path, text)
     assert record["built"] is False and reason in record["reason"] and "assert_cycles" not in record
+
+
+def test_release_conditions_bind_to_exactly_one_pin_or_refuse_with_the_words(tmp_path):
+    inputs = ["rst_n", "spi_cs_n", "spi_sclk", "spi_mosi", "scan_enable", "scan_in"]
+    controls = ["scan_enable", "scan_in", "scan_out"]
+    base = "rst_n is an active-low reset. Reset assertion lasts at least 80 ns. "
+    record = subject.decide(_docs(tmp_path, base + "Reset release occurs with CS high and SCLK low.\n"), RESET, 40.0,
+                            controls=controls, inputs=inputs)
+    assert record["release_levels"] == {"spi_cs_n": "1", "spi_sclk": "0"}
+    assert record["release_bindings"] == {"spi_cs_n": "CS", "spi_sclk": "SCLK"}
+    for words, why in (("SPI high", "'SPI' binds to 0"), ("CHIP high", "'CHIP' binds to 0")):
+        record = subject.decide(_docs(tmp_path, base + f"Reset release occurs with {words}.\n"), RESET, 40.0,
+                                controls=controls, inputs=inputs)
+        assert record["built"] is False and why in record["reason"]
+    record = subject.decide(_docs(tmp_path, base + "Reset release occurs with CS high. Release rst_n with CS low.\n"),
+                            RESET, 40.0, controls=controls, inputs=inputs)
+    assert record["built"] is False and "both levels" in record["reason"]
+
+
+# ----------------------------------------------------------------------------- design checks and good machine
+def _build(tmp_path, netlist=NETLIST, cells=("f0", "f1"), models=MODELS, text=DOCS):
+    project = _docs(tmp_path, text)
+    record = subject.decide(project, RESET, 40.0, controls=NAMES, inputs=INPUTS)
+    return subject.build(record, project=project, netlist_text=netlist, top="chip", models=models, cells=list(cells),
+                         inputs=INPUTS, clock="clk", controls=CONTROLS, capture_level=0)
+
+
+def test_the_good_machine_loads_the_opposite_of_what_the_reset_forces(tmp_path):
+    record = _build(tmp_path)
+    assert record["built"] is True, record.get("reason")
+    pattern = record["patterns"][0]
+    assert pattern["load"] == {"f0": "1", "f1": "0"} and pattern["unload"] == {"f0": "L", "f1": "H"}
+    # idle, two asserted cycles, the release, three quiet cycles (100 ns at 40 ns)
+    assert [frame["rst_n"] for frame in pattern["frames"]] == ["1", "0", "0", "1", "1", "1", "1"]
+    assert {frame["se"] for frame in pattern["frames"]} == {"0"}
+    assert {frame["a"] for frame in pattern["frames"]} == {"1"}          # "release occurs with A high"
+    assert (record["cells_reset_to_0"], record["cells_reset_to_1"], record["cells_unknown"]) == (1, 1, 0)
+    assert (record["liberty_recovery_ns"], record["liberty_removal_ns"]) == (0.4, 0.6)
+
+
+def test_a_cell_the_reset_does_not_reach_keeps_its_load_and_a_reset_reaching_none_builds_nothing(tmp_path):
+    record = _build(tmp_path, cells=("f0", "f1", "f2"))
+    assert record["patterns"][0]["unload"]["f2"] == "L" and record["cells_not_reset"] == 1
+    untouched = NETLIST.replace(".RN(r1)", ".RN(1'b1)").replace(".SETN(r1)", ".SETN(1'b1)")
+    record = _build(tmp_path, netlist=untouched)
+    assert record["built"] is False and "changes no scan cell" in record["reason"]
+
+
+SYNCHRONIZER = NETLIST.replace(" BUF b0 (.I(rst_n), .Z(r1));",
+                               " DFFRN s0 (.D(1'b1), .CLK(clk), .RN(rst_n), .Q(m));\n"
+                               " DFFRN s1 (.D(m), .CLK(clk), .RN(rst_n), .Q(r1));")
+CONTROLLER = NETLIST.replace(" DFF f2 (.D(q1), .CLK(clk), .Q(q2));", " DFFRN f2 (.D(q1), .CLK(clk), .RN(r1), .Q(q2));")
+
+
+@pytest.mark.parametrize("netlist, why", [
+    (SYNCHRONIZER, "not combinational logic alone"),
+    (CONTROLLER, "not scan cells: ['f2']"),
+])
+def test_a_reset_through_a_sequential_element_or_clearing_other_state_builds_no_test(tmp_path, netlist, why):
+    record = _build(tmp_path, netlist=netlist)
+    assert record["built"] is False and why in record["reason"]
+
+
+def test_the_scan_cells_must_carry_liberty_recovery_and_removal_that_fit_the_idle_cycles(tmp_path):
+    bare = {**MODELS, "SDFFRN": {**MODELS["SDFFRN"], "async_arcs": {}}}
+    record = _build(tmp_path, models=bare)
+    assert record["built"] is False and "no Liberty recovery/removal arc" in record["reason"]
+    slow = {**MODELS, "SDFFRN": {**MODELS["SDFFRN"], "async_arcs": {"recovery": 500.0, "removal": 0.1}}}
+    record = _build(tmp_path, models=slow)
+    assert record["built"] is False and "does not fit" in record["reason"]
+
+
+AND2 = {"inputs": {"A", "B"}, "outputs": {"Z": {"function": "A&B"}}, "state": None, "opaque": False}
+
+
+def test_a_set_reset_still_active_at_the_shift_levels_or_an_unpredicted_cell_builds_no_test(tmp_path):
+    held = NETLIST.replace(" BUF b0 (.I(rst_n), .Z(r1));", " AND2 g0 (.A(rst_n), .B(a), .Z(r1));")
+    record = _build(tmp_path, netlist=held, models={**MODELS, "AND2": AND2},
+                    text=DOCS.replace("with A high", "with A low"))
+    assert record["built"] is False and "not inactive" in record["reason"]
+    opaque = NETLIST.replace(" BUF b0 (.I(rst_n), .Z(r1));", " OPQ g0 (.A(rst_n), .Z(r1));")
+    record = _build(tmp_path, netlist=opaque, models={**MODELS, "OPQ": {"inputs": {"A"}, "outputs": {"Z": {}},
+                                                                         "state": None, "opaque": True}})
+    assert record["built"] is False and "g0 (OPQ)" in record["reason"]
+
+
+# ----------------------------------------------------------------------------- Step 74: an addition only
+def _generate(tmp_path, monkeypatch, replay=(None, {"fault_free": {"checks": 4, "mismatches": 0}}), fail=None):
+    import atpg_pattern_replay
+
+    project = _docs(tmp_path, DOCS)
+    (project / "phase2/stage2/dft").mkdir(parents=True)
+    (project / subject.TV).write_text("{}")
+    netlist = tmp_path / "chip.v"
+    netlist.write_text(NETLIST)
+    monkeypatch.setattr(atpg_pattern_replay, "_context", fail or (lambda *a: _context()))
+    monkeypatch.setattr(subject, "liberty_models", lambda paths: MODELS)
+    monkeypatch.setattr(subject, "native_replay", lambda *a, **k: replay)
+    directory = tmp_path / "step"
+    directory.mkdir()
+    return subject.generate(project, directory, state={"nl": str(netlist)},
+                            config={"DESIGN_NAME": "chip", "CLOCK_PERIOD": 40.0}, reset=RESET, capture_level=0,
+                            libraries=()), project
+
+
+def test_a_confirmed_reset_test_adds_one_passing_step(tmp_path, monkeypatch):
+    (detail, step, reports), project = _generate(tmp_path, monkeypatch)
+    assert step == {"name": subject.STEP_NAME, "ran": True, "exit_code": 0, "status": "PASS"}
+    assert "fault-free replay 4 compares, 0 mismatches" in detail
+    assert json.loads((project / subject.RECORD).read_text())["built"] is True
+
+
+def test_a_native_replay_that_disagrees_drops_the_pattern_and_leaves_the_row_alone(tmp_path, monkeypatch):
+    (detail, step, reports), project = _generate(
+        tmp_path, monkeypatch, replay=("the native fault-free replay does not confirm", {}))
+    assert step is None and detail.startswith("No reset test: the native fault-free replay")
+    record = json.loads((project / subject.RECORD).read_text())
+    assert record["built"] is False and "does not confirm" in record["reason"]
+    assert subject.program_patterns(project, ["f0", "f1"], INPUTS) == ([], None)
+
+
+def test_any_failure_of_the_generator_records_why_and_adds_no_step(tmp_path, monkeypatch):
+    def broken(*args):
+        raise RuntimeError("no scan chain in the database")
+    (detail, step, reports), project = _generate(tmp_path, monkeypatch, fail=broken)
+    assert step is None and detail == "No reset test: RuntimeError: no scan chain in the database."
+    assert json.loads((project / subject.RECORD).read_text())["built"] is False
 
 
 def test_a_design_without_a_documented_reset_keeps_its_program(tmp_path):
@@ -96,40 +251,13 @@ def test_a_design_without_a_documented_reset_keeps_its_program(tmp_path):
     assert not (tmp_path / subject.RECORD).exists()
 
 
-def _built(tmp_path, cells=("f0", "f1")):
-    project = _docs(tmp_path, DOCS)
-    record = subject.decide(project, RESET, 40.0)
-    return subject.build(record, project=project, netlist_text=NETLIST, top="chip", models=MODELS, cells=list(cells),
-                         inputs=["rst_n", "se", "si", "a"], clock="clk", controls=CONTROLS, capture_level=0)
-
-
-def test_the_good_machine_loads_the_opposite_of_what_the_reset_forces(tmp_path):
-    record = _built(tmp_path)
-    assert record["built"] is True
-    pattern = record["patterns"][0]
-    assert pattern["load"] == {"f0": "1", "f1": "0"}
-    assert pattern["unload"] == {"f0": "L", "f1": "H"}
-    assert [frame["rst_n"] for frame in pattern["frames"]] == ["1", "0", "0", "1"]
-    assert {frame["a"] for frame in pattern["frames"]} == {"1"}          # "release occurs with A high"
-    assert record["release_levels"] == {"a": "1"} and record["release_margin_ns"] == 10.0
-    assert len(record["release_sources"]) == 2
-    assert {frame["se"] for frame in pattern["frames"]} == {"0"}
-    assert (record["cells_reset_to_0"], record["cells_reset_to_1"], record["cells_changed_by_reset"]) == (1, 1, 2)
-
-
-def test_a_cell_the_reset_does_not_reach_keeps_its_load_and_a_reset_reaching_none_builds_nothing(tmp_path):
-    record = _built(tmp_path, cells=("f0", "f1", "f2"))
-    assert record["patterns"][0]["unload"]["f2"] == "L" and record["cells_not_reset"] == 1
-    record = _built(tmp_path, cells=("f2",))
-    assert record["built"] is False and "changes no scan cell" in record["reason"]
-
-
+# ----------------------------------------------------------------------------- Step 98: the record
 def _program_project(tmp_path, record=None):
     project = _docs(tmp_path, DOCS)
     tv = project / subject.TV
     tv.parent.mkdir(parents=True, exist_ok=True)
     tv.write_text("{}")
-    record = record or _built(tmp_path)
+    record = record or _build(tmp_path)
     record["tv_sha256"] = hashlib.sha256(tv.read_bytes()).hexdigest()
     (project / subject.RECORD).write_text(json.dumps(record))
     return project, record
@@ -137,21 +265,23 @@ def _program_project(tmp_path, record=None):
 
 def test_the_program_takes_the_recorded_pattern_in_scan_order(tmp_path):
     project, _ = _program_project(tmp_path)
-    patterns, reset = subject.program_patterns(project, ["f1", "f0"], ["rst_n", "se", "si", "a"])
+    patterns, reset = subject.program_patterns(project, ["f1", "f0"], INPUTS, netlist_text=NETLIST)
     assert reset == {"signal": "rst_n", "active": 0}
     assert patterns[0]["load"] == ["0", "1"] and patterns[0]["unload"] == ["H", "L"]
     assert patterns[0]["hold"] == {"pin": "rst_n", "level": "0", "cycles": 2, "minimum_ns": 80.0, "release_frame": 3,
-                                   "release_margin_ns": 10.0}
+                                   "release_margin_ns": 10.0, "quiet_ns": 100.0, "recovery_ns": 0.4,
+                                   "removal_ns": 0.6}
     expected = subject.expected(patterns, ["f1", "f0"], reset)
     assert expected[0]["unload"] == {"f1": "H", "f0": "L"}
     assert expected[0]["frames"][0]["inputs"]["rst_n"] == "0"
 
 
 @pytest.mark.parametrize("case", ["damaged", "stale", "zero", "short", "never_asserted", "no_minimum",
-                                  "not_a_record"])
+                                  "not_a_record", "other_netlist", "never_released"])
 def test_a_bad_reset_record_refuses_the_program(tmp_path, case):
     project, record = _program_project(tmp_path)
     path = project / subject.RECORD
+    netlist = NETLIST
     if case == "damaged":
         path.write_text(path.read_text()[:-5])
     elif case == "stale":
@@ -168,19 +298,25 @@ def test_a_bad_reset_record_refuses_the_program(tmp_path, case):
     elif case == "no_minimum":
         del record["minimum_assertion_ns"]
         path.write_text(json.dumps(record))
+    elif case == "other_netlist":
+        netlist = NETLIST + "\n"
+    elif case == "never_released":
+        record["patterns"][0]["frames"] = record["patterns"][0]["frames"][:3]
+        path.write_text(json.dumps(record))
     else:
         path.write_text(json.dumps([record]))
     with pytest.raises(ValueError):
-        subject.program_patterns(project, ["f0", "f1"], ["rst_n", "se", "si", "a"])
+        subject.program_patterns(project, ["f0", "f1"], INPUTS, netlist_text=netlist)
 
 
 def test_no_record_or_an_unbuilt_record_leaves_the_program_as_it_was(tmp_path):
     assert subject.program_patterns(tmp_path, ["f0"], ["rst_n"]) == ([], None)
     project, record = _program_project(tmp_path)
     (project / subject.RECORD).write_text(json.dumps({**record, "built": False, "reason": "x"}))
-    assert subject.program_patterns(project, ["f0", "f1"], ["rst_n", "se", "si", "a"]) == ([], None)
+    assert subject.program_patterns(project, ["f0", "f1"], INPUTS) == ([], None)
 
 
+# ----------------------------------------------------------------------------- read-back
 def _cycle(pins, period="'40ns'"):
     """pins: {name: (kind, value)}; kind I (force at 8 ns), C (pulse 0/P), O (strobe at 30 ns)."""
     found = []
@@ -239,6 +375,16 @@ def test_without_the_declaration_a_reset_pulse_is_no_capture_and_the_unload_is_a
         serial_scan_stil.rebuild(bad, CONTROLS)
 
 
+def test_the_grader_labels_the_reset_pattern_in_its_detection_windows():
+    import production_test_fault_grade as grader
+
+    scan = {"controls": CONTROLS, "shift_value": 1}
+    windows = grader._hit_windows(_reset_program(), scan)
+    assert [window[1:] for window in windows] == [["chain_test", 1], ["reset_test", 1], ["unload_shift", 1]]
+    assert all(window[1] != "reset_test" for window in grader._hit_windows(_reset_program(declare=False), scan))
+
+
+# ----------------------------------------------------------------------------- the serial program
 def _context(sdc_period="40.0"):
     from atpg_pattern_replay import NativeChain, Port, ReplayContext
 
@@ -267,27 +413,22 @@ def test_the_reset_pattern_follows_the_chain_test_in_the_writer_input(tmp_path):
     leading, _ = _leading(tmp_path)
     data, facts = serial_scan_stil.build_data(_context(), [], _no_frame(), 0, 0, leading=leading)
     records = [line for line in data.splitlines() if line[:1] in ("L", "F", "U")]
-    assert records[4:] == ["L\t10", "F\t00011X", "F\t00001X", "F\t00001X", "F\t00011X", "U\tLH"]
+    assert records[4:] == ["L\t10", "F\t00011X", "F\t00001X", "F\t00001X"] + ["F\t00011X"] * 4 + ["U\tLH"]
     assert facts["leading_patterns"] == 1
-    with pytest.raises(ValueError, match="shorter than the documented"):
-        serial_scan_stil.build_data(_context("30.0"), [], _no_frame(), 0, 0, leading=leading)
-    leading[0]["hold"]["release_margin_ns"] = 33.0      # 40 ns cycle, inputs at 8 ns: the next edge is 32 ns away
-    with pytest.raises(ValueError, match="closer than the documented 33.0 ns"):
-        serial_scan_stil.build_data(_context(), [], _no_frame(), 0, 0, leading=leading)
 
 
-def test_the_documented_release_levels_name_pins_by_name_or_part(tmp_path):
-    inputs = ["rst_n", "spi_cs_n", "spi_sclk", "spi_mosi", "scan_enable"]
-    project = _docs(tmp_path, "Reset release occurs with CS high and SCLK low, at least 200 ns before any SPI "
-                              "transaction. Drive rst_n low for 80 ns with CS high, then release it.\n")
-    levels, margin, quotes = subject.documented_release(project, "rst_n", inputs)
-    assert levels == {"spi_cs_n": "1", "spi_sclk": "0"} and margin is None and len(quotes) == 2
-    project = _docs(tmp_path, "Reset release occurs with SPI high.\n")
-    with pytest.raises(ValueError, match="several input pins"):
-        subject.documented_release(project, "rst_n", inputs)
-    project = _docs(tmp_path, "Reset release occurs with CS high. Release rst_n with CS low.\n")
-    with pytest.raises(ValueError, match="both levels"):
-        subject.documented_release(project, "rst_n", inputs)
+@pytest.mark.parametrize("change, why", [
+    ({"sdc": "30.0"}, "shorter than the documented"),
+    ({"release_margin_ns": 200.0}, "less than the documented release margin"),
+    ({"quiet_ns": 500.0}, "less than the documented quiet time"),
+    ({"recovery_ns": 300.0}, "less than the scan cells' Liberty recovery"),
+    ({"removal_ns": 300.0}, "less than the scan cells' Liberty removal"),
+])
+def test_the_serial_program_refuses_a_reset_pattern_outside_its_timing_sources(tmp_path, change, why):
+    leading, _ = _leading(tmp_path)
+    leading[0]["hold"].update({key: value for key, value in change.items() if key != "sdc"})
+    with pytest.raises(ValueError, match=why):
+        serial_scan_stil.build_data(_context(change.get("sdc", "40.0")), [], _no_frame(), 0, 0, leading=leading)
 
 
 def _scan_cli():
@@ -319,17 +460,28 @@ def test_native_writer_and_reader_carry_the_reset_pattern_with_zero_mismatches(t
 
 
 LIBERTY = """library (tiny) {
+  time_unit : "1ns" ;
   cell (BUF) { pin (I) { direction : input; } pin (Z) { direction : output; function : "I"; } }
   cell (SDFFRN) {
     ff ("IQ", "IQN") { next_state : "((D&!SE)|(SE&SI))"; clocked_on : "CLK"; clear : "(!RN)"; }
     pin (D) { direction : input; } pin (SE) { direction : input; } pin (SI) { direction : input; }
-    pin (CLK) { direction : input; } pin (RN) { direction : input; }
+    pin (CLK) { direction : input; }
+    pin (RN) { direction : input;
+      timing () { related_pin : "CLK"; timing_type : recovery_rising;
+        rise_constraint (scalar) { values ("0.25"); } }
+      timing () { related_pin : "CLK"; timing_type : removal_rising;
+        rise_constraint (tbl) { index_1 ("0.1, 1"); values ("0.3, 0.6"); } } }
     pin (Q) { direction : output; function : "IQ"; }
   }
   cell (SDFFSN) {
     ff ("IQ", "IQN") { next_state : "((D&!SE)|(SE&SI))"; clocked_on : "CLK"; preset : "(!SETN)"; }
     pin (D) { direction : input; } pin (SE) { direction : input; } pin (SI) { direction : input; }
-    pin (CLK) { direction : input; } pin (SETN) { direction : input; }
+    pin (CLK) { direction : input; }
+    pin (SETN) { direction : input;
+      timing () { related_pin : "CLK"; timing_type : recovery_rising;
+        rise_constraint (scalar) { values ("0.4"); } }
+      timing () { related_pin : "CLK"; timing_type : removal_rising;
+        rise_constraint (scalar) { values ("-0.2"); } } }
     pin (Q) { direction : output; function : "IQ"; }
   }
   cell (DFF) {
@@ -348,8 +500,8 @@ def test_the_liberty_reader_gives_the_same_answer_as_the_hand_models(tmp_path):
     models = subject.liberty_models([path])
     assert models["SDFFRN"]["state"]["clear"] == "(!RN)" and models["SDFFRN"]["state"]["vars"] == ("IQ", "IQN")
     assert models["SDFFSN"]["state"]["preset"] == "(!SETN)" and models["BUF"]["outputs"]["Z"]["function"] == "I"
-    project = _docs(tmp_path, DOCS)
-    record = subject.build(subject.decide(project, RESET, 40.0), project=project, netlist_text=NETLIST, top="chip", models=models,
-                           cells=["f0", "f1"], inputs=["rst_n", "se", "si", "a"], clock="clk", controls=CONTROLS,
-                           capture_level=0)
+    assert models["SDFFRN"]["async_arcs"] == {"recovery": 0.25, "removal": 0.6}
+    assert models["SDFFSN"]["async_arcs"] == {"recovery": 0.4, "removal": -0.2}
+    record = _build(tmp_path, models=models)
     assert record["patterns"][0]["unload"] == {"f0": "L", "f1": "H"}
+    assert (record["liberty_recovery_ns"], record["liberty_removal_ns"]) == (0.4, 0.6)

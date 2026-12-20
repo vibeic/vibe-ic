@@ -122,16 +122,24 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
         if hold and hold["cycles"] * period < Decimal(str(hold["minimum_ns"])):
             raise ValueError(f"a leading pattern holds {hold['pin']} for {hold['cycles']} cycles of {period} ns, "
                              f"shorter than the documented {hold['minimum_ns']} ns")
-        if hold and hold.get("release_margin_ns") is not None:
+        if hold:
             # The release is forced at the input time of its clock-idle cycle; the nearest rising
-            # edges are the load's last shift edge before the first frame and the first edge after
-            # it (at the latest, the unload's first cycle).
+            # edges are the load's last shift edge before the first frame and the unload's first
+            # edge after the last frame.
             arrival = Decimal(str(clocking["input_arrival_ns"]))
             before = hold["release_frame"] * period + arrival + (period - rise)
-            after = (period - arrival) + rise
-            if min(before, after) < Decimal(str(hold["release_margin_ns"])):
-                raise ValueError(f"a leading pattern releases {hold['pin']} {min(before, after)} ns from a rising "
-                                 f"clock edge, closer than the documented {hold['release_margin_ns']} ns")
+            after = (len(pattern["frames"]) - hold["release_frame"]) * period - arrival + rise
+            limits = {"the documented release margin": hold.get("release_margin_ns") or 0,
+                      "the scan cells' Liberty removal": hold.get("removal_ns") or 0}
+            after_limits = {"the documented release margin": hold.get("release_margin_ns") or 0,
+                            "the documented quiet time after the release": hold.get("quiet_ns") or 0,
+                            "the scan cells' Liberty recovery": hold.get("recovery_ns") or 0,
+                            "one clock-idle tester period": period}
+            for gap, bounds, side in ((before, limits, "after the previous"), (after, after_limits, "before the next")):
+                for what, bound in bounds.items():
+                    if gap < Decimal(str(bound)):
+                        raise ValueError(f"a leading pattern releases {hold['pin']} {gap} ns {side} rising clock "
+                                         f"edge, less than {what} ({bound} ns)")
         lines.append("L\t" + "".join(pattern["load"]))
         lines += ["F\t0" + "".join(levels[name] for name in inputs) + "X" * len(outputs)
                   for levels in pattern["frames"]]
@@ -605,7 +613,8 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
         plans = [("stuck_at_serial", False), ("iddq_serial", True)]
         # Step 74's reset test opens the stuck-at program after the chain test.
         cells = [_plain(cell).strip() for cell in context.chain.cells]
-        leading, reset_pulse = scan_reset_test.program_patterns(project, cells, program_inputs(context))
+        leading, reset_pulse = scan_reset_test.program_patterns(
+            project, cells, program_inputs(context), netlist_text=Path(str(state["nl"])).read_text())
         leading_expected = scan_reset_test.expected(leading, cells, reset_pulse) if leading else []
     else:
         metadata = report.get("native_two_pattern_models") if isinstance(report, dict) else None

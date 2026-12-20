@@ -1518,12 +1518,25 @@ def _hit_windows(native, scan):
     if not width:
         return []
     active = "U" if shift_value else "D"
-    enabled, shifted, pattern, last = None, 0, 0, None
+    reset = native.get("asynchronous_reset") or {}
+    asserting = {0: "D", 1: "U"}.get(reset.get("active"))
+    enabled, shifted, pattern, last, level = None, 0, 0, None, None
     windows = []
     for _, _, events, _, _ in _cycle_events(native, roles):
         for time, pin, event, _ in events:
             if pin == controls["scan_enable"]:
                 enabled = event
+            if asserting and pin == reset.get("signal"):
+                level, before = event, level
+                if event != asserting or before == asserting or enabled == active:
+                    continue
+                # A declared clock-idle reset pulse is that pattern's capture (serial_scan_stil.rebuild).
+                pattern += 1
+                shifted, last = 0, "capture"
+                phase = ("reset_test", pattern)
+                if not windows or windows[-1][1:] != list(phase):
+                    windows.append([int(time * 1000), *phase])
+                continue
             if pin != controls["clock"] or event != "U":
                 continue
             if enabled == active:

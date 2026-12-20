@@ -627,7 +627,7 @@ def stuck_at(project, directory, *, state, config):
         reset_detail, reset_step, reset_reports = scan_reset_test.generate(
             project, directory, state=state, config=config, reset=reset, capture_level=capture,
             libraries=capture_libraries)
-        result["detail"] += " " + reset_detail
+        result["detail"] += (" " + reset_detail) if reset_detail else ""
         result["native_steps"] += [reset_step] if reset_step else []
         result["reports"] += reset_reports
     before = time.perf_counter()
