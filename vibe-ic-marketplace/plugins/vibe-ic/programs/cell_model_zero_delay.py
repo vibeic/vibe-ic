@@ -114,7 +114,7 @@ def _blank(text, start, end):
 
 
 def _base(name):
-    return name.split("[")[0].strip()
+    return name.split("[")[0].strip().removeprefix("\\")
 
 
 def _expression(expr):
@@ -153,7 +153,7 @@ def _target(term, what):
     m = _TARGET.match(term.strip())
     if not m:
         raise NotModelled(f"{what} is not a single net: {term.strip()[:60]}")
-    return m.group(1)
+    return m.group(1).removeprefix("\\")
 
 
 def _terminals(text):
@@ -379,7 +379,7 @@ def zero_delay(text, report=None):
     seq_udps = _sequential_udps(masked)
     stripped, kept, spans = {}, {}, []
     # an implicit net of another type (trireg stores charge) reaches every module after it
-    nettype = next((m.group(1) for m in re.finditer(r"(?m)^[ \t]*`default_nettype\s+(\w+)", masked)
+    nettype = next((m.group(1) for m in re.finditer(r"`default_nettype\s+(\w+)", masked)
                     if m.group(1) not in ("wire", "tri", "none")), None)
     for module in re.finditer(rf"{_WORD}(?:macro)?module(?![\w$]).*?{_WORD}endmodule(?![\w$])", masked, re.S):
         whole = module.group(0)

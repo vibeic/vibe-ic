@@ -564,3 +564,33 @@ def test_disclosure_names_the_copy_the_stripped_and_the_kept_modules():
     assert "No primitive delay was removed" in z.disclosure(
         {"primitive_delays_removed": 0, "modules_stripped": {}, "modules_kept": {"top": "construct not modelled: reg"}})
     assert "not known" in z.disclosure(None)
+
+
+@pytest.mark.parametrize("driver,reader", [(r"\r ", "r"), ("r", r"\r ")])
+def test_escaped_alias_closes_feedback_loop(driver, reader):
+    text = f"""module ring (input en, output y);
+ nand #1 (s, en, {reader});
+ buf #1 ({driver}, s);
+ buf #1 (y, s);
+endmodule
+"""
+    report = {}
+    assert z.zero_delay(text, report) == (text, 0)
+    assert report["modules_kept"]["ring"].startswith("feedback through net ")
+
+
+@pytest.mark.parametrize("nettype", ["wire", "trireg"])
+def test_default_nettype_after_endmodule(nettype):
+    text = f"""module first; endmodule `default_nettype {nettype}
+module pad (input a, en, output y);
+ bufif1 #1 (\\n , a, en);
+ buf #1 (y, n);
+endmodule
+"""
+    report = {}
+    result = z.zero_delay(text, report)
+    if nettype == "wire":
+        assert result == (text.replace("#1", ""), 2)
+    else:
+        assert result == (text, 0)
+        assert "default_nettype trireg" in report["modules_kept"]["pad"]
