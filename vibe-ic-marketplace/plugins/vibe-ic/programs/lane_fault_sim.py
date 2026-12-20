@@ -26,9 +26,12 @@ VIBEIC_LANE_FAULT_SIM=0 turns the engine off.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -129,7 +132,7 @@ _SERIAL = _COMMON + [
 _TF_FAULTS = ["task inject(input integer f); dut.__tf_fault = f; endtask",
               "task remove(input integer f); dut.__tf_fault = -1; endtask"]
 _HEAD = [r"`timescale 1ns/1ps", r"module production_fault_grade_tb;", r"(?:reg|wire) \w+;",
-         r"wire \[\d+:0\] \w+;", r"\w+ dut\((?:\.\w+\(\w+\),?)+\);", r"reg \[51:0\] events \[0:\d+\];",
+         r"wire \[\d+:0\] \w+;", r"\w+ dut\((?:\.\w+\(\w+\),?)+\);", r"reg \[(?:[4-9]|[1-5][0-9]|6[0-3]):0\] events \[0:\d+\];",
          r"reg \[63:0\] waits \[0:\d+\];",
          r"integer checks=0, errors=0, row, fault, fault_first, fault_last, hit_hard, hit_soft, quiet=0,",
          r"state, hard0, hard1, soft_any, first, last;"]
@@ -393,6 +396,8 @@ def read_bench(tb_path, kind, nets):
         else:
             f = re.fullmatch(r"force dut\.(.+?)=p_load\[k\]\[(\d+)\];", line)
             node, bit = dut(f[1])
+            if bit not in (None, -1):
+                raise Unsupported(f"bench text: deposit forces one bit of a vector ({f[1]})")
             forces.append((int(f[2]), node))
     releases = [dut(re.fullmatch(r"release dut\.(.+?);", line)[1])[0] for line in bench.sections["release"]]
     if sorted(releases) != sorted(node for _, node in forces):
@@ -403,6 +408,9 @@ def read_bench(tb_path, kind, nets):
         if r[1] != r[3]:
             raise Unsupported("bench text: observe index")
         observes.append((int(r[1]), dut(r[2])[0]))
+    for what, pairs in (("deposit", regs), ("load", forces), ("observe", observes)):
+        if sorted(index for index, _ in pairs) != list(range(len(pairs))):
+            raise Unsupported(f"bench text: {what} bit indices are not 0..{len(pairs) - 1}")
     p_rows, p_load, p_exp = bench.table("p_rows"), bench.table("p_load"), bench.table("p_exp")
     p_mask, p_in, p_known = bench.table("p_mask"), bench.table("p_in"), bench.table("p_known")
     if len(p_rows) != 4 * npat or not len(p_load) == len(p_exp) == len(p_mask) == len(p_in) == len(p_known) == npat:
@@ -431,10 +439,46 @@ def read_bench(tb_path, kind, nets):
     return {"kind": kind, "keep": keep, "emit": emit, "faults": faults[0]}
 
 
+# ---------------------------------------------------------------- simulator identity
+BUILDS = Path(__file__).resolve().parents[1] / "flow" / "lane_fault_sim_builds.json"
+INERT = 2 ** 31 - 1     # a fault id no inject case or selector compare names: a fault-free lane
+
+
+def simulator_identity(model):
+    """What identifies the Icarus build that compiled this file: the source revision in the store
+    path of the vvp its first line names, and its :ivl_version text."""
+    store = re.search(r"iverilog[^/\s]*?-([0-9a-f]{10,40})/bin/vvp\s*$", model.first_line)
+    return {"store_revision": store[1] if store else None, "ivl_version": model.ivl_version,
+            "runs_with": model.first_line[2:].strip()}
+
+
+def validated_build(identity, table=None):
+    """The declared table entry this build matches (every identity key of the entry), or None."""
+    data = json.loads(Path(table or BUILDS).read_text())
+    for entry in data["builds"]:
+        evidence = entry.get("evidence") or {}
+        if not (evidence.get("records_compared", 0) > 0 and evidence.get("mismatches") == 0):
+            continue
+        want = entry["identity"]
+        if want and all(identity.get(key) is not None and (
+                identity[key].startswith(value) if key == "store_revision" else identity[key] == value)
+                for key, value in want.items()):
+            return entry
+    return None
+
+
 # ---------------------------------------------------------------- engine
-def prepare(binary, tb_path, kind, workdir):
-    """Write net.txt and bench.txt for the engine; Unsupported names what does not fit."""
+def prepare(binary, tb_path, kind, workdir, *, check_build=True):
+    """Write net.txt and bench.txt for the engine; Unsupported names what does not fit.
+    Returns (fault selection kind, network nodes, compiled nodes, simulator identity)."""
     model = read_vvp(binary)
+    identity = simulator_identity(model)
+    if check_build:
+        entry = validated_build(identity)
+        if entry is None:
+            raise Unsupported(f"Icarus build {identity['store_revision'] or identity['runs_with']} is not in the "
+                              f"declared table of validated builds ({BUILDS.name})")
+        identity["validated_by"] = entry
     if model.time_precision != -12:
         raise Unsupported(f"simulation time precision 1e{model.time_precision} s, not 1 ps")
     bench = read_bench(tb_path, kind, model.nets)
@@ -445,18 +489,28 @@ def prepare(binary, tb_path, kind, workdir):
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "net.txt").write_text(text)
     (workdir / "bench.txt").write_text(bench["emit"](new_id))
-    return bench["faults"], len(new_id), len(model.nodes)
+    return bench["faults"], len(new_id), len(model.nodes), identity
+
+
+CFLAGS = ["-O2"]
 
 
 def compile_engine(workdir):
+    """Build the engine with the image's C compiler; returns (binary, what built it)."""
     compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("cc")
     if not compiler:
         raise Unsupported("no C compiler for the lane engine")
+    command = shlex.split(compiler)
     out = workdir / "lane_fault_sim"
-    built = subprocess.run([compiler, "-O2", "-o", str(out), str(ENGINE_SOURCE)], capture_output=True, text=True)
+    built = subprocess.run([*command, *CFLAGS, "-o", str(out), str(ENGINE_SOURCE)], capture_output=True, text=True)
     if built.returncode:
         raise Unsupported(f"lane engine did not compile: {(built.stdout + built.stderr).strip()[:300]}")
-    return out
+    version = subprocess.run([*command, "--version"], capture_output=True, text=True).stdout.split("\n")[0]
+    sources = hashlib.sha256()
+    for path in (ENGINE_SOURCE, Path(__file__), Path(__file__).with_name("lane_fault_sim_net.py")):
+        sources.update(path.read_bytes())
+    return out, {"compiler": compiler, "compiler_version": version, "flags": " ".join(CFLAGS),
+                 "sources_sha256": sources.hexdigest()}
 
 
 _LINE_RE = re.compile(r"^FAULT_GRADE ([0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)\t([0-9]+)"
@@ -492,15 +546,73 @@ def run_engine(engine, workdir, faults, jobs, chain):
     return found
 
 
-def span_results(bench_run, spans, *, jobs, report, native, validate=None, refuse=None, fault_kind=None):
+# ---------------------------------------------------------------- per-run guard
+GUARD_MINIMUM = 32
+
+
+def pin_roles(netlist_text, top, logic):
+    """role(site) for the guard's strata: a primary port, a cell output, a cell input, or the named
+    pin of a sequential cell (from the cell logic the grade uses)."""
+    import sdf_gate_sim as native
+    from production_test_fault_grade import top_ports
+
+    _, body = top_ports(netlist_text, top)
+    cells = {m[2].lstrip("\\").strip(): m[1] for m in native._INSTANCE_STMT_RE.finditer(body)}
+
+    def role(site):
+        if "." not in site:
+            return "primary port"
+        instance, pin = site.rsplit(".", 1)
+        info = (logic or {}).get(cells.get(instance))
+        if info is None:
+            return f"pin {pin}"
+        if info.get("sequential"):
+            return f"sequential cell {pin}"
+        return "cell output" if pin in info.get("outputs", ()) else "cell input"
+    return role
+
+
+def _detected(fields):
+    return fields[1] == fields[2] == "1"
+
+
+def guard_sample(found, faults, fault_role):
+    """The native sample of one run: one fault per non-empty stratum (polarity x pin role x engine
+    verdict), topped up to GUARD_MINIMUM faults with at least half engine-detected. The seed
+    comes from the fault list, so the same run draws the same sample."""
+    seed = int(hashlib.sha256(",".join(map(str, faults)).encode()).hexdigest()[:16], 16)
+    rng = random.Random(seed)
+    strata = {}
+    for fault in faults:
+        verdict = "detected" if _detected(found[fault][0]) else "not detected"
+        strata.setdefault((("0/rise", "1/fall")[fault % 2], fault_role(fault), verdict), []).append(fault)
+    picks = {}
+    for stratum in sorted(strata):
+        picks[rng.choice(strata[stratum])] = stratum
+    rest = [fault for fault in faults if fault not in picks]
+    rng.shuffle(rest)
+    pool = {True: [f for f in rest if _detected(found[f][0])], False: [f for f in rest if not _detected(found[f][0])]}
+    detected = sum(stratum[2] == "detected" for stratum in picks.values())
+    while (len(picks) < GUARD_MINIMUM and (pool[True] or pool[False])) or (2 * detected < len(picks) and pool[True]):
+        take = bool(pool[True]) and (2 * detected <= len(picks) or not pool[False])
+        fault = pool[take].pop()
+        picks[fault] = (("0/rise", "1/fall")[fault % 2], fault_role(fault), "detected" if take else "not detected")
+        detected += take
+    return sorted(picks.items()), seed
+
+
+def span_results(bench_run, spans, *, jobs, report, native, validate=None, refuse=None, fault_role=None,
+                 inert=None):
     """[(exit, records)] for `spans`, as grade()'s run(span, bench) gives them, from the lane
     engine; or None after recording why in report["lane_fault_sim"], and grade() runs Icarus.
 
-    `native(span)` runs one native Icarus span; `validate(records, transcript)` is grade()'s own
-    record check. `refuse` is a reason the caller already has (SDF, all hits, fresh replay).
-    `fault_kind(fault)` names the fault's kind (its pin); one seeded fault of every kind is re-run
-    in Icarus with the first fault and the first undetected one, and any difference discards
-    every engine result."""
+    `native(span)` runs one native Icarus span; `validate(records)` is grade()'s own record check.
+    `refuse` is a reason the caller already has. `fault_role(fault)` names the pin role of a fault
+    for the guard's strata. `inert` = {"first", "checks"}: the record a fault-free process gives,
+    from data independent of the engine (the native fault-free control or the program's own
+    compare counts); a fault-free lane must reproduce it. Then the guard_sample faults run in
+    Icarus; any difference discards every engine result. Any failure in this path also returns
+    None with the reason."""
     record = report["lane_fault_sim"] = {"used": False}
     started = time.monotonic()
     if os.environ.get("VIBEIC_LANE_FAULT_SIM", "1") == "0":
@@ -509,20 +621,31 @@ def span_results(bench_run, spans, *, jobs, report, native, validate=None, refus
     if refuse:
         record["why"] = refuse
         return None
-    binary = Path(bench_run["binary"])
-    kind = "P" if bench_run["prefix"] == "parallel" else "S"
-    tb_path = binary.parent / ("parallel_fault_grade_tb.v" if kind == "P" else "production_fault_grade_tb.v")
-    workdir = binary.parent / "lane_fault_sim" / bench_run["prefix"]
-    faults = [fault for first, last in spans for fault in range(first, last + 1)]
-    shared = any(last > first for first, last in spans)
     try:
+        binary = Path(bench_run["binary"])
+        kind = "P" if bench_run["prefix"] == "parallel" else "S"
+        tb_path = binary.parent / ("parallel_fault_grade_tb.v" if kind == "P" else "production_fault_grade_tb.v")
+        workdir = binary.parent / "lane_fault_sim" / bench_run["prefix"]
+        faults = [fault for first, last in spans for fault in range(first, last + 1)]
+        shared = any(last > first for first, last in spans)
         if not faults or min(faults) < 0:
             raise Unsupported("no fault spans" if not faults else "the fault-free control is not a lane")
-        selection, nodes, of = prepare(binary, tb_path, kind, workdir)
+        if fault_role is None or inert is None:
+            raise Unsupported("no pin roles or fault-free record for the per-run guard")
+        selection, nodes, of, identity = prepare(binary, tb_path, kind, workdir)
+        record["simulator"] = identity
         if shared and selection == "var":
             raise Unsupported("gross transition faults sharing one process")
-        engine = compile_engine(workdir)
-        found = run_engine(engine, workdir, faults, jobs, chain=shared)
+        engine, built = compile_engine(workdir)
+        record["engine"] = built
+        found = run_engine(engine, workdir, faults + [INERT], jobs, chain=shared)
+        # (a) the fault-free lane against the independent fault-free record
+        fields = found.pop(INERT)[0]
+        expect = ("0", "0", "0", str(inert["first"]), str(inert["checks"]), "0")
+        record["guard"] = {"fault_free_lane": {"expected": dict(zip(("hard0", "hard1", "soft", "first", "checks", "errors"),
+                                                                    expect)), "engine": list(fields[1:])}}
+        if tuple(fields[1:]) != expect:
+            raise Unsupported(f"the fault-free lane gives {fields[1:]}, the fault-free record {expect}")
         if shared:
             # A fault's chain result covers the fault after it in the same process.
             unsafe = [first + i for first, last in spans for i in range(last - first)
@@ -535,31 +658,23 @@ def span_results(bench_run, spans, *, jobs, report, native, validate=None, refus
         results = []
         for first, last in spans:
             records = [found[fault][0] for fault in range(first, last + 1)]
-            fields, end, _ = found[last]
-            transcript = (f"STIL_TIMED_REPLAY rows={end} checks={fields[5]} errors={fields[6]}\n"
-                          if end is not None else "")
-            if validate is not None and not validate(records, transcript):
+            if validate is not None and not validate(records):
                 raise Unsupported(f"records of faults {first}-{last} fail the grade's own record check")
             results.append((0, records))
-        # Native cross-check, each fault in its own Icarus process: the first fault, the first one
-        # the engine leaves undetected (a run through every compare) and one seeded fault per kind.
-        picks = [faults[0]] + [f for f in faults if found[f][0][1] == found[f][0][2] == "0"][:1]
-        if fault_kind is not None:
-            kinds = {}
-            for fault in faults:
-                kinds.setdefault(fault_kind(fault), []).append(fault)
-            rng = random.Random(98)
-            picks += [rng.choice(kinds[kind]) for kind in sorted(kinds)]
-        picks = list(dict.fromkeys(picks))
+        # (b) the stratified native sample, each fault in its own Icarus process
+        picks, seed = guard_sample(found, faults, fault_role)
         with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(picks)))) as pool:
-            natives = list(pool.map(lambda fault: native((fault, fault)), picks))
-        checked = []
-        for fault, (code, got) in zip(picks, natives):
-            same = not code and len(got) == 1 and tuple(got[0]) == tuple(found[fault][0])
-            checked.append({"fault": fault, "identical": same,
-                            **({"kind": fault_kind(fault)} if fault_kind is not None else {})})
+            natives = list(pool.map(lambda pick: native((pick[0], pick[0])), picks))
+        sample = []
+        record["guard"].update(seed=seed, sample=sample)
+        for (fault, stratum), (code, got) in zip(picks, natives):
+            icarus = list(got[0]) if not code and len(got) == 1 else None
+            same = icarus == list(found[fault][0])
+            sample.append({"fault": fault, "stratum": list(stratum), "engine": list(found[fault][0]),
+                           "icarus": icarus, "icarus_exit": code, "identical": same})
             if not same:
-                raise Unsupported(f"native cross-check differs on fault {fault}: Icarus {got} engine {found[fault][0]}")
+                raise Unsupported(f"Icarus differs from the engine on fault {fault} (stratum {', '.join(stratum)}): "
+                                  f"Icarus {icarus} engine {list(found[fault][0])}")
     except Unsupported as exc:
         record.update(why=str(exc), seconds=round(time.monotonic() - started, 1))
         return None
@@ -568,7 +683,53 @@ def span_results(bench_run, spans, *, jobs, report, native, validate=None, refus
                       seconds=round(time.monotonic() - started, 1))
         return None
     record.update(used=True, faults=len(faults), network_nodes=nodes, compiled_nodes=of, lanes_per_pass=LANES,
-                  native_cross_check=checked, records=str(workdir / "records.txt"),
-                  seconds=round(time.monotonic() - started, 1),
-                  why="the scope guard holds: the engine replays this bench's compiled network exactly")
+                  records=str(workdir / "records.txt"), seconds=round(time.monotonic() - started, 1),
+                  why="the scope guard and the per-run guard hold: the engine's records are used")
     return results
+
+
+# ---------------------------------------------------------------- agreement evidence for a build
+def agree(binary, faults, out, jobs=8, vvp="vvp"):
+    """Engine against native Icarus on one compiled bench, each fault in its own `vvp` process (as
+    grade() runs it): the evidence a new build's table entry needs. Run it inside the image that
+    has the build, never on a host without one."""
+    binary, out = Path(binary).resolve(), Path(out).resolve()
+    kind = "P" if "parallel" in binary.name else "S"
+    tb = binary.parent / ("parallel_fault_grade_tb.v" if kind == "P" else "production_fault_grade_tb.v")
+    selection, nodes, of, identity = prepare(binary, tb, kind, out, check_build=False)
+    engine, built = compile_engine(out)
+    found = run_engine(engine, out, faults, jobs, chain=False)
+    grade_re = re.compile(r"^FAULT_GRADE (-?[0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)$", re.M)
+
+    def one(fault):
+        process = subprocess.run([vvp, "-n", str(binary), f"+FIRST={fault}", f"+LAST={fault}"], capture_output=True, text=True)
+        got = [m.groups() for m in grade_re.finditer(process.stdout) if int(m[1]) == fault]
+        return fault, process.returncode, got[0] if len(got) == 1 else None
+
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        natives = list(pool.map(one, faults))
+    differ = [{"fault": f, "icarus": got, "icarus_exit": code, "engine": list(found[f][0])}
+              for f, code, got in natives if code or got is None or tuple(got) != tuple(found[f][0])]
+    evidence = {"identity": {key: identity[key] for key in ("store_revision", "ivl_version") if identity[key]},
+                "evidence": {"records_compared": len(faults), "mismatches": len(differ),
+                             "fields": "fault, hard0, hard1, soft, first, checks, errors",
+                             "benches": [f"{'parallel scan-load' if kind == 'P' else 'serial'} bench {binary.name}, "
+                                         f"{len(faults)} single-fault native processes"]},
+                "date": time.strftime("%Y-%m-%d"), "engine": built, "differences": differ[:50]}
+    (out / "agreement.json").write_text(json.dumps(evidence, indent=1) + "\n")
+    return evidence
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Agreement evidence for the declared table of validated builds.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    a = sub.add_parser("agree", help="engine vs native vvp on one compiled bench (inside the image only)")
+    a.add_argument("--binary", required=True)
+    a.add_argument("--faults-file", required=True)
+    a.add_argument("--out", required=True)
+    a.add_argument("--jobs", type=int, default=8)
+    args = parser.parse_args()
+    result = agree(args.binary, [int(x) for x in Path(args.faults_file).read_text().split()], args.out, args.jobs)
+    print(json.dumps({key: result[key] for key in ("identity", "evidence", "date")}))
+    raise SystemExit(0 if result["evidence"]["mismatches"] == 0 else 1)

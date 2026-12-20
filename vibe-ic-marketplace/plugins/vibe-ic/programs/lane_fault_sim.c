@@ -19,6 +19,7 @@
  * -c: start-state check for processes that grade several faults back to back (see chain_check)
  */
 #include <stdint.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,7 @@ static void die(const char *m) { fprintf(stderr, "lane_fault_sim: %s\n", m); exi
 
 /* ------------------------------------------------------------------ network */
 static int N;
+static void node_ok(int n) { if (n < 0 || n >= N) die("bench node index"); }
 static uint8_t *kind, *fkind, *finit;
 static int64_t *aux;
 static int *aux2, *sub;
@@ -546,6 +548,7 @@ static int pre_from[2], pre_to[2], walk_from, walk_to;
 static int nlanes; static int fault_id[64];
 static W hit_hard, hit_soft;
 static long errors_[64], first_[64], lane_checks[64]; static int64_t fin[64];
+static W fin_mask;                  /* lanes whose record is final */
 static int rec_hard0[64], rec_hard1[64], rec_soft[64], rec_end[64];
 static W soft_any;
 /* stuck-at force table (inject f: force one net or vector bit; remove f: release it) */
@@ -702,6 +705,7 @@ static void finish_lanes(Group *g, W lanes) {
         int l = __builtin_ctzll(t);
         lane_checks[l] = g->checks; fin[l] = now;
     }
+    fin_mask |= lanes;
     if (!chain_check) active &= ~lanes;
 }
 /* the lanes leave group gi into a new group with the same thread state */
@@ -1014,7 +1018,8 @@ static void read_faults(FILE *f) {
     if (strcmp(tag, "FAULTFORCE")) die("fault selection kind");
     int maxf = -1, *rf = calloc(c + 1, sizeof(int)), *rn = calloc(c + 1, sizeof(int)), *rb = calloc(c + 1, sizeof(int)), *rv = calloc(c + 1, sizeof(int));
     for (int i = 0; i < c; i++) {
-        if (fscanf(f, "%d %d %d %d", &rf[i], &rn[i], &rb[i], &rv[i]) != 4) die("fault force");
+        if (fscanf(f, "%d %d %d %d", &rf[i], &rn[i], &rb[i], &rv[i]) != 4 || rf[i] < 0 || rv[i] < 0 || rv[i] > 1) die("fault force");
+        node_ok(rn[i]);
         if (rf[i] > maxf) maxf = rf[i];
     }
     nff = maxf + 1;
@@ -1023,7 +1028,20 @@ static void read_faults(FILE *f) {
     for (int i = 0; i < c; i++) { ff_node[rf[i]] = rn[i]; ff_bit[rf[i]] = rb[i]; ff_val[rf[i]] = rv[i]; }
     free(rf); free(rn); free(rb); free(rv);
 }
-static char *dupstr(const char *s) { char *r = malloc(strlen(s) + 1); strcpy(r, s); return r; }
+/* one whitespace-separated token of any length; its length must be `want` ("-" for 0) */
+static char *read_bits(FILE *f, int want) {
+    size_t cap = 64, len = 0; char *b = malloc(cap); int c;
+    while ((c = getc(f)) != EOF && isspace(c)) {}
+    while (c != EOF && !isspace(c)) {
+        if (len + 1 >= cap) b = realloc(b, cap *= 2);
+        b[len++] = (char)c; c = getc(f);
+    }
+    b[len] = 0;
+    if (want == 0 ? strcmp(b, "-") != 0 : (int)len != want) die("pattern data width");
+    for (size_t i = 0; want && i < len; i++) if (b[i] != '0' && b[i] != '1') die("pattern data bit");
+    return b;
+}
+
 static void load_bench(const char *path) {
     FILE *f = xopen(path);
     int ver; expect(f, "FSIMBENCH"); if (fscanf(f, "%d", &ver) != 1) die("bench");
@@ -1031,7 +1049,9 @@ static void load_bench(const char *path) {
     expect(f, "NIBBLES"); if (fscanf(f, "%d", &nnib) != 1 || nnib > 32) die("nib");
     for (int k = 0; k < nnib; k++) {
         char t[4];
-        if (fscanf(f, "%d %3s %d %d %d", &nib[k].lo, t, &nib[k].node, &nib[k].bit, &nib[k].narms) != 5 || nib[k].narms > 4) die("nib");
+        if (fscanf(f, "%d %3s %d %d %d", &nib[k].lo, t, &nib[k].node, &nib[k].bit, &nib[k].narms) != 5 || nib[k].narms > 4
+            || nib[k].lo < 0 || nib[k].lo > 60) die("nib");
+        node_ok(nib[k].node);
         nib[k].kind = t[0];
         for (int j = 0; j < nib[k].narms; j++) if (fscanf(f, "%d %d", &nib[k].code[j], &nib[k].val[j]) != 2) die("nib");
     }
@@ -1044,7 +1064,7 @@ static void load_bench(const char *path) {
     }
     if (bench_kind == 'S') {
         expect(f, "PRELOAD"); if (fscanf(f, "%d", &npre) != 1 || npre > 16) die("preload");
-        for (int i = 0; i < npre; i++) if (fscanf(f, "%d %d", &pre_node[i], &pre_val[i]) != 2) die("preload");
+        for (int i = 0; i < npre; i++) { if (fscanf(f, "%d %d", &pre_node[i], &pre_val[i]) != 2) die("preload"); node_ok(pre_node[i]); }
         expect(f, "RANGES");
         if (fscanf(f, "%d %d %d %d %d %d", &pre_from[0], &pre_to[0], &pre_from[1], &pre_to[1], &walk_from, &walk_to) != 6) die("ranges");
         read_faults(f);
@@ -1057,23 +1077,31 @@ static void load_bench(const char *path) {
     for (int i = 0; i < npat * 4; i++) { long long v; if (fscanf(f, "%lld", &v) != 1) die("prow"); prow[i] = v; }
     expect(f, "REGS"); if (fscanf(f, "%d", &nregs) != 1) die("regs");
     reg_idx = calloc(nregs + 1, sizeof(int)); reg_node = calloc(nregs + 1, sizeof(int));
-    for (int i = 0; i < nregs; i++) if (fscanf(f, "%d %d", &reg_idx[i], &reg_node[i]) != 2) die("regs");
+    for (int i = 0; i < nregs; i++) {
+        if (fscanf(f, "%d %d", &reg_idx[i], &reg_node[i]) != 2 || reg_idx[i] < 0 || reg_idx[i] >= nregs) die("regs");
+        node_ok(reg_node[i]);
+    }
     expect(f, "FORCES"); if (fscanf(f, "%d", &nforce) != 1) die("forces");
     force_idx = calloc(nforce + 1, sizeof(int)); force_node_id = calloc(nforce + 1, sizeof(int));
-    for (int i = 0; i < nforce; i++) if (fscanf(f, "%d %d", &force_idx[i], &force_node_id[i]) != 2) die("forces");
+    for (int i = 0; i < nforce; i++) {
+        if (fscanf(f, "%d %d", &force_idx[i], &force_node_id[i]) != 2 || force_idx[i] < 0 || force_idx[i] >= nforce) die("forces");
+        node_ok(force_node_id[i]);
+    }
     expect(f, "RELEASES"); if (fscanf(f, "%d", &nrel) != 1) die("rel");
     rel_node = calloc(nrel + 1, sizeof(int));
-    for (int i = 0; i < nrel; i++) if (fscanf(f, "%d", &rel_node[i]) != 1) die("rel");
+    for (int i = 0; i < nrel; i++) { if (fscanf(f, "%d", &rel_node[i]) != 1) die("rel"); node_ok(rel_node[i]); }
     expect(f, "OBSERVES"); if (fscanf(f, "%d", &nobs) != 1) die("obs");
     obs_idx = calloc(nobs + 1, sizeof(int)); obs_node = calloc(nobs + 1, sizeof(int));
-    for (int i = 0; i < nobs; i++) if (fscanf(f, "%d %d", &obs_idx[i], &obs_node[i]) != 2) die("obs");
+    for (int i = 0; i < nobs; i++) {
+        if (fscanf(f, "%d %d", &obs_idx[i], &obs_node[i]) != 2 || obs_idx[i] < 0 || obs_idx[i] >= nobs) die("obs");
+        node_ok(obs_node[i]);
+    }
     expect(f, "PDATA");
     pd_known = calloc(npat, sizeof(char *)); pd_in = calloc(npat, sizeof(char *)); pd_load = calloc(npat, sizeof(char *));
     pd_mask = calloc(npat, sizeof(char *)); pd_exp = calloc(npat, sizeof(char *));
-    static char b1[4096], b2[4096], b3[65536], b4[65536], b5[65536];
     for (int k = 0; k < npat; k++) {
-        if (fscanf(f, "%4095s %4095s %65535s %65535s %65535s", b1, b2, b3, b4, b5) != 5) die("pdata");
-        pd_known[k] = dupstr(b1); pd_in[k] = dupstr(b2); pd_load[k] = dupstr(b3); pd_mask[k] = dupstr(b4); pd_exp[k] = dupstr(b5);
+        pd_known[k] = read_bits(f, nregs); pd_in[k] = read_bits(f, nregs); pd_load[k] = read_bits(f, nforce);
+        pd_mask[k] = read_bits(f, nobs); pd_exp[k] = read_bits(f, nobs);
     }
     read_faults(f);
     fclose(f);
@@ -1191,6 +1219,7 @@ int main(int argc, char **argv) {
         } else run_event(e);
         if (all_done()) break;
     }
+    if ((fin_mask & all) != all) die("a lane ended without its record");
     for (int l = 0; l < nlanes; l++) {
         int soft = bench_kind == 'P' ? (int)((soft_any >> l) & 1) : rec_soft[l];
         printf("FAULT_GRADE %d %d %d %d %ld %ld %ld\t%lld", fault_id[l], rec_hard0[l], rec_hard1[l], soft,

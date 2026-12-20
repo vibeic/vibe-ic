@@ -1633,6 +1633,9 @@ def _scan_walk(records, transcript, bench, facts):
                 return False
     if bench["prefix"] == "parallel":
         return True
+    if transcript is None:
+        # No simulator transcript (the lane engine): only the per-fault checks above apply.
+        return True
     # FAULT_GRADE gives the first walk's stop but the last walk's totals.
     # STIL_TIMED_REPLAY is printed once per process, after its final fault.
     ends = _WALK_RE.findall(transcript)
@@ -1749,7 +1752,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
           fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False, parallel_scan=None, prepare_shards=None,
-          fault_subset=None, all_hits=False, sta_screen=None, parallel_control_only=False):
+          fault_subset=None, all_hits=False, sta_screen=None, parallel_control_only=False, lane_serial_prefix=False):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -1786,6 +1789,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     netlist). The report's `parallel_control` carries its compares, mismatches, SDF census and
     timing-violation lines; `fault_simulation` says why when the parallel bench does not apply or
     its compares do not all match.
+    `lane_serial_prefix`: the serial program is an opening part of the tester program (the prefix
+    re-grade); only then may the exact lane engine grade a serial bench.
     """
     directory = Path(directory)
     if prepare_shards is not None:
@@ -2172,19 +2177,32 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         _prepare_fault_shards(directory, report, bench_run, plusargs, spans, sites, facts, crashes)
         report.update(status="NOT_MEASURED", detail="Native controls passed; awaiting the prepared fault spans.")
         return report
-    # The exact lane engine grades the same spans when its scope guard holds; else Icarus runs them.
+    # The exact lane engine grades the same spans when its scope and per-run guards hold; else Icarus runs them.
     import lane_fault_sim
+    serial = bench_run["prefix"] != "parallel"
+    if serial and facts.get("row_checks") is not None:
+        inert = {"first": facts["rows"], "checks": facts["row_checks"][facts["rows"]]}
+    else:
+        inert = None if serial else {"first": 0, "checks": bench_run.get("checks")}
+    role = lane_fault_sim.pin_roles(text, top, logic)
     lanes = lane_fault_sim.span_results(
         bench_run, spans, jobs=jobs, report=report, native=lambda span: run(span, bench_run),
-        validate=(lambda records, out: _scan_walk(records, out, bench_run, facts))
+        validate=(lambda records: _scan_walk(records, None, bench_run, facts))
         if facts.get("row_checks") is not None else None,
         refuse="SDF delays" if sdf else "all-hits matrix" if all_hits else "fresh time-zero replay" if fresh
-        else "small delay defect" if model == "transition" and not gross else None,
-        fault_kind=lambda fault: sites[fault // 2].rsplit(".", 1)[-1] if "." in sites[fault // 2] else "port")
+        else "small delay defect" if model == "transition" and not gross
+        else "whole serial program: no native agreement check of the engine there yet"
+        if serial and not lane_serial_prefix else None,
+        fault_role=lambda fault: role(sites[fault // 2]), inert=inert)
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         report = _fault_report(report, sites, facts, golden[0][5], fresh, spans,
                                lanes if lanes is not None else pool.map(lambda span: run(span, bench_run), spans),
                                crashes, vvp, bench_run["binary"])
+    if lanes is not None:
+        # No Icarus fault process ran: no command or exit codes of one are reported.
+        report.pop("vvp_command", None)
+        report.pop("vvp_exits", None)
+        report["fault_simulator"] = "lane_fault_sim"
     if all_hits and report["status"] == "PASS":
         report["fault_hits"] = _matrix_report(
             (_hit_lines((directory / f"{bench_run['prefix']}_{first}_{last}.log").read_text())
@@ -2390,9 +2408,9 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     record = {"faults": len(left), "detected": 0}
     gained, whole, cone, why = set(), False, None, "nothing left"
 
-    def replay(program, folder, targets, result):
+    def replay(program, folder, targets, result, **stage):
         try:
-            sub = grade(netlist, top, models, program, folder, fault_subset=targets, **options)
+            sub = grade(netlist, top, models, program, folder, fault_subset=targets, **options, **stage)
         except (OSError, ValueError, KeyError) as exc:
             sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
         result.update(status=sub["status"], fault_free=sub.get("fault_free"))
@@ -2437,7 +2455,7 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
                 fault for fault in left if cone(names[fault].rsplit(" ", 1)[0])]
             record["regraded"] = len(targets)
             if targets:
-                replay(prefix, directory, targets, record)
+                replay(prefix, directory, targets, record, lane_serial_prefix=not whole)
             else:
                 record["status"] = "PASS"
         except (OSError, ValueError, KeyError) as exc:

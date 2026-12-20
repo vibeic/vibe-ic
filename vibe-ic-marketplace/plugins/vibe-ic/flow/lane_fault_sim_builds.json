@@ -1,0 +1,20 @@
+{
+ "description": "Icarus Verilog builds whose compiled fault-grade benches the lane fault simulator (programs/lane_fault_sim.py) replays. Its records are used only when the build that compiled the bench matches an entry here; any other build makes it step aside and Icarus grades. An entry names the build by one or more identity keys, all of which must match: store_revision = the source revision in the store path of the vvp named on the compiled file's first line; ivl_version = the compiled file's :ivl_version text. evidence = native Icarus records compared field by field with the engine on that build (programs/lane_fault_sim.py agree), with 0 mismatches.",
+ "builds": [
+  {
+   "identity": {"store_revision": "bff0879494"},
+   "evidence": {
+    "records_compared": 22848,
+    "mismatches": 0,
+    "fields": "fault, hard0, hard1, soft, first, checks, errors",
+    "benches": [
+     "stuck-at parallel scan-load bench, 13,716 faults in 24 native processes of 572",
+     "gross transition parallel scan-load bench, 8,189 single-fault native processes",
+     "gross transition serial prefix bench, 403 + 10 single-fault native processes (also the finish time)",
+     "stuck-at serial prefix bench, 530 single-fault native processes (also the finish time)"
+    ]
+   },
+   "date": "2026-12-20"
+  }
+ ]
+}

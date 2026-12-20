@@ -24,9 +24,7 @@ from __future__ import annotations
 import re
 
 SUPPORTED_FUNCTORS = {"AND", "OR", "NOT", "BUF", "BUFZ", "BUFT", "MUXZ", "NAND", "NOR"}
-# Icarus builds whose compiled output the engine was checked against record by record (the
-# source commit in the vvp path the compiled file names). Any other build is refused.
-VALIDATED_ICARUS = ("bff0879494",)
+BENCH = "production_fault_grade_tb"     # the generated bench's top module (its text is template-checked)
 _VPI_MODULES = {"system", "vhdl_sys", "vhdl_textio", "v2005_math", "va_math", "v2009"}
 _HEADERS = {":ivl_version", ":ivl_delay_selection", ":vpi_module", ":vpi_time_precision", ":file_names"}
 
@@ -55,6 +53,9 @@ class Model:
         self.udp_defs = {}
         self.time_precision = None
         self.threads = {}        # T_n -> list of instruction lines
+        self.thread_scope = {}   # T_n -> S_ label of the scope its .thread names
+        self.first_line = ""     # "#! <path of the vvp that runs this file>"
+        self.ivl_version = None  # the :ivl_version header
 
     def new(self, label, kind, **extra):
         node = {"id": len(self.nodes), "label": label, "kind": kind, "filter": None, **extra}
@@ -111,6 +112,14 @@ class Model:
             raise Unsupported(f"{len(self.pending)} unresolved vvp references, e.g. {self.pending[0]}")
 
 
+def scope_name(model, scope):
+    parts = []
+    while scope is not None and scope in model.scopes:
+        parts.append(model.scopes[scope][0])
+        scope = model.scopes[scope][1]
+    return ".".join(reversed(parts))
+
+
 def _hier(model, scope, name):
     parts = [name]
     while scope is not None and scope in model.scopes:
@@ -133,15 +142,16 @@ def read_vvp(path):
         if not line:
             continue
         if i == 1:
-            build = re.search(r"iverilog[^/]*?-([0-9a-f]{10,40})/bin/vvp\s*$", line) if line.startswith("#!") else None
-            if not build or not build[1].startswith(VALIDATED_ICARUS):
-                raise Unsupported(f"Icarus build {build[1] if build else 'unidentified'} is not one the engine was "
-                                  f"checked against ({', '.join(VALIDATED_ICARUS)})")
+            if not line.startswith("#!"):
+                raise Unsupported("the compiled file does not name the vvp that runs it")
+            model.first_line = line
             continue
         if line[0] == ":":
             head = line.split()[0]
             if head not in _HEADERS:
                 raise Unsupported(f"compiled header {head}")
+            if head == ":ivl_version":
+                model.ivl_version = line.split(None, 1)[1].strip().rstrip(";").strip()
             if head == ":ivl_delay_selection" and line.split(None, 1)[1].strip().rstrip(";") != '"TYPICAL"':
                 raise Unsupported(f"delay selection {line.split(None, 1)[1]}")
             if head == ":vpi_module":
@@ -163,9 +173,9 @@ def read_vvp(path):
             continue
         td = re.match(r"^TD_\S+\s*;\s*(\S*)", line)
         if td:
-            # Tasks and functions run only when a thread calls them: the bench's own (read from its
-            # Verilog text) are allowed, any other is outside what the engine replays.
-            if not td[1].startswith("production_fault_grade_tb."):
+            # Tasks and functions run only when a thread calls them: the bench template's own (its
+            # Verilog text is checked line by line) are allowed, any other is outside the replay.
+            if not re.fullmatch(BENCH + r"\.(?:check|inject|remove|walk|p_deposit|p_observe|p_release)", td[1]):
                 raise Unsupported(f"task or function {td[1] or line[:40]} outside the bench")
             code = []
             continue
@@ -187,6 +197,7 @@ def read_vvp(path):
                 raise Unsupported(f"compiled line {stripped[:60]}")
             elif stripped.startswith(".thread"):
                 m = re.match(r"\.thread\s+(\S+?)(?:\s*,\s*(\S+?))?\s*;", stripped)
+                model.thread_scope[m[1]] = current
                 if m[2] == "$init":
                     model.init_events.append(("thread", m[1]))
                 elif m[2] in (None, "$push"):
@@ -302,7 +313,9 @@ def read_vvp(path):
                 src = label + "#const"
             model._submit(("net", (label, src, hier, filt)))
         elif directive in (".array/4u", ".array", ".array/i", ".array/s", ".array/real", ".array/2u", ".array/2s"):
-            continue
+            # Memories are read only by the bench's own threads (its tables); one in the design is not replayed.
+            if scope_name(model, current) != BENCH:
+                raise Unsupported(f"memory {label} outside the bench ({scope_name(model, current)})")
         elif directive.startswith("."):
             raise Unsupported(f"directive {directive} ({label})")
     model.cleanup()
@@ -317,16 +330,11 @@ def fanouts(model):
     return out
 
 
-
 K = {"F_AND": 0, "F_OR": 1, "F_NAND": 2, "F_NOR": 3, "F_NOT": 4, "F_BUF": 5, "F_BUFZ": 6,
      "WCONST": 7, "F_MUXZ": 8, "CMPEQ": 9, "DELAY": 10, "UDP": 11, "CONCAT8": 12,
      "VAR1": 13, "VARW": 14}
 CODE = {"0": 0, "1": 1, "z": 2, "x": 3}
 FILT = {None: 0, "vec4": 1, "vec8": 2}
-WRITE_OPS = {"%store/vec4", "%force/vec4", "%release/net", "%release/reg", "%cassign/vec4",
-             "%deassign", "%assign/vec4", "%delay", "%delayx", "%wait", "%force/link",
-             "%cassign/link", "%store/vec4a", "%assign/vec4/d", "%set/v"}
-
 
 # ---------------------------------------------------------------- UDP (vvp/udp.cc)
 def _lev_char(ch, bit, t):
@@ -651,11 +659,14 @@ def build(m, keep_labels, fault_var):
     t0 = []
     for ev in m.t0_events:
         if ev[0] == "thread":
-            code = m.threads.get(ev[1], [])
-            if any("$readmemh" in ins for ins in code):
+            # Allowlist: only the bench's own threads, whose Verilog text lane_fault_sim checks line by
+            # line against the generated template. The main one reads the tables; the other prints
+            # an activity dump only when asked. Any thread elsewhere is outside the replay.
+            where = scope_name(m, m.thread_scope.get(ev[1]))
+            if where != BENCH:
+                raise Unsupported(f"thread {ev[1]} in {where or 'no scope'}: only the bench's own threads are replayed")
+            if any("$readmemh" in ins for ins in m.threads.get(ev[1], [])):
                 t0.append("M")
-            elif any(ins.split()[0].rstrip(";") in WRITE_OPS for ins in code):
-                raise Unsupported(f"extra thread {ev[1]} writes the design")
             continue
         _, dst, port, bits = ev
         if not alive[dst]:
@@ -672,6 +683,8 @@ def build(m, keep_labels, fault_var):
         if len(bits) != 1:
             raise Unsupported(f"wide constant into {k}")
         t0.append(f"S {new_id[dst]} {port} {CODE[bits]}")
+    if t0.count("M") != 1:
+        raise Unsupported(f"{t0.count('M')} bench threads read the tables; the template has one")
     out.append(f"T0 {len(t0)}")
     out.extend(t0)
     out.append(f"UDPS {len(udp_names)}")

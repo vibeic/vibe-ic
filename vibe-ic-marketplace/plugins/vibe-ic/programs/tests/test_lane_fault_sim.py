@@ -1,7 +1,8 @@
-"""The lane fault simulator gives the records Icarus gives, or steps aside and says why."""
+"""The lane fault simulator gives the records Icarus gives, or steps aside, says why, and Icarus grades."""
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,10 @@ import production_test_fault_grade as grader  # noqa: E402
 from lane_fault_sim_net import Unsupported, read_vvp  # noqa: E402
 from test_production_test_fault_grade import PAR_CONTROLS, PAR_LOGIC, PAR_NETLIST, _par_program  # noqa: E402
 
-# The scan cell the way real cell libraries model it: gates around a sequential UDP.
+GATES = """module AND2 (input A1, input A2, output Z); and (Z, A1, A2); endmodule
+module BUF (input I, output Z); buf (Z, I); endmodule
+"""
+# A scan cell as simple libraries model it: gates around an edge-only sequential UDP.
 UDP_MODELS = """`timescale 1ns/1ps
 primitive lane_dff (q, d, clk);
   output q; reg q; input d, clk;
@@ -30,9 +34,35 @@ module SDFF (input D, input SI, input SE, input CLK, output Q);
   not (nse, SE); and (a0, D, nse); and (a1, SI, SE); or (m, a0, a1);
   lane_dff u (Q, m, CLK);
 endmodule
-module AND2 (input A1, input A2, output Z); and (Z, A1, A2); endmodule
-module BUF (input I, output Z); buf (Z, I); endmodule
-"""
+""" + GATES
+# As GF180 models it: asynchronous reset and set, a timing-check notifier (never toggled here, so
+# x for the whole run), the state x at start-up until the first load.
+GF180_MODELS = """`timescale 1ns/1ps
+primitive lane_dff_rs (q, d, clk, rn, sn, notifier);
+  output q; reg q; input d, clk, rn, sn, notifier;
+  table
+    ? ? 0 1 ? : ? : 0;
+    ? ? 1 0 ? : ? : 1;
+    ? ? 0 0 ? : ? : 0;
+    0 p 1 1 ? : ? : 0;
+    1 p 1 1 ? : ? : 1;
+    ? n 1 1 ? : ? : -;
+    * ? 1 1 ? : ? : -;
+    ? ? p 1 ? : ? : -;
+    ? ? 1 p ? : ? : -;
+    ? ? ? ? * : ? : x;
+  endtable
+endprimitive
+module SDFF (input D, input SI, input SE, input CLK, input RN, input SETN, output Q);
+  reg notifier;
+  wire nse, a0, a1, m;
+  not (nse, SE); and (a0, D, nse); and (a1, SI, SE); or (m, a0, a1);
+  lane_dff_rs u (Q, m, CLK, RN, SETN, notifier);
+endmodule
+""" + GATES
+GF180_NETLIST = PAR_NETLIST.replace(".CLK(clk), .Q(q0)", ".CLK(clk), .RN(1'b1), .SETN(1'b1), .Q(q0)").replace(
+    ".CLK(clk), .Q(so)", ".CLK(clk), .RN(1'b1), .SETN(1'b1), .Q(so)")
+DESIGNS = {"udp": (UDP_MODELS, PAR_NETLIST), "gf180": (GF180_MODELS, GF180_NETLIST)}
 
 
 def _tools():
@@ -40,54 +70,129 @@ def _tools():
         pytest.skip("Icarus and a C compiler are in the EDA image, not on this host")
 
 
+def _grade(tmp_path, name, models, netlist, model, parallel):
+    (tmp_path / "cells.v").write_text(models)
+    (tmp_path / "chip.v").write_text(netlist)
+    (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
+    # A serial bench is graded by the engine only as the opening part of a program (the prefix re-grade).
+    return grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "chip.json",
+                        tmp_path / name, jobs=4, logic=PAR_LOGIC, model=model, lane_serial_prefix=not parallel,
+                        parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1} if parallel else None)
+
+
+SAME = ("status", "classes", "detected", "possibly_detected", "undetected", "first_detection_time_ps",
+        "state_dependent", "fault_coverage_pct")
+
+
+@pytest.mark.parametrize("design", sorted(DESIGNS))
 @pytest.mark.parametrize("model", ["stuck_at", "transition"])
 @pytest.mark.parametrize("parallel", [False, True])
-def test_the_lane_engine_grades_exactly_what_icarus_grades(tmp_path, monkeypatch, model, parallel):
+def test_the_lane_engine_grades_exactly_what_icarus_grades(tmp_path, monkeypatch, design, model, parallel):
     _tools()
-    (tmp_path / "cells.v").write_text(UDP_MODELS)
-    (tmp_path / "chip.v").write_text(PAR_NETLIST)
-    (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
-
-    def grade(name):
-        return grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "chip.json",
-                            tmp_path / name, jobs=4, logic=PAR_LOGIC, model=model,
-                            parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1} if parallel else None)
-
+    models, netlist = DESIGNS[design]
     monkeypatch.setenv("VIBEIC_LANE_FAULT_SIM", "0")
-    icarus = grade("icarus")
+    icarus = _grade(tmp_path, "icarus", models, netlist, model, parallel)
     monkeypatch.delenv("VIBEIC_LANE_FAULT_SIM")
-    lanes = grade("lanes")
+    lanes = _grade(tmp_path, "lanes", models, netlist, model, parallel)
     why = {key: (icarus.get(key), lanes.get(key)) for key in ("status", "detail", "lane_fault_sim", "fault_simulation")}
-    assert icarus["status"] == lanes["status"] == "PASS", why
+    assert icarus["status"] == "PASS", why
     assert icarus["lane_fault_sim"] == {"used": False, "why": "turned off by VIBEIC_LANE_FAULT_SIM=0"}
-    assert lanes["lane_fault_sim"]["used"], lanes["lane_fault_sim"]
-    kinds = {check.get("kind") for check in lanes["lane_fault_sim"]["native_cross_check"]}
-    assert {"D", "Q", "SI", "SE", "CLK"} <= kinds, kinds
-    assert all(check["identical"] for check in lanes["lane_fault_sim"]["native_cross_check"])
+    record = lanes["lane_fault_sim"]
+    assert record["used"], why
     assert icarus["fault_simulation"]["mode"] == lanes["fault_simulation"]["mode"] == (
-        "parallel_scan_load" if parallel else "serial"), icarus["fault_simulation"]
-    for key in ("classes", "detected", "possibly_detected", "undetected", "first_detection_time_ps",
-                "state_dependent", "fault_coverage_pct"):
+        "parallel_scan_load" if parallel else "serial"), why
+    for key in SAME:
         assert icarus[key] == lanes[key], key
     assert icarus["detected"] > 0
+    # what ran is reported, and nothing that did not run
+    assert lanes["fault_simulator"] == "lane_fault_sim"
+    assert "vvp_command" not in lanes and "vvp_exits" not in lanes
+    assert "vvp_command" in icarus
+    assert record["simulator"]["validated_by"]["evidence"]["mismatches"] == 0
+    assert len(record["engine"]["sources_sha256"]) == 64 and record["engine"]["compiler_version"]
+    guard = record["guard"]
+    assert guard["fault_free_lane"]["engine"] == list(guard["fault_free_lane"]["expected"].values())
+    sample = guard["sample"]
+    assert all(entry["identical"] and entry["icarus"] == entry["engine"] for entry in sample)
+    assert len(sample) >= min(lane_fault_sim.GUARD_MINIMUM, record["faults"])
+    assert 2 * sum(entry["stratum"][2] == "detected" for entry in sample) >= len(sample)
+    roles = {entry["stratum"][1] for entry in sample}
+    assert {"primary port", "cell output", "cell input", "sequential cell CLK", "sequential cell Q"} <= roles, roles
     if model == "stuck_at":
         # several faults share one process: every lane's start state was checked
-        assert lanes["lane_fault_sim"]["start_state_check"]["differ"] == 0
+        assert record["start_state_check"]["differ"] == 0
 
 
-def test_a_behavioural_flop_hands_the_grade_back_to_icarus(tmp_path):
+def test_one_corrupted_engine_record_ends_in_icarus_results(tmp_path, monkeypatch):
     _tools()
-    (tmp_path / "cells.v").write_text(UDP_MODELS.replace(
-        "lane_dff u (Q, m, CLK);", "reg r; always @(posedge CLK) r <= m; assign Q = r;"))
-    (tmp_path / "chip.v").write_text(PAR_NETLIST)
+    models, netlist = DESIGNS["udp"]
+    monkeypatch.setenv("VIBEIC_LANE_FAULT_SIM", "0")
+    icarus = _grade(tmp_path, "icarus", models, netlist, "stuck_at", True)
+    monkeypatch.delenv("VIBEIC_LANE_FAULT_SIM")
+    sample = lane_fault_sim.guard_sample
+    corrupted = []
+
+    def corrupt(found, faults, role):
+        picks, seed = sample(found, faults, role)
+        fault = picks[len(picks) // 2][0]
+        fields = list(found[fault][0])
+        fields[1] = fields[2] = "0" if fields[1] == "1" else "1"
+        found[fault] = (tuple(fields), *found[fault][1:])
+        corrupted.append(fault)
+        return picks, seed
+    monkeypatch.setattr(lane_fault_sim, "guard_sample", corrupt)
+    report = _grade(tmp_path, "lanes", models, netlist, "stuck_at", True)
+    assert corrupted
+    assert report["lane_fault_sim"]["used"] is False
+    assert f"fault {corrupted[0]}" in report["lane_fault_sim"]["why"] and "Icarus differs" in report["lane_fault_sim"]["why"]
+    assert "vvp_command" in report and "fault_simulator" not in report
+    for key in SAME:
+        assert icarus[key] == report[key], key
+
+
+@pytest.mark.parametrize("edit, reason", [
+    # an edge-triggered behavioural flop: a thread in the design
+    (("lane_dff u (Q, m, CLK);", "reg r; always @(posedge CLK) r <= m; assign Q = r;"), "thread"),
+    # a model whose task, called once from an initial block, sets a live reg the logic reads
+    (("module AND2 (input A1, input A2, output Z); and (Z, A1, A2); endmodule",
+      "module AND2 (input A1, input A2, output Z); reg en; task init_task; en = 1'b1; endtask\n"
+      "initial init_task; and (Z, A1, A2, en); endmodule"), "outside the bench"),
+])
+def test_design_code_the_engine_does_not_replay_hands_the_grade_to_icarus(tmp_path, edit, reason):
+    _tools()
+    models, netlist = DESIGNS["udp"]
+    report = _grade(tmp_path, "w", models.replace(*edit), netlist, "stuck_at", True)
+    assert report["status"] == "PASS", report.get("detail")
+    assert report["lane_fault_sim"]["used"] is False
+    assert reason in report["lane_fault_sim"]["why"], report["lane_fault_sim"]["why"]
+    assert "vvp_command" in report
+
+
+def test_the_agree_command_gives_table_evidence_for_the_build_that_compiled_the_bench(tmp_path):
+    _tools()
+    models, netlist = DESIGNS["gf180"]
+    _grade(tmp_path, "w", models, netlist, "stuck_at", True)
+    binary = next((tmp_path / "w").rglob("grade_parallel.vvp"))
+    result = lane_fault_sim.agree(binary, list(range(8)), tmp_path / "agree", jobs=2)
+    assert result["evidence"]["records_compared"] == 8 and result["evidence"]["mismatches"] == 0, result["differences"]
+    assert result["identity"] and set(result["identity"]) <= {"store_revision", "ivl_version"}
+    assert json.loads((tmp_path / "agree" / "agreement.json").read_text())["evidence"] == result["evidence"]
+
+
+def test_a_whole_serial_program_is_graded_by_icarus(tmp_path):
+    _tools()
+    models, netlist = DESIGNS["udp"]
+    (tmp_path / "cells.v").write_text(models)
+    (tmp_path / "chip.v").write_text(netlist)
     (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
     report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "chip.json",
                           tmp_path / "w", jobs=2, logic=PAR_LOGIC)
     assert report["status"] == "PASS"
-    assert not report["lane_fault_sim"]["used"]
-    assert report["lane_fault_sim"]["why"]          # the reason is named, e.g. a thread that writes the design
+    assert report["lane_fault_sim"] == {"used": False,
+                                        "why": "whole serial program: no native agreement check of the engine there yet"}
 
 
+# ---------------------------------------------------------------- no simulator needed
 SHEBANG = "#! /nix/store/0000-iverilog-unstable-bff0879494a5/bin/vvp\n"
 HEAD = ':vpi_time_precision - 12;\nS_0x1 .scope module, "top" "top" 2 3, 0 0 0;\n'
 
@@ -97,37 +202,63 @@ HEAD = ':vpi_time_precision - 12;\nS_0x1 .scope module, "top" "top" 2 3, 0 0 0;\
     (SHEBANG + HEAD + "L_0x2 .functor AND 1 [6 2], C4<0>, C4<1>, C4<0>, C4<0>;\n", "drive strength"),
     (SHEBANG + HEAD + "L_0x2 .resolv tri, L_0x3, L_0x4;\n", "directive .resolv"),
     (SHEBANG + HEAD + "    .something new;\n", "compiled line .something"),
+    (SHEBANG + HEAD + "    %load/vec4 v0x9_0;\n", "compiled line %load"),
+    (SHEBANG + HEAD + "something unknown\n", "compiled line something"),
     (SHEBANG + ':ivl_delay_selection "MAXIMUM";\n' + HEAD, "delay selection"),
     (SHEBANG + ':vpi_module "/x/lib/ivl/custom.vpi";\n' + HEAD, "VPI module"),
-    (SHEBANG + HEAD + "TD_0x9 ;  chip.u.cell_task\n", "outside the bench"),
-    (SHEBANG.replace("bff0879494a5", "0123456789ab") + HEAD, "Icarus build 0123456789ab"),
-    (HEAD, "Icarus build unidentified"),
+    (SHEBANG + ":ivl_new_header 1;\n" + HEAD, "compiled header :ivl_new_header"),
+    (SHEBANG + HEAD + "TD_0x9 ;  top.u.cell_task\n", "outside the bench"),
+    (SHEBANG + HEAD + "TD_0x9 ; production_fault_grade_tb.dut.g0.init_task\n", "outside the bench"),
+    (SHEBANG + HEAD + "TD_0x9 ; production_fault_grade_tb.extra\n", "outside the bench"),
+    (SHEBANG + HEAD + 'v0x5 .array/4u "mem", 0 3, 7 0;\n', "memory v0x5 outside the bench"),
+    (HEAD, "does not name the vvp"),
 ])
-def test_unknown_compiled_constructs_and_builds_are_named(tmp_path, text, reason):
+def test_unknown_compiled_lines_are_named(tmp_path, text, reason):
     vvp = tmp_path / "x.vvp"
     vvp.write_text(text)
     with pytest.raises(Unsupported, match=reason):
         read_vvp(vvp)
 
 
+def test_only_declared_builds_are_used(tmp_path):
+    model = type("M", (), {"first_line": SHEBANG.strip(), "ivl_version": '"14.0 (devel)"'})
+    identity = lane_fault_sim.simulator_identity(model)
+    assert identity["store_revision"] == "bff0879494a5"
+    assert lane_fault_sim.validated_build(identity)["identity"] == {"store_revision": "bff0879494"}
+    other = lane_fault_sim.simulator_identity(type("M", (), {"first_line": SHEBANG.replace("bff0879494a5", "9a325283a2aa")
+                                                             .strip(), "ivl_version": '"14.0 (devel)"'}))
+    assert lane_fault_sim.validated_build(other) is None
+    plain = lane_fault_sim.simulator_identity(type("M", (), {"first_line": "#! /usr/bin/vvp", "ivl_version": None}))
+    assert plain["store_revision"] is None and lane_fault_sim.validated_build(plain) is None
+    # an entry may name the build by its :ivl_version text instead; an entry without evidence counts for nothing
+    table = tmp_path / "builds.json"
+    table.write_text(json.dumps({"builds": [
+        {"identity": {"ivl_version": '"14.0 (devel) (rev 9a325283a2)"'}, "evidence": {"records_compared": 5, "mismatches": 0}},
+        {"identity": {"store_revision": "9a325283a2"}, "evidence": {"records_compared": 5, "mismatches": 1}}]}))
+    tagged = {"store_revision": "9a325283a2aa", "ivl_version": '"14.0 (devel) (rev 9a325283a2)"'}
+    assert lane_fault_sim.validated_build(tagged, table)["evidence"]["records_compared"] == 5
+    assert lane_fault_sim.validated_build({**tagged, "ivl_version": None}, table) is None
+
+
+def test_the_guard_sample_covers_every_stratum_and_is_half_detected():
+    faults = list(range(200))
+    found = {f: (("x", "1", "1") if f % 7 == 0 else ("x", "0", "0"), None, None) for f in faults}
+    roles = ["primary port", "cell output", "cell input", "sequential cell D"]
+    picks, seed = lane_fault_sim.guard_sample(found, faults, lambda f: roles[f % 4])
+    strata = {(("0/rise", "1/fall")[f % 2], roles[f % 4], "detected" if f % 7 == 0 else "not detected") for f in faults}
+    assert {tuple(stratum) for _, stratum in picks} == strata
+    assert len(picks) >= lane_fault_sim.GUARD_MINIMUM
+    assert 2 * sum(stratum[2] == "detected" for _, stratum in picks) >= len(picks)
+    assert lane_fault_sim.guard_sample(found, faults, lambda f: roles[f % 4]) == (picks, seed)   # no clock in it
+    assert lane_fault_sim.guard_sample(found, faults[1:], lambda f: roles[f % 4])[1] != seed
+
+
 def test_any_failure_of_the_engine_path_hands_the_grade_to_icarus(tmp_path):
     report = {}
     assert lane_fault_sim.span_results({"binary": tmp_path / "missing.vvp", "prefix": "parallel"}, [(0, 1)], jobs=1,
-                                       report=report, native=None) is None
+                                       report=report, native=None, fault_role=str, inert={"first": 0, "checks": 1}) is None
     assert report["lane_fault_sim"]["used"] is False
     assert "FileNotFoundError" in report["lane_fault_sim"]["why"]
-
-
-def test_a_bench_that_is_not_the_generated_template_is_refused(tmp_path):
-    bench = tmp_path / "production_fault_grade_tb.v"
-    body = ["`timescale 1ns/1ps", "module production_fault_grade_tb;", "reg a;", "wire y;",
-            "chip dut(.a(a),.y(y));", "reg [51:0] events [0:3];", "reg [63:0] waits [0:3];",
-            "integer checks=0, errors=0, row, fault, fault_first, fault_last, hit_hard, hit_soft, quiet=0,",
-            "  state, hard0, hard1, soft_any, first, last;", "task check(input actual, input expected, input integer at, input integer pin);",
-            "begin if (!quiet) begin checks=checks+1;", "$display(\"extra\");"]
-    bench.write_text("\n".join(body) + "\n")
-    with pytest.raises(Unsupported, match="differs from the template"):
-        lane_fault_sim.read_bench(bench, "S", {})
 
 
 def test_the_switch_and_caller_reasons_keep_icarus(tmp_path, monkeypatch):
@@ -140,3 +271,35 @@ def test_the_switch_and_caller_reasons_keep_icarus(tmp_path, monkeypatch):
     assert lane_fault_sim.span_results({"binary": tmp_path / "grade.vvp", "prefix": "vvp"}, [(0, 1)], jobs=1,
                                        report=report, native=None, refuse="SDF delays") is None
     assert report["lane_fault_sim"] == {"used": False, "why": "SDF delays"}
+
+
+def _benches(model, warm_up=False):
+    native = _par_program()
+    ports = [{"name": n, "direction": "input", "left": None, "right": None} for n in ("clk", "se", "si", "a")]
+    ports += [{"name": n, "direction": "output", "left": None, "right": None} for n in ("so", "y")]
+    folder = Path(tempfile.mkdtemp())
+    serial, facts = grader.bench(native, "chip", ports, ["a", "g0.Z"], folder / "events.hex", model=model,
+                                 warm_up=warm_up)
+    nets = grader.scan_chain_nets(PAR_NETLIST, "chip", PAR_LOGIC, "si", "so", ["s0", "s1"])
+    plan = grader.parallel_scan_plan(native, PAR_CONTROLS, 1, nets, facts["times_ps"], facts["rows"])
+    parallel = grader.parallel_bench(serial, plan, nets, folder / "events.hex")
+    return folder, serial, parallel
+
+
+@pytest.mark.parametrize("model", ["stuck_at", "transition"])
+def test_the_benches_the_grader_writes_today_pass_the_template_check(model):
+    # A generator edit that changes the bench text switches the engine off; this test says so first.
+    folder, serial, parallel = _benches(model)
+    for kind, text, name in (("S", serial, "production_fault_grade_tb.v"), ("P", parallel, "parallel_fault_grade_tb.v")):
+        (folder / name).write_text(text)
+        bench = lane_fault_sim._Bench(folder / name, kind)
+        assert bench.sections["faults"][0] == ("var" if model == "transition" else "force")
+    edited = folder / "edited_tb.v"
+    edited.write_text(serial.replace("soft_any = soft_any | hit_soft;", "soft_any = soft_any | hit_soft | hit_hard;"))
+    with pytest.raises(Unsupported, match="differs from the template"):
+        lane_fault_sim._Bench(edited, "S")
+    # a per-fault warm-up walk over the whole program is not replayed: the engine steps aside
+    folder, serial, _ = _benches(model, warm_up=True)
+    (folder / "production_fault_grade_tb.v").write_text(serial)
+    with pytest.raises(Unsupported, match="warm-state preload"):
+        lane_fault_sim._Bench(folder / "production_fault_grade_tb.v", "S")
