@@ -670,10 +670,11 @@ def _deterministic_topup(project, directory, state, config, chain, capture, rese
     if updated is None:
         return f"Deterministic top-up not applied: {report.get('detail')}."
     return (f"Deterministic top-up: {report['kept_vectors']} vectors appended to Fault's "
-            f"{report['fault_vectors']}; of {report['targeted']} faults Fault's vectors leave undetected "
-            f"{report['newly_detected']} "
-            f"are now detected in the frame model, {report['untestable_under_frame_constraints']} have no test "
-            f"under the capture constraints, {report['aborted']} were not decided.")
+            f"{report['fault_vectors']}. Generation bookkeeping, not a coverage figure (the coverage above is "
+            f"Fault's; the production grade decides detection): of {report['targeted']} faults Fault's vectors "
+            f"leave undetected, the top-up's own fault simulation sees {report['newly_detected']} detected by the "
+            f"appended vectors, the solver finds no test under the capture constraints for "
+            f"{report['untestable_under_frame_constraints']}, {report['aborted']} were not decided.")
 
 
 def path_delay(project, directory, *, state, config):
