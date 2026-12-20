@@ -3103,6 +3103,6 @@ def test_exact_reductions_change_no_verdict(tmp_path, model, jobs):
             ["k sa0", "g1.A1 sa0", "g1.Z sa0", "i1.I sa0", "i1.ZN sa1", "z sa1"])
     assert sorted(reduced["not_excited_faults"]) == sorted(held)
     assert reduced["fault_equivalence"]["copied"] > 0
-    assert "buffer and inverter input and output" in reduced["fault_equivalence"]["rules"]
+    assert ("buffer and inverter input and output" in reduced["fault_equivalence"]["rules"]) == (model == "stuck_at")
     if jobs > 1:
         assert reduced.get("serial_control_chunks", 0) > 1, reduced

@@ -308,8 +308,9 @@ def fault_equivalence(netlist_text, top, logic, sites, *, through_cells):
     R1: a stem and its only branch (a net with one reader, not read through any other connection)
     select the same assignment of `transition_netlist`; their faulty circuits are the same circuit,
     for stuck-at and transition faults, with or without SDF.
-    R2 (`through_cells`: stuck-at, or transition without SDF): the input fault of a single-output
-    buffer or inverter equals its output fault, the polarity flipped through an inverter.
+    R2 (`through_cells`: stuck-at faults without SDF): the input fault of a single-output buffer or
+    inverter equals its output fault, the polarity flipped through an inverter. Not for transition
+    faults: Icarus replays of an inverter's input and output delay faults differ.
     Returns (the smallest fault of each fault's class, [(assigned net, site numbers)] of
     every assignment a fault selects)."""
     import sdf_gate_sim as native
@@ -2088,7 +2089,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     groups = selections = None
     if exact_reductions and logic and not parallel_control_only and not all_hits:
         groups, selections = fault_equivalence(text, top, logic, sites,
-                                               through_cells=not sdf and (model != "transition" or gross))
+                                               through_cells=not sdf and model != "transition")
     # The per-fault fault-free run of the program only sets state the scan load would not.
     warm_up, warm_up_why = True, "no Liberty logic to identify state elements"
     if logic and not fresh:
@@ -2435,7 +2436,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         report["equivalent_faults"] = copies
         report["fault_equivalence"] = {
             "rules": ["stem and its only branch"] + (["buffer and inverter input and output"]
-                                                    if not sdf and (model != "transition" or gross) else []),
+                                                    if not sdf and model != "transition" else []),
             "simulated": len(first_of), "copied": len(copies)}
         idle.update(member for member, _ in copies)
     if idle:
