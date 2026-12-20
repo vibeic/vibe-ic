@@ -1817,14 +1817,16 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if binding["dut_module"] != top:
             raise ValueError("The grading top does not match the declared DUT binding")
         pad_inputs = binding["input_ports"]
-    branches, unmodeled = {}, []
+    branches, unmodeled, gross_floor = {}, [], None
     if model == "transition":
         from native_stil_readback import _time
         if not logic:
             raise ValueError("Transition grading needs the cells' Liberty logic")
+        # A gross delay outlasts one and a half of the program's longest period.
+        gross_floor = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
         gross = delay_ps is None
         if gross:
-            delay_ps = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
+            delay_ps = gross_floor
         # Without a scan load to fix the state, a warm-up run would launch transitions at the
         # program's start that a tester at power-up never applies: grade from time zero.
         fresh = fresh or not native.get("scan_chains")
@@ -2190,7 +2192,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         validate=(lambda records: _scan_walk(records, None, bench_run, facts))
         if facts.get("row_checks") is not None else None,
         refuse="SDF delays" if sdf else "all-hits matrix" if all_hits else "fresh time-zero replay" if fresh
-        else "small delay defect" if model == "transition" and not gross
+        # What the bench holds decides, not how the caller spelled the delay: the prefix re-grade
+        # passes the parallel grade's gross delay explicitly, which is still a gross delay here.
+        else "small delay defect" if model == "transition" and delay_ps < gross_floor
         else "whole serial program: no native agreement check of the engine there yet"
         if serial and not lane_serial_prefix else None,
         fault_role=lambda fault: role(sites[fault // 2]), inert=inert)
@@ -2414,6 +2418,8 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
         except (OSError, ValueError, KeyError) as exc:
             sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
         result.update(status=sub["status"], fault_free=sub.get("fault_free"))
+        if "lane_fault_sim" in sub:
+            result["lane_fault_sim"] = sub["lane_fault_sim"]
         if sub["status"] != "PASS":
             result["detail"] = sub.get("detail") or "no reason recorded"
             report.update(status=sub["status"], detail=result["detail"], fault_free=sub.get("fault_free"))

@@ -179,6 +179,54 @@ def test_the_agree_command_gives_table_evidence_for_the_build_that_compiled_the_
     assert json.loads((tmp_path / "agree" / "agreement.json").read_text())["evidence"] == result["evidence"]
 
 
+@pytest.mark.parametrize("model", ["stuck_at", "transition"])
+def test_the_rows_own_path_grades_the_serial_prefix_with_the_engine(tmp_path, monkeypatch, model):
+    # flow_atpg._grade_production_set -> grade (parallel) -> serial_prefix_regrade -> grade (prefix), as the row
+    # runs it: the prefix call names the parallel grade's gross delay explicitly.
+    _tools()
+    import flow_atpg
+    import flow_native_adapters
+
+    models, netlist = DESIGNS["gf180"]
+    expanded, chip, cells = (tmp_path / name for name in ("program.json", "chip.v", "cells.v"))
+    expanded.write_text(json.dumps(_par_program()))
+    chip.write_text(netlist)
+    cells.write_text(models)
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **_: 4)
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *_: ())
+    monkeypatch.setattr(grader, "liberty_logic", lambda *_: PAR_LOGIC)
+    prefix_delays = []
+    regrade = grader.serial_prefix_regrade
+
+    def spy(*args, **options):
+        prefix_delays.append(options.get("delay_ps"))
+        return regrade(*args, **options)
+    monkeypatch.setattr(grader, "serial_prefix_regrade", spy)
+    opts = {"state": {"nl": chip}, "config": {"DESIGN_NAME": "chip", "CELL_VERILOG_MODELS": [str(cells)]},
+            "chain": ["s0", "s1"], "model": model, "parallel_scan": {"controls": PAR_CONTROLS, "shift_value": 1},
+            "serial_prefix": True}
+
+    def graded(name):
+        flow_atpg._grade_production_set(expanded, tmp_path / name, **opts)
+        return json.loads((tmp_path / name / "production_test_grade.json").read_text())
+    monkeypatch.setenv("VIBEIC_LANE_FAULT_SIM", "0")
+    icarus = graded("icarus")
+    monkeypatch.delenv("VIBEIC_LANE_FAULT_SIM")
+    lanes = graded("lanes")
+    assert icarus["status"] == lanes["status"] == "PASS", (icarus.get("detail"), lanes.get("detail"))
+    assert lanes["fault_simulation"]["mode"] == "parallel_scan_load"
+    assert lanes["lane_fault_sim"]["used"], lanes["lane_fault_sim"]
+    prefix = lanes["serial_prefix_regrade"]
+    assert prefix["status"] == "PASS" and prefix["regraded"] > 0 and not prefix["whole_program"], prefix
+    assert prefix["lane_fault_sim"]["used"], prefix["lane_fault_sim"]
+    assert icarus["serial_prefix_regrade"]["lane_fault_sim"]["used"] is False
+    if model == "transition":
+        assert prefix_delays[-1] == lanes["gross_delay_ps"] is not None     # spelled explicitly by the caller
+    for key in SAME + ("not_graded_on_serial_program", "not_graded_faults"):
+        assert icarus.get(key) == lanes.get(key), key
+    assert icarus["serial_prefix_regrade"]["detected"] == prefix["detected"]
+
+
 def test_a_whole_serial_program_is_graded_by_icarus(tmp_path):
     _tools()
     models, netlist = DESIGNS["udp"]
