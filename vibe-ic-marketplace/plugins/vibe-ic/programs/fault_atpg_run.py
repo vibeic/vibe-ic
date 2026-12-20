@@ -1097,6 +1097,14 @@ def resolve_mapped_netlist(project: Path, netlist_rel: str) -> tuple[str, str | 
 _COMBINED_CELL_MODEL = "phase2/stage2/dft/cell_model_combined.v"
 
 
+def _zero_delay_count(report: Path) -> "int | None":
+    """Primitive delays cell_model_zero_delay.py removed; None if it did not run."""
+    try:
+        return int(json.loads(report.read_text())["primitive_delays_removed"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _cell_model_prep(cell_model: str) -> tuple[str, str]:
     """Return (effective_cell_model_container_path, prep_shell_snippet).
 
@@ -1978,6 +1986,17 @@ def run_fault(
     # cell model) cannot resolve the model's UDP primitives on its own, so
     # build a combined model (primitives + cells) first and point atpg at it.
     eff_cell_model, cell_prep = _cell_model_prep(cell_model)
+    # Fault's fault simulation compares one time unit after each force and
+    # ignores specify blocks, so it needs a zero-delay model; delays written on
+    # primitives (pad models: `buf #1`, `bufif1 #1`) are removed from the
+    # combined copy (cell_model_zero_delay.py). A library without them is
+    # left byte for byte.
+    import cell_model_zero_delay as _czd
+    zero_delay_report = dft_dir / "cell_model_zero_delay.json"
+    zero_delay_report.unlink(missing_ok=True)
+    shutil.copyfile(_czd.__file__, dft_dir / "cell_model_zero_delay.py")
+    cell_prep += (' && python3 "/work/phase2/stage2/dft/cell_model_zero_delay.py"'
+                  f' "{eff_cell_model}" "/work/phase2/stage2/dft/cell_model_zero_delay.json"')
     # RESTORED 2026-07-31. v1.8.48 — a commit whose message is entirely about a
     # spare-net filter in signoff_spef_repair.tcl and mentions ATPG zero times —
     # deleted 166 lines from this file as collateral: the reset-bypass decision,
@@ -2321,6 +2340,7 @@ def run_fault(
             "coverage_source": coverage_source,
             "faults_total_source": faults_total_source,
             "cell_model": cell_model,
+            "cell_model_primitive_delays_removed": _zero_delay_count(zero_delay_report),
             "dff_cells": dff_cells,
             "target_pct": min_coverage,
             "generation_target_pct": generation_target,
