@@ -1152,7 +1152,9 @@ def _compact_small_delay(project, folder, expanded, report, options):
             if steps or not decoded.is_file():
                 raise ValueError(detail)
             work = serial / "sdd_fault_grade"
-            current = work, _grade_production_set(decoded, work, **options)
+            # Replay unscreened witness pools without dropping sites by default.
+            replay_options = options if witnesses["screened"] else {**options, "sta_screen": False}
+            current = work, _grade_production_set(decoded, work, **replay_options)
             if any(step["status"] != "PASS" for step in current[1][1]):
                 raise ValueError(current[1][2])
             return read(work / "production_test_grade.json")

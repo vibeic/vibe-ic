@@ -2264,6 +2264,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         report["sta_screen_applied"] = screen_applied
         report["small_delay_screen"] = {
             "delay_ps": delay_ps, "reserve_ns": SCREEN_RESERVE_NS,
+            "reserve_basis": "fixed screen reserve; tester specification and measured bound not established",
+            **_screen_counts(sites, classes, screened, held, report["sta_screen_slack_ns"]),
             "slack_rule": "worst OpenSTA setup slack through the site above the delay plus the reserve in every "
                           "tester timing mode that times its class (capture, shift; scan_enable for scan-enable "
                           "sites); clock sites, sites reaching an asynchronous set/reset pin and sites held "
@@ -2565,10 +2567,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     if "small_delay_screen" in report:
         # Counts by basis; every fault stays in the population, screened and not-excited ones as undetected.
         size = len(fault_subset) if fault_subset is not None else total
+        copy_count = len(report.get("equivalent_faults", ()))
         report["small_delay_screen"]["basis"] = {
             "slack": len(screened), "not_excited": len(report.get("not_excited_fault_ids", ())),
-            "simulated": size - len(screened) - len(report.get("not_excited_fault_ids", ())),
-            "simulated_by_equivalent_fault": len(report.get("equivalent_faults", ()))}
+            "simulated": size - len(screened) - len(report.get("not_excited_fault_ids", ())) - copy_count,
+            "simulated_by_equivalent_fault": copy_count}
     if idle:
         spans = [span for first, last in spans for span in _unscreened_spans(first, last, idle)]
     if all_hits:
@@ -3572,6 +3575,16 @@ def held_sites(netlist_text, top, logic, ports):
 SCREEN_RESERVE_NS = 0.5
 
 
+def _screen_counts(sites, classes, screened, held, slack_ns):
+    """Count the selected fault polarities, including a one-polarity subset only once."""
+    def counts(ids):
+        by_class = Counter(classes[sites[f // 2]]["class"] for f in ids)
+        return {kind: by_class[kind] for kind in ("clock", "control", "scan_path", "data")}
+
+    return {"screened_faults_by_class": counts(screened), "held_faults_by_class": counts(held),
+            "minimum_screened_slack_ns": min((min(values.values()) for values in slack_ns.values()), default=None)}
+
+
 def small_delay_screen(directory, netlist_text, sta_netlist, top, logic, libraries, native, sites, classes,
                        unmodeled, sdf, delay_ps, scan, reset):
     """(held fault IDs, slack-screened fault IDs, {screened site: {mode: slack ns}}) for a small delay
@@ -3582,10 +3595,17 @@ def small_delay_screen(directory, netlist_text, sta_netlist, top, logic, librari
 
     assert _RESERVE_NS == SCREEN_RESERVE_NS
     unmodeled = set(unmodeled)
+    # A detected structural exclusion contradicts the coverage denominator.
+    # Leave both polarities for the same native checks as an unscreened run.
+    chain = [_name(cell) for group in native.get("scan_chains", []) for cell in group["cells"]]
+    structural = structural_classes(netlist_text, top, [f"{site} sa{v}" for site in sites for v in (0, 1)],
+                                    logic, chain)
+    excluded = {fault.rsplit(" ", 1)[0] for fault, kind in structural.items() if kind in ("tied", "unobservable")}
     held = held_sites(netlist_text, top, logic, held_ports(native))
-    ids = [fault for index, site in enumerate(sites) if site in held - unmodeled for fault in (2 * index, 2 * index + 1)]
+    eligible = held - unmodeled - excluded
+    ids = [fault for index, site in enumerate(sites) if site in eligible for fault in (2 * index, 2 * index + 1)]
     screened, slack = screened_faults(directory, sta_netlist, top, libraries, native, sites, classes,
-                                      unmodeled | held, sdf, delay_ps, scan, reset, constant=held)
+                                      unmodeled | held | excluded, sdf, delay_ps, scan, reset, constant=held)
     return ids, screened, slack
 
 

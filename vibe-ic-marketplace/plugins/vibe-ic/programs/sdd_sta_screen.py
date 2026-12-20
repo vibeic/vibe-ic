@@ -54,6 +54,7 @@ def _tester_constraints(native, scan, reset):
     outputs = defaultdict(lambda: defaultdict(set))
     last_mode, last_edge, last_fall = None, None, None
     reset_levels, enable_changes, rises = set(), [], []
+    changes, last_input = set(), {}
     for _, _, events, duplicates, _ in _cycle_events(native, roles):
         if duplicates:
             raise ValueError("Duplicate tester events")
@@ -65,6 +66,12 @@ def _tester_constraints(native, scan, reset):
                     mode = "shift" if levels[enable] == ("D", "U")[shift] else "capture"
                     if mode == last_mode:
                         intervals[mode].add(time_ps - last_edge)
+                    elif last_edge is not None:
+                        # The launch and receive modes both have to fit the boundary interval.
+                        changes.add(time_ps - last_edge)
+                    for pin, driven in last_input.items():
+                        inputs[mode][pin].add(time_ps - driven)
+                    last_input.clear()
                     last_mode, last_edge, last_fall = mode, time_ps, None
                 elif name == clock and last_edge is not None and last_fall is None and time_ps > last_edge:
                     last_fall = time_ps - last_edge
@@ -73,8 +80,8 @@ def _tester_constraints(native, scan, reset):
                     reset_levels.add(event)
                 elif name == enable and levels.get(enable) not in (None, event):
                     enable_changes.append(time_ps)
-                elif last_mode is not None and name not in (clock, enable):
-                    inputs[last_mode][name].add(time_ps - last_edge)
+                elif name not in (clock, enable):
+                    last_input[name] = time_ps
                 levels[name] = event
             elif last_mode is not None and roles[name] == "Out" and event in ("L", "H"):
                 outputs[last_mode][name].add(time_ps - last_edge)
@@ -83,7 +90,7 @@ def _tester_constraints(native, scan, reset):
     for mode in ("capture", "shift"):
         if len(intervals[mode]) != 1 or len(edges[mode]) != 1:
             raise ValueError(f"Nonuniform tester clock in {mode}")
-        period, falling = next(iter(intervals[mode])), next(iter(edges[mode]))
+        period, falling = min(intervals[mode] | changes), next(iter(edges[mode]))
         if not 0 < falling < period or not outputs[mode]:
             raise ValueError(f"Incomplete tester clock or observations in {mode}")
         port = lambda name: f"[get_ports [list {_quoted(name)}]]"
@@ -95,8 +102,8 @@ def _tester_constraints(native, scan, reset):
         if len(reset_levels) != 1:
             raise ValueError("The tester reset is not fixed")
         lines.append(f"set_case_analysis {int(reset_levels == {'U'})} {port(reset)}")
-        for name, offsets in inputs[mode].items():
-            latest = max(offset % period for offset in offsets)
+        for name, windows in inputs[mode].items():
+            latest = max(0, period - min(windows))
             lines.append(f"set_input_delay -clock tester -max {latest / 1000} {port(name)}")
         for name, offsets in outputs[mode].items():
             earliest = min(offset % period for offset in offsets)
@@ -107,7 +114,7 @@ def _tester_constraints(native, scan, reset):
     windows = [next(edge for edge in rises if edge > change) - change
                for change in enable_changes if rises and rises[-1] > change]
     if windows:
-        period = next(iter(intervals["capture"]))
+        period = min(intervals["capture"] | changes)
         enable_port = f"[get_ports [list {_quoted(enable)}]]"
         constraints["scan_enable"] = [
             f"set_input_delay -clock tester -max {max(0, period - min(windows)) / 1000} {enable_port}"
@@ -199,10 +206,11 @@ def screened_faults(directory, netlist, top, libraries, native, sites, classes, 
     for index, site in enumerate(sites):
         if site not in pins:
             continue
-        through = {mode: slacks[mode][site] for mode in _modes(classes[site]) if mode in slacks}
-        if "UNRESOLVED" in through.values():
+        # An empty through-query does not prove that a path is impossible.
+        through = {mode: slacks.get(mode, {}).get(site) for mode in _modes(classes[site])}
+        if any(value in (None, "UNRESOLVED", "NO_PATH") for value in through.values()):
             continue
-        slack = {mode: float(value) for mode, value in through.items() if value != "NO_PATH"}
+        slack = {mode: float(value) for mode, value in through.items()}
         if slack and all(math.isfinite(value) and value > delay_ps / 1000 + _RESERVE_NS for value in slack.values()):
             screened.extend((2 * index, 2 * index + 1))
             measured[site] = slack

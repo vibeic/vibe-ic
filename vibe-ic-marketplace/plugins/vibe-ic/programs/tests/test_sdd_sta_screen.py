@@ -107,9 +107,9 @@ CLASSES = {
     "d1.D": "data", "d2.D": "data", "d3.D": "data", "d4.D": "data", "si1.SI": "scan_path", "held.Z": "data",
     "se1.SE": "control", "rn1.RN": "control", "ck1.CLK": "clock"}
 SLACKS = {  # mode -> pin -> OpenSTA result
-    "capture": {"d1/D": "10.0", "d2/D": "4.4", "d3/D": "UNRESOLVED", "d4/D": "NO_PATH", "se1/SE": "NO_PATH",
-                "si1/SI": "NO_PATH", "rn1/RN": "NO_PATH", "held/Z": "NO_PATH"},
-    "shift": {"d1/D": "30.0", "d2/D": "40.0", "d3/D": "30.0", "d4/D": "NO_PATH", "se1/SE": "NO_PATH",
+    "capture": {"d1/D": "10.0", "d2/D": "4.4", "d3/D": "UNRESOLVED", "d4/D": "NO_PATH", "se1/SE": "50.0",
+                "si1/SI": "60.0", "rn1/RN": "NO_PATH", "held/Z": "NO_PATH"},
+    "shift": {"d1/D": "30.0", "d2/D": "40.0", "d3/D": "30.0", "d4/D": "NO_PATH", "se1/SE": "50.0",
               "si1/SI": "70.0", "rn1/RN": "NO_PATH", "held/Z": "NO_PATH"},
     "scan_enable": {"se1/SE": "19.5", "rn1/RN": "NO_PATH"},
 }
@@ -145,10 +145,10 @@ def test_slack_rule_per_class(monkeypatch, tmp_path):
     ids, slack = screen.screened_faults(tmp_path, "net.v", "top", [], {}, SITES, classes, {"held.Z"}, sdf, 4000,
                                         SCAN, "rst")
     index = {site: i for i, site in enumerate(SITES)}
-    # d1: both modes clear 4.5 ns; si1 and se1: their only timing mode clears it.
+    # d1, si1 and se1 clear 4.5 ns in every required mode.
     assert sorted(ids) == sorted(f for s in ("d1.D", "si1.SI", "se1.SE") for f in (2 * index[s], 2 * index[s] + 1))
-    assert slack == {"d1.D": {"capture": 10.0, "shift": 30.0}, "si1.SI": {"shift": 70.0},
-                     "se1.SE": {"scan_enable": 19.5}}
+    assert slack == {"d1.D": {"capture": 10.0, "shift": 30.0}, "si1.SI": {"capture": 60.0, "shift": 70.0},
+                     "se1.SE": {"capture": 50.0, "shift": 50.0, "scan_enable": 19.5}}
     # d2 (4.4 ns < 4 ns + 0.5 ns reserve), d3 (unresolved in one mode) and d4 (no path) are simulated.
     # Clock, asynchronous-reaching and excluded sites are never timed; scan enable times only scan-enable sites.
     assert asked["scan_enable"] == ["se1/SE"]
@@ -160,7 +160,7 @@ def test_a_defect_larger_than_the_slack_is_never_screened(monkeypatch, tmp_path)
     ids, slack = screen.screened_faults(tmp_path, "net.v", "top", [], {}, SITES, _classes(), set(), sdf, 30000,
                                         SCAN, "rst")
     # Only slacks above 30.5 ns in every mode survive: si1 (70 ns). d1 has 10 ns at capture.
-    assert slack == {"si1.SI": {"shift": 70.0}}
+    assert slack == {"si1.SI": {"capture": 60.0, "shift": 70.0}}
     ids, slack = screen.screened_faults(tmp_path, "net.v", "top", [], {}, SITES, _classes(), set(), sdf, 70000,
                                         SCAN, "rst")
     assert ids == [] and slack == {}
@@ -170,7 +170,9 @@ def test_screen_and_not_excited_faults_stay_undetected_in_the_population(monkeyp
     _, sdf = _fake_sta(monkeypatch, tmp_path)
     monkeypatch.setattr(grader, "held_sites", lambda *_: {"held.Z", "rn1.RN"})
     monkeypatch.setattr(grader, "held_ports", lambda _: {})
-    quiet, ids, slack = grader.small_delay_screen(tmp_path, NETLIST, "net.v", "top", LIBERTY, [], {}, SITES,
+    # The program holds this observable branch, but the design does not tie it.
+    design = NETLIST.replace("assign y = n5;", "BUF held (.I(tm), .Z(y));")
+    quiet, ids, slack = grader.small_delay_screen(tmp_path, design, "net.v", "top", LIBERTY, [], {}, SITES,
                                                   _classes(), ["rn1.RN"], sdf, 4000, SCAN, "rst")
     index = {site: i for i, site in enumerate(SITES)}
     # A held site is not excited, never slack-screened; rn1 is unmodeled and left to the grade.
@@ -281,3 +283,82 @@ def test_only_a_constant_output_may_stay_unconstrained():
     assert screen._incomplete("Error: unknown port\n", {"spi_miso"})
     assert screen._incomplete("Warning: missing set_input_delay on a\n", set())
     assert not screen._incomplete("Startpoint: f1\nslack (MET)\n", set())
+
+
+def test_unproven_no_path_and_missing_scan_enable_mode_never_screen(monkeypatch, tmp_path):
+    slacks = {mode: dict(pins) for mode, pins in SLACKS.items()}
+    slacks["capture"]["si1/SI"] = "NO_PATH"
+    _, sdf = _fake_sta(monkeypatch, tmp_path, slacks)
+    monkeypatch.setattr(screen, "_tester_constraints", lambda *_: {"shift": [], "capture": []})
+    ids, slack = screen.screened_faults(tmp_path, "net.v", "top", [], {}, SITES, _classes(), set(), sdf,
+                                        4000, SCAN, "rst")
+    assert ids == [0, 1] and set(slack) == {"d1.D"}
+
+
+def test_boundary_intervals_constrain_both_modes():
+    native = _program()
+    # Last shift launch at 200 ns. Capture now starts at 210 ns, first edge at 230 ns.
+    native["cycles"][2]["period"] = "50ns"
+    for cycle in native["cycles"][:3] + native["cycles"][5:]:
+        cycle["pins"][0]["events"][2]["time"] = "45ns"
+    constraints = screen._tester_constraints(native, SCAN, "rst")
+    assert all("-period 30" in lines[0] for lines in constraints.values())
+
+
+def test_structural_exclusions_never_held_or_slack_screened(monkeypatch, tmp_path):
+    sites = ["t1.ZN", "b2.Z", "y"]
+    classes = {s: {"class": "data", "reason": "functional fanout"} for s in sites}
+    monkeypatch.setattr(grader, "held_ports", lambda _: {})
+    asked, sdf = _fake_sta(monkeypatch, tmp_path, {mode: {"y": "10"} for mode in ("shift", "capture")})
+    netlist = NETLIST.replace("assign y = n5;", "assign y = a;")
+    for held in ({"t1.ZN", "b2.Z"}, set()):
+        monkeypatch.setattr(grader, "held_sites", lambda *_: held)
+        quiet, ids, _ = grader.small_delay_screen(tmp_path, netlist, "net.v", "top", LIBERTY, [], {}, sites,
+                                                 classes, [], sdf, 4000, SCAN, "rst")
+        assert quiet == [] and ids == [4, 5]
+        assert asked == {"capture": ["y"], "shift": ["y"]}
+
+
+@pytest.mark.parametrize("screened,expected", [([], False), ([3], True)])
+def test_compaction_replays_the_witness_screen(monkeypatch, tmp_path, screened, expected):
+    import flow_atpg
+    import sdd_pattern_select
+    from types import SimpleNamespace
+
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input/sdd_observations.json").write_text('{"loc_witnesses":"pool.json"}')
+    (tmp_path / "pool.json").write_text(json.dumps({"screened": screened}))
+    (tmp_path / "stil_roundtrip.json").write_text('{"readback_patterns":2}')
+    seen = []
+
+    def serial(project, candidate, **kwargs):
+        decoded = candidate / "serial/native_transition_serial_readback/native_stil_expanded.json"
+        decoded.parent.mkdir(parents=True)
+        decoded.write_text("{}")
+        return "", []
+
+    def grade(decoded, work, **options):
+        seen.append(options["sta_screen"])
+        work.mkdir()
+        (work / "production_test_grade.json").write_text("{}")
+        return {}, [], ""
+
+    def compact(source, replay, *, pattern_count):
+        replay([1])
+        return SimpleNamespace(patterns=[1])
+
+    monkeypatch.setattr(flow_atpg, "_serial_stil", serial)
+    monkeypatch.setattr(flow_atpg, "_grade_production_set", grade)
+    monkeypatch.setattr(sdd_pattern_select, "compact", compact)
+    options = {"config": {}, "state": {}, "parallel_scan": True, "sta_screen": True}
+    selected, _ = flow_atpg._compact_small_delay(tmp_path, tmp_path, tmp_path / "expanded.json", {}, options)
+    assert selected and seen == [expected] and options["sta_screen"]
+
+
+def test_screen_counts_use_fault_polarities_and_the_least_timed_slack():
+    result = grader._screen_counts(SITES, _classes(), [0, 1, 14], [8], {
+        "d1.D": {"capture": 10, "shift": 30}, "si1.SI": {"capture": 60, "shift": 70}})
+    assert result["screened_faults_by_class"] == {"clock": 0, "data": 2, "control": 0, "scan_path": 1}
+    assert result["held_faults_by_class"] == {"clock": 0, "data": 0, "control": 1, "scan_path": 0}
+    assert result["minimum_screened_slack_ns"] == 10
+    assert grader._screen_counts(SITES, None, [], [], {})["minimum_screened_slack_ns"] is None
