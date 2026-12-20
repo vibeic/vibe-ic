@@ -184,7 +184,10 @@ def test_the_agree_command_gives_table_evidence_for_the_build_that_compiled_the_
     binary = next((tmp_path / "w").rglob("grade_parallel.vvp"))
     result = lane_fault_sim.agree(binary, list(range(8)), tmp_path / "agree", jobs=2)
     assert result["evidence"]["records_compared"] == 8 and result["evidence"]["mismatches"] == 0, result["differences"]
-    assert result["identity"] and set(result["identity"]) <= {"store_revision", "ivl_version"}
+    # every key the run could read; vvp prints its version line on standard error
+    assert set(result["identity"]) == {"store_revision", "vvp_version", "ivl_version"}, result["identity"]
+    assert all(isinstance(value, str) and value for value in result["identity"].values()), result["identity"]
+    assert result["identity"]["vvp_version"].startswith("Icarus Verilog")
     assert json.loads((tmp_path / "agree" / "agreement.json").read_text())["evidence"] == result["evidence"]
 
 
