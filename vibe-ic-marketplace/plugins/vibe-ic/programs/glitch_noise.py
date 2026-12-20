@@ -1289,7 +1289,8 @@ def _brief(case):
 
 def _standard_b_brief(record):
     return {**{k: record.get(k) for k in ("tier", "verdict", "decided_by", "screen_v", "max_level_v", "decks", "legality")},
-            **({"screen_excluded": record["screen_excluded"]} if record.get("screen_excluded") else {})}
+            **({"screen_excluded": record["screen_excluded"]} if record.get("screen_excluded") else {}),
+            **({"candidate": record["candidate"]} if record.get("candidate") else {})}
 
 
 def _standard_b_summary(cases):
@@ -1304,7 +1305,8 @@ def _standard_b_summary(cases):
         counts[key] = counts.get(key, 0) + 1
     return {"standard_b": {"guards": decided[0]["standard_b"]["guards"],
                            "statement": "PASS here rests on the owner's declared guard bands over a calibrated "
-                                        "method (standard B), not on a proof",
+                                        "method (standard B), not on a proof; a decision-tier PASS names the numerics "
+                                        "that decided it (REF-B, or the PDK's candidate with its band and clearance)",
                            "by_tier_and_verdict": dict(sorted(counts.items())),
                            "cases": [_brief(c) for c in decided]}}
 
@@ -2248,9 +2250,18 @@ def _decide(case, result):
         for r in case["receivers"] for key in [f"{r['inst']}/{r['pin']}"] if key in case["bound_exceeded"]]
     _set(case, "FAIL" if failing else "PASS", "simulated", MARGIN_QUANTITY)
     if standard is not None and not failing:
-        _set(case, "PASS", "standard_b_decision",
-             "highest receiver level over the decision-tier native samples + declared g_align within every "
-             "receiver margin (standard B: a calibrated method, not a proof)")
+        if standard.get("candidate"):
+            closest = min(standard["candidate"].items(), key=lambda item: item[1]["clearance_v"] - item[1]["band_v"])
+            _set(case, "PASS", "standard_b_decision",
+                 f"decided by the {standard['decided_by']} candidate numerics: highest receiver level over the "
+                 "decision-tier native samples + declared g_align within every receiver margin by at least the "
+                 f"candidate band (closest {closest[0]}: level {closest[1]['level_v']:.4g} V, band "
+                 f"{closest[1]['band_v']:.4g} V, clearance {closest[1]['clearance_v']:.4g} V; standard B: a "
+                 "calibrated method, not a proof)")
+        else:
+            _set(case, "PASS", "standard_b_decision",
+                 "highest receiver level over the decision-tier native samples + declared g_align within every "
+                 "receiver margin under REF-B numerics (standard B: a calibrated method, not a proof)")
     case["failing_receivers"] = [{"cell": r["cell"], "inst": r["inst"], "pin": r["pin"], "margin_v": r["margin_v"],
                                   "simulated_v": measured[f"{r['inst']}/{r['pin']}"],
                                   "simulated_level_v": level[f"{r['inst']}/{r['pin']}"],
@@ -2501,6 +2512,8 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
     `start_delay` adds settling time before the aligned edges for an injected input pulse."""
     directory.mkdir(parents=True, exist_ok=True)
     t_switch, stop = 6e-9, 20e-9
+    # A candidate decision-tier deck (numerics "no_retry") that does not complete is not retried: the REF-B decks decide.
+    retry_allowed = not (numerics or {}).get("no_retry")
     vdd = max(lib["voltage"] for lib in libs)
     lead = -min([0.0, *(offsets or {}).values()])
     late = max([0.0, *(offsets or {}).values()])  # an edge after the instant keeps its full settling time
@@ -2612,7 +2625,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                 process = run_pass(deck_path, wave, attempt, False)
                 if _stopped(process):
                     return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
-                if not _transient_complete(process, wave):
+                if retry_allowed and not _transient_complete(process, wave):
                     # ngspice's own convergence aids, then one retry of the same circuit.
                     wave.unlink(missing_ok=True)
                     deck_path = directory / f"{attempt}_retry.sp"
@@ -2624,7 +2637,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                     process = run_pass(deck_path, wave, attempt, True)
                     if _stopped(process):
                         return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
-                if not _transient_complete(process, wave) and re.search(r"(?m)^VR_", text):
+                if retry_allowed and not _transient_complete(process, wave) and re.search(r"(?m)^VR_", text):
                     # A deck with an IO cell's own rails: more of ngspice's convergence aids (node shunts, gmin and
                     # source stepping), decision tier only; no wall-clock limit is added.
                     wave.unlink(missing_ok=True)
@@ -3584,8 +3597,11 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
 #                  a legal sample above a margin -> FAIL; otherwise NOT_MEASURED (inside a guard).
 #                  Where the PDK's TWO_STAGE entry sets "decision_tier", the same samples run first under
 #                  its candidate numerics, which decide only a PASS clear of every margin by g_align plus
-#                  the candidate band (candidate_standard_b_decides); every other case is decided by the
-#                  REF-B decks exactly as above.
+#                  the candidate band max(2 x candidate_error_v, 1 % of the margin)
+#                  (candidate_standard_b_decides). A candidate PASS inside the band, any candidate FAIL or
+#                  NOT_MEASURED, and an incomplete candidate deck (never retried) are decided by the REF-B
+#                  decks exactly as above. A candidate decision names the candidate as decided_by, with
+#                  each receiver's level, band and clearance.
 # Limits are unchanged: the receiver INPUT level (quiet level plus bump) against its margin.
 GUARD_CONVENTION = "distributed_glitch_guard_bands"
 _CONVENTIONS = Path(__file__).resolve().parent.parent / "flow" / "rtl_conventions.json"
@@ -4516,26 +4532,36 @@ def candidate_decides(case, result, two_stage):
     return True
 
 
-def candidate_standard_b_decides(case, result, two_stage, guards):
-    """A candidate-numerics standard B decision decides only a clear PASS (TWO_STAGE "decision_tier"): every sample
-    complete with no retry, and every receiver's highest sampled level plus the declared alignment guard farther than
-    the candidate band, max(2 x candidate_error_v, 1 % of its margin), below its margin. A FAIL, NOT_MEASURED or any
-    closer case is decided by the REF-B decision tier."""
+def candidate_standard_b_clearance(case, result, two_stage, guards):
+    """{receiver: {level_v, guard_v, band_v, clearance_v}} of a candidate-numerics standard B decision that may decide
+    (TWO_STAGE "decision_tier"), else None. It may decide only a PASS with every sample complete and no retry;
+    clearance_v = margin - (highest sampled level + declared alignment guard), band_v = max(2 x candidate_error_v,
+    1 % of the margin)."""
     record = result.get("standard_b") or {}
     if record.get("tier") != "decision" or record.get("verdict") != "PASS" or not case["receivers"]:
-        return False
+        return None
     if any(item["retry"] for item in result.get("passes", ())):
-        return False
+        return None
     level = record.get("max_level_v") or {}
+    out = {}
     for r in case["receivers"]:
         key = f"{r['inst']}/{r['pin']}"
         margin = r.get("margin_v")
         if key not in level or margin is None:
-            return False
-        band = max(2 * two_stage["candidate_error_v"], 0.01 * margin)
-        if level[key] + _align_guard(guards, margin) > margin - band:
-            return False
-    return True
+            return None
+        guard = _align_guard(guards, margin)
+        out[key] = {"level_v": level[key], "guard_v": guard,
+                    "band_v": max(2 * two_stage["candidate_error_v"], 0.01 * margin),
+                    "clearance_v": margin - (level[key] + guard)}
+    return out
+
+
+def candidate_standard_b_decides(case, result, two_stage, guards):
+    """A candidate-numerics standard B decision decides only a clear PASS: every receiver's clearance at least its
+    candidate band (candidate_standard_b_clearance). A FAIL, NOT_MEASURED, an incomplete or retried sample, or any
+    closer case is decided by the REF-B decision tier."""
+    clearance = candidate_standard_b_clearance(case, result, two_stage, guards)
+    return clearance is not None and all(c["clearance_v"] >= c["band_v"] for c in clearance.values())
 
 
 def reference_decides(case, result, base_error_v):
@@ -4740,18 +4766,21 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 if judgement_shadow is not None:
                     record_shadow(trial, trial, (), numerics=two_stage, model_path=candidate_models)
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
-        def aligned_and_decision(numerics, root):
+        def aligned_and_decision(numerics, root, retry=True):
             """The all-aligned deck, the window stage and standard B's decision tier, all under `numerics`, in
             `root`: (aligned, result, stepped, the model file the decks used). Each call starts from the corner's
-            reduced model file, so a candidate deck that needs the full file never moves the REF-B decks to it."""
+            reduced model file, so a candidate deck that needs the full file never moves the REF-B decks to it.
+            Without `retry` an incomplete deck is neither retried with convergence aids nor with the full model file."""
             models = deck_models
+            if not retry:
+                numerics = {**numerics, "no_retry": True}
             place_w = root / "window"
             def original_aligned():
                 return simulate_case(case, spef, libs, cells_path, models, power, ground, ports,
                                      root, run, place, slews, timing=timing, numerics=numerics,
                                      **({"stop_probe": True} if distributed and len(case["aggressors"]) > 1 else {}))
             aligned = original_aligned()
-            if has_reduced_models and models != models_path and aligned.get("error"):
+            if retry and has_reduced_models and models != models_path and aligned.get("error"):
                 models = models_path
                 aligned = original_aligned()
             stepped = stepped_aggressors(case, spef, libs, ports)
@@ -4813,12 +4842,16 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             # The candidate numerics first (TWO_STAGE "decision_tier"): they decide only a standard B PASS that clears
             # every margin by the alignment guard plus the candidate band; everything else is decided by the unchanged
             # REF-B decision tier below, as before.
-            trial_aligned, trial, trial_stepped, trial_models = aligned_and_decision(two_stage, deck_dir / "candidate")
+            trial_aligned, trial, trial_stepped, trial_models = aligned_and_decision(two_stage, deck_dir / "candidate",
+                                                                                     retry=False)
             spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
             if candidate_standard_b_decides(case, trial, two_stage, guards):
                 if judgement_shadow is not None:
                     record_shadow(trial_aligned, trial, trial_stepped, numerics=two_stage, model_path=trial_models)
-                return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
+                disclosed = {**trial["standard_b"], "decided_by": two_stage["candidate"],
+                             "candidate": candidate_standard_b_clearance(case, trial, two_stage, guards)}
+                return {**trial, "standard_b": disclosed, "passes": spent, "numerics": two_stage["candidate"],
+                        "stage_seconds": timing}
         aligned, result, stepped, deck_models = aligned_and_decision(precision, deck_dir)
         if distributed or not two_stage:
             if judgement_shadow is not None:
