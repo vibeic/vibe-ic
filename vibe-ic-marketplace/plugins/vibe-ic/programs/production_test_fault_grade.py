@@ -2172,9 +2172,18 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         _prepare_fault_shards(directory, report, bench_run, plusargs, spans, sites, facts, crashes)
         report.update(status="NOT_MEASURED", detail="Native controls passed; awaiting the prepared fault spans.")
         return report
+    # The exact lane engine grades the same spans when its scope guard holds; else Icarus runs them.
+    import lane_fault_sim
+    lanes = lane_fault_sim.span_results(
+        bench_run, spans, jobs=jobs, report=report, native=lambda span: run(span, bench_run),
+        validate=(lambda records, out: _scan_walk(records, out, bench_run, facts))
+        if facts.get("row_checks") is not None else None,
+        refuse="SDF delays" if sdf else "all-hits matrix" if all_hits else "fresh time-zero replay" if fresh
+        else "small delay defect" if model == "transition" and not gross else None)
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         report = _fault_report(report, sites, facts, golden[0][5], fresh, spans,
-                               pool.map(lambda span: run(span, bench_run), spans), crashes, vvp, bench_run["binary"])
+                               lanes if lanes is not None else pool.map(lambda span: run(span, bench_run), spans),
+                               crashes, vvp, bench_run["binary"])
     if all_hits and report["status"] == "PASS":
         report["fault_hits"] = _matrix_report(
             (_hit_lines((directory / f"{bench_run['prefix']}_{first}_{last}.log").read_text())
