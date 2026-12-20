@@ -427,13 +427,14 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
 SDD_GRADED_SELECTION = "reports/phase2/dft/sdd_graded_selection.json"
 
 
-def _loc_selection(project, report):
-    """The LOC set a transition report exports: its compaction record and each model file's SHA-256 in order."""
-    import hashlib
-
-    return {"loc_compaction": report.get("loc_compaction"),
-            "models": [hashlib.sha256((Path(project) / model["path"]).read_bytes()).hexdigest()
-                       for model in (report.get("native_two_pattern_models") or {}).get("models") or []]}
+def _loc_selection(report):
+    """The LOC set a transition report exports: the kind of compaction and each model's SHA-256 in order, as
+    the report records them (the model files need not be present). A model without a digest makes no set."""
+    compaction = report.get("loc_compaction")
+    digests = [model.get("sha256") for model in (report.get("native_two_pattern_models") or {}).get("models") or []]
+    return {"loc_compaction": compaction if isinstance(compaction, dict) else
+                              "original models retained" if isinstance(compaction, str) else None,
+            "models": digests if all(isinstance(digest, str) for digest in digests) else None}
 
 
 def _loc_note(report):
@@ -446,21 +447,41 @@ def _loc_note(report):
     return f"LOC patterns: {count} generated, no compaction attempted. "
 
 
-def _graded_selection_step(project, shipped):
-    """Step 98 ships the transition set; its small-delay claim holds only for the set Step 73 graded."""
+def _small_delay_claim(project, shipped):
+    """Step 98's small-delay claim: Step 73's native grade status, and (when Step 98 exported a transition
+    set) that set equals the one Step 73 exported and graded (a witness selection grades a subset of it)."""
     try:
         graded = json.loads((Path(project) / SDD_GRADED_SELECTION).read_text())
-    except (OSError, ValueError) as exc:
-        graded, why = None, f"no readable record of the set Step 73 graded ({type(exc).__name__})"
-    else:
-        why = "the shipped transition patterns differ from the set Step 73 graded"
-    if graded == shipped:
-        return None
-    size = lambda record: (f"{len(record['models'])} models, compaction {record.get('loc_compaction')}"
-                           if isinstance(record, dict) and isinstance(record.get("models"), list) else "none")
-    return {"name": "small_delay graded pattern set", "ran": False, "exit_code": None, "status": "NOT_MEASURED",
-            "detail": f"Small-delay coverage is not measured for the shipped set: {why} "
-                      f"(graded: {size(graded)}; shipped: {size(shipped)})."}
+        status = graded["status"]
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return [{"name": "small_delay native grading", "ran": False, "exit_code": None, "status": "NOT_MEASURED",
+                 "detail": f"No readable record of Step 73's native small-delay grade ({type(exc).__name__})."}]
+    steps = []
+    if status != "PASS":
+        failed = status in {"ERROR", "FAIL"}
+        steps.append({"name": "small_delay native grading", "ran": failed, "exit_code": 1 if failed else None,
+                      "status": "FAIL" if failed else "NOT_MEASURED",
+                      "detail": f"Step 73 native small-delay grade status {status}."})
+    selection = {key: graded.get(key) for key in ("loc_compaction", "models")}
+    if shipped is not None and (shipped["models"] is None or selection != shipped):
+        size = lambda record: (f"{len(record['models'])} models, compaction {record['loc_compaction']}"
+                               if isinstance(record["models"], list) else "no model digests")
+        steps.append({"name": "small_delay graded pattern set", "ran": False, "exit_code": None,
+                      "status": "NOT_MEASURED",
+                      "detail": "Small-delay coverage is not measured for the shipped set: the shipped transition "
+                                f"patterns differ from the set Step 73 graded (graded: {size(selection)}; "
+                                f"shipped: {size(shipped)})."})
+    return steps
+
+
+def _record_small_delay_grade(project, report, metrics, steps):
+    """Step 73's native grade status and the transition set it graded, for Step 98 (_small_delay_claim)."""
+    status = ("FAIL" if any(item["status"] == "FAIL" for item in steps) else
+              "PASS" if steps and all(item["status"] == "PASS" for item in steps)
+              and "sdd_graded_fault_coverage" in metrics else "NOT_MEASURED")
+    record = Path(project) / SDD_GRADED_SELECTION
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"status": status, **_loc_selection(report)}, indent=1) + "\n")
 
 
 def transition(project, directory, *, state, config, canonical_report=True, fault_dropping=False,
@@ -747,6 +768,8 @@ def small_delay(project, directory, *, config, state=None, sta_screen=True, faul
     import sdd_atpg_run as producer
     from flow_engine import document_value
 
+    # Written again only by a native grade below: no return may leave an earlier run's record behind.
+    (Path(project) / SDD_GRADED_SELECTION).unlink(missing_ok=True)
     source = project / "reports/phase2/dft/path_delay_coverage.json"
     clock = (config or {}).get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
@@ -864,7 +887,6 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
         from atpg_pattern_replay import _context
         import sdf_gate_sim as native_sdf
 
-        (project / SDD_GRADED_SELECTION).unlink(missing_ok=True)
         _context(project, state, config)
         cells = native_sdf.netlist_used_cells(Path(state["nl"]).read_text())
         if native_sdf.gf180_timing_families(cells):
@@ -888,9 +910,6 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
                     if json.loads((path.parent / "stil_roundtrip.json").read_text()).get("form") == "serial_scan_protocol"]
         if serial_steps or len(expanded) != 1:
             raise StepException("serial transition STIL not produced and read back: " + serial_detail)
-        graded_selection = project / SDD_GRADED_SELECTION
-        graded_selection.parent.mkdir(parents=True, exist_ok=True)
-        graded_selection.write_text(json.dumps(_loc_selection(project, report), indent=1) + "\n")
     except (StepException, OSError, ValueError, KeyError) as exc:
         step["detail"] = f"Native SDD fault simulation has no tester pattern set: {exc}"
         return {}, [step], step["detail"]
@@ -925,6 +944,7 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
     if _coverage_number(metrics.get("sdd_native_coverage_lower")):
         metrics["sdd_graded_fault_coverage"] = metrics["sdd_native_coverage_lower"]
+    _record_small_delay_grade(project, report, metrics, steps)
     return metrics, steps, ("Native small-delay-defect fault simulation at " + str(corner) + ": " + _loc_note(report)
                             + detail.replace("Production transition set", "transition set"))
 
@@ -1786,7 +1806,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
             if model == "transition":
                 details.append(_loc_note(report))
                 if "small_delay" in required and report.get("verdict") == "PASS":
-                    shipped = _loc_selection(project, report)
+                    shipped = _loc_selection(report)
             if model == "stuck_at":
                 verdict = ("ERROR" if report.get("atpg_exit") not in (None, 0) else
                            "PASS" if report.get("atpg_exit") == 0 and report.get("coverage_measured") is True
@@ -1819,21 +1839,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
             missing.append({"name": model + " native patterns", "ran": False, "exit_code": None,
                             "status": "NOT_MEASURED", "detail": str(exc)})
     if "small_delay" in required:
-        try:
-            grade = json.loads((project / "reports/phase2/dft/sdd_coverage.json").read_text())
-            verdict = grade.get("verdict")
-            if verdict != "PASS":
-                failed = verdict in {"ERROR", "FAIL"}
-                missing.append({"name": "small_delay native grading", "ran": failed,
-                    "exit_code": 1 if failed else None, "status": "FAIL" if failed else "NOT_MEASURED",
-                    "detail": "Native small-delay grading verdict " + str(verdict)})
-            if not grade.get("sdd_records"):
-                raise StepException("Native small-delay grading has no path population")
-            if shipped is not None and (step := _graded_selection_step(project, shipped)):
-                missing.append(step)
-        except (StepException, OSError, ValueError) as exc:
-            missing.append({"name": "small_delay native patterns", "ran": False, "exit_code": None,
-                            "status": "NOT_MEASURED", "detail": str(exc)})
+        missing.extend(_small_delay_claim(project, shipped))
     for model in sorted(required - {"stuck_at", "transition", "path_delay", "small_delay"}):
         missing.append({"name": str(model) + " native patterns", "ran": False, "exit_code": None,
                         "status": "NOT_MEASURED", "detail": "No native pattern importer for this fault model."})

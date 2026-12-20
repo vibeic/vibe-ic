@@ -152,10 +152,9 @@ def test_non_fault_models_do_not_acquire_an_export_or_roundtrip_claim(tmp_path, 
 
 def test_small_delay_preparation_does_not_claim_a_replay_that_did_not_happen(tmp_path, monkeypatch):
     _, state, config = _subject(tmp_path, monkeypatch, required=("transition", "small_delay"))
-    (tmp_path / "reports/phase2/dft/sdd_coverage.json").write_text(json.dumps({
-        "verdict": "PASS", "sdd_records": [{"path": 1}]}))
-    # Step 73 graded the same (empty) LOC set this stub transition report ships.
-    (tmp_path / flow_atpg.SDD_GRADED_SELECTION).write_text(json.dumps({"loc_compaction": None, "models": []}))
+    # Step 73's native grade passed on the same (empty) LOC set this stub transition report ships.
+    (tmp_path / flow_atpg.SDD_GRADED_SELECTION).write_text(
+        json.dumps({"status": "PASS", "loc_compaction": None, "models": []}))
     # No path-delay report exists, so nothing of the path-delay population was prepared.
     directory = tmp_path / "prepared"
     directory.mkdir()

@@ -188,7 +188,7 @@ _MODULE = {
 }
 
 
-def _producer(tmp_path, monkeypatch, dropping, answers=None, cover=None, rc=None, truncated=()):
+def _producer(tmp_path, monkeypatch, dropping, answers=None, cover=None, rc=None, truncated=(), write_models=False):
     pytest.importorskip("librelane")
     import tdf_logic_sim
 
@@ -218,6 +218,9 @@ def _producer(tmp_path, monkeypatch, dropping, answers=None, cover=None, rc=None
         scripts = [script for script, _ in outputs] or [command.split("/work/", 1)[1].strip("'")]
         text_out, code = [], 0
         for script in scripts:
+            if write_models:  # what the SAT model export would leave: one file per -dump_json
+                for model in re.findall(r"-dump_json /work/(\S+)", (project / script).read_text()):
+                    (project / model).write_text(model)
             log = [tdf._SETUP_MARKER]
             last = None
             for net, kind in re.findall(r"log VIBEICTDF (\S+) (STR|STF)", (project / script).read_text()):
@@ -271,6 +274,18 @@ def test_report_fields_in_both_modes(tmp_path, monkeypatch):
     assert drop["detected"] == single["detected"] and drop["tdf_test_coverage_pct"] == single["tdf_test_coverage_pct"]
     assert [(item["pattern"], item["by"]) for item in drop["fault_detection_evidence"]] == [
         (0, "sat"), (0, "simulation"), (0, "simulation"), (1, "sat"), (1, "simulation"), (1, "simulation")]
+
+
+@pytest.mark.parametrize("dropping", [False, True])
+def test_the_report_names_each_exported_model_by_its_digest(tmp_path, monkeypatch, dropping):
+    import hashlib
+
+    code, report = _producer(tmp_path, monkeypatch, dropping, write_models=True,
+                             cover={0: {0, 1, 2}, 3: {3, 4, 5}} if dropping else None)
+    models = report["native_two_pattern_models"]["models"]
+    assert code == 0 and models and not report["native_two_pattern_models"]["missing_models"]
+    assert [model["sha256"] for model in models] == [
+        hashlib.sha256((tmp_path / model["path"]).read_bytes()).hexdigest() for model in models]
 
 
 @pytest.mark.parametrize("case,status,exit_code", [
@@ -523,31 +538,114 @@ def test_step98_compacts_only_for_a_small_delay_requirement(tmp_path, monkeypatc
     assert seen[0]["compact_loc"] is ("small_delay" in models)
 
 
-def _selection_report(tmp_path, data, compaction, folder):
-    (tmp_path / folder).mkdir()
-    models = []
-    for index, content in enumerate(data):
-        (tmp_path / folder / f"{index}.v").write_text(content)
-        models.append({"path": f"{folder}/{index}.v"})
-    return {"loc_compaction": compaction, "native_two_pattern_models": {"models": models}}
+def _selection_report(digests, compaction, folder="phase2/stage2/dft/tdf/models-x"):
+    """A transition report naming models by digest; no model file exists."""
+    return {"verdict": "PASS", "loc_compaction": compaction, "native_two_pattern_models": {
+        "models": [{"path": f"{folder}/{index:06d}.json", "sha256": digest} for index, digest in enumerate(digests)]}}
 
 
-def test_step98_refuses_a_small_delay_claim_for_a_set_step73_did_not_grade(tmp_path):
+def _graded_record(tmp_path, status, report):
     import flow_atpg
 
-    graded = flow_atpg._loc_selection(tmp_path, _selection_report(tmp_path, ["A", "B"], {"original": 3, "selected": 2}, "step73"))
-    step = flow_atpg._graded_selection_step(tmp_path, graded)
-    assert step["status"] == "NOT_MEASURED" and "no readable record" in step["detail"]
     record = tmp_path / flow_atpg.SDD_GRADED_SELECTION
-    record.parent.mkdir(parents=True)
-    record.write_text(json.dumps(graded))
-    # Step 98 regenerates its own model files; identical bytes in another folder are the same set.
-    same = _selection_report(tmp_path, ["A", "B"], {"original": 3, "selected": 2}, "step98")
-    assert flow_atpg._graded_selection_step(tmp_path, flow_atpg._loc_selection(tmp_path, same)) is None
-    for shipped in (_selection_report(tmp_path, ["A", "C"], {"original": 3, "selected": 2}, "bytes"),
-                    _selection_report(tmp_path, ["A", "B", "C"], "Original models retained: x", "fallback")):
-        step = flow_atpg._graded_selection_step(tmp_path, flow_atpg._loc_selection(tmp_path, shipped))
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"status": status, **flow_atpg._loc_selection(report)}))
+
+
+def test_step98_claims_small_delay_only_for_the_set_step73_graded_with_a_pass(tmp_path):
+    import flow_atpg
+
+    cover = {"original": 3, "selected": 2}
+    claim = lambda report: flow_atpg._small_delay_claim(tmp_path, flow_atpg._loc_selection(report))
+    step, = claim(_selection_report(["a", "b"], cover))
+    assert step["status"] == "NOT_MEASURED" and "No readable record" in step["detail"]
+    _graded_record(tmp_path, "PASS", _selection_report(["a", "b"], cover, "step73"))
+    # Step 98 regenerates its own model files; the same digests in another folder are the same set.
+    assert claim(_selection_report(["a", "b"], cover, "step98")) == []
+    for shipped in (_selection_report(["a", "c"], cover), _selection_report(["a", "b", "c"], "Original models retained: x"),
+                    _selection_report(["a", None], cover)):
+        step, = claim(shipped)
         assert step["status"] == "NOT_MEASURED" and "differ from the set Step 73 graded" in step["detail"]
+    # Both fell back to the original models: the reason text (it can name a run's path) is not compared.
+    _graded_record(tmp_path, "PASS", _selection_report(["a"], "Original models retained: /run/1/core.v"))
+    assert claim(_selection_report(["a"], "Original models retained: /run/2/core.v")) == []
+    # Step 73's native grade decides; a set Step 73 only prepared or failed carries no claim.
+    for status, verdict in (("NOT_MEASURED", "NOT_MEASURED"), ("FAIL", "FAIL")):
+        _graded_record(tmp_path, status, _selection_report(["a"], None))
+        step, = claim(_selection_report(["a"], None))
+        assert (step["name"], step["status"], step["ran"]) == ("small_delay native grading", verdict, verdict == "FAIL")
+    # Without a set of its own (its transition generation failed) Step 98 still needs Step 73's PASS.
+    assert flow_atpg._small_delay_claim(tmp_path, None)[0]["status"] == "FAIL"
+
+
+def test_a_step73_return_before_its_grade_leaves_no_earlier_record(tmp_path, monkeypatch):
+    import flow_atpg
+    import flow_engine
+    import sdd_atpg_run
+
+    config = {"CLOCK_PORT": "clk", "DESIGN_NAME": "core", "DEFAULT_CORNER": "nom_tt"}
+    record = tmp_path / flow_atpg.SDD_GRADED_SELECTION
+    # No path-delay report: small_delay returns first.
+    _graded_record(tmp_path, "PASS", _selection_report(["a"], None))
+    flow_atpg.small_delay(tmp_path, tmp_path, config=config)
+    assert not record.exists()
+    # The default corner's SDF is missing: the native grade returns before it starts.
+    (tmp_path / "reports/phase2/dft/path_delay_coverage.json").write_text("{}")
+    monkeypatch.setattr(flow_engine, "document_value", lambda *args, **kwargs: None)
+    monkeypatch.setattr(sdd_atpg_run, "run_sdd_atpg", lambda *args: (0, {"margin_ns": 4}))
+    _graded_record(tmp_path, "PASS", _selection_report(["a"], None))
+    (tmp_path / "n.v").write_text("module core; endmodule")
+    result = flow_atpg.small_delay(tmp_path, tmp_path, config=config, state={"nl": str(tmp_path / "n.v"), "sdf": {}})
+    assert result["native_steps"][-1]["status"] == "NOT_MEASURED" and not record.exists()
+    step, = flow_atpg._small_delay_claim(tmp_path, flow_atpg._loc_selection(_selection_report(["a"], None)))
+    assert step["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_step73_records_a_sharded_grade_without_the_phase_a_model_files(tmp_path, monkeypatch, merged):
+    """Re-entry on a prepared shard directory: the report travels, the model files it names do not."""
+    pytest.importorskip("librelane")
+    import atpg_pattern_replay
+    import flow_atpg
+    import sdd_shards
+    import sdf_gate_sim
+
+    root = tmp_path / "prepared"
+    report = _selection_report(["a" * 64, "b" * 64], {"original": 3, "selected": 2})
+    for name in sdd_shards.PREPARED:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("{}")
+    (root / sdd_shards.PREPARED[0]).write_text(json.dumps(report))
+    (root / sdd_shards.PREPARED[3]).write_text(json.dumps({"form": "serial_scan_protocol"}))
+    (root / sdd_shards.GRADE).mkdir(parents=True)
+    (root / sdd_shards.GRADE / "fault_shards.json").write_text("{}")
+    monkeypatch.setenv("VIBEIC_SDD_SHARDS", str(root))
+    monkeypatch.setenv("VIBEIC_SDD_SHARD_SPANS", "2")
+    monkeypatch.setattr(sdd_shards.SddShards, "check", lambda self, *inputs: None)
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *args: ())
+    monkeypatch.setattr(atpg_pattern_replay, "_context", lambda *args: None)
+    monkeypatch.setattr(sdf_gate_sim, "gf180_timing_families", lambda cells: set())
+    monkeypatch.setattr(flow_atpg, "read_expanded", lambda path: {"scan_chains": []})
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", lambda *args: None)
+    monkeypatch.setattr(flow_atpg, "_screen_misses_floor", lambda *args: False)
+    monkeypatch.setattr(flow_atpg, "transition", lambda *args, **kwargs: pytest.fail("generated again"))
+    step = {"name": "grade", "ran": True, "exit_code": 0, "status": "PASS" if merged else "NOT_MEASURED"}
+    monkeypatch.setattr(flow_atpg, "_sharded_small_delay", lambda *args, **kwargs: (
+        {"production_test_transition_coverage_lower": 99.5} if merged else {}, [step], "route "))
+    (tmp_path / "steps").mkdir()
+    sdf = tmp_path / "nom.sdf"
+    sdf.write_text("(DELAYFILE)")
+    (tmp_path / "n.v").write_text("module core; endmodule")
+    metrics, steps, _ = flow_atpg._native_small_delay(
+        tmp_path, tmp_path / "steps", state={"nl": str(tmp_path / "n.v"), "sdf": {"nom_tt": str(sdf)}},
+        config={"CLOCK_PORT": "clk", "DESIGN_NAME": "core", "DEFAULT_CORNER": "nom_tt"}, margin_ns=4.0)
+    assert not any(tmp_path.rglob("000000.json"))
+    assert [item["status"] for item in steps] == [step["status"]]
+    record = json.loads((tmp_path / flow_atpg.SDD_GRADED_SELECTION).read_text())
+    assert record == {"status": "PASS" if merged else "NOT_MEASURED",
+                      "loc_compaction": {"original": 3, "selected": 2}, "models": ["a" * 64, "b" * 64]}
+    claim = flow_atpg._small_delay_claim(tmp_path, flow_atpg._loc_selection(report))
+    assert claim == [] if merged else [item["status"] for item in claim] == ["NOT_MEASURED"]
 
 
 def test_loc_note_discloses_generated_kept_and_fallback():

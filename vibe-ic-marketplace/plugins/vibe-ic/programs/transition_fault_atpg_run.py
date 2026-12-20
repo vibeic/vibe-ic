@@ -107,6 +107,7 @@ import vibeic_temp as _vtmp
 import shlex
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -2039,6 +2040,10 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
         selected, base["loc_compaction"] = loc_compaction(project, models, simulation, results, len(faults))
         if isinstance(base["loc_compaction"], dict):
             models = model_ports["models"] = selected
+    for model in model_ports["models"]:
+        # The exported set's identity travels with this report (Step 98 compares it with Step 73's)
+        # where the model files do not, as in a sharded Step 73 merge.
+        model["sha256"] = hashlib.sha256((project / model["path"]).read_bytes()).hexdigest()
 
     cov = coverage_math(det, red, abort)
     base.update(cov)
