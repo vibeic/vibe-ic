@@ -3426,15 +3426,15 @@ def window_bound(case, spef, slews, waves, reach, stepped=frozenset()):
     offsets, ages = {}, {}
     for agg in case["aggressors"]:
         series = [max(v, 0.0) for v in h[agg["net"]][worst["node"]][:n]]
+        series += [series[-1]] * (n - len(series))  # as the bound: an age past the response meets its last value
         span = spans[agg["net"]]
         if span is None:
-            allowed = range(len(series))
+            allowed = range(n)
         else:
             first = int(math.floor(((span[0] - lag[agg["net"]]) % period) / dt))
             width = int(math.ceil((span[1] - span[0]) / dt)) + 1
             allowed = [(index - first - k) % n for k in range(width + 1)]
-            allowed = [u for u in allowed if u < len(series)]
-        age = max(allowed, key=lambda u: series[u], default=0)
+        age = max(allowed, key=lambda u: series[u])
         ages[agg["net"]] = age * dt
         # The placement is the argmax over the grid-padded window, so it is never short of the
         # exact-window worst (it may sit up to ~2 grid steps outside the window, conservatively).
@@ -3919,7 +3919,7 @@ def _screen_values(case, spef, slews, h, dt, lag, root, facts):
     def positive(series):
         series = np.maximum(series, 0.0)
         return series[:n] if len(series) >= n else np.concatenate([series, np.full(n - len(series), series[-1])])
-    totals, out["U_win_v"] = {}, {}
+    out["U_win_v"] = {}
     for node in nodes:
         total, older = np.zeros(n), 0.0
         for a in aggs:
@@ -3933,28 +3933,63 @@ def _screen_values(case, spef, slews, h, dt, lag, root, facts):
                 width = int(math.ceil((span[1] - span[0]) / dt)) + 1
                 term = np.roll(_sliding_window_max(cut, min(width, n - 1)), low)
             total = total + term
-        totals[node] = total
         out["U_win_v"][node] = float(total.max()) + older
     worst = max(receivers, key=lambda r: out["U_win_v"][r["node"]] / r["margin_v"])
-    total = totals[worst["node"]]
-    index = int(np.argmax(total))
-    offsets = {}
-    for a in aggs:
-        cut = np.maximum(h[a][worst["node"]], 0.0)[:n]
-        span = spans[a]
-        if span is None:
-            age = int(np.argmax(cut))
-        else:
-            first = int(math.floor(((span[0] - lag[a]) % period) / dt))
-            width = int(math.ceil((span[1] - span[0]) / dt)) + 1
-            allowed = (index - first - np.arange(width + 1)) % n
-            allowed = allowed[allowed < len(cut)]
-            age = int(allowed[int(np.argmax(cut[allowed]))]) if len(allowed) else 0
-        offsets[a] = lag[a] - age * dt
+    offsets = _window_offsets({a: h[a][worst["node"]] for a in aggs}, spans, period, dt, lag)
     base = min(offsets.values())
     out["offsets_win_s"] = {a: offsets[a] - base for a in aggs}
     out["worst_win"] = f"{worst['inst']}/{worst['pin']}"
     return out
+
+
+def _window_offsets(h, spans, period, dt, lag):
+    """{aggressor: its edge's 50 % point relative to the instant} of the linear model's worst LEGAL placement at one
+    receiver (the decision tier's linear_worst_window sample); h {aggressor: its response there on the grid dt}.
+    An aggressor with a bounded window crosses inside it, modulo the period: on the grid, or at the window's centre
+    where no grid point falls inside. The instant is where the sum of each aggressor's highest response over the
+    positions its window allows is largest (U_win's construction without its grid padding, so the instant is never
+    chosen from an outside position); there each aggressor takes the allowed position of highest response. Where that
+    highest value is only the response's tail (the window lies further from the instant than the response is long),
+    every tail position is as good, and it takes the one nearest the other aggressors' edges, a whole period later
+    where that is nearer, so the deck stays short. An aggressor without a bounded window sits at its own peak."""
+    import numpy as np
+    n = int(round(period / dt))
+    padded, total = {}, np.zeros(n)
+    for a, series in h.items():
+        series = np.maximum(np.asarray(series, dtype=float), 0.0)
+        padded[a] = (series[:n] if len(series) >= n else
+                     np.concatenate([series, np.full(n - len(series), series[-1])]), len(series))
+        if spans[a] is not None:  # term[i] = max over the grid ages i - k, k in [first, last], the window allows
+            lo, hi = spans[a]
+            start = ((lo - lag[a]) % period) / dt
+            first, last = math.ceil(start), math.floor(start + (hi - lo) / dt)
+            if last < first:
+                term = np.roll(padded[a][0], math.ceil(start + (hi - lo) / dt / 2))
+            else:
+                term = np.roll(_sliding_window_max(padded[a][0], last - first), first)
+            total = total + term
+    instant = int(np.argmax(total)) * dt
+    fixed, free = {}, {}
+    for a, (values, length) in padded.items():
+        if spans[a] is None:
+            fixed[a] = lag[a] - int(np.argmax(values)) * dt
+            continue
+        lo, hi = spans[a]
+        oldest = (instant + lag[a] - lo) % period  # the age at which its edge crosses at lo
+        steps = np.arange(math.ceil((oldest - (hi - lo)) / dt), math.floor(oldest / dt) + 1)
+        ages = (steps % n) * dt if len(steps) else np.array([(oldest - (hi - lo) / 2) % period])
+        index = steps % n if len(steps) else np.array([int(ages[0] // dt) % n])
+        best = values[index].max()
+        if ((index >= length) & (values[index] == best)).any():
+            free[a] = lag[a] - ages[index >= length]
+        else:
+            fixed[a] = lag[a] - ages[values[index] == best].min()
+    low, high = (min(fixed.values()), max(fixed.values())) if fixed else (0.0, 0.0)
+    for a, candidates in free.items():
+        candidates = np.concatenate([candidates, candidates + period])
+        distance = np.maximum(np.maximum(low - candidates, candidates - high), 0.0)
+        fixed[a] = candidates[np.lexsort((np.abs(candidates), distance))[0]]
+    return {a: float(fixed[a]) for a in h}
 
 
 def screen_value(screen, node):
@@ -3998,10 +4033,26 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     return screen, screen_clears(case, screen, guards, reach)
 
 
+def _windows_admit(spans, period, crossings):
+    """True when one common shift T puts every crossing inside its own window in some cycle (arrival windows
+    repeat every clock period): (crossing + T - lo) mod period <= hi - lo for every aggressor. Each window is
+    shorter than the period (_window_spans), so the shifts a window allows form one arc of the circle, and a
+    non-empty intersection of arcs contains the start of one of them: those starts are the only shifts tried.
+    One shift without the period (main's test) is kept as it was, so nothing it admits is lost to rounding."""
+    if max(lo - crossings[net] for net, (lo, _) in spans.items()) <= min(
+            hi - crossings[net] for net, (_, hi) in spans.items()):
+        return True
+    for anchor, (start, _) in spans.items():
+        shift = start - crossings[anchor]
+        if all(net == anchor or (crossings[net] + shift - lo) % period <= hi - lo for net, (lo, hi) in spans.items()):
+            return True
+    return False
+
+
 def _legality(case, spef, slews):
-    """(legal(result) -> True / False / None, mode) for standard B's samples: main's arrival-window test
-    where every aggressor has a bounded window on one propagated clock; every placement where
-    _distributed_window() finds no applicable window; otherwise unknown (None)."""
+    """(legal(result) -> True / False / None, mode) for standard B's samples: the arrival-window test, periodic in
+    the clock period (_windows_admit), where every aggressor has a bounded window on one propagated clock; every
+    placement where _distributed_window() finds no applicable window; otherwise unknown (None)."""
     windows = (slews or {}).get("_windows")
     pins = {_window_driver_pin(agg["net"], spef) for agg in case["aggressors"]} if windows else set()
     unbounded = (slews or {}).get("_unbounded_arrival_pins", ())
@@ -4012,7 +4063,7 @@ def _legality(case, spef, slews):
         return (lambda result: True), "no applicable arrival windows: every placement"
     try:
         found, _ = _window_spans(case, spef, slews)
-        spans = found and found[0]
+        spans, period = found or (None, None)
         if not spans or any(span is None for span in spans.values()) or any(
                 not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi) for lo, hi in spans.values()):
             return (lambda result: None), "arrival windows incomplete: legality unknown"
@@ -4023,9 +4074,8 @@ def _legality(case, spef, slews):
         crossings = result.get("aggressor_crossings_s") or {}
         if not spans.keys() <= crossings.keys():
             return False
-        return max(lo - crossings[net] for net, (lo, _) in spans.items()) <= min(
-            hi - crossings[net] for net, (_, hi) in spans.items())
-    return legal, "OpenSTA arrival windows"
+        return _windows_admit(spans, period, crossings)
+    return legal, "OpenSTA arrival windows, periodic in the clock period"
 
 
 def _linear_offsets(screen, centres):
