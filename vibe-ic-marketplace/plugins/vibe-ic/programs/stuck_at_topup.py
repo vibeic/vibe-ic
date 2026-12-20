@@ -199,6 +199,7 @@ class UnknownSource(Exception):
 
 
 _CONSTANT_RE = re.compile(r"^(\d*)'[sS]?([bBhHoOdD])([0-9a-fA-FxXzZ?_]+)$")
+_ASSIGN_RE = re.compile(r"^\s*assign\s+(\\\S+|\S+)\s*=\s*(\\\S+|[^;\s]+)\s*;", re.M)
 
 
 def _constant_of(fn, nets, value, limit=10):
@@ -272,7 +273,7 @@ class Model:
                     pins[pin.lstrip("\\")] = self.pin_net[f"{inst}.{pin.lstrip(chr(92))}"] = \
                         self._net(net, f"{inst}.{pin.lstrip(chr(92))}")
             self._instance(inst, cell, info, pins)
-        for left, right in re.findall(r"^\s*assign\s+(\\\S+|\S+)\s*=\s*(\\\S+|[^;\s]+)\s*;", body, re.M):
+        for left, right in _ASSIGN_RE.findall(body):
             self.nodes.append((self._id(left.lstrip("\\")), lambda M, a: a,
                                [(self._net(right, f"assign {left.lstrip(chr(92))}"), None)], "g"))
         self.clock = clock
@@ -1042,6 +1043,39 @@ REDUNDANCY_METHOD = (
     "model and stays in, as does every fault the solver does not answer UNSAT.")
 
 
+_PLAIN_NET = r"(?:\\\S+|[A-Za-z_][\w$]*(?:\[\d+\])?)"
+
+
+def _unmodelled_statement(body):
+    """The first statement of a top-module body (comments already removed) that the Model does not
+    read exactly, or None. A statement the Model skipped would silently drop a reader, and a fault
+    seen only through that reader would then come out redundant. Read are: a port, wire or reg
+    declaration without "=", an assign of one plain net or bit (or a constant) to one plain net or bit,
+    and a cell instance whose connections are all named."""
+    import sdf_gate_sim as native
+
+    conn = native._CONN_RE.pattern
+    connections = re.compile(rf"\s*(?:{conn}(?:\s*,\s*{conn})*)?\s*", re.S)
+    rest = list(body)
+
+    def account(match):
+        rest[match.start():match.end()] = " " * (match.end() - match.start())
+
+    for match in native._INSTANCE_STMT_RE.finditer(body):
+        if match[1] not in ("module", "input", "output", "inout", "wire", "assign", "reg") \
+                and connections.fullmatch(match[3]):
+            account(match)
+    for match in _ASSIGN_RE.finditer(body):
+        if re.fullmatch(_PLAIN_NET, match[1]) and (re.fullmatch(_PLAIN_NET, match[2])
+                                                   or _CONSTANT_RE.match(match[2])):
+            account(match)
+    for statement in re.findall(r"(?:\\\S*\s|[^;\\])*;?", "".join(rest)):
+        statement = " ".join(statement.split())
+        if statement and not re.fullmatch(r"(?:input|output|inout|wire|reg)\b[^=]*;", statement):
+            return statement
+    return None
+
+
 def redundancy_proof(netlist_text, top, liberty_paths, faults, *, work, input_ports=None):
     """Prove stuck-at faults (names "site saV") redundant on the unconstrained frame. Returns a
     report: "redundant" {fault: reason}, "refused" {fault: reason it stays in}, "testable" count.
@@ -1051,6 +1085,15 @@ def redundancy_proof(netlist_text, top, liberty_paths, faults, *, work, input_po
     if solver is None:
         return {**report, "status": "NOT_MEASURED", "detail": "no kissat or cadical on PATH"}
     report.update(solver=Path(solver).name, solver_version=solver_version(solver))
+    import production_test_fault_grade as grade
+
+    netlist_text = grade._uncommented(netlist_text)
+    try:
+        statement = _unmodelled_statement(grade.top_ports(netlist_text, top)[1])
+    except ValueError as exc:
+        return {**report, "status": "NOT_MEASURED", "detail": f"model not built: {exc}"}
+    if statement is not None:
+        return {**report, "status": "NOT_MEASURED", "detail": f"netlist statement not modelled: {statement}"}
     cells = liberty_cells(liberty_paths)
     try:
         model = Model(netlist_text, top, cells, None, fixed={}, input_ports=input_ports)

@@ -582,3 +582,39 @@ def test_a_constant_pad_output_is_proven_tied(liberty, tmp_path, monkeypatch, wh
     netlist = REDUNDANCY_NETLIST.replace(".A(pa), .OE(on)", ".A(1'b0), .OE(on)")
     report = _prove(liberty, tmp_path, ["p sa0", "p sa1", "p0.PAD sa0"], netlist)
     assert sorted(report["redundant"]) == ["p sa0", "p0.PAD sa0"] and report["testable"] == 1
+
+
+# --- the proof reads only a netlist the Model reads in full. Each statement below gives ab a second reader,
+# output yo, that the Model would skip: g3's faults, seen at yo (a = b = 1 -> yo = 1), would come out redundant.
+def _with_reader(statement):
+    netlist = REDUNDANCY_NETLIST.replace("module top(clk,", "module top(yo, clk,")
+    return netlist.replace("output p;", "output p;\noutput yo;").replace("endmodule", statement + "\nendmodule")
+
+
+READER_FAULTS = ["g3.Z sa0", "g3.Z sa1", "g3.B sa0", "g3.B sa1"]
+
+
+@pytest.mark.parametrize("statement", ["assign yo = ab & a;", "assign yo = ~ab;", "assign yo = {ab};",
+                                       "wire yw = ab & a;\nassign yo = yw;",
+                                       "AND2 #() gx (.A(ab), .B(a), .Z(yo));"])
+def test_a_statement_the_model_does_not_read_excludes_nothing(liberty, tmp_path, monkeypatch, statement):
+    _solver(monkeypatch, "exhaustive")
+    report = _prove(liberty, tmp_path, READER_FAULTS, _with_reader(statement))
+    assert report["status"] == "NOT_MEASURED" and report["redundant"] == {}
+    assert "netlist statement not modelled" in report["detail"]
+
+
+def test_a_plain_assign_reader_is_read(liberty, tmp_path, monkeypatch):
+    _solver(monkeypatch, "exhaustive")
+    report = _prove(liberty, tmp_path, READER_FAULTS, _with_reader("// yo follows ab\nassign yo = ab; /* kept */"))
+    assert report["status"] == "PASS" and report["redundant"] == {} and report["testable"] == 4
+
+
+def test_cells_inside_a_block_comment_are_not_modelled(liberty, tmp_path, monkeypatch):
+    """gy reads ab and the undriven net n, so g3's faults read an unknown source and stay in. Modelled, the
+    commented cells would tie n to 0, block gy and make the faults redundant."""
+    _solver(monkeypatch, "exhaustive")
+    netlist = _with_reader("AND2 gy (.A(ab), .B(n), .Z(yo));\n/*\nTIEH t9 (.Z(m));\nINV i9 (.I(m), .ZN(n));\n*/")
+    report = _prove(liberty, tmp_path, READER_FAULTS, netlist)
+    assert report["status"] == "PASS" and report["redundant"] == {}
+    assert "g3.B sa1" in report["refused"] and all("unknown source" in why for why in report["refused"].values())
