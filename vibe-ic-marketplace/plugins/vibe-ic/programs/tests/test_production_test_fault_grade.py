@@ -2158,7 +2158,7 @@ def test_fault_matrix_keeps_first_hits_and_supports_subsets_and_shards(tmp_path,
                 and path.name.split("_")[1] != "-1"
                 for match in grader._GRADE_RE.finditer(path.read_text())}
 
-    normal = _grade_par(tmp_path, "normal", PAR_NETLIST, parallel)
+    normal = _grade_par(tmp_path, "normal", PAR_NETLIST, parallel, exact_reductions=False)
     matrix = _grade_par(tmp_path, "matrix", PAR_NETLIST, parallel, all_hits=True)
     assert matrix["status"] == normal["status"] == "PASS"
     assert matrix["fault_simulation"]["mode"] == normal["fault_simulation"]["mode"]
@@ -2335,7 +2335,8 @@ def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unlo
                                    shard_spans=8)
     plan = json.loads((work / "fault_shards.json").read_text())
     if model == "transition":
-        assert plan["spans"] == [[fault, fault] for fault in range(plan["report"]["faults"])]
+        idle = set(plan["report"]["not_excited_fault_ids"]) | {member for member, _ in plan["report"]["equivalent_faults"]}
+        assert plan["spans"] == [[fault, fault] for fault in range(plan["report"]["faults"]) if fault not in idle]
 
     def dispatch(span):
         lo, hi = span
@@ -2374,17 +2375,22 @@ def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unlo
         return sorted((match.groups() for log in directory.glob(f"{prefix}_[0-9]*.log")
                        for match in grader._GRADE_RE.finditer(log.read_text())), key=lambda row: int(row[0]))
 
+    def simulated(result):
+        idle = set(result["not_excited_fault_ids"]) | {member for member, _ in result["equivalent_faults"]}
+        return [fault for fault in range(result["faults"]) if fault not in idle]
+
     prefix = plan["bench"]["prefix"]
     native_local = records(tmp_path / "local", prefix)
     native_external = records(work, prefix)
     assert native_external == native_local
-    assert [int(row[0]) for row in native_external] == list(range(serial["faults"]))
+    assert [int(row[0]) for row in native_external] == simulated(external)
     assert Path(external["vvp_command"][2]).name == Path(plan["bench"]["binary"]).name
     native_serial = records(tmp_path / "serial", "vvp")
-    assert [int(row[0]) for row in native_serial] == list(range(serial["faults"]))
+    assert [int(row[0]) for row in native_serial] == simulated(serial)
+    by_fault = {row[0]: row for row in native_serial}
     (tmp_path / "serial-record-deltas.json").write_text(json.dumps([
-        {"local": local_row, "serial": serial_row}
-        for local_row, serial_row in zip(native_local, native_serial, strict=True) if local_row != serial_row
+        {"local": local_row, "serial": by_fault[local_row[0]]}
+        for local_row in native_local if local_row[0] in by_fault and local_row != by_fault[local_row[0]]
     ], indent=2))
 
     assert grader.merge_fault_shards(work, outputs[:-1])["detail"] == "Missing Icarus fault spans."
@@ -2917,7 +2923,7 @@ def test_serial_shift_replay(tmp_path, monkeypatch, stage, damage, expected):
     monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *_: ())
     monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **_: 1)
     monkeypatch.setattr(grader, "liberty_logic", lambda *_: CONE_LOGIC)
-    monkeypatch.setattr(grader, "transition_netlist", lambda text, *_: (text, []))
+    monkeypatch.setattr(grader, "transition_netlist", lambda text, *_, **__: (text, []))
     monkeypatch.setattr(grader, "structural_classes", lambda text, top, names, *_: dict.fromkeys(names))
     net = tmp_path / "chip.v"
     net.write_text(PAR_NETLIST)
@@ -3046,7 +3052,7 @@ def test_scan_control_fallback_keeps_observations(tmp_path, monkeypatch, damage,
 
     monkeypatch.setattr(grader.subprocess, "run", reply)
     report = grader.grade(net, "chip", [], program, work, logic=CONE_LOGIC, jobs=2, golden_only=True,
-                          parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1})
+                          parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1}, exact_reductions=False)
     assert report["serial_control_fallback"]
     assert report["status"] == expected
 
@@ -3155,3 +3161,166 @@ def test_skipped_whole_replay_is_disclosed_in_the_row_text():
     assert ("3 unclassified shift faults were not replayed on the original serial program because the declared "
             "target is already decided: the lower bound 85.0 % already meets the declared 80 % target") in text
     assert "upper bound detected" in text and "The original serial program detected" not in text
+
+
+HELD_NETLIST = PAR_NETLIST.replace("  BUF b0 (.I(so), .Z(y));\n", """  TIE0 t0 (.Z(k));
+  AND2 g1 (.A1(k), .A2(q0), .Z(n1));
+  OR2 o1 (.A1(so), .A2(n1), .Z(w));
+  INV i1 (.I(w), .ZN(m));
+  INV i2 (.I(m), .ZN(y));
+""")
+HELD_MODELS = PAR_MODELS + """module INV (input I, output ZN); assign ZN = ~I; endmodule
+module OR2 (input A1, input A2, output Z); assign Z = A1 | A2; endmodule
+module TIE0 (output Z); assign Z = 1'b0; endmodule
+"""
+HELD_LOGIC = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True},
+              "INV": {"outputs": {"ZN"}, "constant_outputs": {}, "buffer_outputs": {}, "inverter_outputs": {"ZN": "I"}},
+              "OR2": {"outputs": {"Z"}, "constant_outputs": {}, "buffer_outputs": {}},
+              "TIE0": {"outputs": {"Z"}, "constant_outputs": {"Z": 0}, "buffer_outputs": {}}}
+
+
+def test_equivalence_joins_single_branch_stems_and_buffer_or_inverter_pins_only():
+    # y = so through OR2 with a held-0 input and two inverters, as PAR_NETLIST's buffer does.
+    _, sites = grader.fault_sites(HELD_NETLIST, "chip")
+    name = {fault: f"{sites[fault // 2]} {fault % 2}" for fault in range(2 * len(sites))}
+
+    def classes(through_cells):
+        groups, _ = grader.fault_equivalence(HELD_NETLIST, "chip", HELD_LOGIC, sites, through_cells=through_cells)
+        found = {}
+        for fault, first in enumerate(groups):
+            found.setdefault(first, set()).add(name[fault])
+        return sorted(sorted(group) for group in found.values() if len(group) > 1)
+
+    stems = [["g0.Z", "s1.D"], ["t0.Z", "g1.A1"], ["g1.Z", "o1.A2"], ["o1.Z", "i1.I"], ["i1.ZN", "i2.I"],
+             ["i2.ZN", "y"], ["s1.Q", "so"], ["s0.SI", "si"]]
+    pairs = [[f"{one} {edge}", f"{other} {edge}"] for one, other in stems for edge in (0, 1)]
+    assert classes(False) == sorted(sorted(group) for group in pairs)
+    # Through an inverter the polarity flips: o1.Z v = i1.I v = i1.ZN !v = i2.I !v = i2.ZN v = y v.
+    chain = [[f"o1.Z {v}", f"i1.I {v}", f"i1.ZN {1 - v}", f"i2.I {1 - v}", f"i2.ZN {v}", f"y {v}"] for v in (0, 1)]
+    rest = [pair for pair in pairs if not pair[0].startswith(("o1.Z", "i1.", "i2."))]
+    assert classes(True) == sorted(sorted(group) for group in [*chain, *rest])
+
+
+THREE_STATE_NETLIST = """module chip (a, e, c, y, z);
+  input a;
+  input e;
+  input c;
+  output y;
+  output z;
+  BUFZ u0 (.I(a), .EN(e), .Z(n0));
+  AND2 g0 (.A1(n0), .A2(c), .Z(y));
+  BUF b0 (.I(c), .Z(n1));
+  AND2 g1 (.A1(n1), .A2(a), .Z(z));
+endmodule
+"""
+THREE_STATE_LOGIC = {**PAR_LOGIC,
+                     "BUFZ": {"outputs": {"Z"}, "constant_outputs": {}, "buffer_outputs": {"Z": "I"},
+                              "three_state_inputs": {"EN"}}}
+
+
+def _classes(netlist, logic, **options):
+    _, sites = grader.fault_sites(netlist, "chip")
+    groups, _ = grader.fault_equivalence(netlist, "chip", logic, sites, **options)
+    found = {}
+    for fault, first in enumerate(groups):
+        found.setdefault(first, set()).add(f"{sites[fault // 2]} {fault % 2}")
+    return sorted(sorted(group) for group in found.values() if len(group) > 1)
+
+
+def test_buffer_equivalence_skips_three_state_cells():
+    # Disabled, BUFZ's output fault drives n0 while its input fault leaves n0 floating: not equivalent.
+    found = _classes(THREE_STATE_NETLIST, THREE_STATE_LOGIC, through_cells=True)
+    assert ["b0.I 0", "b0.Z 0", "c 0", "g1.A1 0"] not in found          # the plain buffer still joins its stems
+    assert any({"b0.I 0", "b0.Z 0"} <= set(group) for group in found)
+    assert not any({"u0.I 0", "u0.Z 0"} <= set(group) or {"u0.I 1", "u0.Z 1"} <= set(group) for group in found)
+
+
+MULTI_OUTPUT_NETLIST = """module chip (a, b, y, w);
+  input a;
+  input b;
+  output y;
+  output w;
+  HA h0 (.A(a), .B(b), .S(s), .CO(co));
+  BUF b0 (.I(s), .Z(y));
+  BUF b1 (.I(co), .Z(w));
+endmodule
+"""
+MULTI_OUTPUT_LOGIC = {**PAR_LOGIC, "HA": {"outputs": {"S", "CO"}, "constant_outputs": {}, "buffer_outputs": {}}}
+
+
+def test_stem_equivalence_for_stuck_at_needs_a_single_output_cell():
+    # A model of HA may read its own S port to compute CO; a fault forced on that port is then not its branch's.
+    stuck = _classes(MULTI_OUTPUT_NETLIST, MULTI_OUTPUT_LOGIC, through_cells=False, stuck_at=True)
+    assert not any(any(name.startswith(("h0.S ", "h0.CO ")) for name in group) for group in stuck)
+    assert ["b0.Z 0", "y 0"] in stuck                                  # a single-output stem still joins
+    transition = _classes(MULTI_OUTPUT_NETLIST, MULTI_OUTPUT_LOGIC, through_cells=False)
+    assert ["b0.I 0", "h0.S 0"] in transition and ["b1.I 1", "h0.CO 1"] in transition
+
+
+def test_a_later_detection_leaves_the_not_excited_list():
+    report = {"not_excited": {"label": grader.NOT_EXCITED_LABEL, "faults": 3, "sources": []},
+              "not_excited_fault_ids": [2, 5, 9], "not_excited_faults": ["a sa0", "b sa1", "c sa0"]}
+    grader._drop_contradicted_not_excited(report, {"b sa1", "x sa0"})
+    assert report["not_excited_fault_ids"] == [2, 9] and report["not_excited_faults"] == ["a sa0", "c sa0"]
+    assert report["not_excited_contradicted"] == ["b sa1"] and report["not_excited"]["faults"] == 2
+    untouched = {"not_excited_fault_ids": [1], "not_excited_faults": ["a sa0"]}
+    assert grader._drop_contradicted_not_excited(dict(untouched), {"x sa0"}) == untouched
+
+
+def test_every_not_excited_source_books_into_one_field():
+    report = grader.book_not_excited({}, [4, 1], source="static held pins", rule="held")
+    grader.book_not_excited(report, [], source="monitored fault-free control", why="no monitor")
+    grader.book_not_excited(report, [1, 7], source="monitored fault-free control")
+    assert report["not_excited_fault_ids"] == [1, 4, 7]
+    assert report["not_excited"]["label"] == grader.NOT_EXCITED_LABEL and report["not_excited"]["faults"] == 3
+    assert [(entry["source"], entry["applied"], entry.get("faults")) for entry in report["not_excited"]["sources"]] == [
+        ("static held pins", True, 2), ("monitored fault-free control", False, None),
+        ("monitored fault-free control", True, 2)]
+
+
+def test_not_excited_reads_changes_for_transitions_and_held_values_for_stuck_at():
+    # bits: changed to 1, changed to 0, held X/Z, held 1, held 0
+    selections = [("__pin_0", [0]), ("__pin_1", [1, 2]), ("__pin_2", [2])]
+    assert grader.not_excited_faults("transition", ["a", "b", "c"], selections, [0b00001, 0b10011, 0b01001]) == [0, 1, 3]
+    assert grader.not_excited_faults("transition", ["a"], [("__pin_0", [0])], [0b00100]) == []
+    assert grader.not_excited_faults("stuck_at", ["a", "b", "c"], None, [0b00001, 0b01011, 0b00100]) == [0]
+
+
+@pytest.mark.parametrize("model", ["stuck_at", "transition"])
+@pytest.mark.parametrize("jobs", [1, 4])
+def test_exact_reductions_change_no_verdict(tmp_path, model, jobs):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1), (0, 0, 1), (1, 0, 0), (0, 1, 0), (1, 1, 1)]
+    (tmp_path / "cells.v").write_text(HELD_MODELS)
+    (tmp_path / "chip.v").write_text(HELD_NETLIST)
+    (tmp_path / "patterns.json").write_text(json.dumps(_par_long_program(loads)))
+    reports = {}
+    for reduced in (False, True):
+        reports[reduced] = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
+                                        tmp_path / str(reduced), jobs=jobs, logic=HELD_LOGIC, model=model,
+                                        parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1},
+                                        exact_reductions=reduced)
+    full, reduced = reports[False], reports[True]
+    assert full["status"] == reduced["status"] == "PASS", [(report["status"], report.get("detail"), report.get("fault_free"),
+                                                            report.get("fault_free_mismatches"), report.get("not_excited"))
+                                                           for report in (full, reduced)]
+    assert {name: sorted(faults) for name, faults in reduced["classes"].items()} == {
+        name: sorted(faults) for name, faults in full["classes"].items()}
+    assert reduced["fault_coverage_pct"] == full["fault_coverage_pct"]
+    assert [entry["applied"] for entry in reduced["not_excited"]["sources"]] == [True], reduced["not_excited"]
+    held = ([f"{site} {edge}" for site in ("t0.Z", "g1.A1", "g1.Z", "o1.A2") for edge in ("str", "stf")]
+            if model == "transition" else [f"{site} sa0" for site in ("t0.Z", "g1.A1", "g1.Z", "o1.A2")])
+    assert sorted(reduced["not_excited_faults"]) == sorted(held)
+    assert reduced["fault_equivalence"]["copied"] > 0
+    assert (any(rule.startswith("buffer and inverter") for rule in reduced["fault_equivalence"]["rules"])
+            == (model == "stuck_at"))
+    # The fault-free control ran on the grading build; the monitored build matched it in a run of its own.
+    assert reduced["not_excited_control"] == {"build": "monitored", "matches_grading_build": True}
+    assert reduced["fault_free"] == full["fault_free"]
+    work = tmp_path / "True"
+    assert (work / "vvp_-1_-1.log").is_file()
+    assert (work / ("serial_control_excite_0.log" if jobs > 1 else "excite_-1_-1.log")).is_file()
+    if jobs > 1:
+        assert reduced.get("serial_control_chunks", 0) > 1, reduced
