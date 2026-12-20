@@ -3072,6 +3072,72 @@ def test_equivalence_joins_single_branch_stems_and_buffer_or_inverter_pins_only(
     assert classes(True) == sorted(sorted(group) for group in [*chain, *rest])
 
 
+THREE_STATE_NETLIST = """module chip (a, e, c, y, z);
+  input a;
+  input e;
+  input c;
+  output y;
+  output z;
+  BUFZ u0 (.I(a), .EN(e), .Z(n0));
+  AND2 g0 (.A1(n0), .A2(c), .Z(y));
+  BUF b0 (.I(c), .Z(n1));
+  AND2 g1 (.A1(n1), .A2(a), .Z(z));
+endmodule
+"""
+THREE_STATE_LOGIC = {**PAR_LOGIC,
+                     "BUFZ": {"outputs": {"Z"}, "constant_outputs": {}, "buffer_outputs": {"Z": "I"},
+                              "three_state_inputs": {"EN"}}}
+
+
+def _classes(netlist, logic, **options):
+    _, sites = grader.fault_sites(netlist, "chip")
+    groups, _ = grader.fault_equivalence(netlist, "chip", logic, sites, **options)
+    found = {}
+    for fault, first in enumerate(groups):
+        found.setdefault(first, set()).add(f"{sites[fault // 2]} {fault % 2}")
+    return sorted(sorted(group) for group in found.values() if len(group) > 1)
+
+
+def test_buffer_equivalence_skips_three_state_cells():
+    # Disabled, BUFZ's output fault drives n0 while its input fault leaves n0 floating: not equivalent.
+    found = _classes(THREE_STATE_NETLIST, THREE_STATE_LOGIC, through_cells=True)
+    assert ["b0.I 0", "b0.Z 0", "c 0", "g1.A1 0"] not in found          # the plain buffer still joins its stems
+    assert any({"b0.I 0", "b0.Z 0"} <= set(group) for group in found)
+    assert not any({"u0.I 0", "u0.Z 0"} <= set(group) or {"u0.I 1", "u0.Z 1"} <= set(group) for group in found)
+
+
+MULTI_OUTPUT_NETLIST = """module chip (a, b, y, w);
+  input a;
+  input b;
+  output y;
+  output w;
+  HA h0 (.A(a), .B(b), .S(s), .CO(co));
+  BUF b0 (.I(s), .Z(y));
+  BUF b1 (.I(co), .Z(w));
+endmodule
+"""
+MULTI_OUTPUT_LOGIC = {**PAR_LOGIC, "HA": {"outputs": {"S", "CO"}, "constant_outputs": {}, "buffer_outputs": {}}}
+
+
+def test_stem_equivalence_for_stuck_at_needs_a_single_output_cell():
+    # A model of HA may read its own S port to compute CO; a fault forced on that port is then not its branch's.
+    stuck = _classes(MULTI_OUTPUT_NETLIST, MULTI_OUTPUT_LOGIC, through_cells=False, stuck_at=True)
+    assert not any(any(name.startswith(("h0.S ", "h0.CO ")) for name in group) for group in stuck)
+    assert ["b0.Z 0", "y 0"] in stuck                                  # a single-output stem still joins
+    transition = _classes(MULTI_OUTPUT_NETLIST, MULTI_OUTPUT_LOGIC, through_cells=False)
+    assert ["b0.I 0", "h0.S 0"] in transition and ["b1.I 1", "h0.CO 1"] in transition
+
+
+def test_a_later_detection_leaves_the_not_excited_list():
+    report = {"not_excited": {"label": grader.NOT_EXCITED_LABEL, "faults": 3, "sources": []},
+              "not_excited_fault_ids": [2, 5, 9], "not_excited_faults": ["a sa0", "b sa1", "c sa0"]}
+    grader._drop_contradicted_not_excited(report, {"b sa1", "x sa0"})
+    assert report["not_excited_fault_ids"] == [2, 9] and report["not_excited_faults"] == ["a sa0", "c sa0"]
+    assert report["not_excited_contradicted"] == ["b sa1"] and report["not_excited"]["faults"] == 2
+    untouched = {"not_excited_fault_ids": [1], "not_excited_faults": ["a sa0"]}
+    assert grader._drop_contradicted_not_excited(dict(untouched), {"x sa0"}) == untouched
+
+
 def test_every_not_excited_source_books_into_one_field():
     report = grader.book_not_excited({}, [4, 1], source="static held pins", rule="held")
     grader.book_not_excited(report, [], source="monitored fault-free control", why="no monitor")
@@ -3119,6 +3185,13 @@ def test_exact_reductions_change_no_verdict(tmp_path, model, jobs):
             if model == "transition" else [f"{site} sa0" for site in ("t0.Z", "g1.A1", "g1.Z", "o1.A2")])
     assert sorted(reduced["not_excited_faults"]) == sorted(held)
     assert reduced["fault_equivalence"]["copied"] > 0
-    assert ("buffer and inverter input and output" in reduced["fault_equivalence"]["rules"]) == (model == "stuck_at")
+    assert (any(rule.startswith("buffer and inverter") for rule in reduced["fault_equivalence"]["rules"])
+            == (model == "stuck_at"))
+    # The fault-free control ran on the grading build; the monitored build matched it in a run of its own.
+    assert reduced["not_excited_control"] == {"build": "monitored", "matches_grading_build": True}
+    assert reduced["fault_free"] == full["fault_free"]
+    work = tmp_path / "True"
+    assert (work / "vvp_-1_-1.log").is_file()
+    assert (work / ("serial_control_excite_0.log" if jobs > 1 else "excite_-1_-1.log")).is_file()
     if jobs > 1:
         assert reduced.get("serial_control_chunks", 0) > 1, reduced

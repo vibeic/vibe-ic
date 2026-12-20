@@ -301,16 +301,20 @@ def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=No
     return text, [site for site in sites if site not in modeled]
 
 
-def fault_equivalence(netlist_text, top, logic, sites, *, through_cells):
+def fault_equivalence(netlist_text, top, logic, sites, *, through_cells, stuck_at=False):
     """Exact equivalence classes of the pin fault universe: simulate one fault of each class and copy
     its verdict to the others, so coverage is still reported on the full fault list.
 
     R1: a stem and its only branch (a net with one reader, not read through any other connection)
     select the same assignment of `transition_netlist`; their faulty circuits are the same circuit,
-    for stuck-at and transition faults, with or without SDF.
+    for stuck-at and transition faults, with or without SDF. For `stuck_at` faults the stem is
+    forced on its cell's output port, which a cell model with another output may read; R1 then
+    joins only stems on cells with one output (or top-level ports).
     R2 (`through_cells`: stuck-at faults without SDF): the input fault of a single-output buffer or
-    inverter equals its output fault, the polarity flipped through an inverter. Not for transition
-    faults: Icarus replays of an inverter's input and output delay faults differ.
+    inverter equals its output fault, the polarity flipped through an inverter. Not for a
+    three-state cell (disabled, an output fault drives the net and an input fault leaves it
+    floating), and not for transition faults: Icarus replays of an inverter's input and output delay
+    faults differ.
     Returns (the smallest fault of each fault's class, [(assigned net, site numbers)] of
     every assignment a fault selects)."""
     import sdf_gate_sim as native
@@ -336,15 +340,29 @@ def fault_equivalence(netlist_text, top, logic, sites, *, through_cells):
     same = {}
     for site, picked in chosen.items():
         same.setdefault(frozenset(picked), []).append(site)
+    statements = list(native._INSTANCE_STMT_RE.finditer(top_ports(netlist_text, top)[1]))
+    cell_of = {statement[2].lstrip("\\").strip(): statement[1] for statement in statements}
+
+    def single_output_stem(group):
+        for site in map(sites.__getitem__, group):
+            if "." not in site or (instance := site.rsplit(".", 1)[0]) not in cell_of:
+                continue
+            info = logic.get(cell_of[instance])
+            if info is None or (site.rsplit(".", 1)[1] in info.get("outputs", ()) and len(info["outputs"]) != 1):
+                return False
+        return True
+
     for group in same.values():
+        if stuck_at and not single_output_stem(group):
+            continue
         for site in group[1:]:
             for edge in (0, 1):
                 union(2 * group[0] + edge, 2 * site + edge)
     if through_cells:
         index = {site: number for number, site in enumerate(sites)}
-        for statement in native._INSTANCE_STMT_RE.finditer(top_ports(netlist_text, top)[1]):
+        for statement in statements:
             info = logic.get(statement[1])
-            if info is None or len(info.get("outputs", ())) != 1:
+            if info is None or len(info.get("outputs", ())) != 1 or info.get("three_state_inputs"):
                 continue
             output, = info["outputs"]
             source, flip = info.get("buffer_outputs", {}).get(output), 0
@@ -447,12 +465,40 @@ def _excitation_bench(source, facts, signals, start, end):
     return "\n".join(lines)
 
 
-def _excitation_reduction(excitation, report, facts, directory, binary, vvp, plusargs, model, sites, selections):
+def _monitored_control(report, facts, directory, source, bench, ranges, golden_checks, run_whole, flags, netlist,
+                       models, iverilog, vvp, plusargs):
+    """([monitored control logs], None) when the monitored build replays the fault-free program with
+    no mismatch and as many compares as the grading build's control, chunked as that control was;
+    otherwise (None, why). Its logs never stand in for the grading build's control."""
+    if report.get("serial_control_chunks"):
+        own = {**facts, "chunk_controls": []}
+        try:
+            record, issue = _chunked_serial_control(source, own, ranges, directory, flags, netlist, models, iverilog,
+                                                    vvp, plusargs, tag="_excite")
+        except (OSError, ValueError) as exc:
+            record, issue = None, str(exc)
+        logs = [directory / f"serial_control_excite_{index}.log" for index in range(len(ranges))]
+        errors = sum(count for count, _ in own["chunk_controls"])
+        short = any(incomplete for _, incomplete in own["chunk_controls"])
+    else:
+        _, records = run_whole()
+        record, issue = (records[0] if records else None), "no complete transcript"
+        logs = [directory / "excite_-1_-1.log"]
+        errors, short = 0, False
+        if record and facts.get("row_checks") is not None:
+            errors, short = _scan_control(logs[0].read_text(errors="replace"), facts["rows"],
+                                          facts["row_checks"][-1], len(facts["times_ps"]))
+    if record is None:
+        return None, f"the monitored control build did not complete: {issue}"
+    if int(record[6]) or errors or short or int(record[5]) != golden_checks:
+        return None, (f"the monitored control build does not match the grading build's control ({record[5]} compares, "
+                      f"{max(int(record[6]), errors)} mismatches, against {golden_checks} compares)")
+    return logs, None
+
+
+def _excitation_reduction(excitation, facts, binary, directory, logs, vvp, plusargs, model, sites, selections):
     """(faults never excited, None) from the monitored control runs that just passed, or ([], why)."""
     count = len(excitation["signals"])
-    chunks = report.get("serial_control_chunks")
-    logs = ([directory / f"serial_control_{index}.log" for index in range(chunks)] if chunks
-            else [directory / "vvp_-1_-1.log"])
     process = subprocess.run([vvp, "-n", str(binary), *plusargs[:1], "+FIRST=-1", "+LAST=-1", *plusargs[1:],
                               "+EXCITE_ONLY"], capture_output=True, text=True)
     (directory / "excitation_preload.log").write_text(process.stdout + process.stderr)
@@ -885,22 +931,23 @@ def _merge_serial_controls(parts, ranges):
     return ("-1", "0", "0", "0", str(ranges[-1][3]), str(checks), "0"), ""
 
 
-def _chunked_serial_control(source, facts, ranges, directory, flags, netlist, models, iverilog, vvp, plusargs):
-    with tempfile.TemporaryDirectory(prefix="serial_control_", dir=directory) as tables:
+def _chunked_serial_control(source, facts, ranges, directory, flags, netlist, models, iverilog, vvp, plusargs, tag=""):
+    with tempfile.TemporaryDirectory(prefix=f"serial_control{tag}_", dir=directory) as tables:
         return _run_serial_controls(source, facts, ranges, directory, Path(tables), flags, netlist, models,
-                                    iverilog, vvp, plusargs)
+                                    iverilog, vvp, plusargs, tag)
 
 
-def _run_serial_controls(source, facts, ranges, directory, tables, flags, netlist, models, iverilog, vvp, plusargs):
+def _run_serial_controls(source, facts, ranges, directory, tables, flags, netlist, models, iverilog, vvp, plusargs,
+                         tag=""):
     rows, table_rows = facts["rows"], len(facts["times_ps"])
     capacity = max((table_rows if end == rows else stop) - start for start, _, _, end, stop in ranges)
     source = _serial_chunk_bench(source, rows, table_rows, capacity, directory, tables)
-    tb = directory / "serial_control_tb.v"
+    tb = directory / f"serial_control{tag}_tb.v"
     binary = tables / "serial_control.vvp"
     tb.write_text(source)
     built = subprocess.run([iverilog, *flags, "-o", str(binary), "-s", "production_fault_grade_tb",
                             str(tb), str(netlist), *map(str, models)], capture_output=True, text=True)
-    (directory / "compile_serial_control.log").write_text(built.stdout + built.stderr)
+    (directory / f"compile_serial_control{tag}.log").write_text(built.stdout + built.stderr)
     if built.returncode:
         return None, "chunked serial control did not compile"
     finish = re.compile(re.escape(f"{tb}:{source.splitlines().index('$finish;') + 1}")
@@ -918,7 +965,7 @@ def _run_serial_controls(source, facts, ranges, directory, tables, flags, netlis
                    f"+HEAD_HI={head_end}", f"+TAIL_LO={tail}"]
         process = subprocess.run(command, capture_output=True, text=True)
         transcript = process.stdout + process.stderr
-        (directory / f"serial_control_{index}.log").write_text(transcript)
+        (directory / f"serial_control{tag}_{index}.log").write_text(transcript)
         if "FAULT_GRADE" in transcript or "STIL_" in transcript:
             last = table_rows if end == rows else end
             checks = facts["row_checks"][last] - facts["row_checks"][owned]
@@ -939,13 +986,13 @@ def _run_serial_controls(source, facts, ranges, directory, tables, flags, netlis
     if record and int(record[5]):
         # The canonical log keeps the native annotation diagnostics. The
         # original golden record fields are reduced from the owned portions.
-        log = (directory / "serial_control_0.log").read_text()
+        log = (directory / f"serial_control{tag}_0.log").read_text()
         log = re.sub(r"^SERIAL_OVERLAP .*\n", "", log, flags=re.M)
         log = re.sub(r"^FAULT_GRADE .*", "FAULT_GRADE " + " ".join(record), log, flags=re.M)
         log = re.sub(r"^STIL_TIMED_REPLAY .*", f"STIL_TIMED_REPLAY rows={table_rows} checks={record[5]} errors=0",
                      log, flags=re.M)
         log = re.sub(r"^ORACLE_TB_DONE .*", f"ORACLE_TB_DONE pass={record[5]}/{record[5]}", log, flags=re.M)
-        (directory / "vvp_-1_-1.log").write_text(log)
+        (directory / f"vvp{tag}_-1_-1.log").write_text(log)
         return record, ""
     return None, issue or "the chunks reported no owned compares"
 
@@ -2107,7 +2154,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     groups = selections = None
     if exact_reductions and logic and not parallel_control_only and not all_hits:
         groups, selections = fault_equivalence(text, top, logic, sites,
-                                               through_cells=not sdf and model != "transition")
+                                               through_cells=not sdf and model != "transition",
+                                               stuck_at=model != "transition")
     # The per-fault fault-free run of the program only sets state the scan load would not.
     warm_up, warm_up_why = True, "no Liberty logic to identify state elements"
     if logic and not fresh:
@@ -2218,24 +2266,27 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         bench_run["skipped"] = skipped
         if skipped:
             report["skipped_conditioned_timing_checks"] = skipped
+    # The fault-free control runs on the grading build. The not-excited class reads a separate
+    # monitored build of the same bench, which must match that control (`_monitored_control`).
     control_run, control_source = bench_run, serial_source
+    monitor_run = monitor_source = None
     if excitation is not None:
         try:
-            control_source = _excitation_bench(serial_source, facts, excitation["signals"], excitation["start"],
+            monitor_source = _excitation_bench(serial_source, facts, excitation["signals"], excitation["start"],
                                                excitation["end"])
             control_tb = directory / "production_fault_grade_control_tb.v"
-            control_tb.write_text(control_source)
+            control_tb.write_text(monitor_source)
             control_binary = directory / "grade_control.vvp"
             compiled = subprocess.run([iverilog, *flags, "-o", str(control_binary), "-s", "production_fault_grade_tb",
                                        str(control_tb), str(netlist), *map(str, models)], capture_output=True, text=True)
             (directory / "compile_control.log").write_text(compiled.stdout + compiled.stderr)
             if compiled.returncode:
                 raise ValueError("the monitored control bench did not compile; see compile_control.log")
-            control_run = {**bench_run, "binary": control_binary, "finish": re.compile(
-                re.escape(f"{control_tb}:{control_source.splitlines().index('$finish;') + 1}")
+            monitor_run = {**bench_run, "binary": control_binary, "prefix": "excite", "finish": re.compile(
+                re.escape(f"{control_tb}:{monitor_source.splitlines().index('$finish;') + 1}")
                 + r": \$finish called at [0-9]+ \([^()]+\)")}
         except ValueError as exc:
-            excitation, excitation_why, control_source = None, str(exc), serial_source
+            excitation, excitation_why = None, str(exc)
     binding = None
 
     def run(span, bench):
@@ -2407,8 +2458,14 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         return report
     not_excited = []
     if excitation is not None:
-        not_excited, excitation_why = _excitation_reduction(
-            excitation, report, facts, directory, control_run["binary"], vvp, plusargs, model, sites, selections)
+        logs, excitation_why = _monitored_control(
+            report, facts, directory, monitor_source, monitor_run, serial_ranges, int(golden[0][5]),
+            lambda: run((-1, -1), monitor_run), flags, netlist, models, iverilog, vvp, plusargs)
+        report["not_excited_control"] = {"build": "monitored", "matches_grading_build": excitation_why is None,
+                                         **({"why": excitation_why} if excitation_why else {})}
+        if excitation_why is None:
+            not_excited, excitation_why = _excitation_reduction(
+                excitation, facts, monitor_run["binary"], directory, logs, vvp, plusargs, model, sites, selections)
         if fault_subset is not None:
             not_excited = sorted(set(not_excited).intersection(fault_subset))
         not_excited = [fault for fault in not_excited if fault not in set(screened)]
@@ -2454,8 +2511,10 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                     first_of[groups[fault]] = fault
         report["equivalent_faults"] = copies
         report["fault_equivalence"] = {
-            "rules": ["stem and its only branch"] + (["buffer and inverter input and output"]
-                                                    if not sdf and model != "transition" else []),
+            "rules": [("stem and its only branch" if model == "transition" else
+                       "stem on a single-output cell or port and its only branch")]
+                     + (["buffer and inverter input and output (not three-state)"]
+                        if not sdf and model != "transition" else []),
             "simulated": len(first_of), "copied": len(copies)}
         idle.update(member for member, _ in copies)
     if idle:
@@ -2756,6 +2815,7 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     for name in ("undetected", "possibly_detected"):
         classes[name] = [fault for fault in classes[name] if fault not in gained]
     classes["detected"] = classes["detected"] + sorted(gained)
+    _drop_contradicted_not_excited(report, gained)
     record.update(whole_program=whole, not_graded_why=why)
     report.update(detected=len(classes["detected"]), possibly_detected=len(classes["possibly_detected"]),
                   undetected=len(classes["undetected"]), serial_prefix_regrade=record,
@@ -2821,6 +2881,10 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
     quiet = set(report.get("not_excited_fault_ids", ()))
     for member, first in report.get("equivalent_faults", ()):
         if first in results:
+            # The member takes the representative's whole record, its first-detection row too. In the
+            # parallel bench a scan cell's output net is compared directly, so a stem there can be hit
+            # earlier than its only branch would be; the verdict agrees (the chain test and unload go
+            # through the branch), the copied first-detection time is the stem's.
             results[member] = results[first]
     missing = [fault for fault in population if fault not in results and fault not in screened | quiet]
     if missing:
@@ -2881,7 +2945,27 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
         "classes": classes,
     })
     if "not_excited_fault_ids" in report:
+        # Population order, so the IDs and names stay paired for `_drop_contradicted_not_excited`.
+        report["not_excited_fault_ids"] = [fault for fault in population if fault in quiet]
         report["not_excited_faults"] = quiet_names
+    return report
+
+
+def _drop_contradicted_not_excited(report, detected):
+    """A later stage (the serial re-grade) detected faults booked as never excited: the rule misfired
+    for them. They leave the not-excited list, which then never names a detected fault, and are
+    named in report["not_excited_contradicted"]."""
+    names = report.get("not_excited_faults")
+    wrong = sorted(set(names or ()) & set(detected))
+    if not wrong:
+        return report
+    pairs = [(fault, name) for fault, name in zip(report["not_excited_fault_ids"], names, strict=True)
+             if name not in wrong]
+    report["not_excited_fault_ids"] = [fault for fault, _ in pairs]
+    report["not_excited_faults"] = [name for _, name in pairs]
+    report["not_excited_contradicted"] = sorted(set(report.get("not_excited_contradicted", ())) | set(wrong))
+    if isinstance(report.get("not_excited"), dict):
+        report["not_excited"]["faults"] = len(pairs)
     return report
 
 
