@@ -37,11 +37,23 @@ _UNIT = (r"(ps|ns|us|µs|ms|(?:(?:system|functional|main)\s+)?(?:clock|clk)\s+(?
          r"|(?:clock\s+)?cycles?|periods?)")
 _TIME = {"ps": 1e-3, "ns": 1.0, "us": 1e3, "µs": 1e3, "ms": 1e6}
 # Words that put a sentence in the test context, and words that restrict or forbid.
-_TEST = r"\b(?:test|tests|testing|tester|scan|shift|shifts|shifting|shifted|capture|captures|captured|production|atpg|dft)\b"
+# A test word may stand alone or be part of a pin or mode name ("test_mode", "scan_rst").
+_TEST = (r"(?<![A-Za-z])(?:test|tests|testing|tester|scan|shift|shifts|shifting|shifted|capture|captures|captured|"
+         r"production|atpg|dft|bist|jtag)(?![A-Za-z])")
 _SHIFT_ONLY = {"scan", "shift", "shifts", "shifting", "shifted"}
 _PROHIBIT = (r"\b(?:never|only|must\s+not|shall\s+not|may\s+not|cannot|can\s+not|do\s+not|does\s+not|not\s+be|"
-             r"remain|remains|always|entire|whole|throughout|all\s+times|tied|tie|ties)\b")
+             r"remain|remains|stay|stays|always|entire|whole|throughout|all\s+times|tied|tie|ties|whenever|while)\b")
 _HOLD = r"\b(?:hold|holds|held|keep|keeps|kept|tie|tied|ties|leave|left|maintain|maintains|maintained)\b"
+
+
+def _restricts(sentence, signal):
+    """A sentence that holds or restricts the reset itself: a hold verb with the reset as its
+    object, or the reset as the subject of a modal or a state verb."""
+    pin = r"(?:\breset\b|`?" + re.escape(signal) + r"`?)"
+    return bool(re.search(_HOLD + r"\s+(?:the\s+)?(?:[\w-]+\s+){0,2}?" + pin, sentence, re.I)
+                or re.search(pin + r"\s+(?:signal\s+|pin\s+|input\s+|line\s+)?(?:must|shall|should|may|cannot|can\s+not|"
+                             r"is\s+(?:held|kept|tied|not|never|only|driven\s+only)|stays?|remains?|never|only)\b",
+                             sentence, re.I))
 
 
 def _sentences(text):
@@ -184,6 +196,8 @@ def classify(project, signal, inactive, controls=(), period_ns=None, inputs=()):
                         uses.append("quiet time after release")
                 if uses:
                     kind = "functional reset rule"
+                elif _restricts(sentence, signal) or (named and re.search(_HOLD, sentence, re.I)):
+                    kind = "forbids the test"     # a hold or restriction of the pin that states no rule we obey
                 elif not named and not testing:
                     continue      # a sentence about some other reset behaviour: no rule for the pin
             found.append({"source": quote, "class": kind, **({"uses": uses} if uses else {})})

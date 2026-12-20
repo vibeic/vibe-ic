@@ -88,11 +88,25 @@ def test_every_reset_sentence_is_classified_and_every_rule_is_quoted(tmp_path):
     "rst_n is driven only by the on-board power-on reset circuit; the tester never toggles it.",
     "The reset must never be asserted during test.",
     "Hold the reset inactive during capture.",
+    # no scan pin named: a test-mode pin, the clock, the production test, or no context at all
+    "Keep rst_n high whenever test_mode is 1.",
+    "Hold rst_n high while clk is running.",
+    "The reset must stay inactive during production test.",
+    "During production test the reset is held inactive by the board.",
+    "The reset signal must stay deasserted while the clock runs.",
+    "Tie rst_n to the supply on the final board.",
 ])
 def test_a_reset_sentence_about_test_or_restricting_the_pin_forbids_the_test_and_is_named(tmp_path, sentence):
     record = _decide(tmp_path, DOCS + sentence + "\n")
     assert record["built"] is False and "assert_cycles" not in record
     assert "forbids the test" in record["reason"] and sentence[:30] in record["reason"]
+
+
+def test_sentences_about_other_reset_behaviour_stay_unrelated(tmp_path):
+    record = _decide(tmp_path, DOCS + "Check chain shifting, capture and reset before return to normal operation.\n"
+                     "With `se` at 0, the chip must retain all functional behaviour, reset behaviour and timing.\n"
+                     "After reset release the outputs remain low.\n")
+    assert record["assert_cycles"] == 2
 
 
 def test_a_functional_power_up_rule_is_a_minimum_not_a_prohibition(tmp_path):
@@ -382,6 +396,30 @@ def test_the_grader_labels_the_reset_pattern_in_its_detection_windows():
     windows = grader._hit_windows(_reset_program(), scan)
     assert [window[1:] for window in windows] == [["chain_test", 1], ["reset_test", 1], ["unload_shift", 1]]
     assert all(window[1] != "reset_test" for window in grader._hit_windows(_reset_program(declare=False), scan))
+
+
+def test_the_reset_pattern_rows_lie_in_the_not_excited_preload_walk():
+    """The grader's not-excited class ORs its monitored control rows [start, end of program) with a
+    walk of rows [0, end) after each scan preload. The reset pattern (clock idle, no capture edge)
+    lies before `start` and inside [0, end): its rows are monitored, so a fault it excites is never
+    booked not excited."""
+    import production_test_fault_grade as grader
+
+    def cycle(clk, se, si, rst):
+        return _cycle({"clk": ("C", clk), "se": ("I", se), "si": ("I", si), "rst_n": ("I", rst),
+                       "a": ("I", "0"), "so": ("O", "X")})
+    native = _reset_program()
+    # chain load (0-2), reset pattern (3-6), unload and next load (7-9), frame and capture (10-11), unload (12-13)
+    native["cycles"] = [cycle("0", "1", "0", "1"), cycle("P", "1", "1", "1"), cycle("P", "1", "0", "1"),
+                        cycle("0", "0", "0", "1"), cycle("0", "0", "0", "0"), cycle("0", "0", "0", "0"),
+                        cycle("0", "0", "0", "1"), cycle("0", "1", "0", "1"), cycle("P", "1", "0", "1"),
+                        cycle("P", "1", "1", "1"), cycle("0", "0", "0", "1"), cycle("P", "0", "0", "1"),
+                        cycle("0", "1", "0", "1"), cycle("P", "1", "0", "1")]
+    times = [index * 40000 for index in range(len(native["cycles"]))]
+    start, end = grader._excitation_window(native, CONTROLS, 1, times)
+    reset_rows = [4, 5]
+    assert (start, end) == (11, 13)
+    assert all(row < start and row < end for row in reset_rows)
 
 
 # ----------------------------------------------------------------------------- the serial program
