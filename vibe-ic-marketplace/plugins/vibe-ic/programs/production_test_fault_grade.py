@@ -172,6 +172,12 @@ def interconnect_delays(sdf_text, mtm):
     return delays
 
 
+def gross_delay_ps(native):
+    """The gross transition delay of an expanded program: one and a half of its longest tester period, in ps."""
+    from native_stil_readback import _time
+    return int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
+
+
 def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=None, consumed=None,
                        fault_range=None, selections=None):
     """The netlist with a gross-delay element at every transition fault site.
@@ -1906,6 +1912,9 @@ def _scan_walk(records, transcript, bench, facts):
                 return False
     if bench["prefix"] == "parallel":
         return True
+    if transcript is None:
+        # No simulator transcript (the lane engine): only the per-fault checks above apply.
+        return True
     # FAULT_GRADE gives the first walk's stop but the last walk's totals.
     # STIL_TIMED_REPLAY is printed once per process, after its final fault.
     ends = _WALK_RE.findall(transcript)
@@ -2022,7 +2031,8 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
           fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False, parallel_scan=None, prepare_shards=None,
-          fault_subset=None, all_hits=False, sta_screen=None, parallel_control_only=False, exact_reductions=True):
+          fault_subset=None, all_hits=False, sta_screen=None, parallel_control_only=False, exact_reductions=True,
+          lane_serial_prefix=False):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -2065,6 +2075,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     after the first full scan load and the opening rows replayed after each scan preload). A class's
     verdict is copied to every member; a fault never excited is undetected. Both stay in the
     population, so coverage is on the full fault list.
+    `lane_serial_prefix`: the serial program is an opening part of the tester program (the prefix
+    re-grade) and, for a transition grade, `delay_ps` is the parallel grade's own gross delay; only
+    then may the exact lane engine grade a serial bench or a transition grade with an explicit delay.
+    An explicit delay below this program's own gross delay (one and a half of its longest period)
+    cancels the flag.
     """
     directory = Path(directory)
     if prepare_shards is not None:
@@ -2097,8 +2112,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if not logic:
             raise ValueError("Transition grading needs the cells' Liberty logic")
         gross = delay_ps is None
+        floor_ps = gross_delay_ps(native)
         if gross:
-            delay_ps = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
+            delay_ps = floor_ps
+        elif lane_serial_prefix and delay_ps < floor_ps:
+            # Below this program's own gross delay the number is a small delay defect, whatever the
+            # caller certifies: only Icarus grades it.
+            lane_serial_prefix = False
         # Without a scan load to fix the state, a warm-up run would launch transitions at the
         # program's start that a tester at power-up never applies: grade from time zero.
         fresh = fresh or not native.get("scan_chains")
@@ -2526,9 +2546,38 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         _prepare_fault_shards(directory, report, bench_run, plusargs, spans, sites, facts, crashes)
         report.update(status="NOT_MEASURED", detail="Native controls passed; awaiting the prepared fault spans.")
         return report
+    # The exact lane engine grades the same spans when its scope and per-run guards hold; else Icarus runs them.
+    import lane_fault_sim
+    serial = bench_run["prefix"] != "parallel"
+
+    def guard():
+        # The per-run guard's inputs, computed inside the engine's safety net.
+        if serial and facts.get("row_checks") is None:
+            raise lane_fault_sim.Unsupported("no fault-free record for the serial bench")
+        inert = ({"first": facts["rows"], "checks": facts["row_checks"][facts["rows"]]} if serial
+                 else {"first": 0, "checks": bench_run.get("checks")})
+        role = lane_fault_sim.pin_roles(text, top, logic)
+        return (lambda fault: role(sites[fault // 2])), inert
+    lanes = lane_fault_sim.span_results(
+        bench_run, spans, jobs=jobs, report=report, native=lambda span: run(span, bench_run),
+        validate=(lambda records: _scan_walk(records, None, bench_run, facts))
+        if facts.get("row_checks") is not None else None,
+        refuse="SDF delays" if sdf else "all-hits matrix" if all_hits else "fresh time-zero replay" if fresh
+        # A caller-chosen transition delay is refused; the one exception is the prefix re-grade, which
+        # passes the parallel grade's own gross delay (lane_serial_prefix certifies that).
+        else "small delay defect" if model == "transition" and not gross and not lane_serial_prefix
+        else "whole serial program: no native agreement check of the engine there yet"
+        if serial and not lane_serial_prefix else None,
+        guard=guard, vvp=vvp)
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         report = _fault_report(report, sites, facts, golden[0][5], fresh, spans,
-                               pool.map(lambda span: run(span, bench_run), spans), crashes, vvp, bench_run["binary"])
+                               lanes if lanes is not None else pool.map(lambda span: run(span, bench_run), spans),
+                               crashes, vvp, bench_run["binary"])
+    if lanes is not None:
+        # No Icarus fault process ran: no command or exit codes of one are reported.
+        report.pop("vvp_command", None)
+        report.pop("vvp_exits", None)
+        report["fault_simulator"] = "lane_fault_sim"
     if all_hits and report["status"] == "PASS":
         report["fault_hits"] = _matrix_report(
             (_hit_lines((directory / f"{bench_run['prefix']}_{first}_{last}.log").read_text())
@@ -2734,12 +2783,14 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     record = {"faults": len(left), "detected": 0}
     gained, whole, cone, why = set(), False, None, "nothing left"
 
-    def replay(program, folder, targets, result):
+    def replay(program, folder, targets, result, **stage):
         try:
-            sub = grade(netlist, top, models, program, folder, fault_subset=targets, **options)
+            sub = grade(netlist, top, models, program, folder, fault_subset=targets, **options, **stage)
         except (OSError, ValueError, KeyError) as exc:
             sub = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
         result.update(status=sub["status"], fault_free=sub.get("fault_free"))
+        if "lane_fault_sim" in sub:
+            result["lane_fault_sim"] = sub["lane_fault_sim"]
         if sub["status"] != "PASS":
             result["detail"] = sub.get("detail") or "no reason recorded"
             report.update(status=sub["status"], detail=result["detail"], fault_free=sub.get("fault_free"))
@@ -2781,7 +2832,11 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
                 fault for fault in left if cone(names[fault].rsplit(" ", 1)[0])]
             record["regraded"] = len(targets)
             if targets:
-                replay(prefix, directory, targets, record)
+                # The engine may grade the prefix when it is a gross-delay grade: no delay, or the
+                # parallel grade's own gross delay passed on.
+                gross_prefix = report["model"] != "transition" or options.get("delay_ps") in (
+                    None, report.get("gross_delay_ps"))
+                replay(prefix, directory, targets, record, lane_serial_prefix=not whole and gross_prefix)
             else:
                 record["status"] = "PASS"
         except (OSError, ValueError, KeyError) as exc:
