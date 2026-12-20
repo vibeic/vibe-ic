@@ -316,6 +316,28 @@ def test_only_declared_builds_are_used(tmp_path):
     assert lane_fault_sim.validated_build({**tagged, "vvp_version": None}, table) is None
 
 
+def test_the_running_vvp_version_is_read_from_standard_error_and_empty_never_matches(tmp_path):
+    fake = tmp_path / "vvp"
+    fake.write_text("#!/bin/sh\necho 'Icarus Verilog runtime version 14.0 (devel) (s20221226-x)' >&2\n")
+    fake.chmod(0o755)
+    real, version = lane_fault_sim.running_vvp(str(fake))
+    assert real == str(fake.resolve()) and version == "Icarus Verilog runtime version 14.0 (devel) (s20221226-x)"
+    silent = tmp_path / "silent"
+    silent.write_text("#!/bin/sh\nexit 0\n")
+    silent.chmod(0o755)
+    assert lane_fault_sim.running_vvp(str(silent))[1] is None
+    assert lane_fault_sim.running_vvp(str(tmp_path / "absent")) == (None, None)
+    table = tmp_path / "builds.json"
+    table.write_text(json.dumps({"builds": [
+        {"identity": {"vvp_version": ""}, "evidence": {"records_compared": 5, "mismatches": 0}},
+        {"identity": {"store_revision": ""}, "evidence": {"records_compared": 5, "mismatches": 0}},
+        {"identity": {}, "evidence": {"records_compared": 5, "mismatches": 0}}]}))
+    for empty in ({}, {"store_revision": "", "vvp_version": "", "ivl_version": ""},
+                  {"store_revision": None, "vvp_version": None, "ivl_version": None}, {"vvp_version": "x"}):
+        assert lane_fault_sim.validated_build(empty, table) is None, empty
+    assert lane_fault_sim.validated_build({"store_revision": "", "vvp_version": None}) is None
+
+
 @pytest.mark.parametrize("delay, engine", [(None, True), (15000, True), (14000, False)])
 def test_the_prefix_regrade_lets_the_engine_grade_only_the_parallel_grades_gross_delay(tmp_path, monkeypatch, delay,
                                                                                          engine):

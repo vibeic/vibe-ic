@@ -453,8 +453,10 @@ def running_vvp(vvp="vvp"):
     if not found:
         return None, None
     real = os.path.realpath(found)
-    version = subprocess.run([real, "-V"], capture_output=True, text=True).stdout.split("\n")[0].strip() or None
-    return real, version
+    printed = subprocess.run([real, "-V"], capture_output=True, text=True)
+    # vvp prints its version line on standard error.
+    lines = [line.strip() for line in (printed.stdout + "\n" + printed.stderr).split("\n") if line.strip()]
+    return real, next((line for line in lines if "Icarus Verilog" in line), None)
 
 
 def simulator_identity(model, running):
@@ -480,10 +482,12 @@ def validated_build(identity, table=None):
         evidence = entry.get("evidence") or {}
         if not (evidence.get("records_compared", 0) > 0 and evidence.get("mismatches") == 0):
             continue
-        want = entry["identity"]
-        if want and all(identity.get(key) is not None and (
-                identity[key].startswith(value) if key == "store_revision" else identity[key] == value)
-                for key, value in want.items()):
+        want = entry.get("identity") or {}
+        # An empty value on either side never matches; an entry must name the build by something.
+        if want and all(isinstance(value, str) and value.strip() and isinstance(identity.get(key), str)
+                        and identity[key].strip() and (identity[key].startswith(value) if key == "store_revision"
+                                                       else identity[key] == value)
+                        for key, value in want.items()):
             return entry
     return None
 
