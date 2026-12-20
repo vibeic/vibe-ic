@@ -621,6 +621,9 @@ def stuck_at(project, directory, *, state, config):
         result["exit_code"] = code
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
                                "exit_code": code, "status": status}]
+    if valid:
+        result["detail"] += " " + _deterministic_topup(project, directory, state, config, chain, capture, reset,
+                                                       data, clocks[0], metrics)
     before = time.perf_counter()
     try:
         if not state.get("odb") or not Path(str(state["odb"])).is_file():
@@ -639,6 +642,38 @@ def stuck_at(project, directory, *, state, config):
     result["metrics"] = metrics
     result["reports"] += [str(path) for path in directory.glob("scan_*") if path.is_file()]
     return result
+
+
+def _deterministic_topup(project, directory, state, config, chain, capture, reset, data, clock, metrics):
+    """Target every fault Fault's vectors leave undetected (stuck_at_topup) and append the kept tests
+    to Fault's TVInfo; Fault's own file is kept beside the report. Returns one detail sentence."""
+    import stuck_at_topup
+
+    source = project / "phase2/stage2/dft/tv.json"
+    fixed = {chain["scan_enable"]: int(capture), chain["scan_in"]: 0}
+    if str(data.get("reset_in_capture") or "").startswith("held"):
+        fixed[reset["signal"]] = int(reset["shift_value"])
+    folder = directory / "stuck_at_topup"
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        libraries = _atpg_libraries(config, state["nl"])
+        document = json.loads(source.read_text())
+        updated, report = stuck_at_topup.topup(Path(state["nl"]).read_text(), config["DESIGN_NAME"], libraries,
+                                               document, clock=clock, fixed=fixed, work=folder)
+    except (_LibrarySelectionError, OSError, ValueError, KeyError) as exc:
+        updated, report = None, {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
+    if updated is not None:
+        (folder / "fault_tv.json").write_text(json.dumps(document) + "\n")
+        source.write_text(json.dumps(updated) + "\n")
+        metrics["stuck_at_topup_vectors"] = report["kept_vectors"]
+    (folder / "stuck_at_topup.json").write_text(json.dumps(report, indent=1) + "\n")
+    if updated is None:
+        return f"Deterministic top-up not applied: {report.get('detail')}."
+    return (f"Deterministic top-up: {report['kept_vectors']} vectors appended to Fault's "
+            f"{report['fault_vectors']}; of {report['targeted']} faults Fault's vectors leave undetected "
+            f"{report['newly_detected']} "
+            f"are now detected in the frame model, {report['untestable_under_frame_constraints']} have no test "
+            f"under the capture constraints, {report['aborted']} were not decided.")
 
 
 def path_delay(project, directory, *, state, config):
