@@ -76,6 +76,148 @@ def test_tie_output_feeding_only_unread_pins_needs_a_parametric_test():
     assert classes["tl.ZN sa1"] == "needs_pad_parametric_test"
 
 
+ALIAS_LOGIC = {**LOGIC, "TIE_HI": {"outputs": {"Z"}, "constant_outputs": {"Z": 1}, "buffer_outputs": {},
+                                   "unread_inputs": set()}}
+
+
+def _alias_chip(body, ports="output y;"):
+    return (f"module chip (clk, a, y, so);\n  input clk;\n  input a;\n  {ports}\n  output so;\n"
+            f"  wire t0, h, k, n, n1, n2, n3;\n{body}\nendmodule\n")
+
+
+def test_an_assign_carries_a_tie_to_an_output_port():
+    netlist = _alias_chip("  TIE_LO tl (.ZN(t0));\n  FF f0 (.D(a), .CLK(clk), .Q(so));\n  assign y = t0;")
+    classes = grader.structural_classes(netlist, "chip", ["tl.ZN sa1", "tl.ZN sa0", "y sa0", "y sa1"],
+                                        ALIAS_LOGIC, ["f0"])
+    assert classes["tl.ZN sa1"] is None              # the port sees it through the assign
+    assert classes["tl.ZN sa0"] == "tied"
+    assert classes["y sa0"] == "tied"                # the port carries the tie's constant
+    assert classes["y sa1"] is None
+
+
+def test_an_assign_inside_a_buffer_chain_reaches_a_scan_flop():
+    netlist = _alias_chip("  BUF b1 (.I(a), .Z(n1));\n  assign n2 = n1;\n  BUF b2 (.I(n2), .Z(n3));\n"
+                          "  FF f0 (.D(n3), .CLK(clk), .Q(so));\n  assign y = so;")
+    faults = ["a sa0", "b1.I sa1", "b1.Z sa0", "b2.I sa0"]
+    assert grader.structural_classes(netlist, "chip", faults, ALIAS_LOGIC, ["f0"]) == dict.fromkeys(faults)
+
+
+def test_an_assign_from_a_constant_ties_its_net():
+    netlist = _alias_chip("  assign k = 1'b1;\n  BUF b1 (.I(k), .Z(n1));\n  AND2 g0 (.A1(a), .A2(n1), .Z(y));\n"
+                          "  FF f0 (.D(a), .CLK(clk), .Q(so));")
+    classes = grader.structural_classes(netlist, "chip", ["b1.I sa1", "b1.Z sa1", "b1.Z sa0", "g0.A2 sa1"],
+                                        ALIAS_LOGIC, ["f0"])
+    assert classes == {"b1.I sa1": "tied", "b1.Z sa1": "tied", "b1.Z sa0": None, "g0.A2 sa1": "tied"}
+
+
+@pytest.mark.parametrize("assigns", [
+    "  assign y[1] = h;\n  assign y[0] = n;",
+    "  assign {y[1], y[0]} = {h, n};",
+    "  assign y = {h, n};",
+    "  assign y[1:0] = {h, n};",
+])
+def test_bus_bit_select_and_concatenation_assigns_are_wires(assigns):
+    netlist = _alias_chip("  TIE_HI th (.Z(h));\n  BUF b1 (.I(a), .Z(n));\n  FF f0 (.D(a), .CLK(clk), .Q(so));\n"
+                          + assigns, ports="output [1:0] y;")
+    faults = ["th.Z sa0", "th.Z sa1", "b1.Z sa0", "y[1] sa1", "y[1] sa0", "y[0] sa1"]
+    assert grader.structural_classes(netlist, "chip", faults, ALIAS_LOGIC, ["f0"]) == {
+        "th.Z sa0": None, "th.Z sa1": "tied", "b1.Z sa0": None,
+        "y[1] sa1": "tied", "y[1] sa0": None, "y[0] sa1": None}
+
+
+def _review_chip(ports, body):
+    return (f"module chip (clk, a, y, so);\n  input clk;\n{ports}\n  output so;\n{body}\n"
+            "  FF f0 (.D(clk), .CLK(clk), .Q(so));\nendmodule\n")
+
+
+# Assign forms not resolved exactly bit for bit: nothing is tied through them, and every name they mention
+# stays observable (where main differs, main called such a fault unobservable).
+@pytest.mark.parametrize("netlist, expected", [
+    pytest.param(_review_chip("  input signed [3:0] a;\n  output [3:0] y;", "  assign y = a;"),
+                 {"y[3] sa0": None, "y[3] sa1": None, "y[0] sa0": None}, id="unknown width: signed"),
+    pytest.param(_review_chip("  input [3:0] a;\n  output [3:0] y;\n  reg [3:0] r;",
+                              "  BUF b0 (.I(a[3]), .Z(r[3]));\n  assign y = r;"),
+                 {"y[3] sa0": None, "b0.Z sa0": None, "b0.Z sa1": None}, id="unknown width: reg"),
+    pytest.param(_review_chip("  input [3:0] a;\n  output [3:0] y;\n  wire [3:0] p; wire [3:0] w;",
+                              "  BUF b0 (.I(a[3]), .Z(w[3]));\n  assign y = w;"),
+                 {"y[3] sa0": None, "y[3] sa1": None, "b0.Z sa0": None}, id="two declarations on one line"),
+    pytest.param(_review_chip("  input [1:0] a;\n  output reg [1:0] y;",
+                              "  TIE_HI th (.Z(h));\n  BUF b0 (.I(a[0]), .Z(n));\n  assign y = {h, n};"),
+                 {"th.Z sa0": None, "th.Z sa1": "tied"}, id="unknown width: output reg target"),
+    pytest.param("module chip (clk, a, y, so);\n  input clk;\n  input [1:0] a;\n  output [1:0] y;\n  output so;\n"
+                 "  wire signed [1:0] w;\n  TIE_HI th (.Z(h));\n  BUF b0 (.I(a[0]), .Z(w[0]));\n"
+                 "  BUF b1 (.I(a[1]), .Z(w[1]));\n  assign y[1:0] = {h, w};\n  FF f0 (.D(clk), .CLK(clk), .Q(so));\n"
+                 "endmodule\n",
+                 {"y[1] sa1": None, "y[1] sa0": None, "th.Z sa0": None, "b1.Z sa0": None, "b0.Z sa0": None},
+                 id="unknown width inside a concatenation"),
+    pytest.param(_review_chip("  input a;\n  output [7:0] y;", "  assign y = 4'sb1111;"),
+                 {"y[7] sa0": None, "y[7] sa1": None}, id="signed constant"),
+    pytest.param(_review_chip("  input a;\n  output [3:0] y;", "  assign y = 4'bx;"),
+                 {"y[3] sa0": None, "y[3] sa1": None, "y[0] sa0": None}, id="x constant"),
+    pytest.param(_review_chip("  input a;\n  output [3:0] y;", "  assign y = 'bz;"),
+                 {"y[3] sa0": None, "y[0] sa0": None}, id="unsized z constant"),
+    pytest.param(_review_chip("  input a;\n  output y;", "  BUF b0 (.I(a), .Z(y));\n  // assign y = 1'b0;"),
+                 {"y sa0": None, "b0.Z sa0": None}, id="line comment"),
+    pytest.param(_review_chip("  input a;\n  output y;",
+                              "  BUF b0 (.I(a), .Z(n));\n  /* assign n = 1'b1; */\n  BUF b1 (.I(n), .Z(y));"),
+                 {"b0.Z sa1": None, "b1.I sa1": None}, id="block comment"),
+    pytest.param(_review_chip("  input a;\n  output y;",
+                              "  BUF b0 (.I(a), .Z(n));\n  assign n = 1'b0;\n  BUF b1 (.I(n), .Z(y));"),
+                 {"b0.Z sa0": None, "b1.I sa0": None}, id="second driver"),
+    pytest.param(_review_chip("  input a;\n  output y;", "  assign a = 1'b0;\n  BUF b1 (.I(a), .Z(y));"),
+                 {"a sa0": None, "b1.I sa0": None}, id="input port target"),
+    pytest.param(_review_chip("  input [3:0] a;\n  output [3:0] y;\n  wire signed [3:0] n;",
+                              "  BUF b0 (.I(a[2]), .Z(n[2]));\n  assign y = ~n[3:0];"),
+                 {"b0.Z sa0": None}, id="unread part-select of an unknown width"),
+])
+def test_an_assign_not_resolved_exactly_is_not_followed(netlist, expected):
+    assert grader.structural_classes(netlist, "chip", list(expected), ALIAS_LOGIC, ["f0"]) == expected
+
+
+@pytest.mark.parametrize("decl, body, expected", [
+    # an assign reads its net only where its target is seen: the tie keeps main's parametric verdict
+    pytest.param("  wire t0, w;", "  TIE_LO tl (.ZN(t0));\n  PAD p0 (.A(a), .PDRV(t0), .PAD(y));\n  assign w = t0;",
+                 {"tl.ZN sa1": "needs_pad_parametric_test", "tl.ZN sa0": "tied"}, id="alias to a dangling wire"),
+    # a target that an unread assign also drives is not followed
+    pytest.param("  wire h, n;", "  TIE_HI th (.Z(h));\n  BUF b0 (.I(a), .Z(n));\n  assign y = h;\n  assign y = n ^ a;",
+                 {"y sa1": None, "b0.Z sa0": None}, id="target of an unread assign too"),
+    # a cell the Liberty does not describe may drive any of its nets
+    pytest.param("  wire n;", "  XX x0 (.A(a), .Z(y));\n  assign y = 1'b0;", {"y sa0": None},
+                 id="cell without logic drives it"),
+    # a followed alias that feeds an unread assign keeps its source observable
+    pytest.param("  wire n, m;", "  BUF b0 (.I(a), .Z(n));\n  assign m = n;\n  assign y = ~m;",
+                 {"b0.Z sa0": None, "b0.Z sa1": None}, id="alias into an unread assign"),
+    # a comment mark inside an attribute string hides neither of two drivers
+    pytest.param("  wire h, n;", "  TIE_HI th (.Z(h));\n  BUF b0 (.I(a), .Z(n));\n"
+                 "  (* src = \"p/*q\" *) assign y = n;\n  /* note */\n  assign y = h;",
+                 {"y sa1": None, "b0.Z sa0": None}, id="comment mark in an attribute"),
+])
+def test_an_assign_is_not_followed_past_another_reader_or_driver(decl, body, expected):
+    logic = {**ALIAS_LOGIC, "XX": {},
+             "PAD": {"outputs": {"PAD"}, "constant_outputs": {}, "buffer_outputs": {}, "unread_inputs": {"PDRV"}}}
+    netlist = _review_chip(f"  input a;\n  output y;\n{decl}", body)
+    assert grader.structural_classes(netlist, "chip", list(expected), logic, ["f0"]) == expected
+
+
+@pytest.mark.parametrize("port, value", [
+    pytest.param("inout", 0, id="inout port redeclared as a wire"),
+    pytest.param("input", 1, id="input port redeclared as a wire"),
+])
+def test_an_assign_onto_an_input_or_inout_port_is_not_followed(port, value):
+    # `@(*)` is an event control, not an attribute: it must not hide the port declaration that follows it
+    netlist = (f"module chip (clk, a, y, so, io);\n  input clk;\n  input a;\n  output y;\n  output so;\n"
+               f"  reg r;\n  always @(*) r = a;\n  {port} io;\n  (* keep *) wire k;\n  wire io;\n"
+               f"  BUF b0 (.I(io), .Z(y));\n  assign io = 1'b{value};\n  FF f0 (.D(clk), .CLK(clk), .Q(so));\nendmodule\n")
+    faults = [f"io sa{value}", f"b0.I sa{value}"]
+    assert grader.structural_classes(netlist, "chip", faults, ALIAS_LOGIC, ["f0"]) == dict.fromkeys(faults)
+
+
+def test_an_assign_the_grader_cannot_read_excludes_nothing():
+    netlist = _alias_chip("  BUF b1 (.I(a), .Z(n1));\n  assign y = n1 ^ clk;\n  FF f0 (.D(a), .CLK(clk), .Q(so));")
+    assert grader.structural_classes(netlist, "chip", ["b1.Z sa0", "b1.I sa1"], ALIAS_LOGIC, ["f0"]) == {
+        "b1.Z sa0": None, "b1.I sa1": None}
+
+
 def test_coverage_bounds_keep_unclassified_faults_in_the_lower_bound():
     lower, upper = grader.coverage_bounds(total=100, detected=80, undetectable_in_design=10, not_proven=5)
     assert lower == pytest.approx(100 * 80 / 90)
