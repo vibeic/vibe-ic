@@ -764,9 +764,13 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
     failed = status == "FAIL" or any(item["status"] == "FAIL" for item in native_steps)
     grades = list(Path(directory).rglob("production_test_grade.json"))
     linked = Path(directory) / "transition"
-    if linked.is_symlink():  # a sharded grade's prepared directory (sdd_shards)
+    if linked.is_symlink():  # a sharded grade's prepared directory (sdd_shards): its seal, plan and shards too
+        from sdd_shards import SddShards
+
         grades += [linked / path.relative_to(linked.resolve())
                    for path in linked.resolve().rglob("production_test_grade.json")]
+        grades += [linked / path.relative_to(linked.resolve())
+                   for path in SddShards(linked.resolve()).disclosed() if path.is_file()]
     reports = [source, report, *dict.fromkeys(grades)]
     primary_grade = directory / "transition/serial/sdd_fault_grade"
     if primary_grade.is_symlink():
@@ -798,13 +802,15 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     from sdd_shards import SddShards
 
     folder = Path(directory) / "transition"
+    delay_ps = round(margin_ns * 1000)
     try:
         # VIBEIC_SDD_SHARDS: prepare the grade there, or merge the spans graded from it.
         shards = SddShards.from_environment()
         if shards is not None:
+            sealed = (state["nl"], sdfs[corner], delay_ps, _atpg_libraries(config, state["nl"]))
             shards.attach(folder)
             if shards.prepared():
-                shards.check(state["nl"], sdfs[corner])
+                shards.check(*sealed)
     except (OSError, ValueError) as exc:
         step["detail"] = f"Sharded small-delay grade refused: {exc}"
         return {}, [step], step["detail"]
@@ -848,7 +854,6 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     except _CaptureLevelUndeclared as exc:
         step["detail"] = f"Native SDD fault simulation has no scan-enable shift level: {exc}"
         return {}, [step], step["detail"]
-    delay_ps = round(margin_ns * 1000)
     sdf = {"path": sdfs[corner], "mtm": mtm, "corner": corner, "project": project, "netlist": state["nl"]}
     grade_options = {"state": state, "config": config, "chain": chain, "model": "transition",
                      "delay_ps": delay_ps, "sdf": sdf, "parallel_scan": parallel_scan,
@@ -859,7 +864,7 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
         project, folder, expanded[0], report, grade_options)
     if shards is not None:
         graded, steps, detail = _sharded_small_delay(project, shards, expanded[0], original_grade, grade_options,
-                                                     inputs=(state["nl"], sdfs[corner]))
+                                                     inputs=sealed)
     elif selected is None:
         graded, steps, detail = _grade_production_set(expanded[0], original_grade, **grade_options)
     else:
@@ -876,7 +881,8 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
 
 def _sharded_small_delay(project, shards, expanded, work, options, *, inputs):
     """The same grade, prepared here and merged from spans graded elsewhere (sdd_shards).
-    `inputs`: the State's netlist and default-corner SDF the preparation is sealed with."""
+    `inputs`: what the preparation is sealed with (SddShards.seal). A merged grade's detail names
+    the plan and the shard count."""
     from sdd_report import read, _referenced_report
 
     step = {"name": "Icarus.SmallDelayFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
@@ -886,7 +892,9 @@ def _sharded_small_delay(project, shards, expanded, work, options, *, inputs):
         step["detail"] = "Sharded small-delay grade refused: the LOC witness selection grades in this process."
         return {}, [step], step["detail"]
     if shards.prepared():
-        return _grade_production_set(expanded, work, **options, fault_shards=shards.outputs())
+        graded, steps, detail = _grade_production_set(expanded, work, **options, fault_shards=shards.outputs())
+        route = shards.merged_detail()
+        return graded, [{**item, "detail": route + item.get("detail", "")} for item in steps], route + detail
     graded, steps, detail = _grade_production_set(expanded, work, **options, shard_spans=shards.spans)
     if not shards.prepared():  # the controls did not pass: the grade's own result stands
         return graded, steps, detail

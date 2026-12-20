@@ -11,6 +11,11 @@ needs) and run `run <directory> FIRST LAST OUTPUT` for whole prepared spans.
 Collect each OUTPUT under <directory>/shards/ and run the step again with the
 same VIBEIC_SDD_SHARDS: it checks the prepared content, merges every span once
 with the normal grader and judges the row as the single-host grade does.
+The re-entry refuses a changed netlist, SDF, small-delay size or Liberty file
+(sealed in bundle.json); a merged row names the plan digest and the shard
+count and lists the seal, the plan and the shard files in its reports. Only
+`run` output may be merged. The simulator is bound by the first line of
+`vvp -V`: run Phase A and every shard on one EDA image tag.
 """
 from __future__ import annotations
 
@@ -67,32 +72,57 @@ class SddShards:
             self.root.mkdir(parents=True, exist_ok=True)
         folder.symlink_to(self.root, target_is_directory=True)
 
-    def _inputs(self, netlist, sdf):
-        return {"netlist": grader._file_digest(netlist), "sdf": grader._file_digest(sdf)}
+    def _inputs(self, netlist, sdf, delay_ps=None, libraries=()):
+        """What the grade reads from the State and the configuration: the netlist, the default-corner SDF,
+        the small-delay size, and the Liberty files that classify the faults (by file name)."""
+        return {"netlist": grader._file_digest(netlist), "sdf": grader._file_digest(sdf), "small_delay_ps": delay_ps,
+                "libraries": sorted([Path(path).name, grader._file_digest(path)] for path in libraries)}
 
-    def seal(self, netlist, sdf):
+    def seal(self, netlist, sdf, delay_ps=None, libraries=()):
         """Record the content the row reads besides the fault plan, and the State inputs."""
         files = {name: grader._file_digest(self.root / name) for name in PREPARED}
-        record = {"binding": grader.shard_binding(self.grade), "files": files, "inputs": self._inputs(netlist, sdf)}
+        record = {"binding": grader.shard_binding(self.grade), "files": files,
+                  "inputs": self._inputs(netlist, sdf, delay_ps, libraries)}
         pending = self.root / (BUNDLE + ".part")
         pending.write_text(json.dumps(record, indent=1) + "\n")
         pending.replace(self.root / BUNDLE)
 
-    def check(self, netlist, sdf):
+    def check(self, netlist, sdf, delay_ps=None, libraries=()):
         """ValueError naming the first prepared file or State input that differs."""
         path = self.root / BUNDLE
         if not path.is_file():
             raise ValueError(f"{path} is missing: the preparation did not finish.")
-        record = json.loads(path.read_text())
-        grader.check_prepared_bundle(self.grade)
-        if grader.shard_binding(self.grade) != record["binding"]:
+        try:
+            record = json.loads(path.read_text())
+            binding, files, inputs = record["binding"], dict(record["files"]), dict(record["inputs"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"{path} is not a complete seal ({exc!r}); prepare the directory again.") from exc
+        plan = grader.check_prepared_bundle(self.grade)
+        if grader.shard_binding(self.grade) != binding:
             raise ValueError(f"Prepared plan {self.grade / 'fault_shards.json'} differs from the sealed one.")
-        for name, digest in record["files"].items():
+        for name, digest in files.items():
             if not (self.root / name).is_file() or grader._file_digest(self.root / name) != digest:
                 raise ValueError(f"Prepared file {self.root / name} is missing or differs from the sealed one.")
-        for name, digest in self._inputs(netlist, sdf).items():
-            if record["inputs"][name] != digest:
+        for name, value in self._inputs(netlist, sdf, delay_ps, libraries).items():
+            if name not in inputs:
+                raise ValueError(f"{path} does not seal the {name}; prepare the directory again.")
+            if inputs[name] != value:
+                if name == "small_delay_ps":
+                    raise ValueError(f"The small-delay size {value} ps differs from the {inputs[name]} ps the shards "
+                                     "were prepared and graded at.")
                 raise ValueError(f"The State's {name} differs from the one the shards were prepared on.")
+        if plan["report"].get("small_delay_ps") != delay_ps:
+            raise ValueError(f"The small-delay size {delay_ps} ps differs from the plan's "
+                             f"{plan['report'].get('small_delay_ps')} ps.")
+
+    def merged_detail(self):
+        """The route a merged grade came from: the plan's digest and the shard files."""
+        return (f"Merged from {len(self.outputs())} shard files of plan {grader.shard_binding(self.grade)} "
+                f"(sdd_shards, {self.root}). ")
+
+    def disclosed(self):
+        """The files that show the grade was merged from shards: seal, plan and every shard."""
+        return [self.root / BUNDLE, self.grade / "fault_shards.json", *self.outputs()]
 
     def outputs(self):
         return sorted((self.root / "shards").glob("*.json"))

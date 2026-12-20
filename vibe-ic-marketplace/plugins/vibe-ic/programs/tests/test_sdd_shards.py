@@ -165,6 +165,45 @@ def test_seal_names_a_changed_preparation_or_state_input(tmp_path):
         shards.check(netlist, sdf)
 
 
+def test_seal_binds_the_small_delay_size_and_the_liberty_files(tmp_path):
+    """A margin declared, or a Liberty file changed, between preparation and merge refuses the merge:
+    the shards were graded at the sealed size and classified with the sealed cells."""
+    root = tmp_path / "prep"
+    grade = _fake_plan(root)
+    plan = json.loads((grade / "fault_shards.json").read_text())
+    plan["report"]["small_delay_ps"] = 4000
+    (grade / "fault_shards.json").write_text(json.dumps(plan))
+    for name in sdd_shards.PREPARED:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(name)
+    netlist, sdf, lib = tmp_path / "chip.nl.v", tmp_path / "chip.sdf", tmp_path / "cells.lib"
+    netlist.write_text("module chip; endmodule\n")
+    sdf.write_text("(DELAYFILE)\n")
+    lib.write_text("library (cells) { }\n")
+    shards = SddShards(root)
+    shards.seal(netlist, sdf, 4000, [lib])
+    shards.check(netlist, sdf, 4000, [lib])
+    with pytest.raises(ValueError, match="small-delay size 2000 ps differs from the 4000 ps"):
+        shards.check(netlist, sdf, 2000, [lib])
+    lib.write_text("library (cells) { cell (x) { } }\n")
+    with pytest.raises(ValueError, match="State's libraries differs"):
+        shards.check(netlist, sdf, 4000, [lib])
+    lib.write_text("library (cells) { }\n")
+    # A seal that disagrees with its own plan, an older seal, or a hand-edited one: NOT_MEASURED, never a crash.
+    shards.seal(netlist, sdf, 2000, [lib])
+    with pytest.raises(ValueError, match="differs from the plan's 4000 ps"):
+        shards.check(netlist, sdf, 2000, [lib])
+    record = json.loads((root / "bundle.json").read_text())
+    del record["inputs"]["small_delay_ps"]
+    (root / "bundle.json").write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="does not seal the small_delay_ps"):
+        shards.check(netlist, sdf, 4000, [lib])
+    del record["inputs"]
+    (root / "bundle.json").write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="not a complete seal"):
+        shards.check(netlist, sdf, 4000, [lib])
+
+
 def test_pack_holds_what_a_worker_reads(tmp_path):
     import tarfile
 
@@ -235,7 +274,12 @@ def test_sharded_grade_equals_the_single_host_grade(tmp_path, monkeypatch, model
                                             inputs=(netlist, sdf))
     assert merged[0] == single[0] and merged[0]
     assert [step["status"] for step in merged[1]] == [step["status"] for step in single[1]] == ["PASS"]
-    assert merged[2] == single[2]
+    # The same records and verdict; the detail adds the route: the plan digest and the shard count.
+    route = f"Merged from {len(plan['spans'])} shard files of plan {grader.shard_binding(shards.grade)} "
+    assert merged[2].startswith(route) and merged[2].endswith(single[2])
+    assert all(step["detail"].startswith(route) for step in merged[1])
+    assert set(shards.disclosed()) == {root / "bundle.json", shards.grade / "fault_shards.json",
+                                       *(root / "shards").glob("*.json")}
 
     external, local = (json.loads((directory / "production_test_grade.json").read_text())
                        for directory in (shards.grade, tmp_path / "single"))
