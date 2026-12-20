@@ -408,6 +408,7 @@ def test_the_step_falls_back_to_the_liberty_run_alone_and_says_why(tmp_path, mon
 
     def analyze(path, libraries, run, directory, characterization, slews, **kwargs):
         seen["slews"] = slews
+        assert characterization(set(), {}) == ({}, {}, {})
         return {}, [], {"stage_seconds": {"openroad": 0}, "linear": {"seconds": 0}}
     monkeypatch.setattr(glitch, "read_liberty", lambda path: {"path": str(path), "cells": {"PADIN": {}},
                                                                "voltage": 5.0, "time_s": 1e-9, "cap_f": 1e-12})

@@ -473,11 +473,11 @@ class GlitchNoise(Step):
                     if measured_libs and slews:
                         folder = directory / "receiver_cap_sta"
                         folder.mkdir(parents=True, exist_ok=True)
-                        measured = glitch.sta_slews(measured_libs, str(netlist), str(sdc) if sdc else None, str(path),
-                                                    self.config["DESIGN_NAME"], libraries[0]["time_s"],
-                                                    Commands(folder).run, folder)
-                        if measured:
-                            slews["_measured"] = measured
+                        measured_slews = glitch.sta_slews(measured_libs, str(netlist), str(sdc) if sdc else None, str(path),
+                                                          self.config["DESIGN_NAME"], libraries[0]["time_s"],
+                                                          Commands(folder).run, folder)
+                        if measured_slews:
+                            slews["_measured"] = measured_slews
                         else:
                             report.setdefault("receiver_capacitance_fallback", {})[corner] = (
                                 "the OpenSTA run with the measured IO receiver capacitances did not complete")
