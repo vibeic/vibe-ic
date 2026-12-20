@@ -316,15 +316,28 @@ def test_only_declared_builds_are_used(tmp_path):
     for running in (("/usr/bin/vvp", None), (None, None)):
         with pytest.raises(Unsupported, match="not a store build"):
             lane_fault_sim.simulator_identity(model, running)
-    # an entry may name the build by its version texts instead; an entry without evidence counts for nothing
+    # an entry may add the version texts to the store revision; an entry without evidence counts for nothing
+    version = "Icarus Verilog runtime version 14.0 (devel) ()"
     table = tmp_path / "builds.json"
     table.write_text(json.dumps({"builds": [
-        {"identity": {"vvp_version": "Icarus Verilog runtime version 14.0 (devel) (rev 9a325283a2)"},
+        {"identity": {"store_revision": "9a325283a2", "vvp_version": version},
          "evidence": {"records_compared": 5, "mismatches": 0}},
         {"identity": {"store_revision": "9a325283a2"}, "evidence": {"records_compared": 5, "mismatches": 1}}]}))
-    tagged = {"store_revision": "9a325283a2aa", "vvp_version": "Icarus Verilog runtime version 14.0 (devel) (rev 9a325283a2)"}
+    tagged = {"store_revision": "9a325283a2aa", "vvp_version": version}
     assert lane_fault_sim.validated_build(tagged, table)["evidence"]["records_compared"] == 5
     assert lane_fault_sim.validated_build({**tagged, "vvp_version": None}, table) is None
+
+
+def test_a_build_entry_must_name_the_store_revision(tmp_path):
+    # every build of the fork prints the same version texts, so an entry naming only those would match any build
+    version = "Icarus Verilog runtime version 14.0 (devel) ()"
+    table = tmp_path / "builds.json"
+    table.write_text(json.dumps({"builds": [
+        {"identity": {"vvp_version": version, "ivl_version": '"14.0 (devel)"'},
+         "evidence": {"records_compared": 5, "mismatches": 0}}]}))
+    for revision in ("bff0879494a5", "9a325283a2aa"):
+        identity = {"store_revision": revision, "vvp_version": version, "ivl_version": '"14.0 (devel)"'}
+        assert lane_fault_sim.validated_build(identity, table) is None
 
 
 def test_the_running_vvp_version_is_read_from_standard_error_and_empty_never_matches(tmp_path):
@@ -390,8 +403,12 @@ def test_grade_drops_the_prefix_flag_below_its_programs_gross_delay(tmp_path, de
     (tmp_path / "cells.v").write_text(models)
     (tmp_path / "chip.v").write_text(netlist)
     (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
+    # one fault per process, as the prefix re-grade passes its targets: without the floor rule both delays would
+    # reach the engine, so 14000 ps stepping aside is the floor rule's doing
+    _, sites = grader.fault_sites(netlist, "chip")
     report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "chip.json", tmp_path / "w",
-                          jobs=4, logic=PAR_LOGIC, model="transition", delay_ps=delay, lane_serial_prefix=True)
+                          jobs=4, logic=PAR_LOGIC, model="transition", delay_ps=delay, lane_serial_prefix=True,
+                          fault_subset=list(range(2 * len(sites))))
     assert report["status"] == "PASS", report.get("detail")
     assert report["lane_fault_sim"]["used"] is engine, report["lane_fault_sim"]
     if not engine:

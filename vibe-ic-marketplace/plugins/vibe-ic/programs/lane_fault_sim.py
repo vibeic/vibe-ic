@@ -480,15 +480,17 @@ def simulator_identity(model, running):
 
 
 def validated_build(identity, table=None):
-    """The declared table entry this build matches (every identity key of the entry), or None."""
+    """The declared table entry this build matches (every identity key of the entry, which must include
+    the store revision), or None."""
     data = json.loads(Path(table or BUILDS).read_text())
     for entry in data["builds"]:
         evidence = entry.get("evidence") or {}
         if not (evidence.get("records_compared", 0) > 0 and evidence.get("mismatches") == 0):
             continue
         want = entry.get("identity") or {}
-        # An empty value on either side never matches; an entry must name the build by something.
-        if want and all(isinstance(value, str) and value.strip() and isinstance(identity.get(key), str)
+        # The fork's version texts are the same across its builds, so an entry must name the store
+        # revision; an empty value on either side never matches.
+        if "store_revision" in want and all(isinstance(value, str) and value.strip() and isinstance(identity.get(key), str)
                         and identity[key].strip() and (identity[key].startswith(value) if key == "store_revision"
                                                        else identity[key] == value)
                         for key, value in want.items()):
