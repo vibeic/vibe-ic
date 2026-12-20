@@ -20,6 +20,9 @@ from pathlib import Path
 
 #: Execution budget per solved net (all nets run concurrently); not a limit.
 
+#: Label shared by every clipped conductor that is not the sampled net.
+ENVIRONMENT = 'VIBEIC_FIELD_ENVIRONMENT'
+
 
 def spef_totals(path):
     names, totals, scale = {}, {}, 1.0
@@ -129,6 +132,24 @@ def _inside_point(poly):
     return next(kdb.Region(poly).decompose_trapezoids_to_region().each()).bbox().center()
 
 
+def label_environment(ly, top, foot, labels, own, clip, cell):
+    """Label every clipped conductor that is not the sampled net with ENVIRONMENT.
+    The net's total is its Maxwell self term, solved with every other conductor at
+    0 V; the deck's implicit connection of like-named labels makes those one grounded
+    conductor, so FasterCap solves a few excitations instead of one per neighbor."""
+    import klayout.db as kdb
+    for li in ly.layer_indexes():
+        info = ly.get_info(li)
+        if (info.layer, info.datatype) not in labels:
+            continue
+        others = (kdb.Region(top.begin_shapes_rec(li)) & foot).merged()
+        if li in own:
+            others = others.not_interacting(own[li])
+        for poly in others.each():
+            cell.shapes(clip.layer(*labels[(info.layer, info.datatype)])).insert(
+                kdb.Text(ENVIRONMENT, kdb.Trans(_inside_point(poly))))
+
+
 def correlate(cfg):
     """Pick the largest, median and largest clock net wholly inside the core rows,
     solve each clip with kpex/FasterCap concurrently and compare with every
@@ -163,7 +184,8 @@ def correlate(cfg):
                'reference_corner': reference, 'spef': {k: str(v) for k, v in spefs.items()},
                'observations': {},
                'method': 'FasterCap Maxwell-matrix block of the net versus OpenRCX D_NET total per RC corner; '
-                         'routing only, no cell internals; neighbor geometry clipped at the halo; no accuracy limit'}
+                         'routing only, no cell internals; neighbor geometry clipped at the halo and solved as '
+                         'one grounded conductor; no accuracy limit'}
     halo = int(round(cfg['halo_um'] / ly.dbu))
     budget = cfg.get('timeout_seconds')
     running = {}
@@ -181,10 +203,13 @@ def correlate(cfg):
             if r.is_empty(): continue
             cc.shapes(clip.layer(info.layer, info.datatype)).insert(r)
         safe = re.sub(r'[^A-Za-z0-9_]', '_', net)
+        own = {}
         for li, poly in netshapes[net]:
             info = ly.get_info(li)
+            own.setdefault(li, kdb.Region()).insert(poly)
             cc.shapes(clip.layer(*labels[(info.layer, info.datatype)])).insert(
                 kdb.Text(safe, kdb.Trans(_inside_point(poly))))
+        label_environment(ly, top, foot, labels, own, clip, cc)
         path = out / f'{role}.gds'; clip.write(str(path))
         record = {'net': net, 'openrcx_ff': {c: corners[c].get(net) for c in corners},
                   'labelled_shapes': len(netshapes[net]), 'status': 'NOT_MEASURED'}

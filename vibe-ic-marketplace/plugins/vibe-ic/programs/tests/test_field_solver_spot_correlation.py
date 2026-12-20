@@ -114,3 +114,22 @@ def test_normal_run_solves_with_the_step_thread_count(tmp_path, monkeypatch):
     [observation] = correlation.observe(directory, config)['observations']
     assert observation['status'] == 'OBSERVED'
     assert seen['threads'] == 6 and seen['spef'] == {'nom_*': 'chip.nom.spef'}
+
+
+def test_other_conductors_share_one_grounded_name(tmp_path):
+    kdb = pytest.importorskip('klayout.db')
+    ly = kdb.Layout(); ly.dbu = .001
+    top = ly.create_cell('TOP')
+    metal = ly.layer(34, 0)
+    net = kdb.Box(0, 0, 10000, 500)
+    top.shapes(metal).insert(net)
+    top.shapes(metal).insert(kdb.Box(0, 1000, 4000, 1500))      # two separate neighbors
+    top.shapes(metal).insert(kdb.Box(6000, 1000, 10000, 1500))
+    top.shapes(metal).insert(kdb.Box(0, 9000, 10000, 9500))     # outside the halo
+    foot = kdb.Region(net).sized(2000)
+    clip = kdb.Layout(); clip.dbu = ly.dbu
+    cell = clip.create_cell('TOP')
+    correlation.label_environment(ly, top, foot, {(34, 0): (34, 10)}, {metal: kdb.Region(net)}, clip, cell)
+    texts = [shape.text for shape in cell.shapes(clip.layer(34, 10)).each()]
+    assert sorted(text.string for text in texts) == [correlation.ENVIRONMENT] * 2
+    assert not any(net.contains(text.trans.disp.to_p()) for text in texts)
