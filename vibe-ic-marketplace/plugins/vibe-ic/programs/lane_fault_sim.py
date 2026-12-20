@@ -444,12 +444,33 @@ BUILDS = Path(__file__).resolve().parents[1] / "flow" / "lane_fault_sim_builds.j
 INERT = 2 ** 31 - 1     # a fault id no inject case or selector compare names: a fault-free lane
 
 
-def simulator_identity(model):
-    """What identifies the Icarus build that compiled this file: the source revision in the store
-    path of the vvp its first line names, and its :ivl_version text."""
-    store = re.search(r"iverilog[^/\s]*?-([0-9a-f]{10,40})/bin/vvp\s*$", model.first_line)
-    return {"store_revision": store[1] if store else None, "ivl_version": model.ivl_version,
-            "runs_with": model.first_line[2:].strip()}
+_STORE_RE = re.compile(r"iverilog[^/\s]*?-([0-9a-f]{10,40})/bin/vvp\s*$")
+
+
+def running_vvp(vvp="vvp"):
+    """(resolved path, `vvp -V` first line) of the vvp grade() runs, or (None, None)."""
+    found = shutil.which(vvp)
+    if not found:
+        return None, None
+    real = os.path.realpath(found)
+    version = subprocess.run([real, "-V"], capture_output=True, text=True).stdout.split("\n")[0].strip() or None
+    return real, version
+
+
+def simulator_identity(model, running):
+    """The Icarus build: the store revision of the vvp that runs the faults (`running` = running_vvp()),
+    its `vvp -V` line, and the compiled file's :ivl_version. The vvp named on the compiled file's first
+    line (the compiler's) must be the same build."""
+    real, version = running
+    store = _STORE_RE.search(real or "")
+    compiled = _STORE_RE.search(model.first_line)
+    identity = {"store_revision": store[1] if store else None, "vvp_version": version,
+                "ivl_version": model.ivl_version, "runs_with": Path(real).name if real else None,
+                "compiled_by_store_revision": compiled[1] if compiled else None}
+    if store and compiled and store[1] != compiled[1]:
+        raise Unsupported(f"the vvp that runs the faults (store revision {store[1]}) is not the build that compiled "
+                          f"the bench ({compiled[1]})")
+    return identity
 
 
 def validated_build(identity, table=None):
@@ -468,15 +489,15 @@ def validated_build(identity, table=None):
 
 
 # ---------------------------------------------------------------- engine
-def prepare(binary, tb_path, kind, workdir, *, check_build=True):
+def prepare(binary, tb_path, kind, workdir, *, check_build=True, vvp="vvp"):
     """Write net.txt and bench.txt for the engine; Unsupported names what does not fit.
     Returns (fault selection kind, network nodes, compiled nodes, simulator identity)."""
     model = read_vvp(binary)
-    identity = simulator_identity(model)
+    identity = simulator_identity(model, running_vvp(vvp))
     if check_build:
         entry = validated_build(identity)
         if entry is None:
-            raise Unsupported(f"Icarus build {identity['store_revision'] or identity['runs_with']} is not in the "
+            raise Unsupported(f"Icarus build {identity['store_revision'] or identity['vvp_version']} is not in the "
                               f"declared table of validated builds ({BUILDS.name})")
         identity["validated_by"] = entry
     if model.time_precision != -12:
@@ -509,7 +530,7 @@ def compile_engine(workdir):
     sources = hashlib.sha256()
     for path in (ENGINE_SOURCE, Path(__file__), Path(__file__).with_name("lane_fault_sim_net.py")):
         sources.update(path.read_bytes())
-    return out, {"compiler": compiler, "compiler_version": version, "flags": " ".join(CFLAGS),
+    return out, {"compiler": Path(command[0]).name, "compiler_version": version, "flags": " ".join(CFLAGS),
                  "sources_sha256": sources.hexdigest()}
 
 
@@ -612,13 +633,14 @@ def _stepped_aside(record, why, started):
 
 
 def span_results(bench_run, spans, *, jobs, report, native, validate=None, refuse=None, fault_role=None,
-                 inert=None):
+                 inert=None, guard=None, vvp="vvp"):
     """[(exit, records)] for `spans`, as grade()'s run(span, bench) gives them, from the lane
     engine; or None after recording why in report["lane_fault_sim"], and grade() runs Icarus.
 
     `native(span)` runs one native Icarus span; `validate(records)` is grade()'s own record check.
     `refuse` is a reason the caller already has. `fault_role(fault)` names the pin role of a fault
-    for the guard's strata. `inert` = {"first", "checks"}: the record a fault-free process gives,
+    for the guard's strata; `guard()` may supply (fault_role, inert) instead, computed inside the
+    safety net. `vvp` is the vvp grade() runs. `inert` = {"first", "checks"}: the record a fault-free process gives,
     from data independent of the engine (the native fault-free control or the program's own
     compare counts); a fault-free lane must reproduce it. Then the guard_sample faults run in
     Icarus; any difference discards every engine result. Any failure in this path also returns
@@ -640,9 +662,11 @@ def span_results(bench_run, spans, *, jobs, report, native, validate=None, refus
         shared = any(last > first for first, last in spans)
         if not faults or min(faults) < 0:
             raise Unsupported("no fault spans" if not faults else "the fault-free control is not a lane")
+        if guard is not None:
+            fault_role, inert = guard()
         if fault_role is None or inert is None:
             raise Unsupported("no pin roles or fault-free record for the per-run guard")
-        selection, nodes, of, identity = prepare(binary, tb_path, kind, workdir)
+        selection, nodes, of, identity = prepare(binary, tb_path, kind, workdir, vvp=vvp)
         record["simulator"] = identity
         if shared and selection == "var":
             raise Unsupported("gross transition faults sharing one process")
@@ -704,7 +728,7 @@ def agree(binary, faults, out, jobs=8, vvp="vvp"):
     binary, out = Path(binary).resolve(), Path(out).resolve()
     kind = "P" if "parallel" in binary.name else "S"
     tb = binary.parent / ("parallel_fault_grade_tb.v" if kind == "P" else "production_fault_grade_tb.v")
-    selection, nodes, of, identity = prepare(binary, tb, kind, out, check_build=False)
+    selection, nodes, of, identity = prepare(binary, tb, kind, out, check_build=False, vvp=vvp)
     engine, built = compile_engine(out)
     found = run_engine(engine, out, faults, jobs, chain=False)
     grade_re = re.compile(r"^FAULT_GRADE (-?[0-9]+) ([01]) ([01]) ([01]) ([0-9]+) ([0-9]+) ([0-9]+)$", re.M)
@@ -718,7 +742,8 @@ def agree(binary, faults, out, jobs=8, vvp="vvp"):
         natives = list(pool.map(one, faults))
     differ = [{"fault": f, "icarus": got, "icarus_exit": code, "engine": list(found[f][0])}
               for f, code, got in natives if code or got is None or tuple(got) != tuple(found[f][0])]
-    evidence = {"identity": {key: identity[key] for key in ("store_revision", "ivl_version") if identity[key]},
+    evidence = {"identity": {key: identity[key] for key in ("store_revision", "vvp_version", "ivl_version")
+                             if identity[key]},
                 "evidence": {"records_compared": len(faults), "mismatches": len(differ),
                              "fields": "fault, hard0, hard1, soft, first, checks, errors",
                              "benches": [f"{'parallel scan-load' if kind == 'P' else 'serial'} bench {binary.name}, "

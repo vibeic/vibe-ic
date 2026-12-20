@@ -1,8 +1,10 @@
 {
- "description": "Icarus Verilog builds whose compiled fault-grade benches the lane fault simulator (programs/lane_fault_sim.py) replays. Its records are used only when the build that compiled the bench matches an entry here; any other build makes it step aside and Icarus grades. An entry names the build by one or more identity keys, all of which must match: store_revision = the source revision in the store path of the vvp named on the compiled file's first line; ivl_version = the compiled file's :ivl_version text. evidence = native Icarus records compared field by field with the engine on that build (programs/lane_fault_sim.py agree), with 0 mismatches.",
+ "description": "Icarus Verilog builds whose compiled fault-grade benches the lane fault simulator (programs/lane_fault_sim.py) replays. Its records are used only when the build matches an entry here; any other build makes it step aside and Icarus grades. An entry names the build by one or more identity keys, all of which must match: store_revision = the source revision in the store path of the vvp that runs the faults (resolved from PATH; the compiled file's first line must name the same build); vvp_version = that vvp's `vvp -V` first line; ivl_version = the compiled file's :ivl_version text. evidence = native Icarus records compared field by field with the engine on that build (programs/lane_fault_sim.py agree), with 0 mismatches.",
  "builds": [
   {
-   "identity": {"store_revision": "bff0879494"},
+   "identity": {
+    "store_revision": "bff0879494"
+   },
    "evidence": {
     "records_compared": 22848,
     "mismatches": 0,

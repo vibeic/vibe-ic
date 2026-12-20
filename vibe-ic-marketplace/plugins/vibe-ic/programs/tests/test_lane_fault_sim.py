@@ -291,22 +291,56 @@ def test_unknown_compiled_lines_are_named(tmp_path, text, reason):
 
 def test_only_declared_builds_are_used(tmp_path):
     model = type("M", (), {"first_line": SHEBANG.strip(), "ivl_version": '"14.0 (devel)"'})
-    identity = lane_fault_sim.simulator_identity(model)
-    assert identity["store_revision"] == "bff0879494a5"
+    store = "/nix/store/0000-iverilog-unstable-bff0879494a5/bin/vvp"
+    identity = lane_fault_sim.simulator_identity(model, (store, "Icarus Verilog runtime version 14.0 (devel) ()"))
+    assert identity["store_revision"] == "bff0879494a5" and identity["runs_with"] == "vvp"
     assert lane_fault_sim.validated_build(identity)["identity"] == {"store_revision": "bff0879494"}
-    other = lane_fault_sim.simulator_identity(type("M", (), {"first_line": SHEBANG.replace("bff0879494a5", "9a325283a2aa")
-                                                             .strip(), "ivl_version": '"14.0 (devel)"'}))
-    assert lane_fault_sim.validated_build(other) is None
-    plain = lane_fault_sim.simulator_identity(type("M", (), {"first_line": "#! /usr/bin/vvp", "ivl_version": None}))
+    # the vvp that runs the faults decides, and it must be the build that compiled the bench
+    other = store.replace("bff0879494a5", "9a325283a2aa")
+    with pytest.raises(Unsupported, match="not the build that compiled"):
+        lane_fault_sim.simulator_identity(model, (other, None))
+    newer = type("M", (), {"first_line": "#! " + other, "ivl_version": '"14.0 (devel)"'})
+    assert lane_fault_sim.validated_build(lane_fault_sim.simulator_identity(newer, (other, None))) is None
+    plain = lane_fault_sim.simulator_identity(type("M", (), {"first_line": "#! /usr/bin/vvp", "ivl_version": None}),
+                                              ("/usr/bin/vvp", None))
     assert plain["store_revision"] is None and lane_fault_sim.validated_build(plain) is None
-    # an entry may name the build by its :ivl_version text instead; an entry without evidence counts for nothing
+    assert lane_fault_sim.simulator_identity(model, (None, None))["store_revision"] is None
+    # an entry may name the build by its version texts instead; an entry without evidence counts for nothing
     table = tmp_path / "builds.json"
     table.write_text(json.dumps({"builds": [
-        {"identity": {"ivl_version": '"14.0 (devel) (rev 9a325283a2)"'}, "evidence": {"records_compared": 5, "mismatches": 0}},
+        {"identity": {"vvp_version": "Icarus Verilog runtime version 14.0 (devel) (rev 9a325283a2)"},
+         "evidence": {"records_compared": 5, "mismatches": 0}},
         {"identity": {"store_revision": "9a325283a2"}, "evidence": {"records_compared": 5, "mismatches": 1}}]}))
-    tagged = {"store_revision": "9a325283a2aa", "ivl_version": '"14.0 (devel) (rev 9a325283a2)"'}
+    tagged = {"store_revision": "9a325283a2aa", "vvp_version": "Icarus Verilog runtime version 14.0 (devel) (rev 9a325283a2)"}
     assert lane_fault_sim.validated_build(tagged, table)["evidence"]["records_compared"] == 5
-    assert lane_fault_sim.validated_build({**tagged, "ivl_version": None}, table) is None
+    assert lane_fault_sim.validated_build({**tagged, "vvp_version": None}, table) is None
+
+
+@pytest.mark.parametrize("delay, engine", [(None, True), (15000, True), (14000, False)])
+def test_the_prefix_regrade_lets_the_engine_grade_only_the_parallel_grades_gross_delay(tmp_path, monkeypatch, delay,
+                                                                                         engine):
+    (tmp_path / "chip.v").write_text(PAR_NETLIST)
+    (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
+    _, sites = grader.fault_sites(PAR_NETLIST, "chip")
+    names = [f"{site} {end}" for site in sites for end in ("str", "stf")]
+    report = {"model": "transition", "faults": len(names), "fault_coverage_pct": 0.0, "detected": 0,
+              "gross_delay_ps": 15000, "classes": {"detected": [], "possibly_detected": [], "undetected": list(names)}}
+    stages = []
+
+    def grade(*args, **kwargs):
+        stages.append(kwargs.get("lane_serial_prefix"))
+        return {"status": "PASS", "classes": {"detected": [], "possibly_detected": [], "undetected": []}}
+    monkeypatch.setattr(grader, "grade", grade)
+    logic = {"SDFF": {"outputs": {"Q"}, "sequential": True, "clock_inputs": {"CLK"}, "asynchronous_inputs": set(),
+                      "reads": {"Q": {"D", "SI", "SE", "CLK"}}, "inouts": set()},
+             "AND2": {"outputs": {"Z"}, "reads": {"Z": {"A1", "A2"}}, "inouts": set(), "constant_outputs": {},
+                      "buffer_outputs": {}},
+             "BUF": {"outputs": {"Z"}, "reads": {"Z": {"I"}}, "inouts": set(), "constant_outputs": {},
+                     "buffer_outputs": {"Z": "I"}}}
+    grader.serial_prefix_regrade(report, tmp_path / "chip.v", "chip", [], tmp_path / "chip.json", tmp_path / "w",
+                                 {"controls": PAR_CONTROLS, "shift_value": 1}, logic=logic, model="transition",
+                                 delay_ps=delay)
+    assert stages == [engine]
 
 
 def test_the_guard_sample_covers_every_stratum_and_is_half_detected():
