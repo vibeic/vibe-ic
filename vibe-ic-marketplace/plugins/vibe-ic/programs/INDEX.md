@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 758
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 758)
+- **Total programs (excluding helpers / shims):** 759
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 759)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 757 |
+| `any` | 758 |
 
 ## Alphabetical listing
 
@@ -719,6 +719,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `step_metrics` | any | — | Native per-step metrics, collection, deltas and value reconciliation. |
 | `step_required_inputs_check` | any | — | Read and project the Router's declared input metadata. |
 | `structured_table_extractor` | any | — | ONE general extractor for the whole TABLE tier. |
+| `stuck_at_topup` | any | — | Deterministic stuck-at top-up of Fault's test vectors (Step 74). |
 | `submission_template_answers` | any | — | the operator's constants, as an answers file. |
 | `submission_template_check` | any | — | Gate the shuttle-template ingest — step 0.5ic's verdict. |
 | `submission_template_fetch` | any | — | step 0.5ic's missing half: GO AND GET IT. |
@@ -810,7 +811,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (757 programs)
+### `any` (758 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1505,6 +1506,7 @@ _(no programs in this group)_
 - `step_metrics` — Native per-step metrics, collection, deltas and value reconciliation.
 - `step_required_inputs_check` — Read and project the Router's declared input metadata.
 - `structured_table_extractor` — ONE general extractor for the whole TABLE tier.
+- `stuck_at_topup` — Deterministic stuck-at top-up of Fault's test vectors (Step 74).
 - `submission_template_answers` — the operator's constants, as an answers file.
 - `submission_template_check` — Gate the shuttle-template ingest — step 0.5ic's verdict.
 - `submission_template_fetch` — step 0.5ic's missing half: GO AND GET IT.
