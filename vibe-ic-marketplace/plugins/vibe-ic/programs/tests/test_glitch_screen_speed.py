@@ -355,4 +355,9 @@ def test_the_vectorised_screen_values_equal_the_pure_python_ones(seed):
         series = h if kind == "lists" else {a: {n: np.array(s) for n, s in nodes.items()} for a, nodes in h.items()}
         old = _frozen_screen_values(case, spef, slews, h, dt, lag, "v:Y", {"x": 1})
         new = glitch._screen_values(case, spef, slews, series, dt, lag, "v:Y", {"x": 1})
-        assert new == old
+        # The window sample's placement changed on purpose (inside every window, modulo the period:
+        # test_glitch_window_sample_legal.py); everything else is the frozen reference's.
+        assert new.keys() == old.keys()
+        assert (new.get("offsets_win_s") or {}).keys() == (old.get("offsets_win_s") or {}).keys()
+        drop = lambda out: {k: v for k, v in out.items() if k != "offsets_win_s"}
+        assert drop(new) == drop(old)
