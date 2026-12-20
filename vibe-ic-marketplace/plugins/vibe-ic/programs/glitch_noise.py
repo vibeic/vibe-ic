@@ -5140,9 +5140,6 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         """Every record of the run; when the run's own every-sample cases show a relative shortfall above the
         declared g_two_sample (two_sample_withdrawals), its two-sample PASSes are decided again here with every
         sample, and the record says why (two_sample_withdrawn). Two-sample PASSes are held until the run ends."""
-        if not two_sample_on:
-            yield from records
-            return
         seen, held = [], []
         for record in records:
             if ((record[1].get("standard_b") or {}).get("rule")) == "two_sample":
@@ -5163,6 +5160,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             index, _, first_spent, first_waiting = held[position]
             yield index, result, first_spent + spent, first_waiting
 
+    if not two_sample_on:  # main's path, unchanged
+        if collect_records is not None:
+            return collect_records(simulation_records(pending, simulate, workers, share_pool=share))
+        return resolve(pending, seconds, simulate, workers, on_settled=on_settled)
     records = fail_closed(simulation_records(pending, simulate, workers, share_pool=share))
     if collect_records is not None:
         return collect_records(records)
