@@ -1532,10 +1532,11 @@ def _victim_inputs(cell, drv, target_low, plan, pins):
 
 
 def victim_kept_inputs(case, spef, libs, ports):
-    """The victim driver's in-deck inputs that some hold scenario of the distributed deck (deck()) keeps wired (the
-    union over victim_hold_scenarios): [] for a case without a full-load deck, a declared-drive victim, or a driver
-    whose inputs are split in every scenario."""
-    return sorted({pin for _, kept in victim_hold_scenarios(case, spef, libs, ports) for pin in kept})
+    """Only the pins wired in this scenario contribute to its screen capacitance."""
+    if "hold_scenario" in case:
+        return case["hold_scenario"]["kept"]
+    scenarios = victim_hold_scenarios(case, spef, libs, ports)
+    return scenarios[0][1] if scenarios else []
 
 
 def victim_hold_scenarios(case, spef, libs, ports):
@@ -1544,7 +1545,9 @@ def victim_hold_scenarios(case, spef, libs, ports):
     if not case.get("endpoint_gaps"):
         return []
     nets = spef["nets"]
-    drv = nets[case["net"]]["driver"]
+    drv = (nets.get(case["net"]) or {}).get("driver")
+    if not drv:
+        return []  # deck_gap diagnoses a missing driver
     if drv.get("declared_ohm"):
         return []
     stepped = stepped_aggressors(case, spef, libs, ports)
@@ -1908,7 +1911,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         # the output at the held value whatever they do, under the plan's static inputs (checked jointly).
         free, kept = _victim_inputs(cell, drv, target_low, plan,
                                     (loads.get(drv.get("inst"), (None, {}))[1] if full_loads else {}))
-        scenario = case.get("hold_scenario")  # another hold scenario of the driver (hold_scenarios, simulate_case)
+        scenario = case.get("hold_scenario")  # another hold scenario of the driver (hold_scenarios, settle)
         if scenario is not None and full_loads:
             plan, kept = {"static": dict(scenario["static"]), "clock": None}, list(scenario["kept"])
             lines.append(f"* hold_scenario {drv.get('inst')}: "
@@ -2557,52 +2560,38 @@ def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate, risin
 
 
 
-def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd, *args,
-                  **options):
-    """The case under every hold scenario of its victim driver (victim_hold_scenarios): the deck's default plan, then
-    each further scenario in its own sub-directory. Each receiver takes its highest level and bump over the scenarios
-    (the worst consistent hold decides); a scenario without a complete measurement leaves the case unmeasured. The
-    scenarios and their levels are recorded ("hold_scenarios")."""
-    scenarios = [] if options.get("ideal") else victim_hold_scenarios(case, spef, libs, ports)
-    result = _simulate_with_pad_fallback(case, spef, libs, cells_path, models_path, power, ground, ports, directory,
-                                         run, cwd, *args, **options)
-    if len(scenarios) < 2:
-        return result
-    results = [result] + [
-        _simulate_with_pad_fallback({**case, "hold_scenario": {"static": plan["static"], "kept": kept}}, spef, libs,
-                                    cells_path, models_path, power, ground, ports,
-                                    Path(directory) / f"hold_scenario_{k}", run, cwd, *args, **options)
-        for k, (plan, kept) in enumerate(scenarios[1:], 1)]
-    return worst_hold_scenario(results, scenarios)
+def worst_hold_scenario(case, scenarios, simulate):
+    """Run the complete screen and decision path per hold. Keep a definite failure even after a missing result."""
+    records, passes, times = [], [], {}
+    selected = None
+    for index, (plan, kept) in enumerate(scenarios):
+        hold = {"static": plan["static"], "kept": kept}
+        result = simulate(index, {**case, "hold_scenario": hold} if index else case)
+        probe = dict(case)
+        _decide(probe, result)
+        verdict = probe["verdict"]
+        standard = result.get("standard_b") or {}
+        levels = result.get("receivers_level_v") or {}
+        records.append({**hold, "verdict": verdict, "tier": standard.get("tier"),
+                        "levels_v": levels, "decks": standard.get("decks")})
+        passes.extend(result.get("passes", []))
+        for name, elapsed in result.get("stage_seconds", {}).items():
+            times[name] = times.get(name, 0) + elapsed
+        ratio = max((levels.get(f"{r['inst']}/{r['pin']}", 0) / r["margin_v"] for r in case["receivers"]
+                     if r["margin_v"] > 0), default=0)
+        rank = (verdict == "FAIL", verdict == "NOT_MEASURED", bool(probe.get("bound_exceeded")),
+                standard.get("tier") != "screen", ratio)
+        if selected is None or rank > selected[0]:
+            selected = rank, index, result
+        if verdict == "FAIL":
+            break
+    _, chosen, result = selected
+    return {**result, "passes": passes, "stage_seconds": times, "hold_scenarios": records,
+            "hold_scenario_decided": chosen}
 
 
-def worst_hold_scenario(results, scenarios):
-    """One result from the per-scenario results of simulate_case: the default scenario's result with every receiver's
-    level and bump replaced by its highest over the scenarios; the first incomplete scenario's result (no receiver
-    measured, or not the same receivers) when any is incomplete."""
-    record = [{"static": (plan or {}).get("static"), "kept": kept, "receiver_level_max_v": r.get("receiver_level_max_v"),
-               **({"error": r["error"]} if r.get("error") else {})} for (plan, kept), r in zip(scenarios, results)]
-    passes = [item for r in results for item in r.get("passes", ())]
-    receivers = set((results[0].get("receivers_v") or {}))
-    for r in results:
-        if (r.get("receiver_max_v") is None or set(r.get("receivers_v") or {}) != receivers
-                or set(r.get("receivers_level_v") or {}) != receivers):
-            return {**r, "error": r.get("error") or "a hold scenario measured other receivers",
-                    "reason": r.get("reason", "deck_incomplete"), "receiver_max_v": None,
-                    "passes": passes, "hold_scenarios": record}
-    worst = {**results[0], "passes": passes, "hold_scenarios": record}
-    for key in ("receivers_v", "receivers_level_v"):
-        worst[key] = {rx: max(r[key][rx] for r in results) for rx in receivers}
-    worst["receiver_max_v"] = max(worst["receivers_v"].values(), default=None)
-    worst["receiver_level_max_v"] = max(worst["receivers_level_v"].values(), default=None)
-    worst["simulated_v"] = max(r["simulated_v"] for r in results)
-    worst["receiver_hold_scenario"] = {rx: max(range(len(results)), key=lambda k: results[k]["receivers_level_v"][rx])
-                                       for rx in receivers}
-    return worst
-
-
-def _simulate_with_pad_fallback(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                                *args, **options):
+def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
+                  *args, **options):
     """`_simulate_case`, and when its transistor deck of an IO-cell aggressor never completes (ngspice's own
     convergence aids are used first, inside it), the same case once more with each such aggressor modelled at its
     output pin by the cell's Liberty: a PWL edge at the library's output slew through its drive resistance, the
@@ -4764,7 +4753,22 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         gap = deck_gap(case, spef, libs, ports)
         if gap:
             return {"error": gap, "reason": "no_deck"}
-        execute = bounded(unbounded_run, None if seconds is None else time.monotonic() + seconds)
+        scenarios = victim_hold_scenarios(case, spef, libs, ports)
+        deadline = None if seconds is None else time.monotonic() + seconds
+
+        def simulate_scenario(index, variant):
+            directory = deck_dir / f"hold_scenario_{index}" if index else deck_dir
+            return run_scenario(variant, context, number, directory, submit_idle, deadline,
+                                found, view_seconds if index == 0 else 0.0, index == 0)
+
+        if len(scenarios) < 2:
+            return simulate_scenario(0, case)
+        return worst_hold_scenario(case, scenarios, simulate_scenario)
+
+    def run_scenario(case, context, number, deck_dir, submit_idle, deadline, found, view_seconds, shadow_enabled):
+        key, spef, libs, slews = context
+        place, cells_path, models_path, ports = found
+        execute = bounded(unbounded_run, deadline)
         timing = {"spice_views": view_seconds, "deck_generation": 0.0, "ngspice": 0.0, "waveform_read": 0.0}
 
         def run(argv, cwd, account=timing):
@@ -4788,6 +4792,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                  start_delay=start_delay, numerics=numerics)
 
         def record_shadow(*args, **options):
+            if not shadow_enabled:
+                return
             # A shadow diagnostic never changes the row: any failure inside it is the shadow's NOT_MEASURED.
             try:
                 shadow_diagnostics(*args, **options)

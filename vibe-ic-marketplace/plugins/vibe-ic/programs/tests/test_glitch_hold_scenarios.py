@@ -57,30 +57,18 @@ def test_the_worse_scenario_decides_each_receiver():
                 "receiver_max_v": max(levels.values()), "receiver_level_max_v": max(levels.values()),
                 "held_v": 4.5, "shifts": {}, "passes": [{"attempt": "aligned"}]}
     scenarios = [({"static": {"A": 0, "B": 1}, "clock": None}, []), ({"static": {"A": 1, "B": 0}, "clock": None}, ["B"])]
-    worst = glitch.worst_hold_scenario([run({"r1/": 0.30, "r2/": 0.50}), run({"r1/": 0.90, "r2/": 0.20})], scenarios)
-    assert worst["receivers_level_v"] == {"r1/": 0.90, "r2/": 0.50} and worst["receiver_level_max_v"] == 0.90
-    assert worst["receiver_hold_scenario"] == {"r1/": 1, "r2/": 0} and len(worst["passes"]) == 2
     receivers = [{"inst": name, "pin": "", "margin_v": 0.8, "bound_v": None, "cell": "c", "state_changing_input": None}
                  for name in ("r1", "r2")]
     case = {"receivers": receivers, "endpoint_gaps": True}
-    glitch._decide(case, worst)
-    assert case["verdict"] == "FAIL"  # the default scenario alone (0.30, 0.50) would pass
-    incomplete = glitch.worst_hold_scenario([run({"r1": 0.3, "r2": 0.5}), {"error": "x", "passes": []}], scenarios)
-    assert incomplete["receiver_max_v"] is None and incomplete["error"] == "x"
-
-
-def test_simulate_case_runs_every_scenario_and_records_them(monkeypatch, tmp_path):
-    scenarios = [({"static": {"A": 0, "B": 1}, "clock": None}, []), ({"static": {"A": 1, "B": 0}, "clock": None}, ["B"])]
-    monkeypatch.setattr(glitch, "victim_hold_scenarios", lambda case, spef, libs, ports: scenarios)
-    seen = []
-
-    def fake(case, *args, **options):
-        seen.append((case.get("hold_scenario"), args[7]))
-        level = 0.7 if case.get("hold_scenario") else 0.2
-        return {"receivers_v": {"r/": level}, "receivers_level_v": {"r/": level}, "simulated_v": level,
-                "receiver_max_v": level, "receiver_level_max_v": level, "passes": []}
-    monkeypatch.setattr(glitch, "_simulate_with_pad_fallback", fake)
-    out = glitch.simulate_case({"net": "v"}, {}, [], None, None, "VDD", "VSS", {}, tmp_path, None, tmp_path)
-    assert seen[0] == (None, tmp_path)
-    assert seen[1] == ({"static": {"A": 1, "B": 0}, "kept": ["B"]}, tmp_path / "hold_scenario_1")
-    assert out["receivers_level_v"] == {"r/": 0.7} and [s["kept"] for s in out["hold_scenarios"]] == [[], ["B"]]
+    good = run({"r1/": 0.30, "r2/": 0.50})
+    bad = run({"r1/": 0.90, "r2/": 0.20})
+    incomplete = {"error": "x", "passes": []}
+    for results, verdict, chosen in [([good, bad], "FAIL", 1), ([good, incomplete], "NOT_MEASURED", 1),
+                                     ([incomplete, bad], "FAIL", 1), ([bad], "FAIL", 0)]:
+        worst = glitch.worst_hold_scenario(case, scenarios, lambda i, variant: results[i])
+        assert worst["hold_scenario_decided"] == chosen
+        assert len(worst["hold_scenarios"]) == len(results)
+        assert worst["passes"] == [p for item in results for p in item["passes"]]
+        probe = dict(case)
+        glitch._decide(probe, worst)
+        assert probe["verdict"] == verdict
