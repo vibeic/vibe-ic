@@ -117,7 +117,8 @@ def test_the_lane_engine_grades_exactly_what_icarus_grades(tmp_path, monkeypatch
     sample = guard["sample"]
     assert all(entry["identical"] and entry["icarus"] == entry["engine"] for entry in sample)
     assert len(sample) >= min(lane_fault_sim.GUARD_MINIMUM, record["faults"])
-    assert 2 * sum(entry["stratum"][2] == "detected" for entry in sample) >= len(sample)
+    detected = sum(entry["stratum"][2] == "detected" for entry in sample)
+    assert 2 * detected >= len(sample) or detected == guard["engine_detected"], (detected, guard["engine_detected"])
     roles = {entry["stratum"][1] for entry in sample}
     assert {"primary port", "cell output", "cell input", "sequential cell CLK", "sequential cell Q"} <= roles, roles
     if model == "stuck_at":
@@ -376,6 +377,11 @@ def test_the_guard_sample_covers_every_stratum_and_is_half_detected():
     assert 2 * sum(stratum[2] == "detected" for _, stratum in picks) >= len(picks)
     assert lane_fault_sim.guard_sample(found, faults, lambda f: roles[f % 4]) == (picks, seed)   # no clock in it
     assert lane_fault_sim.guard_sample(found, faults[1:], lambda f: roles[f % 4])[1] != seed
+    # fewer detected faults than half the sample: every one of them is drawn
+    scarce = {f: (("x", "1", "1") if f in (3, 50, 101) else ("x", "0", "0"), None, None) for f in faults}
+    picks, _ = lane_fault_sim.guard_sample(scarce, faults, lambda f: roles[f % 4])
+    assert len(picks) == lane_fault_sim.GUARD_MINIMUM
+    assert {f for f, stratum in picks if stratum[2] == "detected"} == {3, 50, 101}
 
 
 def test_any_failure_of_the_engine_path_hands_the_grade_to_icarus(tmp_path):

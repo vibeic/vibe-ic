@@ -603,7 +603,8 @@ def _detected(fields):
 
 def guard_sample(found, faults, fault_role):
     """The native sample of one run: one fault per non-empty stratum (polarity x pin role x engine
-    verdict), topped up to GUARD_MINIMUM faults with at least half engine-detected. The seed
+    verdict), topped up to GUARD_MINIMUM faults with at least half engine-detected (every
+    engine-detected fault when fewer exist). The seed
     comes from the fault list, so the same run draws the same sample."""
     seed = int(hashlib.sha256(",".join(map(str, faults)).encode()).hexdigest()[:16], 16)
     rng = random.Random(seed)
@@ -704,7 +705,8 @@ def span_results(bench_run, spans, *, jobs, report, native, validate=None, refus
         with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(picks)))) as pool:
             natives = list(pool.map(lambda pick: native((pick[0], pick[0])), picks))
         sample = []
-        record["guard"].update(seed=seed, sample=sample)
+        record["guard"].update(seed=seed, engine_detected=sum(_detected(found[fault][0]) for fault in faults),
+                               sample=sample)
         for (fault, stratum), (code, got) in zip(picks, natives):
             icarus = list(got[0]) if not code and len(got) == 1 else None
             same = icarus == list(found[fault][0])
