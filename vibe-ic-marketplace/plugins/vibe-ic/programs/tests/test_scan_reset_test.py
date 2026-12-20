@@ -15,12 +15,12 @@ ARCS = {"recovery": 0.4, "removal": 0.6}
 MODELS = {
     "BUF": {"inputs": {"I"}, "outputs": {"Z": {"function": "I"}}, "state": None, "opaque": False},
     "SDFFRN": {"inputs": {"D", "SE", "SI", "CLK", "RN"}, "outputs": {"Q": {"function": "IQ"}},
-               "state": {**FF, "clear": "(!RN)"}, "opaque": False, "async_arcs": ARCS},
+               "state": {**FF, "clear": "(!RN)"}, "opaque": False, "async_arcs": ARCS, "reset_width_ns": 0.3},
     "SDFFSN": {"inputs": {"D", "SE", "SI", "CLK", "SETN"}, "outputs": {"Q": {"function": "IQ"}},
-               "state": {**FF, "preset": "(!SETN)"}, "opaque": False, "async_arcs": ARCS},
+               "state": {**FF, "preset": "(!SETN)"}, "opaque": False, "async_arcs": ARCS, "reset_width_ns": 0.3},
     "DFF": {"inputs": {"D", "CLK"}, "outputs": {"Q": {"function": "IQ"}}, "state": dict(FF), "opaque": False},
     "DFFRN": {"inputs": {"D", "CLK", "RN"}, "outputs": {"Q": {"function": "IQ"}},
-              "state": {**FF, "next_state": "D", "clear": "(!RN)"}, "opaque": False, "async_arcs": ARCS},
+              "state": {**FF, "next_state": "D", "clear": "(!RN)"}, "opaque": False, "async_arcs": ARCS, "reset_width_ns": 0.3},
 }
 NETLIST = """module chip (clk, rst_n, se, si, a, so);
  input clk;
@@ -326,6 +326,9 @@ def _generate(tmp_path, monkeypatch, replay=(None, {"fault_free": {"checks": 4, 
     import atpg_pattern_replay
 
     project = _docs(tmp_path, text)
+    if decision is DECISION:
+        decision = {"reset_test": {**DECISION["reset_test"], "pattern_values": _build(tmp_path)["pattern_values"]}}
+        project = _docs(tmp_path, text)
     if decision is not None:
         (project / subject.DECISIONS).parent.mkdir(parents=True, exist_ok=True)
         (project / subject.DECISIONS).write_text(json.dumps(decision) if isinstance(decision, dict) else decision)
@@ -399,6 +402,10 @@ def test_the_decision_may_state_the_minimum_with_its_source_and_the_largest_is_u
                                "minimum_source": "the reset filter datasheet, section 3"}}
     (detail, step, reports), project = _generate(tmp_path, monkeypatch, text=text, decision=decision)
     record = json.loads((project / subject.RECORD).read_text())
+    assert step is None and not record["built"]
+    decision["reset_test"]["pattern_values"] = record["pattern_values"]
+    (detail, step, reports), project = _generate(tmp_path, monkeypatch, text=text, decision=decision)
+    record = json.loads((project / subject.RECORD).read_text())
     assert step is not None and record["assert_cycles"] == 3 and record["minimum_assertion_ns"] == 100.0
     assert record["minimum_sources"] == [f"{subject.DECISIONS}#/reset_test: the reset filter datasheet, section 3"]
     (detail, step, reports), project = _generate(tmp_path, monkeypatch, decision={
@@ -437,6 +444,9 @@ def _program_project(tmp_path, record=None):
     tv.parent.mkdir(parents=True, exist_ok=True)
     tv.write_text("{}")
     record = record or _build(tmp_path)
+    (project / subject.DECISIONS).parent.mkdir(parents=True, exist_ok=True)
+    (project / subject.DECISIONS).write_text(json.dumps({"reset_test": {
+        **DECISION["reset_test"], "pattern_values": record["pattern_values"]}}))
     record["tv_sha256"] = hashlib.sha256(tv.read_bytes()).hexdigest()
     (project / subject.RECORD).write_text(json.dumps(record))
     return project, record
@@ -456,7 +466,7 @@ def test_the_program_takes_the_recorded_pattern_in_scan_order(tmp_path):
 
 
 @pytest.mark.parametrize("case", ["damaged", "stale", "zero", "short", "never_asserted", "no_minimum",
-                                  "not_a_record", "other_netlist", "never_released"])
+                                  "not_a_record", "other_netlist", "never_released", "changed_input"])
 def test_a_bad_reset_record_refuses_the_program(tmp_path, case):
     project, record = _program_project(tmp_path)
     path = project / subject.RECORD
@@ -479,6 +489,9 @@ def test_a_bad_reset_record_refuses_the_program(tmp_path, case):
         path.write_text(json.dumps(record))
     elif case == "other_netlist":
         netlist = NETLIST + "\n"
+    elif case == "changed_input":
+        record["patterns"][0]["frames"][1]["a"] = "0"
+        path.write_text(json.dumps(record))
     elif case == "never_released":
         record["patterns"][0]["frames"] = record["patterns"][0]["frames"][:3]
         path.write_text(json.dumps(record))
@@ -669,7 +682,8 @@ LIBERTY = """library (tiny) {
     ff ("IQ", "IQN") { next_state : "((D&!SE)|(SE&SI))"; clocked_on : "CLK"; clear : "(!RN)"; }
     pin (D) { direction : input; } pin (SE) { direction : input; } pin (SI) { direction : input; }
     pin (CLK) { direction : input; }
-    pin (RN) { direction : input;
+    pin (RN) { direction : input; min_pulse_width_low : 0.35; min_pulse_width_high : 200;
+      timing () { timing_type : min_pulse_width; fall_constraint (scalar) { values ("0.55"); } }
       timing () { related_pin : "CLK"; timing_type : recovery_rising;
         rise_constraint (scalar) { values ("0.25"); } }
       timing () { related_pin : "CLK"; timing_type : removal_rising;
@@ -680,7 +694,7 @@ LIBERTY = """library (tiny) {
     ff ("IQ", "IQN") { next_state : "((D&!SE)|(SE&SI))"; clocked_on : "CLK"; preset : "(!SETN)"; }
     pin (D) { direction : input; } pin (SE) { direction : input; } pin (SI) { direction : input; }
     pin (CLK) { direction : input; }
-    pin (SETN) { direction : input;
+    pin (SETN) { direction : input; min_pulse_width_low : 0.3;
       timing () { related_pin : "CLK"; timing_type : recovery_rising;
         rise_constraint (scalar) { values ("0.4"); } }
       timing () { related_pin : "CLK"; timing_type : removal_rising;
@@ -701,6 +715,7 @@ def test_the_liberty_reader_gives_the_same_answer_as_the_hand_models(tmp_path):
     path = tmp_path / "tiny.lib"
     path.write_text(LIBERTY)
     models = subject.liberty_models([path])
+    assert models["SDFFRN"]["reset_width_ns"] == 0.55 and models["SDFFSN"]["reset_width_ns"] == 0.3
     assert models["SDFFRN"]["state"]["clear"] == "(!RN)" and models["SDFFRN"]["state"]["vars"] == ("IQ", "IQN")
     assert models["SDFFSN"]["state"]["preset"] == "(!SETN)" and models["BUF"]["outputs"]["Z"]["function"] == "I"
     assert models["SDFFRN"]["async_arcs"] == {"recovery": 0.25, "removal": 0.6}
@@ -708,3 +723,29 @@ def test_the_liberty_reader_gives_the_same_answer_as_the_hand_models(tmp_path):
     record = _build(tmp_path, models=models)
     assert record["patterns"][0]["unload"] == {"f0": "L", "f1": "H"}
     assert (record["liberty_recovery_ns"], record["liberty_removal_ns"]) == (0.4, 0.6)
+
+
+def test_decision_values_must_match_at_generation_and_grading(tmp_path, monkeypatch):
+    (_, step, _), project = _generate(tmp_path, monkeypatch)
+    assert step is not None
+    path = project / subject.DECISIONS
+    stale = json.loads(path.read_text())
+    stale["reset_test"]["pattern_values"]["other_inputs"]["a"] = ["0"]
+    path.unlink()
+    assert subject.program_patterns(project, ["f0", "f1"], INPUTS) == ([], None)
+    path.write_text(json.dumps(stale))
+    assert subject.program_patterns(project, ["f0", "f1"], INPUTS) == ([], None)
+    (detail, step, _), project = _generate(tmp_path, monkeypatch, decision=stale)
+    assert step is None and "does not match" in detail
+
+
+def test_worst_reset_pulse_across_corners_sets_assertion(tmp_path, monkeypatch):
+    widths = {"fast": 0.2, "slow": 81.0}
+    monkeypatch.setattr(subject, "liberty_models", lambda paths: {
+        "SDFFRN": {**MODELS["SDFFRN"], "reset_width_ns": widths[paths[0]]}})
+    models = subject.worst_corner_arcs({k: dict(v) for k, v in MODELS.items()}, widths)
+    record = _build(tmp_path, models=models)
+    assert record["built"] and record["assert_cycles"] == 3 and record["minimum_assertion_ns"] == 81
+    widths["fast"] = None
+    record = _build(tmp_path, models=subject.worst_corner_arcs(models, widths))
+    assert not record["built"] and "minimum pulse width" in record["reason"]

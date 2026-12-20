@@ -3706,13 +3706,17 @@ grade against it are unchanged by the decision.
 The stuck-at program holds the reset inactive, so a stuck-inactive clear or preset
 pin, reset branch or reset-tree stem is never tested. Step 74 adds one reset
 pattern (`scan_reset_test.py`) only when the IC expert records the decision
-`{"reset_test": {"reason": ...}}` in `plugin_output/implementation_decisions.json`
+`{"reset_test": {"reason": ..., "pattern_values": ...}}` in `plugin_output/implementation_decisions.json`
 (its own key; the scan-insertion decision keeps "dft"). Without it Step 74 builds
 no reset test and `phase2/stage2/dft/reset_test.json` lists the pattern's plain
 values: the reset and its active level, assertion time, clock idle cycles, the
 scan enable's level and cycles with no capture pulse, every other input's level,
 and the load and unload with no capture between them. Judge exactly those values
-against the documents. The program reads prose only to refuse: a hold of the
+against the documents. Check the minimum assertion against every documented limit.
+Copy the complete `pattern_values` from the report into the decision and rerun
+Step 74. If a larger minimum changes the values, review and copy the revised
+values before rerunning. Both generation and grading require matching values.
+The program reads prose only to refuse: a hold of the
 reset outside shifting, or an explicit prohibition in test, refuses whatever the
 decision says. It does not read the rest, so you must. Write the decision when
 the design has full scan and an asynchronous reset to the scan cells, and only

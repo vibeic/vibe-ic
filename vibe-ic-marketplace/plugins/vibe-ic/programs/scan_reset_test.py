@@ -334,6 +334,34 @@ def _table_numbers(group):
     return numbers
 
 
+def _reset_width(cell, model, unit):
+    """Worst active pulse required on a clear or preset pin, in ns."""
+    widths = []
+    for term in _async_terms(model):
+        names = set(re.findall(r"[A-Za-z_]\w*", term))
+        if len(names) != 1:
+            return None
+        name = names.pop()
+        low = evaluate(parse_function(term), {name: 0}) == 1
+        attribute = "min_pulse_width_low" if low else "min_pulse_width_high"
+        constraint = "fall_constraint" if low else "rise_constraint"
+        values = []
+        for pin in cell.children:
+            if pin.id != "pin" or str(pin.args[0]).strip('"') != name:
+                continue
+            for child in pin.children:
+                if child.id == attribute:
+                    values.append(float(child.value))
+                if child.id == "timing" and any(a.id == "timing_type" and str(a.value).strip('"') == "min_pulse_width"
+                                                for a in child.children):
+                    values.extend(float(n) for table in child.children if table.id == constraint
+                                  for n in _table_numbers(table))
+        if not values:
+            return None
+        widths.append(max(values) * unit)
+    return max(widths, default=None)
+
+
 def liberty_models(liberty_paths):
     """Per Liberty cell: input pins, output pins with their function / three_state trees, and the
     flip-flop or latch group (state variables, clocked_on, clear, preset, clear_preset_var1/2,
@@ -386,6 +414,7 @@ def liberty_models(liberty_paths):
                                                       if key in attrs}
                             if direction == "inout":
                                 model["inputs"].add(name)
+            model["reset_width_ns"] = _reset_width(cell, model, unit)
             cells[text(cell.args[0])] = model
     return cells
 
@@ -419,13 +448,16 @@ def worst_corner_arcs(models, paths):
         for kind, model in liberty_models([path]).items():
             if kind not in models:
                 continue
-            entry = seen.setdefault(kind, {"arcs": {}, "missing": []})
+            entry = seen.setdefault(kind, {"arcs": {}, "missing": [], "widths": []})
+            entry["widths"].append(model.get("reset_width_ns"))
             arcs = model.get("async_arcs") or {}
             if _async_terms(model) and not {"recovery", "removal"} <= set(arcs):
                 entry["missing"].append(Path(path).name)
             for key, value in arcs.items():
                 entry["arcs"][key] = max(entry["arcs"].get(key, value), value)
     for kind, entry in seen.items():
+        widths = entry["widths"]
+        models[kind]["reset_width_ns"] = None if None in widths else max(widths)
         models[kind]["async_arcs"] = {} if entry["missing"] else entry["arcs"]
         models[kind]["async_arcs_missing"] = entry["missing"]
     return models
@@ -846,6 +878,13 @@ def build(record, *, project, netlist_text, top, models, cells, inputs, clock, c
     recovery = max([arc["recovery"] for arc in arcs.values() if "recovery" in arc] or [0.0])
     removal = max([arc["removal"] for arc in arcs.values() if "removal" in arc] or [0.0])
     period = float(record["period_ns"])
+    widths = {kind: models[kind].get("reset_width_ns") for kind in kinds if _async_terms(models[kind])}
+    if None in widths.values() or not widths:
+        return {**record, "reason": f"missing Liberty minimum pulse width on set/reset pins: "
+                                    f"{[kind for kind in widths if widths[kind] is None]}"}
+    width = max(widths.values())
+    record.update(liberty_reset_width_ns=width, minimum_assertion_ns=max(width, record["minimum_assertion_ns"]),
+                  assert_cycles=max(record["assert_cycles"], math.ceil(width / period)))
     if recovery >= record["quiet_cycles"] * period or removal >= (record["assert_cycles"] + 1) * period:
         return {**record, "reason": f"the Liberty recovery {recovery:g} ns / removal {removal:g} ns of the scan cells' "
                                     "set/reset pins does not fit in the clock-idle cycles around the release"}
@@ -963,7 +1002,8 @@ def generate(project, directory, *, state, config, reset, capture_level, librari
                            models=models, cells=cells, inputs=inputs, clock=controls["clock"],
                            controls=controls, capture_level=capture_level)
             record["liberty_arc_libraries"] = sorted({Path(path).name for path in [*libraries, *corners]})
-        if record["built"] and decision is None:
+        if record["built"] and (decision is None or decision.get("pattern_values") != record["pattern_values"]):
+            undecided = undecided or "reset-test decision does not match the pattern values"
             # The program does not decide from the documents that the test is permitted.
             record.pop("patterns", None)
             record.update(built=False, reason=f"{undecided}; the pattern values it would apply are listed "
@@ -989,7 +1029,7 @@ def generate(project, directory, *, state, config, reset, capture_level, librari
         return f"No reset test: {record['reason']}.", None, [str(copy)]
     fault_free = (replay or {}).get("fault_free") or {}
     detail = (f"Reset test built: {record['reset']['signal']} asserted to {record['reset']['active']} for "
-              f"{record['assert_cycles']} clock-idle cycles of {record['period_ns']:g} ns (documented minimum "
+              f"{record['assert_cycles']} clock-idle cycles of {record['period_ns']:g} ns (minimum "
               f"{record['minimum_assertion_ns']:g} ns), released and held {record['quiet_cycles']} clock-idle cycles "
               f"before the unload; {record['cells_changed_by_reset']} of {len(record['patterns'][0]['load'])} scan "
               f"cells changed by the reset ({record['cells_reset_to_0']} cleared, {record['cells_reset_to_1']} preset, "
@@ -1010,6 +1050,9 @@ def program_patterns(project, cells, inputs, *, netlist_text=None):
     if not isinstance(record, dict) or record.get("schema") != SCHEMA or not isinstance(record.get("built"), bool):
         raise ValueError("the reset-test record is not a reset-test record of this version")
     if not record["built"]:
+        return [], None
+    decision, _ = read_decision(project)
+    if decision is None or not record.get("pattern_values") or decision.get("pattern_values") != record["pattern_values"]:
         return [], None
     tv = project / TV
     if not tv.is_file() or record.get("tv_sha256") != _sha256(tv):
@@ -1042,6 +1085,13 @@ def program_patterns(project, cells, inputs, *, netlist_text=None):
         release = max(index for index, level in enumerate(levels) if level == str(reset["active"])) + 1
         if release >= len(frames):
             raise ValueError("the reset-test record never releases the reset with the clock idle")
+        values = record["pattern_values"]
+        enable = record["scan_enable"]
+        if (frames != _frames(inputs, enable["pin"], enable["capture"], reset["signal"], reset["active"],
+                              asserted, record["release_levels"], record["quiet_cycles"])
+                or pattern_values({**record, "assert_cycles": asserted}, frames, clock=values["clock"]["pin"],
+                                  controls={"scan_enable": enable["pin"]}, capture_level=enable["capture"]) != values):
+            raise ValueError("the reset-test frames differ from the approved pattern values")
         margin = record.get("release_margin_ns")
         if margin is not None and (type(margin) not in (int, float) or margin < 0):
             raise ValueError("the reset-test record has an unreadable release margin")
