@@ -601,6 +601,16 @@ def guard_sample(found, faults, fault_role):
     return sorted(picks.items()), seed
 
 
+def _stepped_aside(record, why, started):
+    """Record why Icarus grades. The record is compared across runs (shards against a local grade), so it
+    holds no path, address, per-compile label or time; the time goes to the log."""
+    why = re.sub(r"(?:/[^\s/'\"]+)+/([^\s/'\"]+)", r"\1", why)       # a path keeps only its file name
+    why = re.sub(r"\b0x[0-9a-fA-F]+\b", "", why)[:400].strip()
+    record["why"] = why
+    print(f"lane fault sim: stepped aside after {time.monotonic() - started:.1f} s: {why}", flush=True)
+    return None
+
+
 def span_results(bench_run, spans, *, jobs, report, native, validate=None, refuse=None, fault_role=None,
                  inert=None):
     """[(exit, records)] for `spans`, as grade()'s run(span, bench) gives them, from the lane
@@ -676,15 +686,13 @@ def span_results(bench_run, spans, *, jobs, report, native, validate=None, refus
                 raise Unsupported(f"Icarus differs from the engine on fault {fault} (stratum {', '.join(stratum)}): "
                                   f"Icarus {icarus} engine {list(found[fault][0])}")
     except Unsupported as exc:
-        record.update(why=str(exc), seconds=round(time.monotonic() - started, 1))
-        return None
+        return _stepped_aside(record, str(exc), started)
     except Exception as exc:    # any other failure of the engine path: Icarus grades, as without it
-        record.update(why=f"lane engine path failed: {type(exc).__name__}: {exc}"[:400],
-                      seconds=round(time.monotonic() - started, 1))
-        return None
+        return _stepped_aside(record, f"lane engine path failed: {type(exc).__name__}: {exc}", started)
     record.update(used=True, faults=len(faults), network_nodes=nodes, compiled_nodes=of, lanes_per_pass=LANES,
-                  records=str(workdir / "records.txt"), seconds=round(time.monotonic() - started, 1),
                   why="the scope guard and the per-run guard hold: the engine's records are used")
+    print(f"lane fault sim: {len(faults)} faults graded in {time.monotonic() - started:.1f} s; records in "
+          f"{workdir / 'records.txt'}", flush=True)
     return results
 
 

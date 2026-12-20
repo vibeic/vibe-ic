@@ -56,9 +56,10 @@ class Model:
         self.thread_scope = {}   # T_n -> S_ label of the scope its .thread names
         self.first_line = ""     # "#! <path of the vvp that runs this file>"
         self.ivl_version = None  # the :ivl_version header
+        self.current = None      # S_ label of the scope being read (where a refused line sits)
 
     def new(self, label, kind, **extra):
-        node = {"id": len(self.nodes), "label": label, "kind": kind, "filter": None, **extra}
+        node = {"id": len(self.nodes), "label": label, "kind": kind, "filter": None, "scope": self.current, **extra}
         self.nodes.append(node)
         return node
 
@@ -128,8 +129,39 @@ def _hier(model, scope, name):
     return ".".join(reversed(parts))
 
 
+# Per-compile labels (addresses and numbering Icarus picks) never reach a reason: a reason names the
+# construct and where it sits in the design, the same for every compile of the same source.
+_LABEL_RE = re.compile(r"\b(?:[A-Za-z]+_)?v?0x[0-9a-fA-F]+(?:_\d+)?\b|\bT_\d+(?:\.\d+)?\b")
+
+
+def stable_reason(message, model, where=None):
+    """`message` with each compiled label replaced by the source name of the net it labels (or the
+    design scope of the node), else dropped; `where` names the scope of the refused line."""
+    named = {node["label"]: node for node in model.nodes}
+    names = {nid: name for name, nid in model.nets.items()}
+
+    def source(match):
+        node = named.get(match[0])
+        if node is None:
+            return ""
+        if node["id"] in names:
+            return names[node["id"]]
+        return f"in {scope_name(model, node['scope'])}" if node.get("scope") else ""
+    text = re.sub(r"\(\s*\)", "", _LABEL_RE.sub(source, message))
+    text = re.sub(r"\s+", " ", text).strip(" :")
+    return f"{text} (in {where})" if where else text
+
+
 def read_vvp(path):
     model = Model()
+    try:
+        return _read_vvp(path, model)
+    except Unsupported as exc:
+        where = scope_name(model, model.current) if model.current else None
+        raise Unsupported(stable_reason(str(exc), model, where)) from None
+
+
+def _read_vvp(path, model):
     current = None
     lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
     statement_re = re.compile(r"^(\S+)\s+(\.\S+)\s*(.*)$")
@@ -186,7 +218,7 @@ def read_vvp(path):
         if line[0] in " \t":
             stripped = line.strip()
             if stripped.startswith(".scope S_"):
-                current = stripped.split()[1].rstrip(";")
+                current = model.current = stripped.split()[1].rstrip(";")
             elif stripped.startswith(".timescale") and current in model.scopes:
                 m = re.match(r"\.timescale\s+(-?\d+)\s+(-?\d+)", stripped)
                 name, parent, kind, _u, _p = model.scopes[current]
@@ -219,7 +251,7 @@ def read_vvp(path):
             m = re.match(r'(\w+), "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"(.*)$', rest)
             parents = re.findall(r"(S_0x[0-9a-f]+)", m[4])
             model.scopes[label] = (m[2], parents[-1] if parents else None, m[1], None, None)
-            current = label
+            current = model.current = label
         elif directive in (".timescale", ".port_info"):
             continue
         elif directive == ".functor":
@@ -315,9 +347,9 @@ def read_vvp(path):
         elif directive in (".array/4u", ".array", ".array/i", ".array/s", ".array/real", ".array/2u", ".array/2s"):
             # Memories are read only by the bench's own threads (its tables); one in the design is not replayed.
             if scope_name(model, current) != BENCH:
-                raise Unsupported(f"memory {label} outside the bench ({scope_name(model, current)})")
+                raise Unsupported("a memory outside the bench")
         elif directive.startswith("."):
-            raise Unsupported(f"directive {directive} ({label})")
+            raise Unsupported(f"directive {directive}")
     model.cleanup()
     return model
 
@@ -474,6 +506,14 @@ def udp_transition_table(udef):
 # ---------------------------------------------------------------- network
 def build(m, keep_labels, fault_var):
     """fault_var: node id of the gross transition selector, or None for a force-table bench."""
+    try:
+        return _build(m, keep_labels, fault_var)
+    except Unsupported as exc:
+        m.current = None
+        raise Unsupported(stable_reason(str(exc), m)) from None
+
+
+def _build(m, keep_labels, fault_var):
     fo = fanouts(m)
     nodes = m.nodes
 
@@ -635,18 +675,21 @@ def build(m, keep_labels, fault_var):
                     prev = code[idx - 1] if idx else ""
                     pv = re.match(r"%pushi/vec4 (\d+), 0, (\d+);", prev)
                     if not pv:
-                        raise Unsupported(f"init thread {ev[1]} stores a computed value")
+                        raise Unsupported(f"an initial-value thread in {scope_name(m, m.thread_scope.get(ev[1])) or 'no scope'} "
+                                          "stores a computed value")
                     node = m.symbols.get(label)
                     if node is None or not alive[node] or kind[node] == "DEADVAR":
                         continue
                     if kind[node] == "VARW":
                         init.append(f"F {new_id[node]} {int(pv[1])}")
                     else:
-                        raise Unsupported(f"init thread {ev[1]} stores into {kind[node]}")
+                        raise Unsupported(f"an initial-value thread in {scope_name(m, m.thread_scope.get(ev[1])) or 'no scope'} "
+                                          f"stores into a live {kind[node]}")
                 elif ins == "%end;":
                     break
                 else:
-                    raise Unsupported(f"init thread {ev[1]} instruction {ins}")
+                    raise Unsupported(f"an initial-value thread in {scope_name(m, m.thread_scope.get(ev[1])) or 'no scope'} "
+                                      f"runs {ins.split()[0].rstrip(';')}")
         elif alive[ev[1]]:
             if ev[0] == "cinit":
                 if len(ev[3]) != 1:
@@ -664,7 +707,7 @@ def build(m, keep_labels, fault_var):
             # an activity dump only when asked. Any thread elsewhere is outside the replay.
             where = scope_name(m, m.thread_scope.get(ev[1]))
             if where != BENCH:
-                raise Unsupported(f"thread {ev[1]} in {where or 'no scope'}: only the bench's own threads are replayed")
+                raise Unsupported(f"a thread in {where or 'no scope'}: only the bench's own threads are replayed")
             if any("$readmemh" in ins for ins in m.threads.get(ev[1], [])):
                 t0.append("M")
             continue

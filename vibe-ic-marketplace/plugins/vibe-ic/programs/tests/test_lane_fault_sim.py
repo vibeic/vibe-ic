@@ -1,5 +1,6 @@
 """The lane fault simulator gives the records Icarus gives, or steps aside, says why, and Icarus grades."""
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -109,6 +110,7 @@ def test_the_lane_engine_grades_exactly_what_icarus_grades(tmp_path, monkeypatch
     assert "vvp_command" not in lanes and "vvp_exits" not in lanes
     assert "vvp_command" in icarus
     assert record["simulator"]["validated_by"]["evidence"]["mismatches"] == 0
+    assert "seconds" not in record and str(tmp_path) not in json.dumps(record)
     assert len(record["engine"]["sources_sha256"]) == 64 and record["engine"]["compiler_version"]
     guard = record["guard"]
     assert guard["fault_free_lane"]["engine"] == list(guard["fault_free_lane"]["expected"].values())
@@ -150,22 +152,28 @@ def test_one_corrupted_engine_record_ends_in_icarus_results(tmp_path, monkeypatc
         assert icarus[key] == report[key], key
 
 
-@pytest.mark.parametrize("edit, reason", [
-    # an edge-triggered behavioural flop: a thread in the design
-    (("lane_dff u (Q, m, CLK);", "reg r; always @(posedge CLK) r <= m; assign Q = r;"), "thread"),
+@pytest.mark.parametrize("edit", [
+    # an edge-triggered behavioural flop: event control and a thread in the design
+    ("lane_dff u (Q, m, CLK);", "reg r; always @(posedge CLK) r <= m; assign Q = r;"),
     # a model whose task, called once from an initial block, sets a live reg the logic reads
-    (("module AND2 (input A1, input A2, output Z); and (Z, A1, A2); endmodule",
-      "module AND2 (input A1, input A2, output Z); reg en; task init_task; en = 1'b1; endtask\n"
-      "initial init_task; and (Z, A1, A2, en); endmodule"), "outside the bench"),
-])
-def test_design_code_the_engine_does_not_replay_hands_the_grade_to_icarus(tmp_path, edit, reason):
+    ("module AND2 (input A1, input A2, output Z); and (Z, A1, A2); endmodule",
+     "module AND2 (input A1, input A2, output Z); reg en; task init_task; en = 1'b1; endtask\n"
+     "initial init_task; and (Z, A1, A2, en); endmodule"),
+], ids=["behavioural_flop", "initial_task"])
+def test_design_code_the_engine_does_not_replay_hands_the_grade_to_icarus(tmp_path, edit):
     _tools()
     models, netlist = DESIGNS["udp"]
     report = _grade(tmp_path, "w", models.replace(*edit), netlist, "stuck_at", True)
     assert report["status"] == "PASS", report.get("detail")
-    assert report["lane_fault_sim"]["used"] is False
-    assert reason in report["lane_fault_sim"]["why"], report["lane_fault_sim"]["why"]
-    assert "vvp_command" in report
+    why = report["lane_fault_sim"]["why"]
+    assert report["lane_fault_sim"]["used"] is False and "vvp_command" in report
+    # Which construct a given Icarus build trips over first may differ; the reason names a design scope and
+    # carries nothing a compile picks (no address, no label, no time), so every compile gives the same record.
+    assert "production_fault_grade_tb.dut." in why, why
+    assert not re.search(r"0x|\bT_\d|\bv0x", why), why
+    assert set(report["lane_fault_sim"]) == {"used", "why"}
+    again = _grade(tmp_path, "again", models.replace(*edit), netlist, "stuck_at", True)
+    assert again["lane_fault_sim"] == report["lane_fault_sim"]
 
 
 def test_the_agree_command_gives_table_evidence_for_the_build_that_compiled_the_bench(tmp_path):
@@ -245,6 +253,19 @@ SHEBANG = "#! /nix/store/0000-iverilog-unstable-bff0879494a5/bin/vvp\n"
 HEAD = ':vpi_time_precision - 12;\nS_0x1 .scope module, "top" "top" 2 3, 0 0 0;\n'
 
 
+def test_reasons_carry_no_compile_specific_text(tmp_path):
+    for address in ("0x5e9ffbf9ec20", "0x58ae1f6ed8e0"):
+        vvp = tmp_path / "x.vvp"
+        vvp.write_text(SHEBANG + HEAD + f"E_{address} .event edge;\n")
+        with pytest.raises(Unsupported) as refused:
+            read_vvp(vvp)
+        assert str(refused.value) == "directive .event (in top)"
+    report = {}
+    lane_fault_sim.span_results({"binary": tmp_path / "deep" / "dir" / "missing.vvp", "prefix": "parallel"}, [(0, 1)],
+                                jobs=1, report=report, native=None, fault_role=str, inert={"first": 0, "checks": 1})
+    assert str(tmp_path) not in report["lane_fault_sim"]["why"] and set(report["lane_fault_sim"]) == {"used", "why"}
+
+
 @pytest.mark.parametrize("text, reason", [
     (SHEBANG + HEAD + "L_0x2 .functor XOR 1, C4<0>, C4<1>, C4<0>, C4<0>;\n", "functor type XOR"),
     (SHEBANG + HEAD + "L_0x2 .functor AND 1 [6 2], C4<0>, C4<1>, C4<0>, C4<0>;\n", "drive strength"),
@@ -258,7 +279,7 @@ HEAD = ':vpi_time_precision - 12;\nS_0x1 .scope module, "top" "top" 2 3, 0 0 0;\
     (SHEBANG + HEAD + "TD_0x9 ;  top.u.cell_task\n", "outside the bench"),
     (SHEBANG + HEAD + "TD_0x9 ; production_fault_grade_tb.dut.g0.init_task\n", "outside the bench"),
     (SHEBANG + HEAD + "TD_0x9 ; production_fault_grade_tb.extra\n", "outside the bench"),
-    (SHEBANG + HEAD + 'v0x5 .array/4u "mem", 0 3, 7 0;\n', "memory v0x5 outside the bench"),
+    (SHEBANG + HEAD + 'v0x5 .array/4u "mem", 0 3, 7 0;\n', "a memory outside the bench"),
     (HEAD, "does not name the vvp"),
 ])
 def test_unknown_compiled_lines_are_named(tmp_path, text, reason):
