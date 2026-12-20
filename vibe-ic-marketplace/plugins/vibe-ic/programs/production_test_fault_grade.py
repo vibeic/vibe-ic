@@ -173,7 +173,7 @@ def interconnect_delays(sdf_text, mtm):
 
 
 def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=None, consumed=None,
-                       fault_range=None):
+                       fault_range=None, selections=None):
     """The netlist with a gross-delay element at every transition fault site.
 
     Transition fault 2k is slow-to-rise at sites[k], 2k+1 slow-to-fall. Every
@@ -190,6 +190,7 @@ def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=No
     Icarus cannot attach once the pin is on its own wire) become the base delays of the
     assignment feeding that pin or port; each one used is added to `consumed`.
     If supplied, fault_range must cover every fault the bench can inject.
+    `selections`, if given, receives (assigned net, site numbers) for every assignment a fault selects.
     Returns (text, unmodeled sites).
     """
     import sdf_gate_sim as native
@@ -243,6 +244,8 @@ def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=No
 
     def delayed(target, source, faulted, load):
         numbers = [index[site] for site in faulted if site in index and site in modeled]
+        if selections is not None and numbers:
+            selections.append((target, numbers))
         source = source + " " if source.startswith("\\") else source
         key = load.replace("\\", "").replace(" ", "")
         base_rise, base_fall = wire_delays.get(key, (0, 0))
@@ -296,6 +299,207 @@ def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=No
             + body + "\n".join(assign for _, assign in assigns) + "\n" + netlist_text[match.end(1):]
             + "\n`timescale 1ns/1ps\n")
     return text, [site for site in sites if site not in modeled]
+
+
+def fault_equivalence(netlist_text, top, logic, sites, *, through_cells):
+    """Exact equivalence classes of the pin fault universe: simulate one fault of each class and copy
+    its verdict to the others, so coverage is still reported on the full fault list.
+
+    R1: a stem and its only branch (a net with one reader, not read through any other connection)
+    select the same assignment of `transition_netlist`; their faulty circuits are the same circuit,
+    for stuck-at and transition faults, with or without SDF.
+    R2 (`through_cells`: stuck-at, or transition without SDF): the input fault of a single-output
+    buffer or inverter equals its output fault, the polarity flipped through an inverter.
+    Returns (the smallest fault of each fault's class, [(assigned net, site numbers)] of
+    every assignment a fault selects)."""
+    import sdf_gate_sim as native
+
+    selections = []
+    transition_netlist(netlist_text, top, logic, sites, 1, selections=selections)
+    parent = list(range(2 * len(sites)))
+
+    def find(fault):
+        while parent[fault] != fault:
+            parent[fault] = parent[parent[fault]]
+            fault = parent[fault]
+        return fault
+
+    def union(one, other):
+        one, other = find(one), find(other)
+        parent[max(one, other)] = min(one, other)
+
+    chosen = {}
+    for number, (_, numbers) in enumerate(selections):
+        for site in numbers:
+            chosen.setdefault(site, set()).add(number)
+    same = {}
+    for site, picked in chosen.items():
+        same.setdefault(frozenset(picked), []).append(site)
+    for group in same.values():
+        for site in group[1:]:
+            for edge in (0, 1):
+                union(2 * group[0] + edge, 2 * site + edge)
+    if through_cells:
+        index = {site: number for number, site in enumerate(sites)}
+        for statement in native._INSTANCE_STMT_RE.finditer(top_ports(netlist_text, top)[1]):
+            info = logic.get(statement[1])
+            if info is None or len(info.get("outputs", ())) != 1:
+                continue
+            output, = info["outputs"]
+            source, flip = info.get("buffer_outputs", {}).get(output), 0
+            if source is None:
+                source, flip = info.get("inverter_outputs", {}).get(output), 1
+            instance = statement[2].lstrip("\\").strip()
+            one, other = index.get(f"{instance}.{source}"), index.get(f"{instance}.{output}")
+            if source is not None and one in chosen and other in chosen:
+                for edge in (0, 1):
+                    union(2 * one + edge, 2 * other + (edge ^ flip))
+    return [find(fault) for fault in range(2 * len(sites))], selections
+
+
+def _excitation_window(native, controls, shift_value, times):
+    """Rows (start, end) of the program: `start` is the capture after the first scan load that sets
+    every scan cell, by which every tester input has been driven; `end` is the next load's start
+    (None: the program's end). From `start` on, a replay from power-up and one after either scan
+    preload of a fault's replay hold the same state."""
+    from bisect import bisect_left
+
+    import serial_scan_stil
+
+    chains = native.get("scan_chains", ())
+    if len(chains) != 1 or not chains[0]["cells"] or list(map(_name, chains[0]["clocks"])) != [controls["clock"]]:
+        raise ValueError("needs one scan chain clocked by the documented scan clock")
+    roles = {_name(signal["name"]): signal["role"] for signal in native["signals"]}
+    clock, enable, scan_in = controls["clock"], controls["scan_enable"], controls["scan_in"]
+    active = "U" if shift_value else "D"
+    inputs = {pin for pin, role in roles.items() if role == "In"}
+    level, driven, shifting, shifts, start = {}, set(), False, 0, None
+    for begin, _, events, _, _ in serial_scan_stil._cycle_events(native, roles):
+        for _, pin, action, _ in events:
+            if pin == clock and action == "U":
+                shift = level.get(enable) == active
+                row = bisect_left(times, int(begin * 1000))
+                if start is None and shifting and not shift and shifts >= len(chains[0]["cells"]) and driven == inputs:
+                    start = row
+                elif start is not None and shift and not shifting:
+                    return start, row
+                if shift and not shifting:
+                    shifts = 0
+                if shift and scan_in in level:
+                    shifts += 1
+                shifting = shift
+            if pin in inputs and action in ("D", "U"):
+                level[pin] = action
+                driven.add(pin)
+    if start is None:
+        raise ValueError("no scan load sets every scan cell after every tester input is driven")
+    return start, None
+
+
+def _excitation_bench(source, facts, signals, start, end):
+    """The serial control bench that also records the values and changes of each monitored net,
+    without changing the simulation: in the fault-free program's rows from `start` (in a chunk,
+    the rows it owns), and with +EXCITE_ONLY in rows [0, end) after each of the two scan preloads
+    a fault's replay starts from. EXCITATION <net> <bits>: changed to 1, changed to 0, held X or
+    Z, held 1, held 0."""
+    rows, (r0, r1, r2) = facts["rows"], facts["walk_rows"]
+    lines = source.split("\n")
+
+    def at(old):
+        if lines.count(old) != 1:
+            raise ValueError(f"The STIL replay bench changed shape near {old!r}")
+        return lines.index(old)
+
+    count = len(signals)
+    held = "({0} === 1'b1 ? 5'b{1}10 : {0} === 1'b0 ? 5'b{2}01 : 5'b00100)"
+    monitors = [f"reg [4:0] excitation [0:{count - 1}];", "reg excite = 0;",
+                f"integer excite_lo = {start}, excite_hi = {rows}, excite_net;", "task excite_sample; begin"]
+    monitors += [f"excitation[{j}] = excitation[{j}] | {held.format(signal, '000', '000')};"
+                 for j, signal in enumerate(signals)]
+    monitors += ["end endtask", "always @(row) if (excite && row == excite_lo) excite_sample;"]
+    monitors += [f"always @({signal}) if (excite && row >= excite_lo && row < excite_hi) "
+                 f"excitation[{j}] = excitation[{j}] | {held.format(signal, '100', '010')};"
+                 for j, signal in enumerate(signals)]
+    monitors += ["task excite_report; begin",
+                 f"for (excite_net = 0; excite_net < {count}; excite_net = excite_net + 1)",
+                 '$display("EXCITATION %0d %b", excite_net, excitation[excite_net]);',
+                 '$display("EXCITATION_DONE %0d %0d", excite_lo, excite_hi);', "end endtask"]
+    begin = at("initial begin")
+    lines[begin:begin + 1] = [*monitors, "initial begin",
+                              f"for (excite_net = 0; excite_net < {count}; excite_net = excite_net + 1) "
+                              "excitation[excite_net] = 0;"]
+    first = at('if (!$value$plusargs("FIRST=%d", fault_first)) fault_first = -1;')
+    lines[first:first] = [
+        'if ($test$plusargs("EXCITE_ONLY")) begin',
+        f"fault = -2; excite_hi = {rows if end is None else end};",
+        "for (state = 0; state < 2; state = state + 1) begin",
+        f"quiet = 1; {facts['warm']}walk(state ? {r1} : {r0}, state ? {r2} : {r1}, 0);",
+        "excite_lo = 0; excite = 1; excite_sample; walk(0, excite_hi, 0); excite = 0;",
+        "end",
+        'excite_report; $display("EXCITE_ONLY_DONE"); $finish(0); end']
+    scored = at("quiet = 0; checks = 0; errors = 0; hit_hard = 0; hit_soft = 0;")
+    lines[scored] += " excite = fault < 0;"
+    after = at("if (state) hard1 = hit_hard; else begin hard0 = hit_hard; first = row; end")
+    lines[after] = "excite = 0; " + lines[after]
+    report = at('$display("FAULT_GRADE %0d %0d %0d %0d %0d %0d %0d", fault, hard0, hard1, soft_any, first, checks, errors);')
+    lines[report + 1:report + 1] = ["if (fault < 0) excite_report;"]
+    return "\n".join(lines)
+
+
+def _excitation_reduction(excitation, report, facts, directory, binary, vvp, plusargs, model, sites, selections):
+    """(faults never excited, None) from the monitored control runs that just passed, or ([], why)."""
+    count = len(excitation["signals"])
+    chunks = report.get("serial_control_chunks")
+    logs = ([directory / f"serial_control_{index}.log" for index in range(chunks)] if chunks
+            else [directory / "vvp_-1_-1.log"])
+    process = subprocess.run([vvp, "-n", str(binary), *plusargs[:1], "+FIRST=-1", "+LAST=-1", *plusargs[1:],
+                              "+EXCITE_ONLY"], capture_output=True, text=True)
+    (directory / "excitation_preload.log").write_text(process.stdout + process.stderr)
+    end = facts["rows"] if excitation["end"] is None else excitation["end"]
+    preload = None
+    if (not process.returncode and "EXCITE_ONLY_DONE" in process.stdout.splitlines()
+            and not any(_VVP_ERROR_RE.search(text) for text in (process.stdout, process.stderr))):
+        preload = _excitation_flags(process.stdout, count)
+    runs = [_excitation_flags(path.read_text(errors="replace"), count) for path in logs]
+    covered = excitation["start"]
+    for low, high in sorted(run[1] for run in runs if run):
+        if low < high and low <= covered:
+            covered = max(covered, high)
+    if None in runs or preload is None or preload[1] != (0, end) or covered < facts["rows"]:
+        return [], "the monitored control runs did not record every row"
+    bits = [0] * count
+    for flags, _ in [*runs, preload]:
+        bits = [one | other for one, other in zip(bits, flags)]
+    return not_excited_faults(model, sites, selections, bits), None
+
+
+def _excitation_flags(log, count):
+    """[bits of each monitored net] and the (first, end) rows one monitored run recorded, or None."""
+    flags, window = {}, None
+    for line in log.splitlines():
+        if match := re.fullmatch(r"EXCITATION (\d+) ([01]{5})", line):
+            flags[int(match[1])] = int(match[2], 2)
+        elif match := re.fullmatch(r"EXCITATION_DONE (\d+) (\d+)", line):
+            window = (int(match[1]), int(match[2]))
+    if window is None or sorted(flags) != list(range(count)):
+        return None
+    return [flags[net] for net in range(count)], window
+
+
+def not_excited_faults(model, sites, selections, flags):
+    """The faults whose faulty circuit is the fault-free circuit in every monitored replay: a
+    slow-to-rise (slow-to-fall) fault whose every assignment never changes to 1 (to 0) nor to X/Z;
+    a stuck-at-v fault whose net only ever holds v. `flags` are `_excitation_bench`'s bits, one per
+    entry of `selections` for transition faults, one per site for stuck-at faults."""
+    if model == "transition":
+        seen = {}
+        for (_, numbers), bits in zip(selections, flags, strict=True):
+            for site in numbers:
+                seen[site] = seen.get(site, 0) | bits
+        return sorted(2 * site + edge for site, bits in seen.items() for edge, mask in ((0, 0b10100), (1, 0b01100))
+                      if not bits & mask)
+    return sorted(2 * site + value for site, bits in enumerate(flags) for value, mask in ((0, 0b00110), (1, 0b00101))
+                  if not bits & mask)
 
 
 def _reference(site, ports, branches=None):
@@ -492,6 +696,7 @@ def bench(native, top, ports, sites, table_path, branches=None, *, pad_inputs=No
     pin_names = sorted(json.loads(item["name"]) for item in native["signals"])
     return "\n".join(lines), {"rows": r0, "times_ps": times, "pin_names": pin_names,
                                "row_checks": None if fresh else row_checks,
+                               "walk_rows": (r0, r1, r2), "warm": warm,
                                **({"fresh_replay": True} if fresh else {}),
                                "preload_cycles": preload, "readback_strobes": sum(
                                    1 for cycle in verify0 for pin in cycle["pins"] for event in pin["events"]
@@ -615,7 +820,9 @@ integer checks=0""", 1)
         $sformat(wait_path, "{tables}/%0d.waits", control_id);
         $readmemh(event_path, events, 0, (owned_hi == {rows} ? {table_rows} : hi)-lo-1);
         $readmemh(wait_path, waits, 0, (owned_hi == {rows} ? {table_rows} : hi)-lo-1);
-        if (control_epoch) #(control_epoch / 1000.0);''', 1)
+        if (control_epoch) #(control_epoch / 1000.0);'''
+        + (f"\nif (excite_lo < owned_lo) excite_lo = owned_lo; if (owned_hi != {rows}) excite_hi = owned_hi;"
+           if "integer excite_lo" in source else ""), 1)
     source = source.replace(f"walk(0, {rows}, fault >= 0);", "walk(lo, hi, 0);", 1)
     source = source.replace("if (fault < 0) begin\n", f"if (fault < 0 && owned_hi == {rows}) begin\n", 1)
     return source.replace("begin if (!quiet) begin checks=checks+1;", f'''begin
@@ -1749,7 +1956,7 @@ def second_simulator(primary, models, directory, *, jobs=1):
 
 def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iverilog", vvp="vvp", logic=None, project=None,
           fresh=False, model="stuck_at", delay_ps=None, sdf=None, golden_only=False, parallel_scan=None, prepare_shards=None,
-          fault_subset=None, all_hits=False, sta_screen=None, parallel_control_only=False):
+          fault_subset=None, all_hits=False, sta_screen=None, parallel_control_only=False, exact_reductions=True):
     """`fresh`: grade every fault in its own simulation from time zero (a program
     with no scan state to establish, such as a functional pattern set: the
     device starts unknown, as at power-up, exactly as the fault-free replay).
@@ -1786,6 +1993,12 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     netlist). The report's `parallel_control` carries its compares, mismatches, SDF census and
     timing-violation lines; `fault_simulation` says why when the parallel bench does not apply or
     its compares do not all match.
+
+    `exact_reductions`: simulate one fault of each exact equivalence class (`fault_equivalence`) and
+    no fault the program never excites (`not_excited_faults`, from the serial fault-free control run
+    after the first full scan load and the opening rows replayed after each scan preload). A class's
+    verdict is copied to every member; a fault never excited is undetected. Both stay in the
+    population, so coverage is on the full fault list.
     """
     directory = Path(directory)
     if prepare_shards is not None:
@@ -1872,6 +2085,10 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                 (directory / "sta-screen.log").write_text(f"Using native grading for all candidate faults: {exc}\n")
             if fault_subset is not None:
                 screened = sorted(set(screened).intersection(fault_subset))
+    groups = selections = None
+    if exact_reductions and logic and not parallel_control_only and not all_hits:
+        groups, selections = fault_equivalence(text, top, logic, sites,
+                                               through_cells=not sdf and (model != "transition" or gross))
     # The per-fault fault-free run of the program only sets state the scan load would not.
     warm_up, warm_up_why = True, "no Liberty logic to identify state elements"
     if logic and not fresh:
@@ -1880,6 +2097,20 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         warm_up, warm_up_why = not warm_up_why[0], warm_up_why[1]
     source, facts = bench(native, top, ports, sites, directory / "events.hex", branches,
                           pad_inputs=pad_inputs, netlist_text=text, fresh=fresh, model=model, warm_up=warm_up)
+    excitation, excitation_why = None, "exact reductions are off"
+    if groups is not None:
+        excitation_why = ("needs a scan program whose scan load sets every state element, documented scan "
+                          "controls and no bidirectional pin")
+        if (parallel_scan and not fresh and not warm_up and not facts.get("fresh_replay")
+                and all(port["direction"] != "inout" for port in ports)):
+            try:
+                start, end = _excitation_window(native, parallel_scan["controls"], parallel_scan["shift_value"],
+                                                facts["times_ps"])
+                excitation = {"start": start, "end": end, "signals": (
+                    ["dut." + _ident(target) for target, _ in selections] if model == "transition"
+                    else [_reference(site, ports, branches) for site in sites])}
+            except (ValueError, KeyError) as exc:
+                excitation_why = str(exc)
     flags, plusargs, split_checks = ["-g2012"], [], None
     if sdf:
         import sdf_gate_sim as native_sdf
@@ -1966,6 +2197,24 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         bench_run["skipped"] = skipped
         if skipped:
             report["skipped_conditioned_timing_checks"] = skipped
+    control_run, control_source = bench_run, serial_source
+    if excitation is not None:
+        try:
+            control_source = _excitation_bench(serial_source, facts, excitation["signals"], excitation["start"],
+                                               excitation["end"])
+            control_tb = directory / "production_fault_grade_control_tb.v"
+            control_tb.write_text(control_source)
+            control_binary = directory / "grade_control.vvp"
+            compiled = subprocess.run([iverilog, *flags, "-o", str(control_binary), "-s", "production_fault_grade_tb",
+                                       str(control_tb), str(netlist), *map(str, models)], capture_output=True, text=True)
+            (directory / "compile_control.log").write_text(compiled.stdout + compiled.stderr)
+            if compiled.returncode:
+                raise ValueError("the monitored control bench did not compile; see compile_control.log")
+            control_run = {**bench_run, "binary": control_binary, "finish": re.compile(
+                re.escape(f"{control_tb}:{control_source.splitlines().index('$finish;') + 1}")
+                + r": \$finish called at [0-9]+ \([^()]+\)")}
+        except ValueError as exc:
+            excitation, excitation_why, control_source = None, str(exc), serial_source
     binding = None
 
     def run(span, bench):
@@ -2043,14 +2292,14 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if len(serial_ranges) > 1:
             try:
                 record, issue = _chunked_serial_control(
-                    serial_source, facts, serial_ranges, directory, flags, netlist, models, iverilog, vvp, plusargs)
+                    control_source, facts, serial_ranges, directory, flags, netlist, models, iverilog, vvp, plusargs)
             except (OSError, ValueError) as exc:
                 record, issue = None, str(exc)
             if record:
                 report["serial_control_chunks"] = len(serial_ranges)
                 return 0, [record]
             report["serial_control_fallback"] = issue
-        return run((-1, -1), bench_run)
+        return run((-1, -1), control_run)
 
     if preparing_parallel:
         parallel_run = bench_run.copy()
@@ -2135,6 +2384,18 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     if annotation_issue:
         report.update(status="NOT_MEASURED", detail=annotation_issue)
         return report
+    not_excited = []
+    if excitation is not None:
+        not_excited, excitation_why = _excitation_reduction(
+            excitation, report, facts, directory, control_run["binary"], vvp, plusargs, model, sites, selections)
+        if fault_subset is not None:
+            not_excited = sorted(set(not_excited).intersection(fault_subset))
+        not_excited = [fault for fault in not_excited if fault not in set(screened)]
+    if groups is not None:
+        report["not_excited"] = ({"applied": True, "faults": len(not_excited),
+                                  "label": "undetected, not excited by the program"}
+                                 if excitation_why is None else {"applied": False, "why": excitation_why})
+        report["not_excited_fault_ids"] = not_excited
     if golden_only:
         report.update(status="PASS", detail="Fault-free replay only.")
         return report
@@ -2162,9 +2423,23 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     # Icarus's pending delayed events. Start each fault in its own process.
     if fresh or all_hits or fault_subset is not None or (model == "transition" and gross):
         spans = [(fault, fault) for fault in (range(total) if fault_subset is None else fault_subset)]
-    if screened:
-        skipped = set(screened)
-        spans = [span for first, last in spans for span in _unscreened_spans(first, last, skipped)]
+    idle = set(screened) | set(not_excited)
+    if groups is not None:
+        first_of, copies = {}, []
+        for fault in range(total) if fault_subset is None else fault_subset:
+            if fault not in idle:
+                if groups[fault] in first_of:
+                    copies.append([fault, first_of[groups[fault]]])
+                else:
+                    first_of[groups[fault]] = fault
+        report["equivalent_faults"] = copies
+        report["fault_equivalence"] = {
+            "rules": ["stem and its only branch"] + (["buffer and inverter input and output"]
+                                                    if not sdf and (model != "transition" or gross) else []),
+            "simulated": len(first_of), "copied": len(copies)}
+        idle.update(member for member, _ in copies)
+    if idle:
+        spans = [span for first, last in spans for span in _unscreened_spans(first, last, idle)]
     if all_hits:
         facts["hit_windows"] = (_hit_windows(native_for_matrix, parallel_scan)
                                 if has_scan and parallel_scan and bench_run["prefix"] != "parallel" else [])
@@ -2523,7 +2798,11 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
             results[int(fault)] = (int(hard0), int(hard1), int(soft), int(row))
     population = report.get("fault_subset", range(total))
     screened = set(report.get("sta_screened_fault_ids", ()))
-    missing = [fault for fault in population if fault not in results and fault not in screened]
+    quiet = set(report.get("not_excited_fault_ids", ()))
+    for member, first in report.get("equivalent_faults", ()):
+        if first in results:
+            results[member] = results[first]
+    missing = [fault for fault in population if fault not in results and fault not in screened | quiet]
     if missing:
         failed = [f"exit {code} on faults {first}-{last}" for (first, last), code in zip(spans, exits) if code]
         report.update(status="NOT_MEASURED",
@@ -2535,14 +2814,16 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
     classes = {"detected": [], "possibly_detected": [], "undetected": []}
     if model == "transition":
         classes["not_modeled"] = []
-    first_time, state_dependent = {}, []
+    first_time, state_dependent, quiet_names = {}, [], []
     if model == "transition":
         report["ordered_fault_sites"] = sites
     for fault in population:
         name = (transition_fault_name(sites, fault) if model == "transition"
                 else f"{sites[fault // 2]} {('sa0', 'sa1')[fault % 2]}")
-        if fault in screened:
+        if fault in screened or fault in quiet:
             classes["undetected"].append(name)
+            if fault in quiet:
+                quiet_names.append(name)
             continue
         hard0, hard1, soft, row = results[fault]
         if sites[fault // 2] in unmodeled:
@@ -2579,6 +2860,8 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
         "scan_load_readback_strobes": facts["readback_strobes"],
         "classes": classes,
     })
+    if "not_excited_fault_ids" in report:
+        report["not_excited_faults"] = quiet_names
     return report
 
 
@@ -2722,6 +3005,9 @@ def merge_fault_shards(directory, outputs, *, vvp="vvp"):
         return {"tool": "Icarus Verilog", "status": "NOT_MEASURED", "detail": str(exc)}
 
 
+_INVERTER_RE = re.compile(r"\(?\s*!\s*([A-Za-z_]\w*)\s*\)?|\(?\s*([A-Za-z_]\w*)\s*'\s*\)?")
+
+
 def liberty_logic(liberty_paths):
     """Per Liberty cell: output pins, constant outputs, the inputs some function
     (`function`, `three_state`, `state_function`) or flip-flop / latch /
@@ -2788,6 +3074,8 @@ def liberty_logic(liberty_paths):
                 "outputs": outputs,
                 "constant_outputs": {pin: int(text) for pin, text in functions.items() if text in ("0", "1")},
                 "buffer_outputs": {pin: text for pin, text in functions.items() if text in inputs},
+                "inverter_outputs": {pin: match[1] or match[2] for pin, text in functions.items()
+                                     if (match := _INVERTER_RE.fullmatch(text)) and (match[1] or match[2]) in inputs},
                 "unread_inputs": inputs - read,
                 "reads": reads,
                 "asynchronous_inputs": tokens(asynchronous) & inputs,

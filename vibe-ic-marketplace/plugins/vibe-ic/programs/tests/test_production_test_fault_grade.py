@@ -3026,3 +3026,83 @@ def test_skipped_whole_replay_is_disclosed_in_the_row_text():
     assert ("3 unclassified shift faults were not replayed on the original serial program because the declared "
             "target is already decided: the lower bound 85.0 % already meets the declared 80 % target") in text
     assert "upper bound detected" in text and "The original serial program detected" not in text
+
+
+HELD_NETLIST = PAR_NETLIST.replace("module chip (clk, se, si, a, so, y);", "module chip (clk, se, si, a, k, so, y, z);").replace(
+    "  output y;\n", "  output y;\n  input k;\n  output z;\n").replace(
+    "endmodule", "  AND2 g1 (.A1(k), .A2(q0), .Z(n1));\n  INV i1 (.I(n1), .ZN(z));\nendmodule")
+HELD_MODELS = PAR_MODELS + "module INV (input I, output ZN); assign ZN = ~I; endmodule\n"
+HELD_LOGIC = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True},
+              "INV": {"outputs": {"ZN"}, "constant_outputs": {}, "buffer_outputs": {}, "inverter_outputs": {"ZN": "I"}}}
+
+
+def _held(program):
+    """The program with input k driven 0 in every cycle and output z never strobed."""
+    cycles = [{**cycle, "pins": [*cycle["pins"], _pin("k", "0", ("D", "'0ns'")), _pin("z", "X")]}
+              for cycle in program["cycles"]]
+    return {**program, "cycles": cycles,
+            "signals": [*program["signals"], {"name": '"k"', "role": "In"}, {"name": '"z"', "role": "Out"}]}
+
+
+def test_equivalence_joins_single_branch_stems_and_buffer_or_inverter_pins_only():
+    _, sites = grader.fault_sites(HELD_NETLIST, "chip")
+    name = {fault: f"{sites[fault // 2]} {fault % 2}" for fault in range(2 * len(sites))}
+
+    def classes(through_cells):
+        groups, _ = grader.fault_equivalence(HELD_NETLIST, "chip", HELD_LOGIC, sites, through_cells=through_cells)
+        found = {}
+        for fault, first in enumerate(groups):
+            found.setdefault(first, set()).add(name[fault])
+        return sorted(sorted(group) for group in found.values() if len(group) > 1)
+
+    stems = [["g0.Z 0", "s1.D 0"], ["g0.Z 1", "s1.D 1"], ["g1.A1 0", "k 0"], ["g1.A1 1", "k 1"],
+             ["g1.Z 0", "i1.I 0"], ["g1.Z 1", "i1.I 1"], ["i1.ZN 0", "z 0"], ["i1.ZN 1", "z 1"],
+             ["s1.Q 0", "so 0"], ["s1.Q 1", "so 1"], ["b0.Z 0", "y 0"], ["b0.Z 1", "y 1"],
+             ["s0.SI 0", "si 0"], ["s0.SI 1", "si 1"]]
+    assert classes(False) == sorted(sorted(group) for group in stems)
+    # Through the buffer b0 (so -> y) the polarity stays; through the inverter i1 it flips.
+    assert classes(True) == sorted(sorted(group) for group in [
+        ["g0.Z 0", "s1.D 0"], ["g0.Z 1", "s1.D 1"], ["g1.A1 0", "k 0"], ["g1.A1 1", "k 1"],
+        ["g1.Z 0", "i1.I 0", "i1.ZN 1", "z 1"], ["g1.Z 1", "i1.I 1", "i1.ZN 0", "z 0"],
+        ["s1.Q 0", "so 0"], ["s1.Q 1", "so 1"], ["b0.I 0", "b0.Z 0", "y 0"], ["b0.I 1", "b0.Z 1", "y 1"],
+        ["s0.SI 0", "si 0"], ["s0.SI 1", "si 1"]])
+
+
+def test_not_excited_reads_changes_for_transitions_and_held_values_for_stuck_at():
+    # bits: changed to 1, changed to 0, held X/Z, held 1, held 0
+    selections = [("__pin_0", [0]), ("__pin_1", [1, 2]), ("__pin_2", [2])]
+    assert grader.not_excited_faults("transition", ["a", "b", "c"], selections, [0b00001, 0b10011, 0b01001]) == [0, 1, 3]
+    assert grader.not_excited_faults("transition", ["a"], [("__pin_0", [0])], [0b00100]) == []
+    assert grader.not_excited_faults("stuck_at", ["a", "b", "c"], None, [0b00001, 0b01011, 0b00100]) == [0]
+
+
+@pytest.mark.parametrize("model", ["stuck_at", "transition"])
+@pytest.mark.parametrize("jobs", [1, 4])
+def test_exact_reductions_change_no_verdict(tmp_path, model, jobs):
+    import shutil
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("Icarus is in the EDA image, not on this host")
+    loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1), (0, 0, 1), (1, 0, 0), (0, 1, 0), (1, 1, 1)]
+    (tmp_path / "cells.v").write_text(HELD_MODELS)
+    (tmp_path / "chip.v").write_text(HELD_NETLIST)
+    (tmp_path / "patterns.json").write_text(json.dumps(_held(_par_long_program(loads, shift_outputs=False))))
+    reports = {}
+    for reduced in (False, True):
+        reports[reduced] = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
+                                        tmp_path / str(reduced), jobs=jobs, logic=HELD_LOGIC, model=model,
+                                        parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1},
+                                        exact_reductions=reduced)
+    full, reduced = reports[False], reports[True]
+    assert full["status"] == reduced["status"] == "PASS", (full, reduced)
+    assert {name: sorted(faults) for name, faults in reduced["classes"].items()} == {
+        name: sorted(faults) for name, faults in full["classes"].items()}
+    assert reduced["fault_coverage_pct"] == full["fault_coverage_pct"]
+    assert reduced["not_excited"]["applied"], reduced["not_excited"]
+    held = (["k str", "k stf", "g1.A1 str", "g1.A1 stf", "g1.Z str", "g1.Z stf", "i1.I str", "i1.I stf",
+             "i1.ZN str", "i1.ZN stf", "z str", "z stf"] if model == "transition" else
+            ["k sa0", "g1.A1 sa0", "g1.Z sa0", "i1.I sa0", "i1.ZN sa1", "z sa1"])
+    assert sorted(reduced["not_excited_faults"]) == sorted(held)
+    assert reduced["fault_equivalence"]["copied"] > 0
+    assert "buffer and inverter input and output" in reduced["fault_equivalence"]["rules"]
+    if jobs > 1:
+        assert reduced.get("serial_control_chunks", 0) > 1, reduced
