@@ -1043,7 +1043,7 @@ REDUNDANCY_METHOD = (
     "model and stays in, as does every fault the solver does not answer UNSAT.")
 
 
-_PLAIN_NET = r"(?:\\\S+|[A-Za-z_][\w$]*(?:\[\d+\])?)"
+_PLAIN_NET = r"(?:\\\S+|[A-Za-z_][\w$]*)"
 
 
 def _unmodelled_statement(body):
@@ -1057,6 +1057,8 @@ def _unmodelled_statement(body):
     conn = native._CONN_RE.pattern
     connections = re.compile(rf"\s*(?:{conn}(?:\s*,\s*{conn})*)?\s*", re.S)
     rest = list(body)
+    vectors = {}
+    references = []
 
     def account(match):
         rest[match.start():match.end()] = " " * (match.end() - match.start())
@@ -1064,15 +1066,43 @@ def _unmodelled_statement(body):
     for match in native._INSTANCE_STMT_RE.finditer(body):
         if match[1] not in ("module", "input", "output", "inout", "wire", "assign", "reg") \
                 and connections.fullmatch(match[3]):
+            references.extend(net.strip() for _, net in native._CONN_RE.findall(match[3])
+                              if net.strip() and not _CONSTANT_RE.fullmatch(net.strip()))
             account(match)
     for match in _ASSIGN_RE.finditer(body):
-        if re.fullmatch(_PLAIN_NET, match[1]) and (re.fullmatch(_PLAIN_NET, match[2])
-                                                   or _CONSTANT_RE.match(match[2])):
-            account(match)
+        references.append(match[1])
+        if not _CONSTANT_RE.fullmatch(match[2]):
+            references.append(match[2])
+        account(match)
     for statement in re.findall(r"(?:\\\S*\s|[^;\\])*;?", "".join(rest)):
         statement = " ".join(statement.split())
-        if statement and not re.fullmatch(r"(?:input|output|inout|wire|reg)\b[^=]*;", statement):
+        if not statement:
+            continue
+        decl = re.fullmatch(r"(?:input|output|inout|wire|reg)\s+(?:\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*)?([^=;]+);",
+                            statement)
+        if not decl:
             return statement
+        for name in decl[3].split(","):
+            name = name.strip()
+            if not re.fullmatch(_PLAIN_NET, name):
+                return statement
+            if decl[1] is not None:
+                vectors[name.lstrip("\\")] = sorted((int(decl[1]), int(decl[2])))
+
+    # Model indexes nets by their literal spelling, with a leading escape removed.
+    # A whole vector or alternate bit spelling would silently create a separate net.
+    for ref in references:
+        if re.fullmatch(_PLAIN_NET, ref):
+            name = ref.lstrip("\\")
+            if name in vectors or ("[" in name and name.split("[")[0] in vectors):
+                return ref
+            continue
+        bit = re.fullmatch(r"([A-Za-z_][\w$]*)\[(0|[1-9]\d*)\]", ref)
+        if not bit or bit[1] not in vectors:
+            return ref
+        low, high = vectors[bit[1]]
+        if not low <= int(bit[2]) <= high:
+            return ref
     return None
 
 

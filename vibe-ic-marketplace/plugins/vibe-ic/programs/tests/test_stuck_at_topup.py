@@ -618,3 +618,28 @@ def test_cells_inside_a_block_comment_are_not_modelled(liberty, tmp_path, monkey
     report = _prove(liberty, tmp_path, READER_FAULTS, netlist)
     assert report["status"] == "PASS" and report["redundant"] == {}
     assert "g3.B sa1" in report["refused"] and all("unknown source" in why for why in report["refused"].values())
+
+
+@pytest.mark.parametrize("expr", ["~ab", "ab & a", "ab"])
+def test_named_pin_reader_must_be_a_model_bit(liberty, tmp_path, monkeypatch, expr):
+    _solver(monkeypatch, "exhaustive")
+    report = _prove(liberty, tmp_path, READER_FAULTS, _with_reader(f"AND2 gx (.A({expr}), .B(a), .Z(yo));"))
+    assert report["redundant"] == {}
+    if expr == "ab":
+        assert report["status"] == "PASS" and report["testable"] == 4
+    else:
+        assert report["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("expr", ["ab", "ab[00]", "ab[1]", "ab[0]"])
+@pytest.mark.parametrize("reader", ["assign yo = {};", "AND2 gx (.A({}), .B(a), .Z(yo));"])
+def test_vector_reader_requires_an_exact_bit(liberty, tmp_path, monkeypatch, reader, expr):
+    _solver(monkeypatch, "exhaustive")
+    text = _with_reader(reader.format(expr)).replace("wire ab,", "wire [0:0] ab;\nwire")
+    text = text.replace(".Z(ab)", ".Z(ab[0])").replace(".B(ab)", ".B(ab[0])")
+    report = _prove(liberty, tmp_path, READER_FAULTS, text)
+    assert report["redundant"] == {}
+    if expr == "ab[0]":
+        assert report["status"] == "PASS" and report["testable"] == 4
+    else:
+        assert report["status"] == "NOT_MEASURED"
