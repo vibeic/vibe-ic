@@ -421,6 +421,28 @@ class GlitchNoise(Step):
                         cell_dc_seconds = time.monotonic() - began
                     return measured
 
+            # IO-cell receiver capacitance (glitch.receiver_capacitance): this group's OpenSTA slews and the screen take
+            # the measured minimum of every IO-cell input pin on a switching core net instead of its Liberty value.
+            sta_libs = list(key)
+            if corner_pads and cells and tech.is_dir():
+                try:
+                    pins = glitch.switching_pad_pins(glitch.read_spef(spef_paths[members[0][1]]), libraries, corner_pads)
+                    views = root / "pdk_dc" / str(index)
+                    cells_path, models_path, _ = (glitch.spice_views(libraries, cells, tech, self.config["VDD_PIN"],
+                                                                     self.config["GND_PIN"], views)
+                                                  if pins else (None, None, None))
+                    caps = {} if not pins else glitch.receiver_capacitance(
+                        libraries, cells_path, models_path,
+                        glitch.cell_devices(Path(cells_path).read_text(), self.config["VDD_PIN"], self.config["GND_PIN"]),
+                        pins, self.config["VDD_PIN"], self.config["GND_PIN"], root / "receiver_cap" / str(index), deck_run,
+                        workers)
+                    sta_libs = glitch.receiver_libraries(libraries, key, {k: v["min_f"] for k, v in caps.items()},
+                                                         root / "receiver_cap" / str(index))
+                    report.setdefault("receiver_capacitance", {}).update(
+                        {f"{key[0]}|{c}/{p}": v for (c, p), v in caps.items()})
+                except Exception as exc:  # the pins keep their Liberty value and the screen keeps excluding them
+                    report.setdefault("receiver_capacitance_errors", {})[key[0]] = repr(exc)
+
             results, timing = {}, {}
             for position, corner in members:
                 directory = root / corner
@@ -431,7 +453,7 @@ class GlitchNoise(Step):
                 began = time.monotonic()
                 slews = None
                 if netlist:
-                    slews = glitch.sta_slews(key, str(netlist), str(sdc) if sdc else None, str(path),
+                    slews = glitch.sta_slews(sta_libs, str(netlist), str(sdc) if sdc else None, str(path),
                                              self.config["DESIGN_NAME"], libraries[0]["time_s"],
                                              run, directory)
                     if input_driver and sdc and slews and slews.get("_ports") is not None:
