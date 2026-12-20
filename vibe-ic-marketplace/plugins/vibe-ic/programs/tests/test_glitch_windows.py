@@ -1223,7 +1223,7 @@ def test_probe_prefix_only_supplies_shifts(tmp_path, monkeypatch, same_crossing,
 # Arrival windows repeat every clock period, so an alignment is legal when one shift T puts every aggressor's crossing
 # inside its own window in some cycle: (crossing + T - lo) mod period <= hi - lo for every aggressor. The window sample
 # places every windowed aggressor inside its window; one whose window lies further from the worst instant than its
-# response is long is placed at an allowed position (never at the instant), by the nearest equivalent placement.
+# response is long is placed at an allowed position (never at the instant), by the nearest legal placement.
 WL_DT = 1e-12
 
 
@@ -1304,6 +1304,22 @@ def test_an_unbounded_aggressor_stays_at_its_peak_and_legality_stays_unknown():
     assert mode == "arrival windows incomplete: legality unknown"
 
 
+def test_the_placement_stays_inside_when_the_period_is_not_a_whole_number_of_steps():
+    """The grid step does not divide the period (dt = response window / 3000): a placement wrapped on the grid
+    instead of the period moved by period - n x dt, up to 0.3 step outside a window. Shapes from the review."""
+    rnd = random.Random(5)
+    for _ in range(3000):
+        period = (rnd.choice([60, 100, 200]) + rnd.choice([0.3, 0.45, -0.3, -0.45])) * WL_DT
+        lo_a, lo_b = rnd.uniform(0, period), rnd.uniform(0, period)
+        spans = {"a": (lo_a, lo_a), "b": (lo_b, lo_b + (rnd.randint(1, 8) + rnd.random()) * WL_DT)}
+        length = rnd.choice([30, 2000])
+        peak = rnd.randint(2, 20)
+        h = {"a": [max(0.0, 1 - abs(i - peak) / 10) for i in range(length)],
+             "b": rnd.choice([[i * 1e-3 for i in range(length)], [max(0.0, 1 - i / length) for i in range(length)]])}
+        offsets = glitch._window_offsets(h, spans, period, WL_DT, {"a": 0.0, "b": 0.0})
+        assert _wl_inside(offsets, spans, period), (period / WL_DT, spans, offsets)
+
+
 # ------------------------------------------------------------------ the legality test
 def test_a_pair_legal_across_the_period_boundary_is_legal():
     """a switches late in one cycle, b early in the next: one shift puts both inside their windows."""
@@ -1338,6 +1354,24 @@ def test_the_periodic_test_equals_a_search_over_every_common_shift_and_no_more()
         assert legal({"aggressor_crossings_s": crossings}) is brute
 
 
+def test_the_distributed_window_route_judges_legality_on_the_period_too():
+    """An aligned sample legal only across the period boundary, above the margin, is a FAIL on the aligned sample
+    itself; the non-periodic test sent it on to the window-centre sample."""
+    period = 40e-9
+    spans = {"a": (38e-9, 39.5e-9), "b": (0.5e-9, 1.5e-9)}
+    case = _wl_case(["a", "b"], margin=0.4)
+    spef, slews = _wl_views(spans, period)
+
+    def deck(offsets, shifts=None):
+        crossings = {"a": 39e-9, "b": 41e-9} if not offsets else {n: 7e-9 + offsets.get(n, 0.0) for n in spans}
+        return {"receiver_max_v": 0.5, "receivers_v": {"u_r/A": 0.5}, "receivers_level_v": {"u_r/A": 0.5},
+                "shifts": {}, "passes": [{"attempt": "aligned", "retry": False, "reused_probe": False}],
+                "aggressor_crossings_s": crossings}
+    result = glitch.window_resolve(case, deck({}), deck, spef, slews, waveforms=lambda _: {})
+    assert result["alignment"]["mode"] == "all_aligned"
+    assert result["aggressor_crossings_s"] == {"a": 39e-9, "b": 41e-9}
+
+
 # ------------------------------------------------------------------ the recorded flag
 def _wl_decision(case, spans, period, screen, level=0.5):
     """Main's route then the decision tier; every deck's crossings are a common instant plus its offsets."""
@@ -1357,7 +1391,7 @@ def _wl_decision(case, spans, period, screen, level=0.5):
 @pytest.mark.parametrize("seed", range(60))
 def test_the_recorded_window_sample_is_legal_whenever_every_window_is_bounded(seed):
     rnd = random.Random(seed)
-    period = rnd.choice([60, 200, 1000]) * WL_DT
+    period = (rnd.choice([60, 200, 1000]) + rnd.choice([0.0, 0.3, -0.45])) * WL_DT  # not always whole steps
     nets = ["a", "b", "c", "d"][:rnd.randint(2, 4)]
     spans = {}
     for k, net in enumerate(nets):

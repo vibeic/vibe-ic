@@ -3493,8 +3493,7 @@ def _distributed_window(case, aligned, simulate, spef, slews):
         crossings = result.get("aggressor_crossings_s") or {}
         if not spans.keys() <= crossings.keys():
             return False
-        return max(lo - crossings[net] for net, (lo, _) in spans.items()) <= min(
-            hi - crossings[net] for net, (_, hi) in spans.items())
+        return _windows_admit(spans, period, crossings)
 
     if legal(aligned) and fails(aligned):
         return {**aligned, "alignment": {"mode": "all_aligned", "arrival_spans_s": spans}}
@@ -3950,8 +3949,11 @@ def _window_offsets(h, spans, period, dt, lag):
     positions its window allows is largest (U_win's construction without its grid padding, so the instant is never
     chosen from an outside position); there each aggressor takes the allowed position of highest response. Where that
     highest value is only the response's tail (the window lies further from the instant than the response is long),
-    every tail position is as good, and it takes the one nearest the other aggressors' edges, a whole period later
-    where that is nearer, so the deck stays short. An aggressor without a bounded window sits at its own peak."""
+    every tail position is legal and none is higher, and it takes the one nearest the other aggressors' edges, a
+    whole period later where that is nearer, so the deck stays short (legal because windows repeat every period,
+    though its edge then follows the instant). A placement is a whole number of periods from its grid step, so it
+    stays inside its window when the period is not a whole number of steps. An aggressor without a bounded window
+    sits at its own peak. The sample can fall one grid step short of the exact-window optimum on a coarse grid."""
     import numpy as np
     n = int(round(period / dt))
     padded, total = {}, np.zeros(n)
@@ -3977,8 +3979,12 @@ def _window_offsets(h, spans, period, dt, lag):
         lo, hi = spans[a]
         oldest = (instant + lag[a] - lo) % period  # the age at which its edge crosses at lo
         steps = np.arange(math.ceil((oldest - (hi - lo)) / dt), math.floor(oldest / dt) + 1)
-        ages = (steps % n) * dt if len(steps) else np.array([(oldest - (hi - lo) / 2) % period])
-        index = steps % n if len(steps) else np.array([int(ages[0] // dt) % n])
+        if len(steps):  # read at grid age index; placed a whole number of periods from step x dt, so inside exactly
+            index = steps % n
+            ages = steps * dt - (steps - index) // n * period
+        else:
+            ages = np.array([(oldest - (hi - lo) / 2) % period])
+            index = np.array([int(ages[0] // dt) % n])
         best = values[index].max()
         if ((index >= length) & (values[index] == best)).any():
             free[a] = lag[a] - ages[index >= length]
