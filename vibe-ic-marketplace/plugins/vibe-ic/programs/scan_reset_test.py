@@ -46,8 +46,36 @@ _ASSERTION = (
 
 
 def _sentences(text):
-    text = re.sub(r"\s+", " ", text)
-    return re.split(r"(?<=[.;!?])\s+(?=[A-Z`*|(-])", text)
+    """Sentences, with every table row, list item and heading its own unit."""
+    units = []
+    for block in re.split(r"\n\s*\n|\n(?=\s*[|#*-])", text):
+        block = re.sub(r"\s+", " ", block).strip()
+        units += [part for part in re.split(r"(?<=[.;!?])\s+(?=[A-Z`*|(-])", block) if part]
+    return units
+
+
+def _names(sentence, signal):
+    return bool(re.search(r"(?<![\w$])" + re.escape(signal) + r"(?![\w$])", sentence))
+
+
+def documented_polarity(project, signal):
+    """({active level: [quotes]}) from the document sentences that name the reset with its active
+    level (active-low / active-high, asserted low / high)."""
+    pattern = re.compile(r"\b(?:active[- ](low|high)|(low|high)[- ]active|asserted[- ](low|high))\b", re.I)
+    found = {}
+    for name, text in _documents(project):
+        for sentence in _sentences(text):
+            if _names(sentence, signal):
+                for match in pattern.finditer(sentence):
+                    level = 0 if next(group for group in match.groups() if group).lower() == "low" else 1
+                    found.setdefault(level, []).append(f"{name}: {sentence.strip()[:240]}")
+    return found
+
+
+def shift_constraints(project, signal):
+    """The document sentences that constrain the reset during scan shifting."""
+    return [f"{name}: {sentence.strip()[:240]}" for name, text in _documents(project) for sentence in _sentences(text)
+            if _names(sentence, signal) and re.search(r"\bshift(?:s|ing|ed)?\b", sentence, re.I)]
 
 
 def _documents(project):
@@ -92,8 +120,9 @@ def documented_minimum_ns(project, signal, period_ns):
 def reset_held_outside_shift(project, signal):
     """The first document sentence that holds the reset at a fixed level without restricting it
     to scan shifting, or None. The L20 scan intent records only the level during shifting."""
-    held = re.compile(r"\b(?:hold|held|tie|tied|keep|kept)\b[^.;]*?(?<![\w$])`?" + re.escape(signal)
-                      + r"`?(?![\w$])[^.;]*?\b(?:at|to)\s+(?:logic\s+)?[01]\b", re.I)
+    held = re.compile(r"\b(?:hold|held|holds|tie|tied|ties|keep|kept|keeps)\b[^.;]*?(?<![\w$])`?" + re.escape(signal)
+                      + r"`?(?![\w$])[^.;]*?\b(?:(?:at|to)\s+(?:logic\s+)?[01]|high|low|inactive|de-?asserted)\b",
+                      re.I)
     for name, text in _documents(project):
         for sentence in _sentences(text):
             if held.search(sentence) and not re.search(r"\bshift(?:s|ing|ed)?\b", sentence, re.I):
@@ -432,7 +461,16 @@ def decide(project, reset, period_ns):
     either the documented minimum assertion with the clock-idle cycles that cover it or, with
     `built` False, the reason no reset test may be built."""
     signal, inactive = reset["signal"], int(reset["shift_value"])
-    record = {"schema": SCHEMA, "built": False, "reset": {"signal": signal, "active": 1 - inactive}}
+    record = {"schema": SCHEMA, "built": False, "reset": {"signal": signal, "active": 1 - inactive},
+              "shift_level_source": f"L20 test_mode.reset: {signal} at {inactive} during scan shifting"}
+    polarity = documented_polarity(project, signal)
+    if set(polarity) != {1 - inactive}:
+        record["reason"] = (f"no design document sentence states {signal}'s active level" if not polarity else
+                            f"the documents' active level of {signal} ({polarity}) is not the opposite of its "
+                            f"L20 shift level {inactive}")
+        return record
+    record["polarity_sources"] = polarity[1 - inactive]
+    record["shift_constraint_sources"] = shift_constraints(project, signal)
     held = reset_held_outside_shift(project, signal)
     if held:
         record["reason"] = "a design document holds the reset outside scan shifting: " + held
@@ -499,6 +537,8 @@ def generate(project, directory, *, state, config, reset, capture_level, librari
     project, directory = Path(project), Path(directory)
     path = project / RECORD
     path.unlink(missing_ok=True)
+    if not isinstance(reset, dict) or not reset.get("signal") or reset.get("shift_value") not in (0, 1):
+        return "", None, []      # no documented reset: the program stays as it was
     try:
         period = config.get("CLOCK_PERIOD")
         record = decide(project, reset, float(period) if period not in (None, "") else None)
@@ -550,8 +590,13 @@ def program_patterns(project, cells, inputs):
     if (not isinstance(patterns, list) or not patterns or reset.get("active") not in (0, 1)
             or not isinstance(reset.get("signal"), str) or reset["signal"] not in inputs):
         raise ValueError("the reset-test record has no pattern or no usable reset declaration")
+    minimum = record.get("minimum_assertion_ns")
+    if type(minimum) not in (int, float) or not minimum > 0:
+        raise ValueError("the reset-test record has no documented minimum assertion time")
     built = []
     for pattern in patterns:
+        if not isinstance(pattern, dict):
+            raise ValueError("the reset-test record has a pattern that is not a pattern")
         load, unload, frames = pattern.get("load") or {}, pattern.get("unload") or {}, pattern.get("frames") or []
         absent = [cell for cell in cells if load.get(cell) not in ("0", "1") or unload.get(cell) not in ("L", "H", "X")]
         if absent or not frames or any(not isinstance(frame, dict) for frame in frames):
@@ -565,7 +610,7 @@ def program_patterns(project, cells, inputs):
         built.append({"load": [load[cell] for cell in cells], "unload": [unload[cell] for cell in cells],
                       "frames": [{name: frame[name] for name in inputs} for frame in frames],
                       "hold": {"pin": reset["signal"], "level": str(reset["active"]), "cycles": asserted,
-                               "minimum_ns": float(record.get("minimum_assertion_ns") or 0)}})
+                               "minimum_ns": float(minimum)}})
     return built, {"signal": reset["signal"], "active": int(reset["active"])}
 
 

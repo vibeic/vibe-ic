@@ -29,6 +29,8 @@ endmodule
 """
 CONTROLS = {"clock": "clk", "scan_enable": "se", "scan_in": "si", "scan_out": "so"}
 RESET = {"signal": "rst_n", "shift_value": 1}
+DOCS = ("| rst_n | input | 1 | Active-low asynchronous reset. |\n\n"
+        "During scan shifting, hold the reset `rst_n` at 1. Reset assertion lasts at least two system clock periods.\n")
 
 
 def _docs(tmp_path, text):
@@ -61,22 +63,39 @@ def test_the_longest_documented_minimum_assertion_counts_in_clock_periods_or_tim
     assert minimum is None and "no minimum assertion time" in reason
 
 
-def test_a_reset_held_outside_shifting_or_no_minimum_builds_no_test(tmp_path):
-    project = _docs(tmp_path, "During scan shifting, hold the reset `rst_n` at 1. Reset assertion lasts at "
-                              "least two clock periods.\n")
-    record = subject.decide(project, RESET, 40.0)
+def test_the_level_minimum_and_shift_constraint_are_quoted_from_the_documents(tmp_path):
+    record = subject.decide(_docs(tmp_path, DOCS), RESET, 40.0)
     assert record["assert_cycles"] == 2 and record["reset"] == {"signal": "rst_n", "active": 0}
-    project = _docs(tmp_path, "Hold `rst_n` at 1 throughout production test. Reset assertion lasts at least "
-                              "two clock periods.\n")
-    record = subject.decide(project, RESET, 40.0)
-    assert record["built"] is False and "outside scan shifting" in record["reason"]
-    project = _docs(tmp_path, "rst_n is an active-low asynchronous reset.\n")
-    record = subject.decide(project, RESET, 40.0)
-    assert record["built"] is False and "no minimum assertion time" in record["reason"]
+    assert record["minimum_assertion_ns"] == 80.0
+    assert any("two system clock periods" in quote for quote in record["minimum_sources"])
+    assert record["polarity_sources"] == ["input/docs/design.md: | rst_n | input | 1 | Active-low asynchronous reset."]
+    assert record["shift_constraint_sources"] == [
+        "input/docs/design.md: During scan shifting, hold the reset `rst_n` at 1."]
+
+
+@pytest.mark.parametrize("text, reason", [
+    ("rst_n is active-low. Hold `rst_n` at 1 throughout production test. Reset assertion lasts at least two clock "
+     "periods.\n", "outside scan shifting"),
+    ("rst_n is active-low. Keep rst_n high during capture. Reset assertion lasts at least two clock periods.\n",
+     "outside scan shifting"),
+    ("rst_n is an active-low asynchronous reset.\n", "no minimum assertion time"),
+    ("Reset assertion lasts at least two clock periods.\n", "states rst_n's active level"),
+    ("rst_n is an active-high reset. Reset assertion lasts at least two clock periods.\n", "not the opposite"),
+])
+def test_documents_that_do_not_allow_the_test_build_none_and_say_why(tmp_path, text, reason):
+    record = subject.decide(_docs(tmp_path, text), RESET, 40.0)
+    assert record["built"] is False and reason in record["reason"] and "assert_cycles" not in record
+
+
+def test_a_design_without_a_documented_reset_keeps_its_program(tmp_path):
+    for reset in (None, {}, {"signal": "", "shift_value": 1}):
+        assert subject.generate(tmp_path, tmp_path, state={}, config={}, reset=reset, capture_level=0,
+                                libraries=()) == ("", None, [])
+    assert not (tmp_path / subject.RECORD).exists()
 
 
 def _built(tmp_path, cells=("f0", "f1")):
-    project = _docs(tmp_path, "Reset assertion lasts at least two system clock periods.\n")
+    project = _docs(tmp_path, DOCS)
     record = subject.decide(project, RESET, 40.0)
     return subject.build(record, netlist_text=NETLIST, top="chip", models=MODELS, cells=list(cells),
                          inputs=["rst_n", "se", "si", "a"], clock="clk", controls=CONTROLS, capture_level=0)
@@ -101,7 +120,7 @@ def test_a_cell_the_reset_does_not_reach_keeps_its_load_and_a_reset_reaching_non
 
 
 def _program_project(tmp_path, record=None):
-    project = _docs(tmp_path, "Reset assertion lasts at least two system clock periods.\n")
+    project = _docs(tmp_path, DOCS)
     tv = project / subject.TV
     tv.parent.mkdir(parents=True, exist_ok=True)
     tv.write_text("{}")
@@ -122,7 +141,8 @@ def test_the_program_takes_the_recorded_pattern_in_scan_order(tmp_path):
     assert expected[0]["frames"][0]["inputs"]["rst_n"] == "0"
 
 
-@pytest.mark.parametrize("case", ["damaged", "stale", "zero", "short", "never_asserted"])
+@pytest.mark.parametrize("case", ["damaged", "stale", "zero", "short", "never_asserted", "no_minimum",
+                                  "not_a_record"])
 def test_a_bad_reset_record_refuses_the_program(tmp_path, case):
     project, record = _program_project(tmp_path)
     path = project / subject.RECORD
@@ -135,10 +155,15 @@ def test_a_bad_reset_record_refuses_the_program(tmp_path, case):
     elif case == "short":
         del record["patterns"][0]["load"]["f1"]
         path.write_text(json.dumps(record))
-    else:
+    elif case == "never_asserted":
         for frame in record["patterns"][0]["frames"]:
             frame["rst_n"] = "1"
         path.write_text(json.dumps(record))
+    elif case == "no_minimum":
+        del record["minimum_assertion_ns"]
+        path.write_text(json.dumps(record))
+    else:
+        path.write_text(json.dumps([record]))
     with pytest.raises(ValueError):
         subject.program_patterns(project, ["f0", "f1"], ["rst_n", "se", "si", "a"])
 
@@ -268,3 +293,40 @@ def test_native_writer_and_reader_carry_the_reset_pattern_with_zero_mismatches(t
     without = serial_scan_stil.measure(expected, tmp_path / "s.stil", CONTROLS, tmp_path / "rb2", model="stuck_at",
                                        chain_expected=facts["chain_patterns"] * facts["cells"])
     assert without["errors"] > 0
+
+
+LIBERTY = """library (tiny) {
+  cell (BUF) { pin (I) { direction : input; } pin (Z) { direction : output; function : "I"; } }
+  cell (SDFFRN) {
+    ff ("IQ", "IQN") { next_state : "((D&!SE)|(SE&SI))"; clocked_on : "CLK"; clear : "(!RN)"; }
+    pin (D) { direction : input; } pin (SE) { direction : input; } pin (SI) { direction : input; }
+    pin (CLK) { direction : input; } pin (RN) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+  cell (SDFFSN) {
+    ff ("IQ", "IQN") { next_state : "((D&!SE)|(SE&SI))"; clocked_on : "CLK"; preset : "(!SETN)"; }
+    pin (D) { direction : input; } pin (SE) { direction : input; } pin (SI) { direction : input; }
+    pin (CLK) { direction : input; } pin (SETN) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+  cell (DFF) {
+    ff ("IQ", "IQN") { next_state : "D"; clocked_on : "CLK"; }
+    pin (D) { direction : input; } pin (CLK) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+  }
+}
+"""
+
+
+def test_the_liberty_reader_gives_the_same_answer_as_the_hand_models(tmp_path):
+    pytest.importorskip("libparse")
+    path = tmp_path / "tiny.lib"
+    path.write_text(LIBERTY)
+    models = subject.liberty_models([path])
+    assert models["SDFFRN"]["state"]["clear"] == "(!RN)" and models["SDFFRN"]["state"]["vars"] == ("IQ", "IQN")
+    assert models["SDFFSN"]["state"]["preset"] == "(!SETN)" and models["BUF"]["outputs"]["Z"]["function"] == "I"
+    project = _docs(tmp_path, DOCS)
+    record = subject.build(subject.decide(project, RESET, 40.0), netlist_text=NETLIST, top="chip", models=models,
+                           cells=["f0", "f1"], inputs=["rst_n", "se", "si", "a"], clock="clk", controls=CONTROLS,
+                           capture_level=0)
+    assert record["patterns"][0]["unload"] == {"f0": "L", "f1": "H"}
