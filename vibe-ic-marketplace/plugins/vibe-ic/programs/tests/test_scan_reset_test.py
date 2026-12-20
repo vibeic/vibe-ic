@@ -30,7 +30,9 @@ endmodule
 CONTROLS = {"clock": "clk", "scan_enable": "se", "scan_in": "si", "scan_out": "so"}
 RESET = {"signal": "rst_n", "shift_value": 1}
 DOCS = ("| rst_n | input | 1 | Active-low asynchronous reset. |\n\n"
-        "During scan shifting, hold the reset `rst_n` at 1. Reset assertion lasts at least two system clock periods.\n")
+        "During scan shifting, hold the reset `rst_n` at 1. Reset assertion lasts at least two system clock periods. "
+        "Reset release occurs with A high. Reset release is stable at least 10 ns before and after a rising system "
+        "clock edge.\n")
 
 
 def _docs(tmp_path, text):
@@ -97,7 +99,7 @@ def test_a_design_without_a_documented_reset_keeps_its_program(tmp_path):
 def _built(tmp_path, cells=("f0", "f1")):
     project = _docs(tmp_path, DOCS)
     record = subject.decide(project, RESET, 40.0)
-    return subject.build(record, netlist_text=NETLIST, top="chip", models=MODELS, cells=list(cells),
+    return subject.build(record, project=project, netlist_text=NETLIST, top="chip", models=MODELS, cells=list(cells),
                          inputs=["rst_n", "se", "si", "a"], clock="clk", controls=CONTROLS, capture_level=0)
 
 
@@ -108,6 +110,9 @@ def test_the_good_machine_loads_the_opposite_of_what_the_reset_forces(tmp_path):
     assert pattern["load"] == {"f0": "1", "f1": "0"}
     assert pattern["unload"] == {"f0": "L", "f1": "H"}
     assert [frame["rst_n"] for frame in pattern["frames"]] == ["1", "0", "0", "1"]
+    assert {frame["a"] for frame in pattern["frames"]} == {"1"}          # "release occurs with A high"
+    assert record["release_levels"] == {"a": "1"} and record["release_margin_ns"] == 10.0
+    assert len(record["release_sources"]) == 2
     assert {frame["se"] for frame in pattern["frames"]} == {"0"}
     assert (record["cells_reset_to_0"], record["cells_reset_to_1"], record["cells_changed_by_reset"]) == (1, 1, 2)
 
@@ -135,7 +140,8 @@ def test_the_program_takes_the_recorded_pattern_in_scan_order(tmp_path):
     patterns, reset = subject.program_patterns(project, ["f1", "f0"], ["rst_n", "se", "si", "a"])
     assert reset == {"signal": "rst_n", "active": 0}
     assert patterns[0]["load"] == ["0", "1"] and patterns[0]["unload"] == ["H", "L"]
-    assert patterns[0]["hold"] == {"pin": "rst_n", "level": "0", "cycles": 2, "minimum_ns": 80.0}
+    assert patterns[0]["hold"] == {"pin": "rst_n", "level": "0", "cycles": 2, "minimum_ns": 80.0, "release_frame": 3,
+                                   "release_margin_ns": 10.0}
     expected = subject.expected(patterns, ["f1", "f0"], reset)
     assert expected[0]["unload"] == {"f1": "H", "f0": "L"}
     assert expected[0]["frames"][0]["inputs"]["rst_n"] == "0"
@@ -261,10 +267,27 @@ def test_the_reset_pattern_follows_the_chain_test_in_the_writer_input(tmp_path):
     leading, _ = _leading(tmp_path)
     data, facts = serial_scan_stil.build_data(_context(), [], _no_frame(), 0, 0, leading=leading)
     records = [line for line in data.splitlines() if line[:1] in ("L", "F", "U")]
-    assert records[4:] == ["L\t10", "F\t00010X", "F\t00000X", "F\t00000X", "F\t00010X", "U\tLH"]
+    assert records[4:] == ["L\t10", "F\t00011X", "F\t00001X", "F\t00001X", "F\t00011X", "U\tLH"]
     assert facts["leading_patterns"] == 1
     with pytest.raises(ValueError, match="shorter than the documented"):
         serial_scan_stil.build_data(_context("30.0"), [], _no_frame(), 0, 0, leading=leading)
+    leading[0]["hold"]["release_margin_ns"] = 33.0      # 40 ns cycle, inputs at 8 ns: the next edge is 32 ns away
+    with pytest.raises(ValueError, match="closer than the documented 33.0 ns"):
+        serial_scan_stil.build_data(_context(), [], _no_frame(), 0, 0, leading=leading)
+
+
+def test_the_documented_release_levels_name_pins_by_name_or_part(tmp_path):
+    inputs = ["rst_n", "spi_cs_n", "spi_sclk", "spi_mosi", "scan_enable"]
+    project = _docs(tmp_path, "Reset release occurs with CS high and SCLK low, at least 200 ns before any SPI "
+                              "transaction. Drive rst_n low for 80 ns with CS high, then release it.\n")
+    levels, margin, quotes = subject.documented_release(project, "rst_n", inputs)
+    assert levels == {"spi_cs_n": "1", "spi_sclk": "0"} and margin is None and len(quotes) == 2
+    project = _docs(tmp_path, "Reset release occurs with SPI high.\n")
+    with pytest.raises(ValueError, match="several input pins"):
+        subject.documented_release(project, "rst_n", inputs)
+    project = _docs(tmp_path, "Reset release occurs with CS high. Release rst_n with CS low.\n")
+    with pytest.raises(ValueError, match="both levels"):
+        subject.documented_release(project, "rst_n", inputs)
 
 
 def _scan_cli():
@@ -326,7 +349,7 @@ def test_the_liberty_reader_gives_the_same_answer_as_the_hand_models(tmp_path):
     assert models["SDFFRN"]["state"]["clear"] == "(!RN)" and models["SDFFRN"]["state"]["vars"] == ("IQ", "IQN")
     assert models["SDFFSN"]["state"]["preset"] == "(!SETN)" and models["BUF"]["outputs"]["Z"]["function"] == "I"
     project = _docs(tmp_path, DOCS)
-    record = subject.build(subject.decide(project, RESET, 40.0), netlist_text=NETLIST, top="chip", models=models,
+    record = subject.build(subject.decide(project, RESET, 40.0), project=project, netlist_text=NETLIST, top="chip", models=models,
                            cells=["f0", "f1"], inputs=["rst_n", "se", "si", "a"], clock="clk", controls=CONTROLS,
                            capture_level=0)
     assert record["patterns"][0]["unload"] == {"f0": "L", "f1": "H"}

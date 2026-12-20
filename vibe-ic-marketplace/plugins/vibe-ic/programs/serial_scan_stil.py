@@ -122,6 +122,16 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
         if hold and hold["cycles"] * period < Decimal(str(hold["minimum_ns"])):
             raise ValueError(f"a leading pattern holds {hold['pin']} for {hold['cycles']} cycles of {period} ns, "
                              f"shorter than the documented {hold['minimum_ns']} ns")
+        if hold and hold.get("release_margin_ns") is not None:
+            # The release is forced at the input time of its clock-idle cycle; the nearest rising
+            # edges are the load's last shift edge before the first frame and the first edge after
+            # it (at the latest, the unload's first cycle).
+            arrival = Decimal(str(clocking["input_arrival_ns"]))
+            before = hold["release_frame"] * period + arrival + (period - rise)
+            after = (period - arrival) + rise
+            if min(before, after) < Decimal(str(hold["release_margin_ns"])):
+                raise ValueError(f"a leading pattern releases {hold['pin']} {min(before, after)} ns from a rising "
+                                 f"clock edge, closer than the documented {hold['release_margin_ns']} ns")
         lines.append("L\t" + "".join(pattern["load"]))
         lines += ["F\t0" + "".join(levels[name] for name in inputs) + "X" * len(outputs)
                   for levels in pattern["frames"]]

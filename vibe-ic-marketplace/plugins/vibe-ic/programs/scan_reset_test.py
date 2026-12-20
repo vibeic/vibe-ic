@@ -117,6 +117,42 @@ def documented_minimum_ns(project, signal, period_ns):
     return max(found), quotes
 
 
+def documented_release(project, signal, inputs):
+    """What the documents require around the reset: input levels while the reset is driven and
+    released ("release occurs with CS high and SCLK low": each word before high/low that names
+    exactly one input pin, by the whole name or one of its underscore parts), and the time the
+    release must stay away from a rising clock edge ("stable at least 10 ns before and after a
+    rising clock edge"). ({pin: "0"/"1"}, margin ns or None, [quotes]); ValueError on a word that
+    names several pins or a pin given both levels."""
+    others = [name for name in inputs if name != signal]
+    parts = {name: {part for part in re.split(r"[_\W\d]+", name.lower()) if part} for name in others}
+    levels, margins, quotes = {}, [], []
+    for name, text in _documents(project):
+        for sentence in _sentences(text):
+            if not (_mentions(sentence, signal) and re.search(r"\breleas", sentence, re.I)):
+                continue
+            used = False
+            for word, level in re.findall(r"\b([A-Za-z_][\w]*)\s+(high|low)\b", sentence, re.I):
+                if _names(word, signal) or word.lower() in ("reset", "is", "be", "driven", "drive", "held", "stays"):
+                    continue
+                hits = [pin for pin in others if pin.lower() == word.lower() or word.lower() in parts[pin]]
+                if len(hits) > 1:
+                    raise ValueError(f"'{word}' in a reset sentence names several input pins {hits}: {sentence[:160]}")
+                if hits:
+                    value = "1" if level.lower() == "high" else "0"
+                    if levels.get(hits[0], value) != value:
+                        raise ValueError(f"the documents give {hits[0]} both levels around the reset")
+                    levels[hits[0]] = value
+                    used = True
+            for number, unit in re.findall(r"stable\s+(?:for\s+)?at\s+least\s+(\d+(?:\.\d+)?)\s*(ps|ns|us)\s+before"
+                                           r"\s+and\s+after\s+(?:a|the|any|each)?\s*rising", sentence, re.I):
+                margins.append(float(number) * {"ps": 1e-3, "ns": 1.0, "us": 1e3}[unit.lower()])
+                used = True
+            if used:
+                quotes.append(f"{name}: {sentence.strip()[:240]}")
+    return levels, (max(margins) if margins else None), quotes
+
+
 def reset_held_outside_shift(project, signal):
     """The first document sentence that holds the reset at a fixed level without restricting it
     to scan shifting, or None. The L20 scan intent records only the level during shifting."""
@@ -428,10 +464,12 @@ def _sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _frames(inputs, enable, capture, reset, active, cycles):
+def _frames(inputs, enable, capture, reset, active, cycles, documented=None):
     """Per-cycle input levels: scan enable to capture with the reset inactive, `cycles` cycles
-    with the reset asserted, release. Other inputs keep the level the program holds them at."""
+    with the reset asserted, release. Inputs the documents set around the reset take that level;
+    the others keep the level the program holds them at while shifting (0)."""
     base = {name: "0" for name in inputs}
+    base.update(documented or {})
     idle = {**base, enable: str(capture), reset: str(1 - active)}
     asserted = {**idle, reset: str(active)}
     return [idle] + [dict(asserted) for _ in range(cycles)] + [dict(idle)]
@@ -487,7 +525,7 @@ def decide(project, reset, period_ns):
     return record
 
 
-def build(record, *, netlist_text, top, models, cells, inputs, clock, controls, capture_level):
+def build(record, *, project, netlist_text, top, models, cells, inputs, clock, controls, capture_level):
     """Complete a `decide` record whose documents allow a reset test: the pattern and its expected
     unload from the good-machine simulation. `cells`: the scan cells in scan-in to scan-out order;
     `inputs`: the program's input pins (no clock). ValueError when the netlist cannot be simulated."""
@@ -501,7 +539,15 @@ def build(record, *, netlist_text, top, models, cells, inputs, clock, controls, 
                or models[machine.cells[cell][0]].get("state") is None]
     if missing:
         raise ValueError(f"scan cells without a Liberty flip-flop in the netlist: {missing[:5]}")
-    frames = _frames(inputs, controls["scan_enable"], capture_level, signal, active, record["assert_cycles"])
+    try:
+        documented, margin, release_sources = documented_release(project, signal, inputs)
+    except ValueError as exc:
+        return {**record, "reason": str(exc)}
+    if controls["scan_enable"] in documented:
+        return {**record, "reason": "a document sets the scan enable around the reset"}
+    record.update(release_levels=documented, release_margin_ns=margin, release_sources=release_sources)
+    frames = _frames(inputs, controls["scan_enable"], capture_level, signal, active, record["assert_cycles"],
+                     documented)
     clocked = [{**frame, clock: "0"} for frame in frames]
     shift = {**frames[-1], controls["scan_enable"]: str(1 - int(capture_level)), controls["scan_in"]: "X",
              signal: str(1 - active), clock: "0"}
@@ -544,7 +590,7 @@ def generate(project, directory, *, state, config, reset, capture_level, librari
         record = decide(project, reset, float(period) if period not in (None, "") else None)
         if record.get("assert_cycles"):
             context = atpg_pattern_replay._context(project, state, config)
-            record = build(record, netlist_text=Path(str(state["nl"])).read_text(), top=config["DESIGN_NAME"],
+            record = build(record, project=project, netlist_text=Path(str(state["nl"])).read_text(), top=config["DESIGN_NAME"],
                            models=liberty_models(libraries), cells=[_norm(cell) for cell in context.chain.cells],
                            inputs=serial_scan_stil.program_inputs(context), clock=context.controls["clock"],
                            controls=context.controls, capture_level=capture_level)
@@ -607,10 +653,18 @@ def program_patterns(project, cells, inputs):
         if not any(frame[reset["signal"]] == str(reset["active"]) for frame in frames):
             raise ValueError("the reset-test record never asserts the reset")
         asserted = sum(1 for frame in frames if frame[reset["signal"]] == str(reset["active"]))
+        levels = [frame[reset["signal"]] for frame in frames]
+        release = max(index for index, level in enumerate(levels) if level == str(reset["active"])) + 1
+        if release >= len(frames):
+            raise ValueError("the reset-test record never releases the reset with the clock idle")
+        margin = record.get("release_margin_ns")
+        if margin is not None and (type(margin) not in (int, float) or margin < 0):
+            raise ValueError("the reset-test record has an unreadable release margin")
         built.append({"load": [load[cell] for cell in cells], "unload": [unload[cell] for cell in cells],
                       "frames": [{name: frame[name] for name in inputs} for frame in frames],
                       "hold": {"pin": reset["signal"], "level": str(reset["active"]), "cycles": asserted,
-                               "minimum_ns": float(minimum)}})
+                               "minimum_ns": float(minimum), "release_frame": release,
+                               "release_margin_ns": None if margin is None else float(margin)}})
     return built, {"signal": reset["signal"], "active": int(reset["active"])}
 
 
