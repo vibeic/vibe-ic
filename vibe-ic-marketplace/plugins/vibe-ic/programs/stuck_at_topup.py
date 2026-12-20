@@ -199,6 +199,7 @@ class UnknownSource(Exception):
 
 
 _CONSTANT_RE = re.compile(r"^(\d*)'[sS]?([bBhHoOdD])([0-9a-fA-FxXzZ?_]+)$")
+_ASSIGN_RE = re.compile(r"^\s*assign\s+(\\\S+|\S+)\s*=\s*(\\\S+|[^;\s]+)\s*;", re.M)
 
 
 def _constant_of(fn, nets, value, limit=10):
@@ -272,7 +273,7 @@ class Model:
                     pins[pin.lstrip("\\")] = self.pin_net[f"{inst}.{pin.lstrip(chr(92))}"] = \
                         self._net(net, f"{inst}.{pin.lstrip(chr(92))}")
             self._instance(inst, cell, info, pins)
-        for left, right in re.findall(r"^\s*assign\s+(\\\S+|\S+)\s*=\s*(\\\S+|[^;\s]+)\s*;", body, re.M):
+        for left, right in _ASSIGN_RE.findall(body):
             self.nodes.append((self._id(left.lstrip("\\")), lambda M, a: a,
                                [(self._net(right, f"assign {left.lstrip(chr(92))}"), None)], "g"))
         self.clock = clock
@@ -1030,6 +1031,155 @@ def topup(netlist_text, top, liberty_paths, document, *, clock, fixed, work, see
     out = dict(document)
     out["coverageList"] = list(document["coverageList"]) + new_rows
     return out, report
+
+
+REDUNDANCY_METHOD = (
+    "per-fault CNF miter on the single-frame full-scan view with NO input held: every primary input "
+    "(reset, scan enable, scan in and clock included) and every cell's loaded value free; observed: every "
+    "primary output and every cell's captured value. UNSAT, or no observation point able to differ, means "
+    "no clock cycle of any tester sequence can tell the faulty machine from the good one (AEC-Q100-007 "
+    "TYPE 1). A fault whose site or cone reaches a clock pin, an asynchronous set/reset pin, a pin no "
+    "Liberty function reads (three-state enables, pad controls) or an unknown source is outside this "
+    "model and stays in, as does every fault the solver does not answer UNSAT.")
+
+
+_PLAIN_NET = r"(?:\\\S+|[A-Za-z_][\w$]*)"
+
+
+def _unmodelled_statement(body):
+    """The first statement of a top-module body (comments already removed) that the Model does not
+    read exactly, or None. A statement the Model skipped would silently drop a reader, and a fault
+    seen only through that reader would then come out redundant. Read are: a port, wire or reg
+    declaration without "=", an assign of one plain net or bit (or a constant) to one plain net or bit,
+    and a cell instance whose connections are all named."""
+    import sdf_gate_sim as native
+
+    conn = native._CONN_RE.pattern
+    connections = re.compile(rf"\s*(?:{conn}(?:\s*,\s*{conn})*)?\s*", re.S)
+    rest = list(body)
+    vectors = {}
+    references = []
+
+    def account(match):
+        rest[match.start():match.end()] = " " * (match.end() - match.start())
+
+    for match in native._INSTANCE_STMT_RE.finditer(body):
+        if match[1] not in ("module", "input", "output", "inout", "wire", "assign", "reg") \
+                and connections.fullmatch(match[3]):
+            references.extend(net.strip() for _, net in native._CONN_RE.findall(match[3])
+                              if net.strip() and not _CONSTANT_RE.fullmatch(net.strip()))
+            account(match)
+    for match in _ASSIGN_RE.finditer(body):
+        references.append(match[1])
+        if not _CONSTANT_RE.fullmatch(match[2]):
+            references.append(match[2])
+        account(match)
+    for statement in re.findall(r"(?:\\\S*\s|[^;\\])*;?", "".join(rest)):
+        statement = " ".join(statement.split())
+        if not statement:
+            continue
+        decl = re.fullmatch(r"(?:input|output|inout|wire|reg)\s+(?:\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*)?([^=;]+);",
+                            statement)
+        if not decl:
+            return statement
+        for name in decl[3].split(","):
+            name = name.strip()
+            if not re.fullmatch(_PLAIN_NET, name):
+                return statement
+            if decl[1] is not None:
+                vectors[name.lstrip("\\")] = sorted((int(decl[1]), int(decl[2])))
+
+    # Model indexes nets by their literal spelling, with a leading escape removed.
+    # A whole vector or alternate bit spelling would silently create a separate net.
+    for ref in references:
+        if re.fullmatch(_PLAIN_NET, ref):
+            name = ref.lstrip("\\")
+            if name in vectors or ("[" in name and name.split("[")[0] in vectors):
+                return ref
+            continue
+        bit = re.fullmatch(r"([A-Za-z_][\w$]*)\[(0|[1-9]\d*)\]", ref)
+        if not bit or bit[1] not in vectors:
+            return ref
+        low, high = vectors[bit[1]]
+        if not low <= int(bit[2]) <= high:
+            return ref
+    return None
+
+
+def redundancy_proof(netlist_text, top, liberty_paths, faults, *, work, input_ports=None):
+    """Prove stuck-at faults (names "site saV") redundant on the unconstrained frame. Returns a
+    report: "redundant" {fault: reason}, "refused" {fault: reason it stays in}, "testable" count.
+    Anything not proven, an unsupported design or a missing solver included, excludes nothing."""
+    report = {"method": REDUNDANCY_METHOD, "redundant": {}, "refused": {}, "testable": 0}
+    solver = sat_solver()
+    if solver is None:
+        return {**report, "status": "NOT_MEASURED", "detail": "no kissat or cadical on PATH"}
+    report.update(solver=Path(solver).name, solver_version=solver_version(solver))
+    import production_test_fault_grade as grade
+
+    netlist_text = grade._uncommented(netlist_text)
+    try:
+        statement = _unmodelled_statement(grade.top_ports(netlist_text, top)[1])
+    except ValueError as exc:
+        return {**report, "status": "NOT_MEASURED", "detail": f"model not built: {exc}"}
+    if statement is not None:
+        return {**report, "status": "NOT_MEASURED", "detail": f"netlist statement not modelled: {statement}"}
+    cells = liberty_cells(liberty_paths)
+    try:
+        model = Model(netlist_text, top, cells, None, fixed={}, input_ports=input_ports)
+    except (Unsupported, ValueError, KeyError) as exc:
+        return {**report, "status": "NOT_MEASURED", "detail": f"model not built: {exc}"}
+    read = {branch for _, _, ins, _ in model.nodes for _, branch in ins if branch}
+    clock_pins, clock_nets, async_pins, async_nets = set(), set(), set(), set()
+    for flop in model.flops:
+        clock_pins.add(flop["clock"])
+        if flop["clock"] in model.pin_net:
+            clock_nets.add(model.pin_net[flop["clock"]])
+        read |= {f"{flop['inst']}.{name}" for name in flop["ins"]}
+        for key in ("clear", "preset"):
+            for name in (flop[key][0] if flop[key] else ()):
+                async_pins.add(f"{flop['inst']}.{name}")
+                async_nets.add(flop["ins"][name])
+    outputs = {f"{inst}.{pin}" for inst, cell in model.inst_cell.items() for pin in cells[cell]["outputs"]}
+    unmodelled = {label for label in model.pin_net if label not in read | outputs | clock_pins}
+    unmodelled_nets = {model.pin_net[label] for label in unmodelled}
+    index = {site: position for position, site in enumerate(model.sites)}
+    with tempfile.TemporaryDirectory(dir=work) as scratch:
+        for name in faults:
+            site, _, polarity = name.rpartition(" sa")
+            if site not in index or polarity not in ("0", "1"):
+                report["refused"][name] = "not in the model's fault universe"
+                continue
+            fault = 2 * index[site] + int(polarity)
+            kind, key = model.site_kind[fault // 2]
+            nodes, _, _ = model.cone(fault)
+            nets = {model.nodes[node][0] for node in nodes} | ({key} if kind == "stem" else set())
+            pin = key if kind == "branch" else None
+            if pin in clock_pins or nets & clock_nets:
+                report["refused"][name] = "reaches a clock pin"
+            elif pin in async_pins or nets & async_nets:
+                report["refused"][name] = "reaches an asynchronous set/reset pin (no clock-free frame)"
+            elif pin in unmodelled or nets & unmodelled_nets:
+                report["refused"][name] = "reaches a pin no Liberty function reads"
+            elif model.unknown_reach(fault):
+                report["refused"][name] = "reads an unknown source: " + ", ".join(sorted(model.unknown_reach(fault)))
+            else:
+                try:
+                    built = miter(model, fault, {})
+                except UnknownSource as exc:
+                    report["refused"][name] = f"reads an unknown source: {exc}"
+                    continue
+                if built is None:
+                    report["redundant"][name] = "no observation point can differ"
+                    continue
+                verdict, detail = solve(solver, built[0], built[1], scratch)
+                if verdict == "UNSAT":
+                    report["redundant"][name] = "UNSAT with every input and every cell state free"
+                elif verdict == "SAT":
+                    report["testable"] += 1
+                else:
+                    report["refused"][name] = f"solver did not answer UNSAT: {detail}"
+    return {**report, "status": "PASS"}
 
 
 def _row(document, values, golden):

@@ -418,6 +418,54 @@ def test_a_detected_fault_classified_undetectable_makes_the_grading_not_measured
     assert report["contradictions"] == [named]
 
 
+@pytest.mark.parametrize("proof,outcome", [
+    ({"status": "PASS", "redundant": {"g.Z sa1": "UNSAT"}, "refused": {}, "testable": 1}, "contradiction"),
+    ({"status": "PASS", "redundant": {"u.A sa0": "UNSAT"}, "refused": {}, "testable": 1}, "excluded"),
+    ({"status": "NOT_MEASURED", "detail": "no kissat or cadical on PATH", "redundant": {"u.A sa0": "x"}}, "kept"),
+])
+def test_scan_grading_excludes_only_proven_redundant_faults(tmp_path, monkeypatch, proof, outcome):
+    """A proven-redundant fault leaves the lower-bound denominator; one the scan set detects makes the grading
+    NOT_MEASURED (the proof contradicts a native detection); an unfinished proof excludes nothing."""
+    import flow_native_verification
+    import sdf_gate_sim
+    import stuck_at_topup
+    serial = tmp_path / "replay/run/stuck_at/serial/native_readback"
+    serial.mkdir(parents=True)
+    (serial / "native_stil_expanded.json").write_text(json.dumps(
+        {"signals": [], "cycles": [], "scan_chains": [{"cells": ["f0"]}]}))
+    (serial / "stil_roundtrip.json").write_text(json.dumps({"model": "stuck_at", "form": "serial_scan_protocol"}))
+    netlist = tmp_path / "chip.v"
+    netlist.write_text("module chip(); endmodule\n")
+    asked = []
+    monkeypatch.setattr(flow_atpg, "_parallel_scan_controls", lambda project, state, config: None)
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, netlist: ("lib",))
+    monkeypatch.setattr(flow_native_verification, "hierarchy_netlist", lambda work, nl, text, config: (Path(nl), []))
+    monkeypatch.setattr(sdf_gate_sim, "verilog_model_closure", lambda declared, used: {"files": []})
+    monkeypatch.setattr(sdf_gate_sim, "missing_empty_cell_stubs", lambda text, used, models: [])
+    monkeypatch.setattr(grader, "liberty_logic", lambda paths: {})
+    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: {
+        "status": "PASS", "faults": 4, "detected": 2, "possibly_detected": 0, "fault_coverage_pct": 50.0,
+        "classes": {"detected": ["g.Z sa1", "h.A sa0"], "possibly_detected": [], "undetected": ["u.A sa0", "t.ZN sa0"]}})
+    monkeypatch.setattr(grader, "structural_classes", lambda text, top, faults, logic, chain: {
+        "g.Z sa1": None, "h.A sa0": None, "u.A sa0": None, "t.ZN sa0": "tied"})
+    monkeypatch.setattr(stuck_at_topup, "redundancy_proof",
+                        lambda text, top, libs, faults, **kw: asked.append(sorted(faults)) or dict(proof))
+    metrics, steps, detail = flow_atpg._production_test_grading(
+        tmp_path, tmp_path / "replay", state={"nl": str(netlist)}, config={"DESIGN_NAME": "chip"})
+    assert asked == [["g.Z sa1", "h.A sa0", "u.A sa0"]]          # detected ones too: they are the control
+    report = json.loads((tmp_path / "replay/run/stuck_at/serial/production_test_grade/production_test_grade.json").read_text())
+    assert report["redundancy_proof"]["candidates"] == 3
+    if outcome == "contradiction":
+        assert steps[0]["status"] == "NOT_MEASURED" and metrics == {"production_test_contradictions": 1}
+        assert report["contradictions"] == ["g.Z sa1"]
+        return
+    assert metrics["production_test_undetectable_in_design"] == (2 if outcome == "excluded" else 1)
+    assert metrics["production_test_coverage_lower"] == pytest.approx(100.0 * 2 / (2 if outcome == "excluded" else 3))
+    assert metrics["production_test_proven_redundant"] == (1 if outcome == "excluded" else 0)
+    assert report["structural_classes"]["u.A sa0"] == ("redundant" if outcome == "excluded" else None)
+    assert ("proven redundant" if outcome == "excluded" else "Redundancy proof not used") in detail
+
+
 @pytest.mark.parametrize("controls", ["documented", "undeclared"])
 def test_final_replay_grading_takes_the_parallel_scan_load_where_known(tmp_path, monkeypatch, controls):
     import flow_native_verification
