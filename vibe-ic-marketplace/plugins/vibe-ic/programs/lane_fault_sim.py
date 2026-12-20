@@ -27,6 +27,7 @@ VIBEIC_LANE_FAULT_SIM=0 turns the engine off.
 from __future__ import annotations
 
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -491,12 +492,15 @@ def run_engine(engine, workdir, faults, jobs, chain):
     return found
 
 
-def span_results(bench_run, spans, *, jobs, report, native, validate=None, refuse=None):
+def span_results(bench_run, spans, *, jobs, report, native, validate=None, refuse=None, fault_kind=None):
     """[(exit, records)] for `spans`, as grade()'s run(span, bench) gives them, from the lane
     engine; or None after recording why in report["lane_fault_sim"], and grade() runs Icarus.
 
     `native(span)` runs one native Icarus span; `validate(records, transcript)` is grade()'s own
-    record check. `refuse` is a reason the caller already has (SDF, all hits, fresh replay)."""
+    record check. `refuse` is a reason the caller already has (SDF, all hits, fresh replay).
+    `fault_kind(fault)` names the fault's kind (its pin); one seeded fault of every kind is re-run
+    in Icarus with the first fault and the first undetected one, and any difference discards
+    every engine result."""
     record = report["lane_fault_sim"] = {"used": False}
     started = time.monotonic()
     if os.environ.get("VIBEIC_LANE_FAULT_SIM", "1") == "0":
@@ -537,19 +541,31 @@ def span_results(bench_run, spans, *, jobs, report, native, validate=None, refus
             if validate is not None and not validate(records, transcript):
                 raise Unsupported(f"records of faults {first}-{last} fail the grade's own record check")
             results.append((0, records))
-        # Native cross-check on single-fault processes: the first fault and the first fault the
-        # engine leaves undetected (a run through every pattern).
-        picks = list(dict.fromkeys([faults[0]] + [f for f in faults if found[f][0][1] == found[f][0][2] == "0"][:1]))
-        with ThreadPoolExecutor(max_workers=len(picks)) as pool:
+        # Native cross-check, each fault in its own Icarus process: the first fault, the first one
+        # the engine leaves undetected (a run through every compare) and one seeded fault per kind.
+        picks = [faults[0]] + [f for f in faults if found[f][0][1] == found[f][0][2] == "0"][:1]
+        if fault_kind is not None:
+            kinds = {}
+            for fault in faults:
+                kinds.setdefault(fault_kind(fault), []).append(fault)
+            rng = random.Random(98)
+            picks += [rng.choice(kinds[kind]) for kind in sorted(kinds)]
+        picks = list(dict.fromkeys(picks))
+        with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(picks)))) as pool:
             natives = list(pool.map(lambda fault: native((fault, fault)), picks))
         checked = []
         for fault, (code, got) in zip(picks, natives):
             same = not code and len(got) == 1 and tuple(got[0]) == tuple(found[fault][0])
-            checked.append({"fault": fault, "identical": same})
+            checked.append({"fault": fault, "identical": same,
+                            **({"kind": fault_kind(fault)} if fault_kind is not None else {})})
             if not same:
                 raise Unsupported(f"native cross-check differs on fault {fault}: Icarus {got} engine {found[fault][0]}")
     except Unsupported as exc:
         record.update(why=str(exc), seconds=round(time.monotonic() - started, 1))
+        return None
+    except Exception as exc:    # any other failure of the engine path: Icarus grades, as without it
+        record.update(why=f"lane engine path failed: {type(exc).__name__}: {exc}"[:400],
+                      seconds=round(time.monotonic() - started, 1))
         return None
     record.update(used=True, faults=len(faults), network_nodes=nodes, compiled_nodes=of, lanes_per_pass=LANES,
                   native_cross_check=checked, records=str(workdir / "records.txt"),

@@ -19,9 +19,9 @@ UDP_MODELS = """`timescale 1ns/1ps
 primitive lane_dff (q, d, clk);
   output q; reg q; input d, clk;
   table
-    0 r : ? : 0;
-    1 r : ? : 1;
-    ? f : ? : -;
+    0 p : ? : 0;
+    1 p : ? : 1;
+    ? n : ? : -;
     * ? : ? : -;
   endtable
 endprimitive
@@ -57,10 +57,13 @@ def test_the_lane_engine_grades_exactly_what_icarus_grades(tmp_path, monkeypatch
     icarus = grade("icarus")
     monkeypatch.delenv("VIBEIC_LANE_FAULT_SIM")
     lanes = grade("lanes")
+    why = {key: (icarus.get(key), lanes.get(key)) for key in ("status", "detail", "lane_fault_sim", "fault_simulation")}
+    assert icarus["status"] == lanes["status"] == "PASS", why
     assert icarus["lane_fault_sim"] == {"used": False, "why": "turned off by VIBEIC_LANE_FAULT_SIM=0"}
     assert lanes["lane_fault_sim"]["used"], lanes["lane_fault_sim"]
+    kinds = {check.get("kind") for check in lanes["lane_fault_sim"]["native_cross_check"]}
+    assert {"D", "Q", "SI", "SE", "CLK"} <= kinds, kinds
     assert all(check["identical"] for check in lanes["lane_fault_sim"]["native_cross_check"])
-    assert icarus["status"] == lanes["status"] == "PASS", (icarus.get("detail"), lanes.get("detail"))
     assert icarus["fault_simulation"]["mode"] == lanes["fault_simulation"]["mode"] == (
         "parallel_scan_load" if parallel else "serial"), icarus["fault_simulation"]
     for key in ("classes", "detected", "possibly_detected", "undetected", "first_detection_time_ps",
@@ -85,16 +88,34 @@ def test_a_behavioural_flop_hands_the_grade_back_to_icarus(tmp_path):
     assert report["lane_fault_sim"]["why"]          # the reason is named, e.g. a thread that writes the design
 
 
-def test_unsupported_netlist_constructs_are_named(tmp_path):
+SHEBANG = "#! /nix/store/0000-iverilog-unstable-bff0879494a5/bin/vvp\n"
+HEAD = ':vpi_time_precision - 12;\nS_0x1 .scope module, "top" "top" 2 3, 0 0 0;\n'
+
+
+@pytest.mark.parametrize("text, reason", [
+    (SHEBANG + HEAD + "L_0x2 .functor XOR 1, C4<0>, C4<1>, C4<0>, C4<0>;\n", "functor type XOR"),
+    (SHEBANG + HEAD + "L_0x2 .functor AND 1 [6 2], C4<0>, C4<1>, C4<0>, C4<0>;\n", "drive strength"),
+    (SHEBANG + HEAD + "L_0x2 .resolv tri, L_0x3, L_0x4;\n", "directive .resolv"),
+    (SHEBANG + HEAD + "    .something new;\n", "compiled line .something"),
+    (SHEBANG + ':ivl_delay_selection "MAXIMUM";\n' + HEAD, "delay selection"),
+    (SHEBANG + ':vpi_module "/x/lib/ivl/custom.vpi";\n' + HEAD, "VPI module"),
+    (SHEBANG + HEAD + "TD_0x9 ;  chip.u.cell_task\n", "outside the bench"),
+    (SHEBANG.replace("bff0879494a5", "0123456789ab") + HEAD, "Icarus build 0123456789ab"),
+    (HEAD, "Icarus build unidentified"),
+])
+def test_unknown_compiled_constructs_and_builds_are_named(tmp_path, text, reason):
     vvp = tmp_path / "x.vvp"
-    vvp.write_text(':vpi_time_precision - 12;\nS_0x1 .scope module, "top" "top" 2 3, 0 0 0;\n'
-                   'L_0x2 .functor XOR 1, C4<0>, C4<1>, C4<0>, C4<0>;\n')
-    with pytest.raises(Unsupported, match="functor type XOR"):
+    vvp.write_text(text)
+    with pytest.raises(Unsupported, match=reason):
         read_vvp(vvp)
-    vvp.write_text(':vpi_time_precision - 12;\nS_0x1 .scope module, "top" "top" 2 3, 0 0 0;\n'
-                   'L_0x2 .functor AND 1 [6 2], C4<0>, C4<1>, C4<0>, C4<0>;\n')
-    with pytest.raises(Unsupported, match="drive strength"):
-        read_vvp(vvp)
+
+
+def test_any_failure_of_the_engine_path_hands_the_grade_to_icarus(tmp_path):
+    report = {}
+    assert lane_fault_sim.span_results({"binary": tmp_path / "missing.vvp", "prefix": "parallel"}, [(0, 1)], jobs=1,
+                                       report=report, native=None) is None
+    assert report["lane_fault_sim"]["used"] is False
+    assert "FileNotFoundError" in report["lane_fault_sim"]["why"]
 
 
 def test_a_bench_that_is_not_the_generated_template_is_refused(tmp_path):

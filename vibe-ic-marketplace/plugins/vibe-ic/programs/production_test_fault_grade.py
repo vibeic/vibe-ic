@@ -2179,7 +2179,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         validate=(lambda records, out: _scan_walk(records, out, bench_run, facts))
         if facts.get("row_checks") is not None else None,
         refuse="SDF delays" if sdf else "all-hits matrix" if all_hits else "fresh time-zero replay" if fresh
-        else "small delay defect" if model == "transition" and not gross else None)
+        else "small delay defect" if model == "transition" and not gross else None,
+        fault_kind=lambda fault: sites[fault // 2].rsplit(".", 1)[-1] if "." in sites[fault // 2] else "port")
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         report = _fault_report(report, sites, facts, golden[0][5], fresh, spans,
                                lanes if lanes is not None else pool.map(lambda span: run(span, bench_run), spans),

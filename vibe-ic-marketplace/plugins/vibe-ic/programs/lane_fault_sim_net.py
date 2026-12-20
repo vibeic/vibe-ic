@@ -24,6 +24,11 @@ from __future__ import annotations
 import re
 
 SUPPORTED_FUNCTORS = {"AND", "OR", "NOT", "BUF", "BUFZ", "BUFT", "MUXZ", "NAND", "NOR"}
+# Icarus builds whose compiled output the engine was checked against record by record (the
+# source commit in the vvp path the compiled file names). Any other build is refused.
+VALIDATED_ICARUS = ("bff0879494",)
+_VPI_MODULES = {"system", "vhdl_sys", "vhdl_textio", "v2005_math", "va_math", "v2009"}
+_HEADERS = {":ivl_version", ":ivl_delay_selection", ":vpi_module", ":vpi_time_precision", ":file_names"}
 
 
 class Unsupported(ValueError):
@@ -127,12 +132,42 @@ def read_vvp(path):
         i += 1
         if not line:
             continue
+        if i == 1:
+            build = re.search(r"iverilog[^/]*?-([0-9a-f]{10,40})/bin/vvp\s*$", line) if line.startswith("#!") else None
+            if not build or not build[1].startswith(VALIDATED_ICARUS):
+                raise Unsupported(f"Icarus build {build[1] if build else 'unidentified'} is not one the engine was "
+                                  f"checked against ({', '.join(VALIDATED_ICARUS)})")
+            continue
+        if line[0] == ":":
+            head = line.split()[0]
+            if head not in _HEADERS:
+                raise Unsupported(f"compiled header {head}")
+            if head == ":ivl_delay_selection" and line.split(None, 1)[1].strip().rstrip(";") != '"TYPICAL"':
+                raise Unsupported(f"delay selection {line.split(None, 1)[1]}")
+            if head == ":vpi_module":
+                module = re.search(r'/([^/"]+)\.vpi"', line)
+                if not module or module[1] not in _VPI_MODULES:
+                    raise Unsupported(f"VPI module {line[12:]}")
+            if head != ":vpi_time_precision":
+                continue
+        if line[0] in "#;":
+            continue
         tm = thread_re.match(line)
         if tm:
             code = model.threads.setdefault(tm[1], [])
             continue
-        if code is not None and line.startswith("    %"):
+        if code is not None and line.lstrip(" \t").startswith("%") and line[0] in " \t":
             code.append(line.strip())
+            continue
+        if re.match(r"^T_[\d.]+\s*;", line):
+            continue
+        td = re.match(r"^TD_\S+\s*;\s*(\S*)", line)
+        if td:
+            # Tasks and functions run only when a thread calls them: the bench's own (read from its
+            # Verilog text) are allowed, any other is outside what the engine replays.
+            if not td[1].startswith("production_fault_grade_tb."):
+                raise Unsupported(f"task or function {td[1] or line[:40]} outside the bench")
+            code = []
             continue
         if line.startswith(":vpi_time_precision"):
             m = re.match(r":vpi_time_precision\s*([+-])\s*(\d+)", line)
@@ -146,6 +181,10 @@ def read_vvp(path):
                 m = re.match(r"\.timescale\s+(-?\d+)\s+(-?\d+)", stripped)
                 name, parent, kind, _u, _p = model.scopes[current]
                 model.scopes[current] = (name, parent, kind, int(m[1]), int(m[2]))
+            elif stripped.startswith((".port_info", '"')) or (stripped.startswith(".timescale") and current not in model.scopes):
+                pass
+            elif not stripped.startswith(".thread"):
+                raise Unsupported(f"compiled line {stripped[:60]}")
             elif stripped.startswith(".thread"):
                 m = re.match(r"\.thread\s+(\S+?)(?:\s*,\s*(\S+?))?\s*;", stripped)
                 if m[2] == "$init":
@@ -159,7 +198,7 @@ def read_vvp(path):
             continue
         match = statement_re.match(line)
         if not match:
-            continue
+            raise Unsupported(f"compiled line {line[:60]}")
         label, directive, rest = match.groups()
         while not rest.rstrip().endswith(";") and i < len(lines) and lines[i].startswith(" ,"):
             rest += lines[i].strip()
