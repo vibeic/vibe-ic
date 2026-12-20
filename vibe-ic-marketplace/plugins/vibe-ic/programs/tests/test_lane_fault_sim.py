@@ -302,10 +302,17 @@ def test_only_declared_builds_are_used(tmp_path):
         lane_fault_sim.simulator_identity(model, (other, None))
     newer = type("M", (), {"first_line": "#! " + other, "ivl_version": '"14.0 (devel)"'})
     assert lane_fault_sim.validated_build(lane_fault_sim.simulator_identity(newer, (other, None))) is None
-    plain = lane_fault_sim.simulator_identity(type("M", (), {"first_line": "#! /usr/bin/vvp", "ivl_version": None}),
-                                              ("/usr/bin/vvp", None))
-    assert plain["store_revision"] is None and lane_fault_sim.validated_build(plain) is None
-    assert lane_fault_sim.simulator_identity(model, (None, None))["store_revision"] is None
+    # a bench whose first line names no store build steps aside, even when the validated vvp runs it
+    local = type("M", (), {"first_line": "#! /usr/local/bin/vvp", "ivl_version": '"14.0 (devel)"'})
+    with pytest.raises(Unsupported, match="names no store build"):
+        lane_fault_sim.simulator_identity(local, (store, "Icarus Verilog runtime version 14.0 (devel) ()"))
+    with pytest.raises(Unsupported, match="names no store build"):
+        lane_fault_sim.simulator_identity(type("M", (), {"first_line": "#! /usr/bin/vvp", "ivl_version": None}),
+                                          ("/usr/bin/vvp", None))
+    # so does a vvp that is not a store build, or none at all
+    for running in (("/usr/bin/vvp", None), (None, None)):
+        with pytest.raises(Unsupported, match="not a store build"):
+            lane_fault_sim.simulator_identity(model, running)
     # an entry may name the build by its version texts instead; an entry without evidence counts for nothing
     table = tmp_path / "builds.json"
     table.write_text(json.dumps({"builds": [
@@ -339,15 +346,20 @@ def test_the_running_vvp_version_is_read_from_standard_error_and_empty_never_mat
     assert lane_fault_sim.validated_build({"store_revision": "", "vvp_version": None}) is None
 
 
-@pytest.mark.parametrize("delay, engine", [(None, True), (15000, True), (14000, False)])
-def test_the_prefix_regrade_lets_the_engine_grade_only_the_parallel_grades_gross_delay(tmp_path, monkeypatch, delay,
-                                                                                         engine):
+@pytest.mark.parametrize("key, delay, engine", [("gross_delay_ps", None, True), ("gross_delay_ps", 15000, True),
+                                               ("gross_delay_ps", 14000, False), ("gross_delay_ps", 16000, False),
+                                               ("small_delay_ps", 15000, False)])
+def test_the_prefix_regrade_lets_the_engine_grade_only_the_parallel_grades_gross_delay(tmp_path, monkeypatch, key,
+                                                                                         delay, engine):
+    # the program's period is 10 ns, so 15000 ps is both its gross delay and the floor; 16000 is above the
+    # floor but is not the parallel grade's own delay, and a parallel grade with a small delay passes none
     (tmp_path / "chip.v").write_text(PAR_NETLIST)
     (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
     _, sites = grader.fault_sites(PAR_NETLIST, "chip")
     names = [f"{site} {end}" for site in sites for end in ("str", "stf")]
     report = {"model": "transition", "faults": len(names), "fault_coverage_pct": 0.0, "detected": 0,
-              "gross_delay_ps": 15000, "classes": {"detected": [], "possibly_detected": [], "undetected": list(names)}}
+              key: 15000, "classes": {"detected": [], "possibly_detected": [], "undetected": list(names)}}
+    assert grader.gross_delay_ps(_par_program()) == 15000
     stages = []
 
     def grade(*args, **kwargs):
@@ -364,6 +376,23 @@ def test_the_prefix_regrade_lets_the_engine_grade_only_the_parallel_grades_gross
                                  {"controls": PAR_CONTROLS, "shift_value": 1}, logic=logic, model="transition",
                                  delay_ps=delay)
     assert stages == [engine]
+
+
+@pytest.mark.parametrize("delay, engine", [(15000, True), (14000, False)])
+def test_grade_drops_the_prefix_flag_below_its_programs_gross_delay(tmp_path, delay, engine):
+    # grade() itself: the flag certifies a gross delay, so a number below this program's gross delay is a
+    # small delay defect and only Icarus grades it, whatever the caller certifies
+    _tools()
+    models, netlist = DESIGNS["gf180"]
+    (tmp_path / "cells.v").write_text(models)
+    (tmp_path / "chip.v").write_text(netlist)
+    (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
+    report = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "chip.json", tmp_path / "w",
+                          jobs=4, logic=PAR_LOGIC, model="transition", delay_ps=delay, lane_serial_prefix=True)
+    assert report["status"] == "PASS", report.get("detail")
+    assert report["lane_fault_sim"]["used"] is engine, report["lane_fault_sim"]
+    if not engine:
+        assert report["lane_fault_sim"]["why"] == "small delay defect"
 
 
 def test_the_guard_sample_covers_every_stratum_and_is_half_detected():

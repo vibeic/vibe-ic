@@ -469,7 +469,11 @@ def simulator_identity(model, running):
     identity = {"store_revision": store[1] if store else None, "vvp_version": version,
                 "ivl_version": model.ivl_version, "runs_with": Path(real).name if real else None,
                 "compiled_by_store_revision": compiled[1] if compiled else None}
-    if store and compiled and store[1] != compiled[1]:
+    if not compiled:
+        raise Unsupported("the compiled bench names no store build of the compiler on its first line")
+    if not store:
+        raise Unsupported("the vvp that runs the faults is not a store build")
+    if store[1] != compiled[1]:
         raise Unsupported(f"the vvp that runs the faults (store revision {store[1]}) is not the build that compiled "
                           f"the bench ({compiled[1]})")
     return identity

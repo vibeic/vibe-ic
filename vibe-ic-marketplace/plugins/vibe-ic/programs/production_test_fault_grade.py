@@ -172,6 +172,12 @@ def interconnect_delays(sdf_text, mtm):
     return delays
 
 
+def gross_delay_ps(native):
+    """The gross transition delay of an expanded program: one and a half of its longest tester period, in ps."""
+    from native_stil_readback import _time
+    return int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
+
+
 def transition_netlist(netlist_text, top, logic, sites, delay_ps, wire_delays=None, consumed=None,
                        fault_range=None, selections=None):
     """The netlist with a gross-delay element at every transition fault site.
@@ -2072,6 +2078,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     `lane_serial_prefix`: the serial program is an opening part of the tester program (the prefix
     re-grade) and, for a transition grade, `delay_ps` is the parallel grade's own gross delay; only
     then may the exact lane engine grade a serial bench or a transition grade with an explicit delay.
+    An explicit delay below this program's own gross delay (one and a half of its longest period)
+    cancels the flag.
     """
     directory = Path(directory)
     if prepare_shards is not None:
@@ -2104,8 +2112,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         if not logic:
             raise ValueError("Transition grading needs the cells' Liberty logic")
         gross = delay_ps is None
+        floor_ps = gross_delay_ps(native)
         if gross:
-            delay_ps = int(max(_time(cycle["period"]) for cycle in native["cycles"] if "period" in cycle) * 1500)
+            delay_ps = floor_ps
+        elif lane_serial_prefix and delay_ps < floor_ps:
+            # Below this program's own gross delay the number is a small delay defect, whatever the
+            # caller certifies: only Icarus grades it.
+            lane_serial_prefix = False
         # Without a scan load to fix the state, a warm-up run would launch transitions at the
         # program's start that a tester at power-up never applies: grade from time zero.
         fresh = fresh or not native.get("scan_chains")
