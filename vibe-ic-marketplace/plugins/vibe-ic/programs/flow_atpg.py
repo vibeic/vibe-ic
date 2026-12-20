@@ -1731,7 +1731,8 @@ def _production_test_grading(project, directory, *, state, config):
                  for cell in item.get("cells", [])]
         graded = _grade_production_set(expanded[0], expanded[0].parent.parent / "production_test_grade", state=state,
                                        config=config, chain=chain, model=model, parallel_scan=parallel_scan,
-                                       serial_prefix=True, parametric_file=expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE)
+                                       serial_prefix=True, parametric_file=expanded[0].parent.parent / grader.PAD_PARAMETRIC_FILE,
+                                       coverage_target=_declared_coverage_target(project, model))
         metrics.update(graded[0])
         # The grade's fault-free control is the zero-delay serial replay of the whole program at the pins.
         record = expanded[0].parent.parent / "production_test_grade" / "production_test_grade.json"
@@ -1747,7 +1748,7 @@ def _production_test_grading(project, directory, *, state, config):
 def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, parametric_file=None,
                           model="stuck_at", delay_ps=None, sdf=None, clock=None, parallel_scan=None,
                           shard_spans=None, fault_shards=None, sta_screen=False, serial_prefix=False,
-                          sdd_serial_supplement=False):
+                          sdd_serial_supplement=False, coverage_target=None):
     """Fault-grade one production pattern set (`openstil-read --expand` form) at the chip pins on
     the final netlist, then classify what it leaves undetected by the netlist rule.
 
@@ -1799,7 +1800,10 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
             work / "serial_prefix", parallel_scan, whole_directory=work / "serial_whole",
             jobs=jobs, logic=logic, model=model,
             delay_ps=delay_ps if delay_ps is not None else report.get("gross_delay_ps"), sdf=sdf,
-            project=_pad_binding_project(simulated, config))
+            project=_pad_binding_project(simulated, config),
+            **({"whole_decided": _whole_replay_decided(coverage_target, report["faults"], simulated.read_text(),
+                                                       config["DESIGN_NAME"], logic, chain)}
+               if model == "transition" and _coverage_number(coverage_target) else {}))
     if report.get("status") != "PASS":
         failed = report.get("status") == "FAIL"
         step.update(ran=True, exit_code=1 if failed else None, status="FAIL" if failed else "NOT_MEASURED",
@@ -1999,13 +2003,10 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     return metrics, [step], detail
 
 
-def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain):
-    """Transition coverage bounds of a graded production set. A site's transition
-    faults are undetectable in the design when one of its stuck-at faults is
-    tied (the net never changes) or both are unobservable, by the stuck-at rule."""
+def _transition_verdicts(classes, netlist_text, top, logic, chain):
+    """Per transition fault: tied or unobservable in the design by the stuck-at rule, else None."""
     import production_test_fault_grade as grader
 
-    classes = report["classes"]
     every = [fault for name in ("detected", "possibly_detected", "undetected", "not_modeled") for fault in classes[name]]
     sites = sorted({fault.rsplit(" ", 1)[0] for fault in every})
     stuck = grader.structural_classes(netlist_text, top, [f"{site} sa{value}" for site in sites for value in (0, 1)],
@@ -2014,7 +2015,58 @@ def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain)
     def verdict(fault):
         found = {stuck[fault.rsplit(" ", 1)[0] + suffix] for suffix in (" sa0", " sa1")}
         return "tied" if "tied" in found else "unobservable" if "unobservable" in found else None
+    return verdict
 
+
+def _declared_coverage_target(project, model):
+    """The design documents' production coverage target of one fault model, else None."""
+    from signoff_inputs import resolve
+
+    try:
+        record = resolve(project, "ic", only=("fault_coverage_targets",))["inputs"]["fault_coverage_targets"]
+        target = record["value"].get(model)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return target if model not in record.get("pending_models", {}) and _coverage_number(target) else None
+
+
+def _whole_replay_decided(target, total, netlist_text, top, logic, chain):
+    """Which shift faults need no whole-program replay: those whose outcome cannot change the
+    declared-target verdict. A replay only adds detections, so a lower bound already at the target
+    stays there, and an upper bound below it with every such fault detected stays below. Only
+    unclassified faults are skipped; a replayed fault the netlist rule calls undetectable still
+    shows a contradiction exactly as a full replay would."""
+    import production_test_fault_grade as grader
+    from flow_engine import decimal_number
+
+    def decide(classes, not_graded):
+        verdict = _transition_verdicts(classes, netlist_text, top, logic, chain)
+        left = [fault for name in ("possibly_detected", "undetected", "not_modeled") for fault in classes.get(name, [])]
+        design = sum(1 for fault in left if verdict(fault))
+        not_proven = len(left) - design
+        detected = len(classes["detected"])
+        open_faults = [fault for fault in not_graded if verdict(fault) is None]
+        lower = grader.coverage_bounds(total, detected, design, not_proven)[0]
+        best = grader.coverage_bounds(total, detected + len(open_faults), design, not_proven - len(open_faults))[1]
+        if not open_faults or any(bound is None for bound in (lower, best)):
+            return [], None
+        if decimal_number(lower) >= decimal_number(target):
+            return open_faults, f"the lower bound {lower} % already meets the declared {target} % target"
+        if decimal_number(best) < decimal_number(target):
+            return open_faults, (f"with all {len(open_faults)} of them detected the upper bound {best} % is still "
+                                 f"below the declared {target} % target")
+        return [], None
+    return decide
+
+
+def _transition_coverage(report, netlist_text, work, step, *, top, logic, chain):
+    """Transition coverage bounds of a graded production set. A site's transition
+    faults are undetectable in the design when one of its stuck-at faults is
+    tied (the net never changes) or both are unobservable, by the stuck-at rule."""
+    import production_test_fault_grade as grader
+
+    classes = report["classes"]
+    verdict = _transition_verdicts(classes, netlist_text, top, logic, chain)
     contradictions = [fault for fault in classes["detected"] if verdict(fault)]
     if contradictions:
         report["contradictions"] = contradictions
@@ -2089,8 +2141,14 @@ def _serial_prefix_note(report, prefix, metrics):
             "and added" + (f" (re-grade {record['status']}: {record.get('detail')})" if record.get("status") != "PASS"
                            else "") + ".")
     if full := report.get("serial_whole_regrade"):
-        text += (f" The original serial program detected {full['detected']} more of the {full['faults']} "
-                 "remaining shift faults.")
+        if full["faults"]:
+            text += (f" The original serial program detected {full['detected']} more of the {full['faults']} "
+                     "remaining shift faults.")
+        if full.get("skipped"):
+            metrics[prefix + "serial_whole_skipped"] = full["skipped"]
+            text += (f" {full['skipped']} unclassified shift faults were not replayed on the original serial program "
+                     f"because the declared target is already decided: {full['skipped_why']}. They stay unresolved: "
+                     "the lower bound counts them undetected, the upper bound detected.")
     elif left:
         text += (f" {left} undetected faults can change what the program loads or observes while shifting "
                  f"({record.get('not_graded_why')}) and were not graded on the whole serial program: the lower bound "
