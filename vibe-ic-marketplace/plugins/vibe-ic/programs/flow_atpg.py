@@ -622,8 +622,9 @@ def stuck_at(project, directory, *, state, config):
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
                                "exit_code": code, "status": status}]
     if valid:
-        result["detail"] += " " + _deterministic_topup(project, directory, state, config, chain, capture, reset,
-                                                       data, clocks[0], metrics)
+        topup_detail = _deterministic_topup(project, directory, state, config, chain, capture, reset, data, clocks[0])
+        if topup_detail:
+            result["detail"] += " " + topup_detail
     before = time.perf_counter()
     try:
         if not state.get("odb") or not Path(str(state["odb"])).is_file():
@@ -644,37 +645,109 @@ def stuck_at(project, directory, *, state, config):
     return result
 
 
-def _deterministic_topup(project, directory, state, config, chain, capture, reset, data, clock, metrics):
-    """Target every fault Fault's vectors leave undetected (stuck_at_topup) and append the kept tests
-    to Fault's TVInfo; Fault's own file is kept beside the report. Returns one detail sentence."""
-    import stuck_at_topup
-
+def _deterministic_topup(project, directory, state, config, chain, capture, reset, data, clock):
+    """When a declared stuck-at target exists and Fault's vectors miss it, target every fault they
+    leave undetected (stuck_at_topup) and append the kept tests to Fault's TVInfo, but only after a
+    native Icarus replay of exactly those vectors on the implementation netlist reproduces every
+    expected response. Anything else, an error included, leaves Fault's tv.json byte for byte and
+    Step 74's status and numbers as they are. Returns one detail sentence ("" when not run)."""
+    if data.get("stuck_at_ge_target") is not False:
+        return ""
     source = project / "phase2/stage2/dft/tv.json"
-    fixed = {chain["scan_enable"]: int(capture), chain["scan_in"]: 0}
-    if str(data.get("reset_in_capture") or "").startswith("held"):
-        fixed[reset["signal"]] = int(reset["shift_value"])
     folder = directory / "stuck_at_topup"
-    folder.mkdir(parents=True, exist_ok=True)
+    report = {}
     try:
-        libraries = _atpg_libraries(config, state["nl"])
-        document = json.loads(source.read_text())
-        updated, report = stuck_at_topup.topup(Path(state["nl"]).read_text(), config["DESIGN_NAME"], libraries,
-                                               document, clock=clock, fixed=fixed, work=folder)
-    except (_LibrarySelectionError, OSError, ValueError, KeyError) as exc:
-        updated, report = None, {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
-    if updated is not None:
-        (folder / "fault_tv.json").write_text(json.dumps(document) + "\n")
-        source.write_text(json.dumps(updated) + "\n")
-        metrics["stuck_at_topup_vectors"] = report["kept_vectors"]
-    (folder / "stuck_at_topup.json").write_text(json.dumps(report, indent=1) + "\n")
-    if updated is None:
+        original = source.read_bytes()
+    except OSError as exc:
+        return f"Deterministic top-up not run: Fault's TVInfo is unreadable ({exc})."
+    try:
+        import production_test_fault_grade as grader
+        import stuck_at_topup
+
+        folder.mkdir(parents=True, exist_ok=True)
+        fixed = {chain["scan_enable"]: int(capture), chain["scan_in"]: 0}
+        if str(data.get("reset_in_capture") or "").startswith("held"):
+            fixed[reset["signal"]] = int(reset["shift_value"])
+        netlist_text = Path(state["nl"]).read_text()
+        input_ports = None
+        ports, _ = grader.top_ports(netlist_text, config["DESIGN_NAME"])
+        if any(port["direction"] == "inout" for port in ports):
+            from sdf_gate_sim import declared_dut_binding
+            input_ports = declared_dut_binding(project, None, netlist_text).get("input_ports") or {}
+        document = json.loads(original)
+        updated, report = stuck_at_topup.topup(netlist_text, config["DESIGN_NAME"], _atpg_libraries(config, state["nl"]),
+                                               document, clock=clock, fixed=fixed, work=folder,
+                                               input_ports=input_ports)
+        appended = (updated or {}).get("coverageList", [])[len(document["coverageList"]):]
+        if updated is not None and appended:
+            replay = _native_topup_replay(project, folder, state, config, document, appended)
+            report["native_replay"] = replay
+            if replay.get("verdict") == "PASS" and replay.get("good_machine_errors") == 0 \
+                    and replay.get("vector_count") == len(appended):
+                (folder / "fault_tv.json").write_bytes(original)
+                staged = source.with_name(".tv.json.topup")
+                staged.write_text(json.dumps(updated) + "\n")
+                os.replace(staged, source)
+                report["applied"] = True
+            else:
+                report.update(status="NOT_APPLIED", detail="the native replay of the appended vectors did not "
+                              f"reproduce their responses ({replay.get('detail') or replay.get('verdict')})")
+        elif updated is not None:
+            report.update(status="NOT_APPLIED", detail="no vector to append")
+    except Exception as exc:   # the top-up never changes Step 74's own result
+        report = {**report, "status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
+    if not report.get("applied"):
+        try:
+            if source.read_bytes() != original:
+                source.write_bytes(original)
+            for leftover in (source.with_name(".tv.json.topup"), folder / "fault_tv.json"):
+                leftover.unlink(missing_ok=True)
+        except OSError as exc:
+            report["restore_error"] = str(exc)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "stuck_at_topup.json").write_text(json.dumps(report, indent=1) + "\n")
+    except (OSError, TypeError, ValueError):
+        pass
+    if not report.get("applied"):
         return f"Deterministic top-up not applied: {report.get('detail')}."
     return (f"Deterministic top-up: {report['kept_vectors']} vectors appended to Fault's "
-            f"{report['fault_vectors']}. Generation bookkeeping, not a coverage figure (the coverage above is "
-            f"Fault's; the production grade decides detection): of {report['targeted']} faults Fault's vectors "
-            f"leave undetected, the top-up's own fault simulation sees {report['newly_detected']} detected by the "
-            f"appended vectors, the solver finds no test under the capture constraints for "
-            f"{report['untestable_under_frame_constraints']}, {report['aborted']} were not decided.")
+            f"{report['fault_vectors']}, their responses reproduced by a native replay "
+            f"({report['native_replay']['vector_count']} vectors, 0 mismatches). Generation bookkeeping, "
+            f"not a coverage figure (the coverage above is Fault's; the production grade decides detection): "
+            f"of {report['targeted']} faults Fault's vectors leave undetected, the top-up's own fault simulation "
+            f"sees {report['newly_detected']} detected by the appended vectors, the solver finds no test under "
+            f"the capture constraints for {report['untestable_under_frame_constraints']}, {report['aborted']} "
+            f"were not decided; {report['undecided_unknown_source']} faults read an unknown source and were "
+            f"not targeted.")
+
+
+def _native_topup_replay(project, folder, state, config, document, rows):
+    """Icarus replay (the final pattern replay's own bench and step) of `rows` only, before they are
+    published: {"verdict", "vector_count", "good_machine_errors", "detail"}."""
+    import atpg_pattern_replay as producer
+    from librelane.state import DesignFormat
+    from librelane_plugins.librelane_plugin_vibeic import TestPatternReplay
+
+    work = folder / "native_replay"
+    manifest = producer.prepare_stuck_at_replay(project, work, state=state, config=config,
+                                                document={**document, "coverageList": rows},
+                                                case_id="stuck_at_topup")
+    step = SimpleNamespace(id=TestPatternReplay.id, step_dir=str(work / "run"),
+                           config={"VIBEIC_PATTERN_MANIFEST": str(manifest)}, _run=TestPatternReplay._run)
+    detail = None
+    try:
+        TestPatternReplay.run(step, {DesignFormat.NETLIST: state["nl"]})
+    except Exception as exc:   # a FAIL or a missing input: the results file (if any) says which
+        detail = f"{type(exc).__name__}: {exc}"
+    results = work / "run" / "pattern_replay_results.json"
+    if not results.is_file():
+        return {"verdict": "NOT_MEASURED", "detail": detail or "no replay results"}
+    data = json.loads(results.read_text())
+    runs = data.get("runs") or []
+    return {"verdict": data.get("verdict"), "good_machine_errors": data.get("good_machine_errors"),
+            "vector_count": runs[0].get("vector_count") if len(runs) == 1 else None,
+            "detail": detail, "results": str(results)}
 
 
 def path_delay(project, directory, *, state, config):

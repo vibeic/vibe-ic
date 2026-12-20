@@ -24,6 +24,22 @@ cell(INV) {
 pin(I) { direction:input; }
 pin(ZN) { direction:output; function:"I'"; }
 }
+cell(TIEH) { pin(Z) { direction:output; function:"1"; } }
+cell(TBUF) {
+pin(A) { direction:input; } pin(EN) { direction:input; }
+pin(Z) { direction:output; function:"A"; three_state:"!EN"; }
+}
+cell(BIPAD) {
+pin(A) { direction:input; } pin(OE) { direction:input; } pin(IE) { direction:input; }
+pin(PAD) { direction:inout; function:"A"; three_state:"!OE"; }
+pin(Y) { direction:output; function:"(IE*PAD)"; }
+pin(DVDD) { direction:inout; }
+}
+cell(LATCH) {
+latch(IQ,IQN) { enable:"E"; data_in:"D"; }
+pin(E) { direction:input; } pin(D) { direction:input; }
+pin(Q) { direction:output; function:"IQ"; }
+}
 cell(SDFFRN) {
 ff(IQ,IQN) { clocked_on:"CLK"; next_state:"((SE*SI)+(!SE*D))"; clear:"!RN"; }
 pin(CLK) { direction:input; } pin(RN) { direction:input; }
@@ -171,30 +187,262 @@ def test_held_input_that_faults_vectors_move_is_refused(liberty, tmp_path, monke
     assert updated is None and "rst_n" in report["detail"]
 
 
-@pytest.mark.parametrize("reset_in_capture,held", [("held: the reset reaches asynchronous pins f0.RN", True),
-                                                   ("free: the reset reaches no asynchronous pin", False)])
-def test_step_hook_holds_the_reset_only_where_fault_held_it(tmp_path, monkeypatch, reset_in_capture, held):
+def _variant(old, new):
+    assert old in NETLIST
+    return NETLIST.replace(old, new)
+
+
+def _run(liberty, tmp_path, netlist=NETLIST, document=None, **kwargs):
+    document = _document(_random_vectors(6)) if document is None else document
+    return document, *topup.topup(netlist, "top", liberty, document, clock="clk", fixed=FIXED, work=tmp_path,
+                                  **kwargs)
+
+
+needs_solver = pytest.mark.skipif(not (shutil.which("kissat") or shutil.which("cadical")),
+                                  reason="no image SAT solver")
+
+
+# --- refusals of the whole design: Fault's vectors are returned untouched
+@pytest.mark.parametrize("netlist,reason", [
+    (_variant("INV g5 (.I(b), .ZN(nb));", "INV g5 (.I(b), .ZN(nb));\nLATCH l0 (.E(a), .D(b), .Q());"), "latch"),
+    (_variant("INV g5 (.I(b), .ZN(nb));", "INV g5 (.I(b), .ZN(nb));\nNOLIB u0 (.A(a), .Z());"), "no Liberty"),
+    (_variant("INV g5 (.I(b), .ZN(nb));",
+              "INV g5 (.I(b), .ZN(nb));\nSDFFRN f8 (.CLK(clk), .RN(rst_n), .SE(se), .SI(q7), .D(a), .Q(q8));"),
+     "TVInfo ports")])
+def test_unsupported_design_leaves_faults_vectors_untouched(liberty, tmp_path, monkeypatch, netlist, reason):
+    monkeypatch.setattr(topup, "sat_solver", lambda: "solver")
+    _, updated, report = _run(liberty, tmp_path, netlist)
+    assert updated is None and report["status"] == "NOT_MEASURED" and reason in report["detail"]
+
+
+# --- refusals per source: faults that read it are undecided, never targeted, never claimed untestable
+@pytest.mark.parametrize("netlist,source", [
+    (_variant("AND2 g2 (.A(n0), .B(n1), .Z(w));", "TBUF t0 (.A(n0), .EN(a), .Z(w));"), "three-state driver t0"),
+    (_variant("AND2 g2 (.A(n0), .B(n1), .Z(w));", "AND2 g2 (.A(n0), .B(1'bx), .Z(w));"), "constant 1'bx at g2.B"),
+    (_variant("AND2 g2 (.A(n0), .B(n1), .Z(w));", "AND2 g2 (.A(n0), .B(open), .Z(w));"), "undriven net open"),
+    (_variant("AND2 g2 (.A(n0), .B(n1), .Z(w));", "AND2 g2 (.A(n0), .Z(w));"), "unconnected input g2.B")])
+def test_unknown_source_makes_its_cone_undecided(liberty, tmp_path, monkeypatch, netlist, source):
+    asked = []
+
+    def solve(solver, clauses, count, work):
+        asked.append(count)
+        return "UNKNOWN", "not asked"
+    monkeypatch.setattr(topup, "sat_solver", lambda: "solver")
+    monkeypatch.setattr(topup, "solve", solve)
+    document, updated, report = _run(liberty, tmp_path, netlist)
+    assert report["status"] == "PASS", report
+    assert source in report["unknown_sources"] and report["undecided_faults_by_source"][source] > 0
+    assert "w" in report["observation_points_unknown"] and report["golden_mismatches"] == 0
+    undecided = set(report["undecided_faults"])
+    assert {"g0.A sa0", "f0.Q sa0"} <= undecided            # observable only through w
+    assert not undecided & set(report["untestable_faults"])
+    assert not undecided & set(report["left_undetected_by_frame_model"])
+    if source.startswith("three-state"):
+        assert report["refused_cells"] == {"t0": "three-state enable not constant in the capture frame"}
+    assert updated["coverageList"] == document["coverageList"]   # nothing was found worth appending
+
+
+@needs_solver
+@pytest.mark.parametrize("netlist", [
+    _variant("AND2 g2 (.A(n0), .B(n1), .Z(w));",
+             "AND2 g2 (.A(n0), .B(n1), .Z(wi));\nTIEH h0 (.Z(on));\nTBUF t0 (.A(wi), .EN(on), .Z(w));"),
+    _variant("AND2 g2 (.A(n0), .B(n1), .Z(w));",
+             "AND2 g2 (.A(n0), .B(n1), .Z(wi));\nBIPAD p0 (.A(wi), .OE(1'b1), .IE(1'b0), .PAD(w));"),
+    _variant("AND2 g2 (.A(n0), .B(n1), .Z(w));",
+             "AND2 g2 (.A(n0), .B(n1), .Z(wi));\nINV g6 (.I(se), .ZN(sen));\n"
+             "TBUF t0 (.A(wi), .EN(sen), .Z(w));")])
+def test_three_state_driver_with_a_constant_enable_is_a_buffer(liberty, tmp_path, netlist):
+    """Enable from a tie cell, a netlist constant (a pad's output enable), or the held scan enable."""
+    _, updated, report = _run(liberty, tmp_path, netlist)
+    assert report["status"] == "PASS", report
+    assert report["refused_cells"] == {} and set(report["three_state_directions"].values()) == {"drives"}
+    assert report["undecided_unknown_source"] == 0 and report["golden_mismatches"] == 0
+    rows, _, _ = topup.read_tv(updated, topup.Model(netlist, "top", topup.liberty_cells(liberty), "clk",
+                                                    fixed=FIXED), set(CELLS))
+    assert any(all(load.values()) for _, load, _ in rows[6:])
+
+
+def test_netlist_constants_are_values_not_free_inputs(liberty):
+    netlist = _variant("AND2 g2 (.A(n0), .B(n1), .Z(w));", "AND2 g2 (.A(n0), .B(1'b1), .Z(w));")
+    model = topup.Model(netlist, "top", topup.liberty_cells(liberty), "clk", fixed=FIXED)
+    pi = {name: 0 for name in model.inputs}
+    pi["rst_n"] = 1
+    value, _ = model.good(pi, {cell: 1 for cell in CELLS}, 1)
+    assert value[model.net["w"]] == 1 and not model.unknown
+
+
+# --- solver answers
+@pytest.mark.parametrize("answer", ["unknown", "crash", "bad model"])
+def test_solver_unknown_or_crash_leaves_the_fault_undecided(liberty, tmp_path, monkeypatch, answer):
+    import subprocess
+
+    class Done:
+        returncode = {"unknown": 0, "bad model": 10}.get(answer, -11)
+        stdout = "v -1 0\n" if answer == "bad model" else ""
+        stderr = ""
+
+    def run(argv, **kwargs):
+        if answer == "crash" and "-q" in argv:
+            raise OSError("solver binary vanished")
+        return Done()
+    monkeypatch.setattr(topup, "sat_solver", lambda: "/nowhere/kissat")
+    monkeypatch.setattr(subprocess, "run", run)
+    document, updated, report = _run(liberty, tmp_path)
+    # only faults that constant propagation alone shows unobservable are untestable; the rest stay open
+    model = topup.Model(NETLIST, "top", topup.liberty_cells(liberty), "clk", fixed=FIXED)
+    folded = {topup._fault_name(model, fault) for fault in range(2 * len(model.sites))
+              if topup.miter(model, fault, {**FIXED, "clk": 0}) is None}
+    assert report["status"] == "PASS" and set(report["untestable_faults"]) <= folded
+    assert "g3.B sa0" not in report["untestable_faults"]        # the redundancy needs the solver
+    assert report["aborted"] == report["targeted"] - report["untestable_under_frame_constraints"] > 0
+    assert report["kept_vectors"] == 0 and updated["coverageList"] == document["coverageList"]
+
+
+# --- Fault's TVInfo
+@pytest.mark.parametrize("damage,word", [
+    (lambda doc: doc.update(coverageList=[]), "no vectors"),
+    (lambda doc: doc["coverageList"][2].update(goldenOutput="zz"), "unreadable"),
+    (lambda doc: doc["coverageList"][2].pop("vector"), "unreadable"),
+    (lambda doc: doc.update(inputs=doc["inputs"][:-1]), "do not match"),          # stale: another netlist
+    (lambda doc: doc["outputs"].append({"name": "gone", "from": 0, "to": 0}), "do not match")])
+def test_zero_damaged_or_stale_tvinfo_is_refused(liberty, tmp_path, monkeypatch, damage, word):
+    monkeypatch.setattr(topup, "sat_solver", lambda: "solver")
+    document = _document(_random_vectors(6))
+    damage(document)
+    _, updated, report = _run(liberty, tmp_path, document=document)
+    assert updated is None and report["status"] == "NOT_MEASURED" and word in report["detail"]
+
+
+@needs_solver
+def test_same_inputs_same_vectors_under_any_hash_seed(liberty, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    tv = tmp_path / "tv.json"
+    tv.write_text(json.dumps(_document(_random_vectors(6))))
+    script = ("import json, sys, stuck_at_topup as t\n"
+              f"new, rep = t.topup(open({str(tmp_path / 'nl.v')!r}).read(), 'top', {liberty!r}, "
+              f"json.load(open({str(tv)!r})), clock='clk', fixed={FIXED!r}, work={str(tmp_path)!r})\n"
+              "print(json.dumps(new, sort_keys=False))\n")
+    (tmp_path / "nl.v").write_text(NETLIST)
+    outputs = []
+    for seed in ("1", "4242"):
+        env = {**os.environ, "PYTHONHASHSEED": seed,
+               "PYTHONPATH": os.pathsep.join([os.path.dirname(topup.__file__), *sys.path])}
+        outputs.append(subprocess.run([sys.executable, "-c", script], env=env, capture_output=True,
+                                      text=True, check=True).stdout)
+    assert outputs[0] == outputs[1] and json.loads(outputs[0])["coverageList"][6:]
+
+
+@needs_solver
+def test_solver_name_and_version_are_recorded(liberty, tmp_path):
+    _, _, report = _run(liberty, tmp_path)
+    assert report["solver"] in ("kissat", "cadical") and report["solver_version"]
+    assert not report["solver_version"].startswith("unknown")
+
+
+# --- the Step 74 hook
+def _hook_project(tmp_path):
     source = tmp_path / "phase2/stage2/dft/tv.json"
     source.parent.mkdir(parents=True)
-    source.write_text(json.dumps({"coverageList": ["fault"]}))
+    source.write_bytes(b'{"coverageList": ["fault"]}  \n')          # bytes Fault wrote, kept exactly
+    coverage = tmp_path / "reports/phase2/dft/coverage.json"
+    coverage.parent.mkdir(parents=True)
+    coverage.write_bytes(b'{"coverage_pct": 76.1, "bypassed_inputs": ["se=0", "si=0"]}\n')
     netlist = tmp_path / "top.nl.v"
-    netlist.write_text("module top(); endmodule\n")
+    netlist.write_text("module top(a);\ninput a;\nendmodule\n")
+    return source, coverage, {"nl": str(netlist)}
+
+
+def _hook(tmp_path, data):
+    return flow_atpg._deterministic_topup(
+        tmp_path, tmp_path / "step", {"nl": str(tmp_path / "top.nl.v")}, {"DESIGN_NAME": "top"},
+        {"scan_enable": "se", "scan_in": "si"}, 0, {"signal": "rst_n", "shift_value": 1}, data, "clk")
+
+
+REPORT = {"status": "PASS", "kept_vectors": 1, "fault_vectors": 1, "targeted": 2, "newly_detected": 1,
+          "untestable_under_frame_constraints": 1, "aborted": 0, "undecided_unknown_source": 0}
+
+
+@pytest.fixture
+def hook(tmp_path, monkeypatch):
+    source, coverage, _ = _hook_project(tmp_path)
     seen = {}
 
-    def fake(text, top, libraries, document, *, clock, fixed, work):
-        seen.update(fixed=fixed, clock=clock, top=top)
-        return {"coverageList": ["fault", "topup"]}, {"kept_vectors": 1, "fault_vectors": 1, "targeted": 2,
-                                                      "newly_detected": 1, "untestable_under_frame_constraints": 1,
-                                                      "aborted": 0}
+    def fake(text, top, libraries, document, *, clock, fixed, work, input_ports=None):
+        seen.update(fixed=fixed, clock=clock, top=top, document=document)
+        return {"coverageList": ["fault", "topup"]}, dict(REPORT)
+
+    def replay(project, folder, state, config, document, rows):
+        seen["replayed"] = rows
+        return {"verdict": "PASS", "good_machine_errors": 0, "vector_count": len(rows)}
     monkeypatch.setattr(topup, "topup", fake)
+    monkeypatch.setattr(flow_atpg, "_native_topup_replay", replay)
     monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda config, nl: ("tiny.lib",))
-    metrics = {}
-    detail = flow_atpg._deterministic_topup(
-        tmp_path, tmp_path / "step", {"nl": str(netlist)}, {"DESIGN_NAME": "top"},
-        {"scan_enable": "se", "scan_in": "si"}, 0, {"signal": "rst_n", "shift_value": 1},
-        {"reset_in_capture": reset_in_capture}, "clk", metrics)
-    expected = {"se": 0, "si": 0, **({"rst_n": 1} if held else {})}
-    assert seen["fixed"] == expected and seen["clock"] == "clk"
+    return source, coverage, seen, monkeypatch
+
+
+MISSED = {"stuck_at_ge_target": False, "reset_in_capture": "held: the reset reaches asynchronous pins f0.RN"}
+
+
+@pytest.mark.parametrize("reset_in_capture,held", [("held: the reset reaches asynchronous pins f0.RN", True),
+                                                   ("free: the reset reaches no asynchronous pin", False)])
+def test_step_hook_holds_the_reset_only_where_fault_held_it(tmp_path, hook, reset_in_capture, held):
+    source, coverage, seen, _ = hook
+    original, cov = source.read_bytes(), coverage.read_bytes()
+    detail = _hook(tmp_path, {**MISSED, "reset_in_capture": reset_in_capture})
+    assert seen["fixed"] == {"se": 0, "si": 0, **({"rst_n": 1} if held else {})} and seen["clock"] == "clk"
+    assert seen["replayed"] == ["topup"]                       # only the appended rows, before publishing
     assert json.loads(source.read_text())["coverageList"] == ["fault", "topup"]
-    assert json.loads((tmp_path / "step/stuck_at_topup/fault_tv.json").read_text())["coverageList"] == ["fault"]
-    assert metrics["stuck_at_topup_vectors"] == 1 and "1 vectors appended" in detail
+    assert (tmp_path / "step/stuck_at_topup/fault_tv.json").read_bytes() == original
+    assert coverage.read_bytes() == cov                       # Step 74's coverage record is Fault's
+    assert "1 vectors appended" in detail and "0 mismatches" in detail
+
+
+@pytest.mark.parametrize("data", [{"stuck_at_ge_target": True}, {"stuck_at_ge_target": None}, {}])
+def test_step_hook_runs_only_when_a_declared_target_is_missed(tmp_path, hook, data):
+    source, _, seen, _ = hook
+    original = source.read_bytes()
+    assert _hook(tmp_path, data) == ""
+    assert source.read_bytes() == original and not seen and not (tmp_path / "step").exists()
+
+
+def _assert_untouched(tmp_path, source, coverage, original, cov, detail):
+    assert source.read_bytes() == original and coverage.read_bytes() == cov
+    assert not (tmp_path / "step/stuck_at_topup/fault_tv.json").exists()
+    assert detail.startswith("Deterministic top-up not applied")
+    report = json.loads((tmp_path / "step/stuck_at_topup/stuck_at_topup.json").read_text())
+    assert report["status"] in ("NOT_MEASURED", "NOT_APPLIED") and not report.get("applied")
+    return report
+
+
+@pytest.mark.parametrize("replayed", [
+    {"verdict": "FAIL", "good_machine_errors": 3, "vector_count": 1},
+    {"verdict": "PASS", "good_machine_errors": 0, "vector_count": 0},
+    {"verdict": "NOT_MEASURED", "detail": "no replay results"}])
+def test_step_hook_publishes_nothing_the_native_replay_does_not_reproduce(tmp_path, hook, replayed):
+    source, coverage, _, monkeypatch = hook
+    original, cov = source.read_bytes(), coverage.read_bytes()
+    monkeypatch.setattr(flow_atpg, "_native_topup_replay", lambda *args: replayed)
+    report = _assert_untouched(tmp_path, source, coverage, original, cov, _hook(tmp_path, MISSED))
+    assert report["status"] == "NOT_APPLIED" and report["native_replay"] == replayed
+
+
+@pytest.mark.parametrize("where", ["topup", "replay", "libraries", "publish"])
+def test_step_hook_exception_leaves_step_74_unchanged(tmp_path, hook, where):
+    source, coverage, _, monkeypatch = hook
+    original, cov = source.read_bytes(), coverage.read_bytes()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("injected")
+    if where == "topup":
+        monkeypatch.setattr(topup, "topup", boom)
+    elif where == "replay":
+        monkeypatch.setattr(flow_atpg, "_native_topup_replay", boom)
+    elif where == "libraries":
+        monkeypatch.setattr(flow_atpg, "_atpg_libraries", boom)
+    else:
+        monkeypatch.setattr(flow_atpg.os, "replace", boom)
+    report = _assert_untouched(tmp_path, source, coverage, original, cov, _hook(tmp_path, MISSED))
+    assert "injected" in report["detail"]

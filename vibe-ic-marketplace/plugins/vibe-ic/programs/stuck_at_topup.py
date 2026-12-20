@@ -14,6 +14,12 @@ parallel stage grades: every scan cell is loaded, the primary inputs take the
 vector, the primary outputs are strobed, one capture edge, every cell's
 captured value is unloaded. An asynchronous clear or preset holds its cell
 while it is active. Cell functions come from the Liberty, never from names.
+A three-state driver (a pad's bidirectional terminal included) is a buffer
+when its Liberty enable is constant-on in the frame (netlist constants, tie
+cells, held inputs), drives nothing when constant-off, and is otherwise an
+unknown source for itself only. Unknown sources (that, x/z constants,
+unconnected read pins, undriven nets) make every fault that reads one
+undecided: never targeted with an assumed value, never dropped.
 
 Constraints are Fault's own: the bypassed inputs keep their bypass values, the
 reset keeps the level Fault held it at when Fault held it, the clock does not
@@ -27,8 +33,10 @@ the vector is fault-simulated against every remaining fault (fault dropping),
 and only vectors that detect a fault no later vector detects are kept
 (reverse-order compaction). Every kept vector's response comes from the same
 simulation that reproduces Fault's goldens on Fault's own vectors first; a
-mismatch there leaves Fault's file untouched. UNSAT means no test under these
-constraints; it removes nothing from any denominator.
+mismatch there leaves Fault's file untouched. The caller (Step 74) publishes
+the result only after a native replay of the appended vectors reproduces
+those responses. UNSAT means no test under these constraints; it removes
+nothing from any denominator. The output depends only on the inputs.
 
 chip-AGNOSTIC: netlist, Liberty, Fault's TVInfo and the scan intent in; an
 augmented TVInfo and a report out.
@@ -136,7 +144,10 @@ def _compile(text, pins):
 
 
 def liberty_cells(paths):
-    """{cell: {"inputs", "outputs": {pin: function or None}, "ff": {...} or None, "unsupported": reason}}."""
+    """{cell: {"inputs", "outputs": {pin: function or None}, "three_state": {pin: enable function},
+    "inouts", "supplies", "ff": {...} or None, "unsupported": reason}}. An inout pin with a
+    function is a three-state driver that its cell's other functions may also read; an inout pin
+    without one (a supply or bond terminal) carries no logic."""
     from libparse import LibertyParser
 
     cells = {}
@@ -152,7 +163,8 @@ def liberty_cells(paths):
         for cell in ([library] if library.id == "cell" else library.children):
             if cell.id != "cell":
                 continue
-            info = {"inputs": [], "outputs": {}, "ff": None, "unsupported": None}
+            info = {"inputs": [], "outputs": {}, "three_state": {}, "inouts": [], "supplies": [],
+                    "ff": None, "unsupported": None}
             for node in cell.children:
                 if node.id in ("bus", "bundle", "latch", "latch_bank", "ff_bank", "statetable"):
                     info["unsupported"] = f"Liberty {node.id} group"
@@ -165,12 +177,14 @@ def liberty_cells(paths):
                     direction = attrs.get("direction")
                     if direction == "input":
                         info["inputs"].append(name)
-                    elif direction == "output":
+                    elif direction == "output" or (direction == "inout" and "function" in attrs):
                         info["outputs"][name] = attrs.get("function")
-                        if "three_state" in attrs:
-                            info["unsupported"] = "three-state output"
+                        if direction == "inout":
+                            info["inouts"].append(name)
                     elif direction == "inout":
-                        info["unsupported"] = "inout pin"
+                        info["supplies"].append(name)
+                    if "three_state" in attrs and name in info["outputs"]:
+                        info["three_state"][name] = attrs["three_state"]
             cells[str(cell.args[0]).strip('"')] = info
     return cells
 
@@ -180,16 +194,49 @@ class Unsupported(ValueError):
     pass
 
 
+class UnknownSource(Exception):
+    """A fault's miter reads an unknown source: the fault is undecided."""
+
+
+_CONSTANT_RE = re.compile(r"^(\d*)'[sS]?([bBhHoOdD])([0-9a-fA-FxXzZ?_]+)$")
+
+
+def _constant_of(fn, nets, value, limit=10):
+    """0 or 1 when fn(nets) is the same for every value of its nets not in `value`, else None."""
+    free = [index for index, net in enumerate(nets) if net not in value]
+    if len(free) > limit:
+        return None
+    seen = set()
+    for row in range(1 << len(free)):
+        args = [value.get(net, 0) for net in nets]
+        for bit, index in enumerate(free):
+            args[index] = (row >> bit) & 1
+        seen.add(fn(1, *args) & 1)
+        if len(seen) > 1:
+            return None
+    return seen.pop()
+
+
 class Model:
     """Single-frame full-scan view. Nodes evaluate in one order: combinational outputs and the
     in-frame value of every cell with an asynchronous clear/preset (its loaded value while
-    neither is active)."""
+    neither is active).
 
-    def __init__(self, netlist_text, top, cells, clock):
+    A three-state driver (a pad's bidirectional terminal included) whose enable is constant in
+    the frame, from netlist constants and the held inputs, is a buffer (enabled) or drives
+    nothing (disabled). Any other one is refused for itself only: its output is an unknown
+    source. So are x/z constants, unconnected inputs a function reads and undriven nets. A
+    fault whose activation or propagation reads an unknown source is undecided: never
+    targeted, never dropped (`unknown_reach`)."""
+
+    def __init__(self, netlist_text, top, cells, clock, *, fixed=None, input_ports=None):
         import production_test_fault_grade as grade
         import sdf_gate_sim as native
 
         ports, self.sites = grade.fault_sites(netlist_text, top)
+        if input_ports is not None:
+            # the grader's bridge: an inout chip pin the declared binding names as an input is one
+            ports = grade.logical_ports(ports, input_ports)
         _, body = grade.top_ports(netlist_text, top)
         self.inputs, self.outputs = [], []
         for port in ports:
@@ -199,33 +246,47 @@ class Model:
             if port["direction"] not in ("input", "output"):
                 raise Unsupported(f"port {port['name']} is {port['direction']}")
             (self.inputs if port["direction"] == "input" else self.outputs).extend(names)
-        self.net = {}
+        self.net, self.names = {}, []
         for name in self.inputs + self.outputs:
             self._id(name)
         self.nodes = []      # (out net, fn, [(net, branch site)], kind) kind: "g" or flop index
         self.flops = []
         self.inst_cell, self.pin_net = {}, {}
+        self.unknown = {}    # net -> label of an unknown value source
+        self.refused = {}    # instance -> reason its three-state output is an unknown source
+        self.directions = {}  # instance -> "drives" / "high impedance" for proven three-state drivers
+        self._pending = []
         for statement in native._INSTANCE_STMT_RE.finditer(body):
             if statement[1] in ("module", "input", "output", "inout", "wire", "assign", "reg"):
                 continue
             inst, cell = statement[2].lstrip("\\").strip(), statement[1]
-            pins = {pin.lstrip("\\"): net.strip().lstrip("\\") for pin, net in native._CONN_RE.findall(statement[3])
-                    if net.strip()}
             info = cells.get(cell)
             if info is None:
                 raise Unsupported(f"cell {cell} has no Liberty description")
             if info["unsupported"]:
                 raise Unsupported(f"cell {cell}: {info['unsupported']}")
             self.inst_cell[inst] = cell
-            for pin, net in pins.items():
-                if "{" in net or "," in net:
-                    raise Unsupported(f"{inst}.{pin} connects a concatenation")
-                self.pin_net[f"{inst}.{pin}"] = self._id(net)
+            pins = {}
+            for pin, net in native._CONN_RE.findall(statement[3]):
+                if net.strip():
+                    pins[pin.lstrip("\\")] = self.pin_net[f"{inst}.{pin.lstrip(chr(92))}"] = \
+                        self._net(net, f"{inst}.{pin.lstrip(chr(92))}")
             self._instance(inst, cell, info, pins)
         for left, right in re.findall(r"^\s*assign\s+(\\\S+|\S+)\s*=\s*(\\\S+|[^;\s]+)\s*;", body, re.M):
-            self.nodes.append((self._id(left.lstrip("\\")), lambda M, a: a, [(self._id(right.lstrip("\\")), None)], "g"))
+            self.nodes.append((self._id(left.lstrip("\\")), lambda M, a: a,
+                               [(self._net(right, f"assign {left.lstrip(chr(92))}"), None)], "g"))
         self.clock = clock
+        self._resolve(fixed or {})
         self._order()
+        inputs = {self.net[name] for name in self.inputs}
+        for net in sorted(inputs & set(self.driver)):
+            raise Unsupported(f"a cell drives input port {self.names[net]}")
+        defined = inputs | set(self.driver) | {flop["load"] for flop in self.flops}
+        for net in sorted(set(self.readers) | {self.net[name] for name in self.outputs}
+                          | {n for flop in self.flops for n in flop["ins"].values()}):
+            if net not in defined and net not in self.unknown:
+                self.unknown[net] = f"undriven net {self.names[net]}"
+        self._taint()
         self.site_kind = []
         port_names = set(self.inputs) | set(self.outputs)
         for site in self.sites:
@@ -240,39 +301,74 @@ class Model:
     def _id(self, name):
         if name not in self.net:
             self.net[name] = len(self.net)
+            self.names.append(name)
         return self.net[name]
 
+    def _source(self, name, label):
+        net = self._id(name)
+        self.unknown[net] = label
+        return net
+
+    def _net(self, text, where):
+        """Net id of a connection: a named net, or a netlist constant."""
+        text = text.strip()
+        match = _CONSTANT_RE.match(text.replace(" ", ""))
+        if match:
+            width, base, digits = match.groups()
+            digits = digits.replace("_", "").lower()
+            if width and int(width) != 1:
+                raise Unsupported(f"{where} connects the {width}-bit constant {text}")
+            if digits in ("x", "z", "?"):
+                return self._source("\0" + where + "=" + text, f"constant {text} at {where}")
+            if digits not in ("0", "1"):
+                raise Unsupported(f"{where} connects the constant {text}")
+            name = "\0constant" + digits
+            if name not in self.net:
+                self.nodes.append((self._id(name), _compile(digits, [])[1], [], "g"))
+            return self.net[name]
+        if "{" in text or "," in text or "'" in text:
+            raise Unsupported(f"{where} connects {text}")
+        return self._id(text.lstrip("\\"))
+
     def _instance(self, inst, cell, info, pins):
-        ins = [pin for pin in info["inputs"] if pin in pins]
+        readable = list(info["inputs"]) + list(info["inouts"])
+
+        def net_of(pin):
+            if pin not in pins:
+                pins[pin] = self._source("\0" + inst + "." + pin, f"unconnected input {inst}.{pin}")
+            return pins[pin]
         outs = [pin for pin in info["outputs"] if pin in pins]
         if info["ff"] is None:
             for out in outs:
                 if info["outputs"][out] is None:
                     raise Unsupported(f"{cell}.{out} has no function")
-                names, fn = _compile(info["outputs"][out], ins)
-                if set(names) - set(pins):
-                    raise Unsupported(f"{inst} leaves an input its function reads unconnected")
-                self.nodes.append((self.net[pins[out]], fn,
-                                   [(self.net[pins[name]], f"{inst}.{name}") for name in names], "g"))
+                names, fn = _compile(info["outputs"][out], readable)
+                node = (pins[out], fn, [(net_of(name), f"{inst}.{name}") for name in names], "g")
+                if out in info["three_state"]:
+                    enable = _compile(info["three_state"][out], readable)
+                    self._pending.append((inst, node, enable[1], [net_of(name) for name in enable[0]]))
+                else:
+                    self.nodes.append(node)
             return
         ff = info["ff"]
         state = ff["state"][0]
         q = [out for out in outs if (info["outputs"][out] or "").strip() == state]
         if len(q) != 1 or len(outs) != 1 or not ff.get("next_state") or not ff.get("clocked_on"):
             raise Unsupported(f"flip-flop {cell} is not one output pin equal to its state")
+        if info["three_state"] or info["inouts"]:
+            raise Unsupported(f"flip-flop {cell} has a three-state or bidirectional pin")
         clocked = ff["clocked_on"].strip()
-        if clocked not in ins:
+        if clocked not in info["inputs"]:
             raise Unsupported(f"flip-flop {cell} is not clocked by one rising input pin")
         if ff.get("clear") and ff.get("preset") and not ff.get("clear_preset_var1"):
             raise Unsupported(f"flip-flop {cell} sets clear and preset without a resolution")
-        functional = [pin for pin in ins if pin != clocked]
-        flop = {"inst": inst, "q": self.net[pins[q[0]]], "ins": {pin: self.net[pins[pin]] for pin in functional},
-                "clock": f"{inst}.{clocked}", "next": _compile(ff["next_state"], functional),
+        functional = [pin for pin in info["inputs"] if pin != clocked]
+        flop = {"inst": inst, "q": pins[q[0]], "clock": f"{inst}.{clocked}",
+                "next": _compile(ff["next_state"], functional),
                 "clear": _compile(ff["clear"], functional) if ff.get("clear") else None,
                 "preset": _compile(ff["preset"], functional) if ff.get("preset") else None}
-        for key in ("next", "clear", "preset"):
-            if flop[key] and set(flop[key][0]) - set(pins):
-                raise Unsupported(f"{inst} leaves a pin its {key} function reads unconnected")
+        flop["ins"] = {name: net_of(name) for key in ("next", "clear", "preset") if flop[key]
+                       for name in flop[key][0]}
         flop["load"] = self._id(f"{inst}/load")
         index = len(self.flops)
         self.flops.append(flop)
@@ -282,6 +378,81 @@ class Model:
                                [(flop["ins"][name], f"{inst}.{name}") for name in names], index))
         else:
             self.nodes.append((flop["q"], lambda M, a: a, [(flop["load"], None)], index))
+
+    def _constants(self, known):
+        """{net: 0/1} of every net constant in the frame (netlist constants, held inputs, and
+        every cell output its constant inputs decide)."""
+        value, readers = dict(known), {}
+        for index, (_, _, ins, _) in enumerate(self.nodes):
+            for net, _ in ins:
+                readers.setdefault(net, []).append(index)
+        work = [index for index, node in enumerate(self.nodes) if not node[2]]
+        work += [index for net in known for index in readers.get(net, ())]
+        while work:
+            out, fn, ins, _ = self.nodes[work.pop()]
+            if out in value or out in self.unknown:
+                continue
+            level = _constant_of(fn, [net for net, _ in ins], value)
+            if level is not None:
+                value[out] = level
+                work.extend(readers.get(out, ()))
+        return value
+
+    def _resolve(self, fixed):
+        """Decide each three-state driver's direction from the constants of the frame."""
+        known = {self.net[name]: int(level) for name, level in fixed.items() if name in self.net}
+        pending = self._pending
+        while pending:
+            constants = self._constants(known)
+            left = []
+            for item in pending:
+                inst, node, enable, nets = item
+                level = _constant_of(enable, nets, constants)
+                if level is None:
+                    left.append(item)
+                elif level == 0:
+                    self.nodes.append(node)
+                    self.directions[inst] = "drives"
+                else:
+                    self.directions[inst] = "high impedance"
+            if len(left) == len(pending):
+                break
+            pending = left
+        for inst, node, _, _ in pending:
+            # kept in the graph so that what reaches it is undecided, not unobservable
+            self.refused[inst] = "three-state enable not constant in the capture frame"
+            self.nodes.append(node)
+            self.unknown.setdefault(node[0], f"three-state driver {inst}")
+        self._pending = []
+
+    def _taint(self):
+        """{net: labels of the unknown sources its frame value depends on}; the same per capture."""
+        taint = {net: {label} for net, label in self.unknown.items()}
+        for index in self.order:
+            out, _, ins, _ = self.nodes[index]
+            labels = set().union(*[taint.get(net, ()) for net, _ in ins]) if ins else set()
+            if out in self.unknown:
+                labels.add(self.unknown[out])
+            if labels:
+                taint[out] = labels
+        self.taint = taint
+        self.capture_taint = [set().union(*[taint.get(net, set()) for net in flop["ins"].values()])
+                              if flop["ins"] else set() for flop in self.flops]
+
+    def unknown_reach(self, fault):
+        """Labels of the unknown sources the fault's activation or propagation reads (empty: decided)."""
+        kind, key = self.site_kind[fault // 2]
+        labels = set(self.taint.get(key if kind == "stem" else self.pin_net[key], ()))
+        nodes, flops, _ = self.cone(fault)
+        for index in nodes:
+            out, _, ins, _ = self.nodes[index]
+            for net, _ in ins:
+                labels |= self.taint.get(net, set())
+            if out in self.unknown:
+                labels.add(self.unknown[out])
+        for index in flops:
+            labels |= self.capture_taint[index]
+        return labels
 
     def _order(self):
         driver = {}
@@ -519,6 +690,8 @@ def miter(model, fault, fixed):
                 stack.pop()
                 continue
             index = model.driver.get(current)
+            if current in model.unknown and current not in fixed_nets:
+                raise UnknownSource(model.unknown[current])
             if index is None:
                 good[current] = fixed_nets.get(current) or cnf.new()
                 sources[current] = good[current]
@@ -596,23 +769,44 @@ def sat_solver():
     return None
 
 
+def solver_version(solver):
+    """First line the solver prints for --version (recorded with every result)."""
+    try:
+        process = subprocess.run([solver, "--version"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"unknown ({type(exc).__name__})"
+    lines = (process.stdout or process.stderr).strip().splitlines()
+    return lines[0].strip() if lines else f"unknown (exit {process.returncode})"
+
+
 def solve(solver, clauses, count, work):
-    """('SAT', {variable: bool}) / ('UNSAT', None) / ('UNKNOWN', detail)."""
+    """('SAT', {variable: bool}) / ('UNSAT', None) / ('UNKNOWN', detail). A solver that cannot be
+    started, crashes or answers anything else is UNKNOWN: the fault stays undecided."""
     path = Path(work) / "miter.cnf"
     with path.open("w") as stream:
         stream.write(f"p cnf {count} {len(clauses)}\n")
         stream.writelines(" ".join(map(str, clause)) + " 0\n" for clause in clauses)
-    process = subprocess.run([solver, "-q", str(path)], capture_output=True, text=True)
+    try:
+        process = subprocess.run([solver, "-q", str(path)], capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "UNKNOWN", f"{Path(solver).name} not run: {type(exc).__name__}"
     if process.returncode == 20:
         return "UNSAT", None
     if process.returncode != 10:
         return "UNKNOWN", f"{Path(solver).name} exited {process.returncode}"
     values = {}
-    for line in process.stdout.splitlines():
-        if line.startswith("v "):
-            for literal in map(int, line[2:].split()):
-                if literal:
-                    values[abs(literal)] = literal > 0
+    try:
+        for line in process.stdout.splitlines():
+            if line.startswith("v "):
+                for literal in map(int, line[2:].split()):
+                    if literal:
+                        values[abs(literal)] = literal > 0
+    except ValueError:
+        return "UNKNOWN", f"{Path(solver).name} printed an unreadable model"
+    if any(abs(literal) not in values and abs(literal) != TRUE for clause in clauses for literal in clause) \
+            or not all(any(values.get(abs(literal), abs(literal) == TRUE) == (literal > 0) for literal in clause)
+                       for clause in clauses):
+        return "UNKNOWN", f"{Path(solver).name} model does not satisfy the miter"
     return "SAT", values
 
 
@@ -670,30 +864,41 @@ def _observe(model, value, captured, outputs, chunk_size):
     return {name: by_name.get(name) for name in outputs}
 
 
-def topup(netlist_text, top, liberty_paths, document, *, clock, fixed, work, seed=20261220):
+def _fault_name(model, fault):
+    return model.sites[fault // 2] + (" sa1" if fault % 2 else " sa0")
+
+
+def topup(netlist_text, top, liberty_paths, document, *, clock, fixed, work, seed=20261220, input_ports=None):
     """Run the deterministic phase on Fault's TVInfo `document` (dict). Returns (new document or
-    None, report)."""
+    None, report). The result depends only on its inputs: iteration follows the netlist and the
+    TVInfo, free bits come from one seeded generator."""
     started = time.monotonic()
     report = {"method": "deterministic SAT top-up after Fault's random phase, fault dropping and "
-                        "reverse-order compaction on the native fault universe", "fixed_inputs": fixed}
+                        "reverse-order compaction on the native fault universe",
+              "fixed_inputs": dict(sorted(fixed.items())), "seed": seed}
     solver = sat_solver()
     if solver is None:
         return None, {**report, "status": "NOT_MEASURED", "detail": "no kissat or cadical on PATH"}
-    report["solver"] = Path(solver).name
+    report.update(solver=Path(solver).name, solver_version=solver_version(solver))
     try:
-        model = Model(netlist_text, top, liberty_cells(liberty_paths), clock)
+        model = Model(netlist_text, top, liberty_cells(liberty_paths), clock, fixed=fixed, input_ports=input_ports)
     except (Unsupported, ValueError, KeyError) as exc:
         return None, {**report, "status": "NOT_MEASURED", "detail": f"model not built: {exc}"}
-    chain = {flop["inst"] for flop in model.flops}
+    report.update(three_state_directions=dict(sorted(model.directions.items())),
+                  refused_cells=dict(sorted(model.refused.items())),
+                  unknown_sources=sorted(set(model.unknown.values())))
+    chain = [flop["inst"] for flop in model.flops]
     try:
-        patterns, inputs, outputs = read_tv(document, model, chain)
-    except (KeyError, ValueError, TypeError) as exc:
-        return None, {**report, "status": "NOT_MEASURED", "detail": f"TVInfo unreadable: {exc}"}
+        if not document["coverageList"]:
+            return None, {**report, "status": "NOT_MEASURED", "detail": "Fault's TVInfo has no vectors to extend"}
+        patterns, inputs, outputs = read_tv(document, model, set(chain))
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError) as exc:
+        return None, {**report, "status": "NOT_MEASURED", "detail": f"TVInfo unreadable: {type(exc).__name__}: {exc}"}
     free = [name for name in inputs if name not in chain and name not in fixed]
     missing = set(chain) - set(inputs)
     unknown = [name for name in free if name not in model.net]
     expected_out = [flop["inst"] + ".d" for flop in model.flops] + list(model.outputs)
-    if missing or unknown or set(outputs) != set(expected_out):
+    if missing or unknown or set(outputs) != set(expected_out) or len(outputs) != len(expected_out):
         return None, {**report, "status": "NOT_MEASURED",
                       "detail": "TVInfo ports do not match the netlist's inputs, outputs and scan cells"}
     moved = sorted(name for name in fixed if any(pattern[0].get(name, fixed[name]) != fixed[name]
@@ -701,13 +906,26 @@ def topup(netlist_text, top, liberty_paths, document, *, clock, fixed, work, see
     if moved:
         return None, {**report, "status": "NOT_MEASURED",
                       "detail": f"Fault's vectors move the held inputs {', '.join(moved)}"}
-    held = {name: value for name, value in fixed.items()}
+    held = dict(fixed)
     for name in model.inputs:
         if name not in free and name not in held and name != clock:
             return None, {**report, "status": "NOT_MEASURED", "detail": f"input {name} has no value in the frame"}
     held[clock] = 0
+    # Observation points whose fault-free value reads an unknown source carry no comparable value.
+    unknown_points = {flop["inst"] + ".d" for flop, labels in zip(model.flops, model.capture_taint) if labels}
+    unknown_points |= {name for name in model.outputs if model.taint.get(model.net[name])}
+    compared = [name for name in outputs if name not in unknown_points]
     # 1. Fault's own vectors: reproduce every golden, then drop what they detect.
-    universe = [fault for fault in range(2 * len(model.sites)) if model.sites[fault // 2] not in model.clock_sites]
+    undecided = {}
+    universe = []
+    for fault in range(2 * len(model.sites)):
+        if model.sites[fault // 2] in model.clock_sites:
+            continue
+        labels = model.unknown_reach(fault)
+        if labels:
+            undecided[fault] = labels
+        else:
+            universe.append(fault)
     remaining = set(universe)
     mismatches = 0
     for _, chunk in _words(patterns):
@@ -715,10 +933,16 @@ def topup(netlist_text, top, liberty_paths, document, *, clock, fixed, work, see
         value, captured = model.good(pi, load, M)
         got = _observe(model, value, captured, outputs, len(chunk))
         for bit, pattern in enumerate(chunk):
-            mismatches += sum(((got[name] >> bit) & 1) != pattern[2][name] for name in outputs)
+            mismatches += sum(((got[name] >> bit) & 1) != pattern[2][name] for name in compared)
         detected = model.detect(sorted(remaining), value, captured, M)
         remaining -= {fault for fault, mask in detected.items() if mask}
-    report.update(faults=2 * len(model.sites), clock_network_faults=2 * len(model.sites) - len(universe),
+    cost = {}
+    for labels in undecided.values():
+        for label in labels:
+            cost[label] = cost.get(label, 0) + 1
+    report.update(faults=2 * len(model.sites), clock_network_faults=2 * len(model.sites) - len(universe) - len(undecided),
+                  undecided_unknown_source=len(undecided), undecided_faults_by_source=dict(sorted(cost.items())),
+                  observation_points_unknown=sorted(unknown_points),
                   fault_vectors=len(patterns), golden_mismatches=mismatches,
                   undetected_by_fault_vectors=len(remaining))
     if mismatches:
@@ -744,7 +968,11 @@ def topup(netlist_text, top, liberty_paths, document, *, clock, fixed, work, see
         for fault in targets:
             if fault not in remaining or any(item[3] == fault for item in batch):
                 continue
-            built = miter(model, fault, {name: value for name, value in held.items()})
+            try:
+                built = miter(model, fault, held)
+            except UnknownSource:
+                aborted.append(fault)
+                continue
             if built is None:
                 untestable.append(fault)
                 remaining.discard(fault)
@@ -793,9 +1021,10 @@ def topup(netlist_text, top, liberty_paths, document, *, clock, fixed, work, see
     report.update(status="PASS", generated_vectors=len(generated), kept_vectors=len(kept),
                   targeted=len(targets), untestable_under_frame_constraints=len(untestable),
                   newly_detected=len(set(targets) - set(untestable) - need - set(aborted)),
-                  aborted=len(aborted), left_undetected_by_frame_model=sorted(model.sites[f // 2] + (" sa1" if f % 2 else " sa0")
-                                                                             for f in need | set(aborted)),
-                  untestable_faults=sorted(model.sites[f // 2] + (" sa1" if f % 2 else " sa0") for f in untestable),
+                  aborted=len(aborted),
+                  left_undetected_by_frame_model=sorted(_fault_name(model, f) for f in need | set(aborted)),
+                  untestable_faults=sorted(_fault_name(model, f) for f in untestable),
+                  undecided_faults=sorted(_fault_name(model, f) for f in undecided),
                   frame_model_detected=len(universe) - len(need) - len(untestable) - len(set(aborted) - need),
                   seconds=round(time.monotonic() - started, 1))
     out = dict(document)
