@@ -3371,7 +3371,11 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
             (drivers if pin in info.get("outputs", ()) else loads).setdefault(net, []).append((name, pin))
     opaque = {net for name, cell in cell_of.items() if not logic.get(cell, {}).get("outputs")
               for net in pins[name].values()}
-    aliases, unread_assigns = _assign_aliases(body, driven={*drivers, *opaque})
+    driving_ports = {bit for port in ports if port["direction"] != "output"
+                     for bit in ([port["name"]] if port["left"] is None else
+                                 [f"{port['name']}[{index}]" for index in range(min(port["left"], port["right"]),
+                                                                              max(port["left"], port["right"]) + 1)])}
+    aliases, unread_assigns = _assign_aliases(body, driven={*drivers, *opaque, *driving_ports})
     for target, source in aliases:
         if isinstance(source, str):
             loads.setdefault(source, []).append((None, target))
@@ -3459,7 +3463,7 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
 def _uncommented(text):
     """Verilog text with its // and /* */ comments, (* *) attributes and strings blanked, read left
     to right so that an escaped identifier stays whole and a comment mark inside a string does not count."""
-    return re.sub(r'(\\\S+)|"(?:\\.|[^"\\])*"|\(\*(?:"(?:\\.|[^"\\])*"|[^"])*?\*\)|//[^\n]*|/\*.*?\*/',
+    return re.sub(r'(\\\S+)|"(?:\\.|[^"\\])*"|\(\*(?!\s*\))(?:"(?:\\.|[^"\\])*"|[^"])*?\*\)|//[^\n]*|/\*.*?\*/',
                   lambda match: match[1] or " ", text, flags=re.S)
 
 

@@ -199,6 +199,19 @@ def test_an_assign_is_not_followed_past_another_reader_or_driver(decl, body, exp
     assert grader.structural_classes(netlist, "chip", list(expected), logic, ["f0"]) == expected
 
 
+@pytest.mark.parametrize("port, value", [
+    pytest.param("inout", 0, id="inout port redeclared as a wire"),
+    pytest.param("input", 1, id="input port redeclared as a wire"),
+])
+def test_an_assign_onto_an_input_or_inout_port_is_not_followed(port, value):
+    # `@(*)` is an event control, not an attribute: it must not hide the port declaration that follows it
+    netlist = (f"module chip (clk, a, y, so, io);\n  input clk;\n  input a;\n  output y;\n  output so;\n"
+               f"  reg r;\n  always @(*) r = a;\n  {port} io;\n  (* keep *) wire k;\n  wire io;\n"
+               f"  BUF b0 (.I(io), .Z(y));\n  assign io = 1'b{value};\n  FF f0 (.D(clk), .CLK(clk), .Q(so));\nendmodule\n")
+    faults = [f"io sa{value}", f"b0.I sa{value}"]
+    assert grader.structural_classes(netlist, "chip", faults, ALIAS_LOGIC, ["f0"]) == dict.fromkeys(faults)
+
+
 def test_an_assign_the_grader_cannot_read_excludes_nothing():
     netlist = _alias_chip("  BUF b1 (.I(a), .Z(n1));\n  assign y = n1 ^ clk;\n  FF f0 (.D(a), .CLK(clk), .Q(so));")
     assert grader.structural_classes(netlist, "chip", ["b1.Z sa0", "b1.I sa1"], ALIAS_LOGIC, ["f0"]) == {
