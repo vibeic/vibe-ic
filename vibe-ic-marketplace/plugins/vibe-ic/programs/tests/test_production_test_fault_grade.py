@@ -76,6 +76,60 @@ def test_tie_output_feeding_only_unread_pins_needs_a_parametric_test():
     assert classes["tl.ZN sa1"] == "needs_pad_parametric_test"
 
 
+ALIAS_LOGIC = {**LOGIC, "TIE_HI": {"outputs": {"Z"}, "constant_outputs": {"Z": 1}, "buffer_outputs": {},
+                                   "unread_inputs": set()}}
+
+
+def _alias_chip(body, ports="output y;"):
+    return f"module chip (clk, a, y, so);\n  input clk;\n  input a;\n  {ports}\n  output so;\n{body}\nendmodule\n"
+
+
+def test_an_assign_carries_a_tie_to_an_output_port():
+    netlist = _alias_chip("  TIE_LO tl (.ZN(t0));\n  FF f0 (.D(a), .CLK(clk), .Q(so));\n  assign y = t0;")
+    classes = grader.structural_classes(netlist, "chip", ["tl.ZN sa1", "tl.ZN sa0", "y sa0", "y sa1"],
+                                        ALIAS_LOGIC, ["f0"])
+    assert classes["tl.ZN sa1"] is None              # the port sees it through the assign
+    assert classes["tl.ZN sa0"] == "tied"
+    assert classes["y sa0"] == "tied"                # the port carries the tie's constant
+    assert classes["y sa1"] is None
+
+
+def test_an_assign_inside_a_buffer_chain_reaches_a_scan_flop():
+    netlist = _alias_chip("  BUF b1 (.I(a), .Z(n1));\n  assign n2 = n1;\n  BUF b2 (.I(n2), .Z(n3));\n"
+                          "  FF f0 (.D(n3), .CLK(clk), .Q(so));\n  assign y = so;")
+    faults = ["a sa0", "b1.I sa1", "b1.Z sa0", "b2.I sa0"]
+    assert grader.structural_classes(netlist, "chip", faults, ALIAS_LOGIC, ["f0"]) == dict.fromkeys(faults)
+
+
+def test_an_assign_from_a_constant_ties_its_net():
+    netlist = _alias_chip("  assign k = 1'b1;\n  BUF b1 (.I(k), .Z(n1));\n  AND2 g0 (.A1(a), .A2(n1), .Z(y));\n"
+                          "  FF f0 (.D(a), .CLK(clk), .Q(so));")
+    classes = grader.structural_classes(netlist, "chip", ["b1.I sa1", "b1.Z sa1", "b1.Z sa0", "g0.A2 sa1"],
+                                        ALIAS_LOGIC, ["f0"])
+    assert classes == {"b1.I sa1": "tied", "b1.Z sa1": "tied", "b1.Z sa0": None, "g0.A2 sa1": "tied"}
+
+
+@pytest.mark.parametrize("assigns", [
+    "  assign y[1] = h;\n  assign y[0] = n;",
+    "  assign {y[1], y[0]} = {h, n};",
+    "  assign y = {h, n};",
+    "  assign y[1:0] = {h, n};",
+])
+def test_bus_bit_select_and_concatenation_assigns_are_wires(assigns):
+    netlist = _alias_chip("  TIE_HI th (.Z(h));\n  BUF b1 (.I(a), .Z(n));\n  FF f0 (.D(a), .CLK(clk), .Q(so));\n"
+                          + assigns, ports="output [1:0] y;")
+    faults = ["th.Z sa0", "th.Z sa1", "b1.Z sa0", "y[1] sa1", "y[1] sa0", "y[0] sa1"]
+    assert grader.structural_classes(netlist, "chip", faults, ALIAS_LOGIC, ["f0"]) == {
+        "th.Z sa0": None, "th.Z sa1": "tied", "b1.Z sa0": None,
+        "y[1] sa1": "tied", "y[1] sa0": None, "y[0] sa1": None}
+
+
+def test_an_assign_the_grader_cannot_read_excludes_nothing():
+    netlist = _alias_chip("  BUF b1 (.I(a), .Z(n1));\n  assign y = n1 ^ clk;\n  FF f0 (.D(a), .CLK(clk), .Q(so));")
+    assert grader.structural_classes(netlist, "chip", ["b1.Z sa0", "b1.I sa1"], ALIAS_LOGIC, ["f0"]) == {
+        "b1.Z sa0": None, "b1.I sa1": None}
+
+
 def test_coverage_bounds_keep_unclassified_faults_in_the_lower_bound():
     lower, upper = grader.coverage_bounds(total=100, detected=80, undetectable_in_design=10, not_proven=5)
     assert lower == pytest.approx(100 * 80 / 90)

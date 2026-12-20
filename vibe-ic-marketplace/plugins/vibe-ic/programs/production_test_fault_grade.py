@@ -2953,14 +2953,16 @@ def transition_fault_classes(netlist_text, top, logic, scan_chains, *, control_p
 def structural_classes(netlist_text, top, faults, logic, chain_cells):
     """Classify faults by plain connectivity, without a solver.
 
-    tied: the site's net carries a constant (a tie output, followed through
-      buffers only) and the fault sticks it at that same value.
+    tied: the site's net carries a constant (a tie output or an assigned
+      constant, followed through buffers only) and the fault sticks it at
+      that same value.
     unobservable: the fault's effect has no path, through pins the cells'
       Liberty functions read, to a scan-chain flop or an output port.
     needs_pad_parametric_test: a pin no Liberty function reads, on a tied net,
       stuck at the opposite value; or a tie output stuck at the opposite value
       whose every load is such a pin. Only a parametric test sees these.
-    Anything else is None (not classified here).
+    Anything else is None (not classified here). A continuous assign is a
+    wire: its right-hand side drives its left-hand side for both rules.
     """
     import sdf_gate_sim as native
 
@@ -2975,7 +2977,11 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
         info = logic.get(statement[1], {})
         for pin, net in pins[name].items():
             (drivers if pin in info.get("outputs", ()) else loads).setdefault(net, []).append((name, pin))
-    constant = {}
+    aliases, unread_assigns = _assign_aliases(body)
+    for target, source in aliases:
+        if isinstance(source, str):
+            loads.setdefault(source, []).append((None, target))
+    constant = {target: source for target, source in aliases if source in (0, 1)}
     for name, cell in cell_of.items():
         for pin, value in logic.get(cell, {}).get("constant_outputs", {}).items():
             if pin in pins[name]:
@@ -2983,6 +2989,10 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
     changed = True
     while changed:
         changed = False
+        for target, source in aliases:
+            if isinstance(source, str) and source in constant and target not in constant:
+                constant[target] = constant[source]
+                changed = True
         for name, cell in cell_of.items():
             for out, source in logic.get(cell, {}).get("buffer_outputs", {}).items():
                 net, feed = pins[name].get(out), pins[name].get(source)
@@ -2995,9 +3005,14 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
                    and port["left"] is not None
                    for bit in range(min(port["left"], port["right"]), max(port["left"], port["right"]) + 1)}
     observable |= {net for name in chain if name in pins for net in pins[name].values()}
+    observable |= unread_assigns
     changed = True
     while changed:
         changed = False
+        for target, source in aliases:
+            if isinstance(source, str) and target in observable and source not in observable:
+                observable.add(source)
+                changed = True
         for name, cell in cell_of.items():
             if name in chain:
                 continue
@@ -3013,7 +3028,7 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
 
     def unread_load(item):
         name, pin = item
-        return pin in logic.get(cell_of[name], {}).get("unread_inputs", ())
+        return name is not None and pin in logic.get(cell_of[name], {}).get("unread_inputs", ())
 
     classes = {}
     for fault in faults:
@@ -3040,6 +3055,74 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
             verdict = "unobservable"
         classes[fault] = verdict
     return classes
+
+
+def _assign_aliases(body):
+    """([(target bit, source bit, 0, 1 or None)], names an unread assign mentions).
+
+    Reads the continuous assigns netlist writers emit: a net, a bit- or part-select, a
+    constant and concatenations of these, matched bit by bit from the right as Verilog
+    assigns them. An x/z constant bit drives nothing (None). An assign with any other
+    expression is not followed; every name it mentions is returned instead, so that the
+    caller can keep what it reads observable."""
+    widths = {name.strip(): (int(left), int(right)) for left, right, names in re.findall(
+        r"^\s*(?:input|output|inout|wire|reg)\s+(?:wire\s+)?\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]\s*([^;]+);", body, re.M)
+        for name in names.split(",")}
+
+    def selected(name, high, low):
+        space = " " if name.startswith("\\") else ""
+        step = -1 if high >= low else 1
+        return [f"{name}{space}[{bit}]" for bit in range(high, low + step, step)]
+
+    def split(text):
+        parts, depth, start = [], 0, 0
+        for index, char in enumerate(text):
+            depth += (char == "{") - (char == "}")
+            if char == "," and depth == 0:
+                parts.append(text[start:index])
+                start = index + 1
+        return parts + [text[start:]]
+
+    def bits(text):
+        text = text.strip()
+        if text.startswith("{") and text.endswith("}"):
+            inner = text[1:-1].strip()
+            repeat = re.fullmatch(r"(\d+)\s*\{(.*)\}", inner, re.S)
+            parts = [bits(part) for part in split(repeat[2] if repeat else inner)]
+            if any(part is None for part in parts):
+                return None
+            return [bit for part in parts for bit in part] * (int(repeat[1]) if repeat else 1)
+        number = re.fullmatch(r"(?:(\d*)\s*'\s*[sS]?([bBoOhHdD])\s*)?([0-9a-fA-FxXzZ?_]+)", text)
+        if number and (number[2] or number[3].isdigit()):
+            size, base, digits = int(number[1] or 32), (number[2] or "d").lower(), number[3].replace("_", "").lower()
+            if base == "d":
+                if not digits.isdigit():
+                    return None
+                value = [int(bit) for bit in bin(int(digits))[2:]]
+            else:
+                step = {"b": 1, "o": 3, "h": 4}[base]
+                value = [None if digit in "xz?" else int(bit) for digit in digits
+                         for bit in (digit * step if digit in "xz?" else format(int(digit, 16), f"0{step}b"))]
+            return ([0] * size + value)[-size:]
+        select = re.fullmatch(r"(\\\S+|[A-Za-z_][\w$]*)\s*(?:\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\])?", text)
+        if not select:
+            return None
+        name, high, low = select[1], select[2], select[3]
+        if high is None:
+            return selected(name, *widths[name]) if name in widths else [name]
+        return selected(name, int(high), int(high if low is None else low))
+
+    aliases, unread = [], set()
+    for target, source in re.findall(r"\bassign\s+((?:\\\S+\s|[^=;])+?)\s*=\s*((?:\\\S+\s|[^;])+?)\s*;", body):
+        left, right = bits(target), bits(source)
+        if left is None or right is None or not all(isinstance(bit, str) for bit in left):
+            for name, bit in re.findall(r"(\\\S+|[A-Za-z_][\w$]*)(?:\s*\[\s*(\d+)\s*[\]:])?", source):
+                unread.update([name, *selected(name, *widths[name])] if name in widths else [name])
+                if bit:
+                    unread.update(selected(name, int(bit), int(bit)))
+            continue
+        aliases += zip(left, ([0] * len(left) + right)[-len(left):])
+    return aliases, unread
 
 
 def _strobes(native):
