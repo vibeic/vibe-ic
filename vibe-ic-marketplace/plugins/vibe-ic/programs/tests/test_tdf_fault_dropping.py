@@ -106,6 +106,10 @@ def test_fault_dropping_detects_the_single_target_set_natively(tmp_path):
                                         single_dir, {"en": 1}, None, 30, None, tmp_path)
     simulator = LocFaultSimulation(tdf._native_fault_module(tmp_path, "flat.v", top, 30, scalarize=True),
                                    ports, faults)
+    targets = [i for i, (_, _, status) in enumerate(single[0]) if status == "DET"]
+    selected = tdf.ordered_cover(tmp_path, single[5], simulator, targets, len(faults))
+    assert {i for model in selected for i in simulator.hits(
+        tmp_path / model["path"], range(len(faults)))} == set(targets)
     dropping_dir = tdf._native_model_directory(tmp_path, tmp_path)
     dropping = tdf._fault_dropping_batches(tmp_path, "flat.v", "miter.v", top, faults, names, simulator,
                                            ports, dropping_dir, {"en": 1}, None, 30, None, tmp_path)
@@ -339,6 +343,7 @@ def test_generation_command_carries_the_flag_only_when_set(tmp_path, monkeypatch
                                   margin_ns=4.0, **({"fault_dropping": True} if flag else {}))
     assert ("fault_dropping" in seen[0]) is flag
     assert ("--fault-dropping" in argvs[0]) is flag
+    assert ("--compact-loc" in argvs[0]) is not flag
 
 
 # ---- The logic simulator against an independent two-frame reference on random circuits. ----
@@ -439,3 +444,21 @@ def test_logic_simulator_matches_an_independent_reference_on_random_circuits(tmp
         assert got == expected
         detections += len(expected)
     assert detections > 100  # the sample exercises real detections, not only empty sets
+
+
+def test_ordered_cover_preserves_target_identity_and_tester_order(tmp_path):
+    models = [{"path": str(i)} for i in range(4)]
+
+    class Simulation:
+        def hits(self, path, candidates):
+            return hits[int(path.name)]
+
+    hits = [[0, 2], [2], [2, 3, 4], [4]]
+    select = lambda: tdf.ordered_cover(tmp_path, models, Simulation(), [0, 2, 3, 4], 5)
+    assert select() == [models[0], models[2]]
+    hits[1] = [1]  # Same count, different direction.
+    with pytest.raises(ValueError, match="SAT targets"):
+        select()
+    hits[1] = [1, 2]  # A target outside the native detected set.
+    with pytest.raises(ValueError, match="SAT targets"):
+        select()

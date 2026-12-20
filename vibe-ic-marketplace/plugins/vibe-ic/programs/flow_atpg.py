@@ -425,7 +425,7 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
 
 
 def transition(project, directory, *, state, config, canonical_report=True, fault_dropping=False,
-               require_full_population=False):
+               require_full_population=False, compact_loc=False):
     from flow_native_adapters import Commands
 
     state, config = state or {}, config or {}
@@ -450,6 +450,13 @@ def transition(project, directory, *, state, config, canonical_report=True, faul
         # Only Step 73's pattern generation passes this (_native_small_delay, metrics discarded);
         # rows judged on this logic coverage (Step 40) never do: dropped faults are simulated, not proven.
         argv.append("--fault-dropping")
+    elif compact_loc:
+        # Both SDD and final replay generate the tester program. Explicit
+        # witness spans address the original model ordinals.
+        from sdd_report import read
+        observations = read(project / "input/sdd_observations.json")
+        if not observations.get("loc_witnesses"):
+            argv.append("--compact-loc")
     for library in libraries:
         argv += ["--liberty", library]
     try:
@@ -906,7 +913,7 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
             native_sdf._check_sdf_state_owner(project, deck, state["nl"], corner, deck.read_text())
         (folder / "atpg").mkdir(parents=True)
         generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False,
-                                **({"fault_dropping": True} if fault_dropping else {}))
+                                compact_loc=True, **({"fault_dropping": True} if fault_dropping else {}))
         failed = [item for item in generation.get("native_steps", []) if item["status"] != "PASS"]
         report = json.loads((folder / "atpg/transition_fault_atpg_run.json").read_text())
         if failed or report.get("verdict") != "PASS":
@@ -1743,7 +1750,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
                 details.append("Transition patterns generated on the final implementation; early coverage retained.")
                 native_folder.mkdir()
                 generation = transition(project, native_folder, state=state, config=config,
-                                        canonical_report=False)
+                                        canonical_report=False, compact_loc="small_delay" in required)
                 missing.extend(step for step in generation.get("native_steps", []) if step["status"] != "PASS")
                 source = native_folder / "transition_fault_atpg_run.json"
             else:
