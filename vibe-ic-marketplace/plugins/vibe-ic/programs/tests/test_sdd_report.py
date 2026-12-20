@@ -251,3 +251,12 @@ def test_selection_uses_the_actual_pattern_ids_and_grade(tmp_path, case):
     if case == "complete":
         expected["selection_optimal"] = True
     assert metrics.get("sdd_native_pattern_counts", {}) == expected
+
+
+def test_generated_count_is_the_full_set_before_the_loc_cover(tmp_path):
+    put(tmp_path / "transition", GENERATION, {"verdict": "PASS", "launch_capture_pattern_count": 433,
+                                              "loc_compaction": {"original": 6705, "selected": 433}})
+    metrics = read_observations([tmp_path / "sdd_coverage.json"], project=tmp_path)
+    assert metrics["sdd_native_pattern_counts"] == {"generated": 6705, "loc_cover": 433}
+    text, html = render(metrics)
+    assert "generated=6705, kept as LOC cover=433, serial read back=NOT_MEASURED" in text

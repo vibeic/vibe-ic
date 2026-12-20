@@ -462,3 +462,99 @@ def test_ordered_cover_preserves_target_identity_and_tester_order(tmp_path):
     hits[1] = [1, 2]  # A target outside the native detected set.
     with pytest.raises(ValueError, match="SAT targets"):
         select()
+
+
+def test_loc_compaction_keeps_the_original_models_on_any_failure(tmp_path):
+    pytest.importorskip("librelane")
+    from librelane.steps import StepException
+
+    models = [{"path": "0"}, {"path": "1"}]
+    results = [("a", "str", "DET"), ("a", "stf", "DET"), ("b", "str", "RED")]
+
+    class Simulation:
+        def hits(self, path, candidates):
+            return hits[int(path.name)]
+
+    hits = [[0], [0, 1]]
+    assert tdf.loc_compaction(tmp_path, models, Simulation, results, 3) == (
+        [models[1]], {"original": 2, "selected": 1})
+    hits[1] = [1, 2]  # Detects a fault outside the SAT-detected set.
+    selected, record = tdf.loc_compaction(tmp_path, models, Simulation, results, 3)
+    assert selected is models and record.startswith("Original models retained: LOC simulation disagrees")
+    for error in (OSError("no core"), StepException("yosys failed")):
+        def broken():
+            raise error
+        selected, record = tdf.loc_compaction(tmp_path, models, broken, results, 3)
+        assert selected is models and record == f"Original models retained: {error}"
+
+
+@pytest.mark.parametrize("witnesses", [False, True])
+def test_explicit_loc_witnesses_keep_the_original_models(tmp_path, monkeypatch, witnesses):
+    pytest.importorskip("librelane")
+    import flow_atpg
+
+    adapters = adapters_module()
+    argvs = []
+    monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *args: ("cells.lib",))
+    monkeypatch.setattr(flow_atpg, "_capture_controls", lambda *args: {})
+    monkeypatch.setattr(adapters.Commands, "run", lambda self, argv, **kwargs: argvs.append(list(map(str, argv))))
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input/sdd_observations.json").write_text(
+        json.dumps({"loc_witnesses": "results/witnesses.json"} if witnesses else {}))
+    (tmp_path / "n.v").write_text("module core; endmodule")
+    flow_atpg.transition(tmp_path, tmp_path, state={"nl": str(tmp_path / "n.v")},
+                         config={"CLOCK_PORT": "clk", "DESIGN_NAME": "core"}, compact_loc=True)
+    assert ("--compact-loc" in argvs[0]) is not witnesses
+
+
+@pytest.mark.parametrize("models", [["transition"], ["transition", "small_delay"]])
+def test_step98_compacts_only_for_a_small_delay_requirement(tmp_path, monkeypatch, models):
+    pytest.importorskip("librelane")
+    import flow_atpg
+
+    seen = []
+    monkeypatch.setattr("atpg_pattern_replay._context", lambda *args: None)
+    monkeypatch.setattr(flow_atpg, "transition", lambda *args, **kwargs: seen.append(kwargs) or {})
+    monkeypatch.setattr(flow_atpg, "path_delay", lambda *args, **kwargs: {}, raising=False)
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {"fault_models": models}}))
+    flow_atpg._native_pattern_manifest(tmp_path, tmp_path / "final", state={}, config={})
+    assert seen[0]["compact_loc"] is ("small_delay" in models)
+
+
+def _selection_report(tmp_path, data, compaction, folder):
+    (tmp_path / folder).mkdir()
+    models = []
+    for index, content in enumerate(data):
+        (tmp_path / folder / f"{index}.v").write_text(content)
+        models.append({"path": f"{folder}/{index}.v"})
+    return {"loc_compaction": compaction, "native_two_pattern_models": {"models": models}}
+
+
+def test_step98_refuses_a_small_delay_claim_for_a_set_step73_did_not_grade(tmp_path):
+    import flow_atpg
+
+    graded = flow_atpg._loc_selection(tmp_path, _selection_report(tmp_path, ["A", "B"], {"original": 3, "selected": 2}, "step73"))
+    step = flow_atpg._graded_selection_step(tmp_path, graded)
+    assert step["status"] == "NOT_MEASURED" and "no readable record" in step["detail"]
+    record = tmp_path / flow_atpg.SDD_GRADED_SELECTION
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps(graded))
+    # Step 98 regenerates its own model files; identical bytes in another folder are the same set.
+    same = _selection_report(tmp_path, ["A", "B"], {"original": 3, "selected": 2}, "step98")
+    assert flow_atpg._graded_selection_step(tmp_path, flow_atpg._loc_selection(tmp_path, same)) is None
+    for shipped in (_selection_report(tmp_path, ["A", "C"], {"original": 3, "selected": 2}, "bytes"),
+                    _selection_report(tmp_path, ["A", "B", "C"], "Original models retained: x", "fallback")):
+        step = flow_atpg._graded_selection_step(tmp_path, flow_atpg._loc_selection(tmp_path, shipped))
+        assert step["status"] == "NOT_MEASURED" and "differ from the set Step 73 graded" in step["detail"]
+
+
+def test_loc_note_discloses_generated_kept_and_fallback():
+    import flow_atpg
+
+    assert "6705 generated, 433 kept" in flow_atpg._loc_note(
+        {"loc_compaction": {"original": 6705, "selected": 433}, "launch_capture_pattern_count": 433})
+    assert "all 9 generated kept (Original models retained: why)" in flow_atpg._loc_note(
+        {"loc_compaction": "Original models retained: why", "launch_capture_pattern_count": 9})
+    assert "no compaction attempted" in flow_atpg._loc_note({"launch_capture_pattern_count": 9})

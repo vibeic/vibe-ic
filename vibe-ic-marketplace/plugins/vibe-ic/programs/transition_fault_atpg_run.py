@@ -1696,6 +1696,18 @@ def ordered_cover(project, models, simulator, targets, fault_count):
     return [models[i] for i in sorted(keep)]
 
 
+def loc_compaction(project, models, simulation, results, fault_count):
+    """(models to export, record). Any failure keeps the original models and says why."""
+    from librelane.steps import StepException
+
+    try:
+        targets = [i for i, (_, _, verdict) in enumerate(results) if verdict == "DET"]
+        selected = ordered_cover(project, models, simulation(), targets, fault_count)
+    except (OSError, ValueError, KeyError, TypeError, StepException) as exc:
+        return models, f"Original models retained: {exc}"
+    return selected, {"original": len(models), "selected": len(selected)}
+
+
 def _fault_dropping_batches(project, flat_rel, miter_rel, top, faults, inputs, simulator, model_ports,
                             model_directory, capture_controls, sat_seconds, timeout, pdk_dir, tdf_dir):
     """Target the first fault not yet detected with the same single-target LOC query,
@@ -2020,18 +2032,12 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
         return 1, base
 
     if compact_loc and not fault_dropping and len(models) > 1 and not model_ports["missing_models"]:
-        from librelane.steps import StepException
         from tdf_logic_sim import LocFaultSimulation
 
-        try:
-            core = _native_fault_module(project, flat_rel, _top, timeout, pdk_dir, scalarize=True)
-            simulator = LocFaultSimulation(core, model_ports, faults)
-            targets = [i for i, (_, _, verdict) in enumerate(results) if verdict == "DET"]
-            selected = ordered_cover(project, models, simulator, targets, len(faults))
-        except (OSError, ValueError, KeyError, TypeError, StepException) as exc:
-            base["loc_compaction"] = f"Original models retained: {exc}"
-        else:
-            base["loc_compaction"] = {"original": len(models), "selected": len(selected)}
+        simulation = lambda: LocFaultSimulation(
+            _native_fault_module(project, flat_rel, _top, timeout, pdk_dir, scalarize=True), model_ports, faults)
+        selected, base["loc_compaction"] = loc_compaction(project, models, simulation, results, len(faults))
+        if isinstance(base["loc_compaction"], dict):
             models = model_ports["models"] = selected
 
     cov = coverage_math(det, red, abort)
