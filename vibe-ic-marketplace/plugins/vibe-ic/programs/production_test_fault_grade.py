@@ -551,6 +551,8 @@ def not_excited_faults(model, sites, selections, flags):
 
 
 NOT_EXCITED_LABEL = "undetected, not excited by the program"
+# The not-excited source the static screen books (small_delay_screen); the monitored control is another.
+HELD_SOURCE = "held by the program"
 
 
 def book_not_excited(report, faults, *, source, rule=None, why=None):
@@ -2485,7 +2487,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                          rule="no assignment of the site changes to the faulted value or to X/Z (transition), "
                               "the net only ever holds the stuck value (stuck-at)")
     if screen_applied:
-        book_not_excited(report, held, source="held by the program",
+        book_not_excited(report, held, source=HELD_SOURCE,
                          rule="the site is driven only by tester inputs held at one level for the whole program "
                               "and by tie cells, through combinational cells")
     if golden_only:

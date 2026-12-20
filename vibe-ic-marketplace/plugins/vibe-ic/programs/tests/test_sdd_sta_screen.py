@@ -228,6 +228,28 @@ def test_a_missed_floor_simulates_every_fault(monkeypatch, tmp_path, target):
     assert flow_atpg._screen_misses_floor(tmp_path, graded, grade_dir) is False
 
 
+def test_only_the_screen_triggers_the_full_grade(monkeypatch, tmp_path):
+    """The monitored not-excited control books faults with or without the screen, so its booking
+    alone never reruns the grade; a held booking or a slack-screened fault does."""
+    import flow_atpg
+
+    monkeypatch.setattr(flow_atpg, "coverage_target", lambda *_: 10.0)
+    graded = {"production_test_transition_coverage_lower": 3.0}
+    grade_dir = tmp_path / "sdd_fault_grade"
+    grade_dir.mkdir()
+
+    def booked(*sources):
+        report = {"sta_screened_fault_ids": []}
+        for source, ids in sources:
+            grader.book_not_excited(report, ids, source=source)
+        (grade_dir / "production_test_grade.json").write_text(json.dumps(report))
+        return flow_atpg._screen_misses_floor(tmp_path, graded, grade_dir)
+
+    assert booked(("monitored fault-free control", [4, 5])) is False
+    assert booked(("monitored fault-free control", [4, 5]), (grader.HELD_SOURCE, [])) is False
+    assert booked(("monitored fault-free control", [4, 5]), (grader.HELD_SOURCE, [6])) is True
+
+
 def test_step_73_screens_by_default(monkeypatch, tmp_path):
     import flow_atpg
     import flow_native_adapters
