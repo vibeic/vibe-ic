@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 762
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 762)
+- **Total programs (excluding helpers / shims):** 763
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 763)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 761 |
+| `any` | 762 |
 
 ## Alphabetical listing
 
@@ -165,6 +165,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `catalog_synth_safe_params_check` | any | — | Step 1: every elaborated catalog-IP instance carries its synth-safe values. |
 | `cdc_async_input_check` | any | — | deterministic compliance check derived from <chip-class> v040 debug. |
 | `cdc_signoff` | any | — | Clock-domain crossings after routing: OpenSTA cross-check and synchroniser MTBF. |
+| `cell_model_zero_delay` | any | — | Remove the delays of Verilog gate and switch primitives from a cell model handed to Fault's stuck-at fault simulation. |
 | `cellular_automaton_synth` | any | — | cellular_automaton_synth |
 | `child_input_prepare` | any | — | Prepare physical child inputs from the native, parent-bound port interface. |
 | `clause_smoke_tb` | any | — | ORGANIC #740 (G2) [chip-AGNOSTIC] |
@@ -814,7 +815,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (761 programs)
+### `any` (762 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -955,6 +956,7 @@ _(no programs in this group)_
 - `catalog_synth_safe_params_check` — Step 1: every elaborated catalog-IP instance carries its synth-safe values.
 - `cdc_async_input_check` — deterministic compliance check derived from <chip-class> v040 debug.
 - `cdc_signoff` — Clock-domain crossings after routing: OpenSTA cross-check and synchroniser MTBF.
+- `cell_model_zero_delay` — Remove the delays of Verilog gate and switch primitives from a cell model handed to Fault's stuck-at fault simulation.
 - `cellular_automaton_synth` — cellular_automaton_synth
 - `child_input_prepare` — Prepare physical child inputs from the native, parent-bound port interface.
 - `clause_smoke_tb` — ORGANIC #740 (G2) [chip-AGNOSTIC]
