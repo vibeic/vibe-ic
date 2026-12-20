@@ -4388,7 +4388,7 @@ def _receiver_screen_caps(case, spef, libs, ports, guards):
                     return None
                 cap = min(table[i - 1], record["liberty_f"])
             else:
-                cap = min(record["min_f"], *(t[-1] for t in record["excursion_f"].values()))
+                cap = record["min_f"]  # the same least-step load used by OpenSTA on this switching net
             if not math.isfinite(cap) or cap <= 0:
                 return None
             caps[net, j] = cap
