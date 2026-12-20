@@ -4,10 +4,18 @@ import copy
 import re
 from pathlib import Path
 
+import pytest
+
+import glitch_deck_cache
 import glitch_noise as glitch
 
 VDD = 5.0
 CELL = ".subckt PADIN A OE Y VDD VSS\nM1 Y A VSS VSS nfet\n.ends\n"
+
+
+@pytest.fixture(autouse=True)
+def _simulator(monkeypatch):
+    monkeypatch.setattr(glitch_deck_cache, "simulator_id", lambda executable=None: "ngspice-test 1")
 
 
 def _libs():
@@ -59,17 +67,46 @@ def _measure(tmp_path, run):
                                        tmp_path / "work", run)
 
 
-def test_the_receiver_capacitance_is_the_least_incremental_capacitance_over_vectors_and_bias(tmp_path):
-    # Vector 0 (OE = 0): 10 fF at 0 V rising to 15 fF at VDD; vector 1 (OE = 1) twice that.
-    run, calls = _fake_ngspice(lambda k, v: (1 + k) * (10e-15 + 5e-15 * v / VDD))
+def test_the_receiver_capacitance_is_the_least_incremental_capacitance_over_vectors_bias_and_steps(tmp_path,
+                                                                                                  monkeypatch):
+    # Vector 0 (OE = 0): 10 fF at 0 V rising to 15 fF at VDD, with a narrow 7 fF dip at 3.0-3.1 V that a tenth-of-the-
+    # swing average would hide (it averages to 14.4 fF over its tenth); vector 1 (OE = 1) twice that.
+    def cap(k, v):
+        return (1 + k) * (7e-15 if 3.0 <= v < 3.1 else 10e-15 + 5e-15 * v / VDD)
+    run, calls = _fake_ngspice(cap)
     found = _measure(tmp_path, run)[("PADIN", "A")]
     assert len(calls) == 4 and found["vectors"] == 2  # a fast and a quasi-static ramp, OE in both states
-    assert abs(found["min_f"] - 10.25e-15) < 0.05e-15  # the lowest tenth of the swing, OE = 0
-    assert abs(found["max_f"] - 2 * 14.75e-15) < 0.1e-15
-    assert abs(found["swing_min_f"] - 12.5e-15) < 0.05e-15 and found["liberty_f"] == 38e-15
-    # One-time per content: a second call with the same models and cell reads the cache, no deck.
+    assert abs(found["min_f"] - 7e-15) < 0.01e-15 and found["min_f"] == found["step_min_f"]  # per native step
+    assert abs(found["max_f"] - 2 * 15e-15) < 0.05e-15
+    assert found["liberty_f"] == 38e-15
+    # One-time per content: a second call with the same models, cell and ngspice reads the cache, no deck.
     again, calls2 = _fake_ngspice(lambda k, v: 1e-12)
     assert _measure(tmp_path, again)[("PADIN", "A")]["min_f"] == found["min_f"] and not calls2
+    # Another ngspice: measured again. No ngspice identity: measured, and nothing is cached.
+    monkeypatch.setattr(glitch_deck_cache, "simulator_id", lambda executable=None: "ngspice-test 2")
+    third, calls3 = _fake_ngspice(lambda k, v: 20e-15)
+    assert abs(_measure(tmp_path, third)[("PADIN", "A")]["min_f"] - 20e-15) < 1e-18 and calls3
+
+    def absent(executable=None):
+        raise OSError("ngspice is not on PATH")
+    monkeypatch.setattr(glitch_deck_cache, "simulator_id", absent)
+    for value in (21e-15, 22e-15):
+        run, calls = _fake_ngspice(lambda k, v, value=value: value)
+        assert abs(_measure(tmp_path / "noid", run)[("PADIN", "A")]["min_f"] - value) < 1e-18 and calls
+
+
+def test_the_receiver_capacitance_is_never_above_the_liberty_value(tmp_path):
+    run, _ = _fake_ngspice(lambda k, v: 50e-15)
+    found = _measure(tmp_path, run)[("PADIN", "A")]
+    assert found["min_f"] == 38e-15 and abs(found["step_min_f"] - 50e-15) < 1e-18
+
+
+def test_the_cache_key_covers_the_subcircuits_a_cell_instantiates():
+    text = (".subckt PADIN A Y VDD VSS\nXI A Y VDD VSS INBUF\n.ends\n"
+            ".subckt INBUF A Y VDD VSS\nM1 Y A VSS VSS nfet\n.ends\n")
+    closure = glitch._subckt_closure(text, "PADIN")
+    assert "M1 Y A VSS VSS nfet" in closure
+    assert glitch._subckt_closure(text.replace("nfet", "nfet_hv"), "PADIN") != closure
 
 
 def test_only_the_vectors_that_hold_the_three_state_outputs_off_are_measured(tmp_path):
@@ -112,8 +149,21 @@ def test_only_a_characterized_pad_pin_leaves_the_screen_and_the_network_takes_it
     pad["pins"]["A"]["receiver_capacitance_f"] = 9e-15
     spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "b", pdk_holding(100),
                                            pads=frozenset({"PADIN"}))
-    assert "pad_sink_nets" not in next(c for c in cases if c["net"] == "victim")
+    victim = next(c for c in cases if c["net"] == "victim")
+    assert "pad_sink_nets" not in victim and victim["receiver_cap_nets"] == ["aggr"]
     assert glitch._pin_capacitance(libs, sink) == 9e-15
+    # On the victim net a measured IO pin still keeps the case out of the screen.
+    assert next(c for c in cases if c["net"] == "aggr")["pad_sink_nets"] == ["aggr"]
+
+
+def test_a_case_with_a_measured_pad_pin_on_an_aggressor_clears_on_the_aligned_sum_alone():
+    screen = {"U_all_v": {"n": 0.9}, "U_win_v": {"n": 0.3}}
+    assert glitch.screen_value(screen, "n") == 0.3
+    assert glitch.screen_value({**screen, "u_all_only_nets": ["aggr"]}, "n") == 0.9
+    case = {"holding_basis": glitch.HOLDING_LABEL, "receivers": [{"node": "n", "margin_v": 1.0}]}
+    guards = {"g_screen": 0.0, "a_screen_margin_fraction": 0.15}
+    assert glitch.screen_clears(case, screen, guards, 10.0)  # U_win 0.3 + 0.15 is within the margin
+    assert not glitch.screen_clears(case, {**screen, "u_all_only_nets": ["aggr"]}, guards, 10.0)
 
 
 def test_the_sta_liberty_copy_is_all_or_nothing(tmp_path):
@@ -124,14 +174,55 @@ def test_the_sta_liberty_copy_is_all_or_nothing(tmp_path):
                    '      internal_power () {\n        capacitance : 0.5;\n      }\n    }\n'
                    '    pin ("OE") {\n      capacitance : 0.09;\n    }\n  }\n}\n')
     libs = _libs()
-    paths = glitch.receiver_libraries(libs, [lib], {("PADIN", "A"): 9e-15}, tmp_path / "out")
+    paths, marked = glitch.receiver_libraries(libs, [lib], {("PADIN", "A"): 9e-15}, tmp_path / "out")
     text = Path(paths[0]).read_text()
     assert paths[0] != str(lib) and "rise_capacitance : 0.009000;" in text and "capacitance : 0.009000;" in text
     assert "rise_capacitance_range(0.009000,0.009000);" in text and "capacitance : 0.09;" in text
     assert "capacitance : 0.5;" in text  # a nested group keeps its own attribute
-    assert libs[0]["cells"]["PADIN"]["pins"]["A"]["receiver_capacitance_f"] == 9e-15
+    assert marked[0]["cells"]["PADIN"]["pins"]["A"]["receiver_capacitance_f"] == 9e-15
     # A pin the file does not hold: nothing is marked and OpenSTA reads the original files.
     libs = _libs()
-    assert glitch.receiver_libraries(libs, [lib], {("PADIN", "A"): 9e-15, ("PADIN", "PD"): 9e-15},
-                                     tmp_path / "out2") == [str(lib)]
+    paths, marked = glitch.receiver_libraries(libs, [lib], {("PADIN", "A"): 9e-15, ("PADIN", "PD"): 9e-15},
+                                              tmp_path / "out2")
+    assert paths == [str(lib)] and marked == libs
     assert "receiver_capacitance_f" not in libs[0]["cells"]["PADIN"]["pins"]["A"]
+
+
+def test_a_pin_group_on_one_line_is_not_marked_while_opensta_keeps_its_liberty_value(tmp_path):
+    lib = tmp_path / "io.lib"
+    lib.write_text('library (io) {\n  cell ("PADIN") {\n    pin("A") { direction : "input"; capacitance : 0.038; }\n'
+                   '  }\n}\n')
+    assert glitch.liberty_receiver_copy(lib, {("PADIN", "A"): 9e-15}, 1e-12, tmp_path / "copy.lib") is None
+    libs = _libs()
+    paths, marked = glitch.receiver_libraries(libs, [lib], {("PADIN", "A"): 9e-15}, tmp_path / "out")
+    assert paths == [str(lib)] and not glitch._receiver_characterized(marked, {"cell": "PADIN", "pin": "A"})
+
+
+def test_a_corner_group_sharing_the_io_liberty_keeps_its_own_marks(tmp_path):
+    # Two corner groups read the same parsed IO Liberty; only the first has a measurement.
+    lib = tmp_path / "io.lib"
+    lib.write_text('library (io) {\n  cell ("PADIN") {\n    pin ("A") {\n      capacitance : 0.038;\n    }\n  }\n}\n')
+    parsed = _libs()
+    sink = {"cell": "PADIN", "pin": "A"}
+    _, first = glitch.receiver_libraries(parsed, [lib], {("PADIN", "A"): 9e-15}, tmp_path / "g0")
+    paths, second = glitch.receiver_libraries(parsed, [lib], {}, tmp_path / "g1")
+    assert glitch._pin_capacitance(first, sink) == 9e-15 and glitch._receiver_characterized(first, sink)
+    assert paths == [str(lib)] and glitch._pin_capacitance(second, sink) == 38e-15
+    assert not glitch._receiver_characterized(second, sink) and not glitch._receiver_characterized(parsed, sink)
+
+
+def test_the_arrival_windows_span_the_measured_and_the_liberty_run():
+    measured = {"_windows": {"u1/Y": {"rise": (1.0e-9, 2.0e-9), "fall": (1.0e-9, 2.0e-9)}, "u2/Y": {"rise": None}},
+                "_clocks": {"clk": 10e-9}, "_propagated": {"clk"}, "u1/A": (1e-10, 1e-10)}
+    liberty = {"_windows": {"u1/Y": {"rise": (1.1e-9, 2.6e-9), "fall": None}, "u2/Y": {"rise": (1e-9, 2e-9)}},
+               "_unbounded_arrival_pins": {"u3/Y"}}
+    out = glitch.union_windows(measured, liberty)
+    assert out["_windows"]["u1/Y"] == {"rise": (1.0e-9, 2.6e-9), "fall": None}  # only the Liberty run reaches 2.6 ns
+    assert out["_windows"]["u2/Y"]["rise"] is None and out["_unbounded_arrival_pins"] == {"u3/Y"}
+    assert out["u1/A"] == (1e-10, 1e-10)  # the slews stay the measured run's
+    spef = {"nets": {"aggr": {"driver": {"inst": "u1", "pin": "Y"}}}}
+    case = {"state": "low", "aggressors": [{"net": "aggr"}]}
+    assert glitch._window_spans(case, spef, out)[0][0]["aggr"] == (1.0e-9, 2.6e-9)
+    # No Liberty-run windows: no window is used (legality: every placement; no window-limited sum).
+    assert glitch.union_windows(measured, {})["_windows"] is None
+    assert glitch._window_spans(case, spef, glitch.union_windows(measured, {}))[0] is None

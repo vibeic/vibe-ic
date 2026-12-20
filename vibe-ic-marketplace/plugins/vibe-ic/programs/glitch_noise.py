@@ -701,11 +701,21 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
             gaps = _endpoint_gaps(entry, nets, aggressors, components)
             if gaps:
                 case["endpoint_gaps"] = gaps
+            # An IO pad cell without a measured receiver capacitance (receiver_capacitance()) loads these nets: the
+            # screen cannot model it. On the victim net any IO sink counts (that case stays out of the screen).
             pad_nets = [n for n in [net] + [a["net"] for a in aggressors]
-                        if any(s.get("cell") in pads and not _receiver_characterized(libs, s)
+                        if any(s.get("cell") in pads and (n == net or not _receiver_characterized(libs, s))
                                for s in (nets.get(n) or {}).get("sinks", ()))]
-            if pad_nets:  # an IO pad cell without a receiver capacitance loads these nets (the screen cannot model it)
+            if pad_nets:
                 case["pad_sink_nets"] = pad_nets
+            # Aggressor nets that a measured IO pin loads: its least capacitance is the worst side for each
+            # aggressor's own bump and so for the aligned sum U_all, not for the window-limited sum (a slower edge
+            # gives a wider bump and a later arrival), so the screen clears such a case on U_all alone.
+            measured = [a["net"] for a in aggressors
+                        if any(s.get("cell") in pads and _receiver_characterized(libs, s)
+                               for s in (nets.get(a["net"]) or {}).get("sinks", ()))]
+            if measured:
+                case["receiver_cap_nets"] = measured
             case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
                                         max(l["voltage"] for l in libs))
             out.append(case)
@@ -3090,15 +3100,17 @@ def attach_holding_vectors(cases, drivers):
 #: cell's Liberty pin capacitance is not its transistor input loading (gf180mcuD bi_24t A: 38 fF), so a network
 #: that takes it there slows the edge driving the pin and loads the net it is on. The pin is ramped across the full
 #: swing and back, once with the libraries' stimulus edge and once quasi-statically (RECEIVER_CAP_SLOW_S), in every
-#: static vector of the cell's other inputs that holds its three-state outputs off (as deck() holds an IO load); the
-#: charge it takes over each tenth of the swing gives the incremental capacitance. Its minimum over vectors, ramps,
-#: edges and windows is the pin's receiver capacitance: a linear capacitor of that value takes no more charge than the
-#: pin over any excursion.
+#: static vector of the cell's other inputs that holds its three-state outputs off (as deck() holds an IO load). Each
+#: native time step inside a ramp gives the incremental capacitance C(V) = dq / dV of that step. Its minimum over
+#: vectors, ramps, edges and steps, clamped to the Liberty value, is the pin's receiver capacitance: a linear
+#: capacitor of that value takes no more charge than the pin over any excursion of the swing. (On gf180mcuD bi_24t
+#: an output-off vector gave the least at tt, ff_n40 and ss only; output-on vectors are not measured.)
 RECEIVER_CAP_SLOW_S = 2e-9
+#: PWL corners per ramp: ngspice puts a time point at each, so no step straddles a ramp end.
 RECEIVER_CAP_WINDOWS = 10
 #: A pin that draws DC current (more than this fraction of its swing charge over a ramp) is not a capacitance.
 RECEIVER_CAP_DC_FRACTION = 0.01
-RECEIVER_CAP_VERSION = "receiver_capacitance v2"
+RECEIVER_CAP_VERSION = "receiver_capacitance v3 (per-step C(V))"
 
 
 def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, ground, directory, run, workers=1):
@@ -3106,9 +3118,15 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
     (see RECEIVER_CAP_SLOW_S); a pin whose cell has no transistor view, a port that is neither a Liberty signal pin
     nor the core rails (another supply domain), more than 8 other inputs, an incomplete deck or a DC current is left
     out (its Liberty value stays and the screen keeps excluding it). Cached under `directory` by the sha256 of the
-    method, the corner, the models and the cell's subcircuit."""
+    method, the corner, the ngspice identity, the models, the cell's subcircuit with every subcircuit it instantiates
+    and the measured vector set; with no ngspice identity nothing is cached."""
     from concurrent.futures import ThreadPoolExecutor
+    import glitch_deck_cache
     directory = Path(directory)
+    try:
+        simulator = glitch_deck_cache.simulator_id()
+    except OSError:
+        simulator = None
     vdd = max(lib["voltage"] for lib in libs)
     fast = stimulus_edge_s(libs)
     models_text = Path(models_path).read_text(errors="replace")
@@ -3127,14 +3145,6 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
         others = sorted(p for p in ports if p != pin_name and (cell["pins"].get(p) or {}).get("direction") == "input")
         if len(others) > 8:
             return None
-        body = re.search(rf"(?ims)^\.subckt\s+{re.escape(cell_name)}\s.*?^\.ends\b", cells_text)
-        key = hashlib.sha256("\n".join([RECEIVER_CAP_VERSION, repr((vdd, lib.get("temperature"), fast)), pin_name,
-                                        models_text, body[0] if body else ""]).encode()).hexdigest()
-        cached = directory / "receiver_cap" / f"{key}.json"
-        try:
-            return json.loads(cached.read_text())
-        except (OSError, ValueError):
-            pass
 
         def measure(job):
             # One deck per (edge rate, static vector), so the decks run side by side and a slow one holds no other.
@@ -3171,6 +3181,7 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
             if not rows:
                 return None
             times = [r[0] for r in rows]
+            volts = [r[1][0] for r in rows]
             # Charge into the pin (ngspice's source current flows into the + node, here the pin side). The deck
             # integrates by backward Euler, so a step's charge is its end current times its length, exactly.
             current = [r[1][1] for r in rows]
@@ -3182,17 +3193,20 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                 j = min(max(bisect_right(times, t), 1), len(times) - 1)
                 t0, t1_ = times[j - 1], times[j]
                 return series[j - 1] + (series[j] - series[j - 1]) * ((t - t0) / (t1_ - t0) if t1_ > t0 else 0.0)
-            windows, swings = [], []
+            steps, swings = [], []
             for start in (t1, t3):
                 swing = abs(at(start + ramp) - at(start))
                 leak = max(abs(at(start - hold * 0.01, current)), abs(at(start + ramp + hold * 0.99, current)))
                 if not swing or leak * ramp > RECEIVER_CAP_DC_FRACTION * swing:
                     return None
                 swings.append(swing / vdd)
-                step = ramp / RECEIVER_CAP_WINDOWS
-                windows += [abs(at(start + (w + 1) * step) - at(start + w * step)) / (vdd / RECEIVER_CAP_WINDOWS)
-                            for w in range(RECEIVER_CAP_WINDOWS)]
-            return windows, swings
+                # Every native step inside the ramp: C(V) = dq / dV over that step.
+                inside = [j for j in range(1, len(rows)) if times[j - 1] >= start * (1 - 1e-12)
+                          and times[j] <= (start + ramp) * (1 + 1e-12) and volts[j] != volts[j - 1]]
+                if not inside:
+                    return None
+                steps += [abs((charge[j] - charge[j - 1]) / (volts[j] - volts[j - 1])) for j in inside]
+            return steps, swings
 
         # The static vectors with the cell's three-state outputs held off, as deck() holds an IO load (its input
         # loading is what couples): on gf180mcuD bi_24t an enabled output stage gave a larger A loading (ss_125C,
@@ -3207,22 +3221,53 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                 return False
         vectors = list(itertools.product((0, 1), repeat=len(others)))
         vectors = [v for v in vectors if held_off(v)] or vectors
+        key = hashlib.sha256("\0".join([RECEIVER_CAP_VERSION, repr((vdd, lib.get("temperature"), fast)), pin_name,
+                                        repr(others), repr(vectors), simulator or "", models_text,
+                                        _subckt_closure(cells_text, cell_name)]).encode()).hexdigest()
+        cached = directory / "receiver_cap" / f"{key}.json"
+        if simulator is not None:
+            try:
+                return json.loads(cached.read_text())
+            except (OSError, ValueError):
+                pass
         jobs = [(ramp, k, vector) for ramp in (fast, RECEIVER_CAP_SLOW_S) for k, vector in enumerate(vectors)]
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             measured = list(pool.map(measure, jobs))
         valid = all(m is not None for m in measured)
-        windows = [w for m in measured if m for w in m[0]]
+        steps = [w for m in measured if m for w in m[0]]
         swings = [w for m in measured if m for w in m[1]]
-        if not valid or not windows:
+        if not valid or not steps:
             return None
-        record = {"min_f": min(windows), "max_f": max(windows), "swing_min_f": min(swings),
-                  "swing_max_f": max(swings), "vectors": len(vectors), "ramps_s": [fast, RECEIVER_CAP_SLOW_S],
-                  "liberty_f": cell["pins"][pin_name]["capacitance_f"], "key": key}
-        cached.write_text(json.dumps(record))
+        liberty = cell["pins"][pin_name]["capacitance_f"]
+        record = {"min_f": min(min(steps), liberty), "step_min_f": min(steps), "max_f": max(steps),
+                  "swing_min_f": min(swings), "swing_max_f": max(swings), "vectors": len(vectors),
+                  "ramps_s": [fast, RECEIVER_CAP_SLOW_S], "liberty_f": liberty, "key": key}
+        if simulator is not None:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_text(json.dumps(record))
         return record
 
     found = {item: one(item) for item in sorted(pins)}
     return {item: record for item, record in found.items() if record is not None}
+
+
+def _subckt_closure(text, name):
+    """The .subckt body of `name` and of every subcircuit it instantiates (recursively), in a fixed order."""
+    bodies, todo, seen = [], [name.lower()], set()
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        body = re.search(rf"(?ims)^\.subckt\s+{re.escape(current)}\s.*?^\.ends\b", text)
+        if not body:
+            continue
+        bodies.append(body[0])
+        for statement in _spice_statements(body[0]):
+            words = " ".join(line.lstrip("+") for line in statement).split()
+            if words and words[0][:1].lower() == "x":
+                todo += [w.lower() for w in words[1:] if "=" not in w][-1:]
+    return "\n".join(sorted(bodies))
 
 
 def switching_pad_pins(spef, libs, pads):
@@ -3236,15 +3281,18 @@ def switching_pad_pins(spef, libs, pads):
             continue
         for sink in entry["sinks"]:
             _, cell = _cell(libs, sink.get("cell"))
-            if sink.get("cell") in pads and cell and (cell["pins"].get(sink.get("pin")) or {}).get("direction") == "input":
+            pin = (cell["pins"].get(sink.get("pin")) or {}) if cell else {}
+            if sink.get("cell") in pads and pin.get("direction") == "input":
                 found.add((sink["cell"], sink["pin"]))
     return found
 
 
 def receiver_libraries(libs, lib_paths, caps, directory):
-    """Liberty paths for OpenSTA in which every pin of `caps` {(cell, pin): F} states that capacitance, and the parsed
-    `libs` (same order) marked with it (pin["receiver_capacitance_f"]: the screen then models the pin and stops
-    excluding it). All or nothing: when a copy cannot be written, `libs` stay unmarked and the paths unchanged."""
+    """(paths, libraries): Liberty paths for OpenSTA in which every pin of `caps` {(cell, pin): F} states that
+    capacitance, and the parsed `libs` (same order) with those pins marked (pin["receiver_capacitance_f"]: the screen
+    then models the pin and stops excluding it). The marked libraries are copies: `libs` are never changed, so a
+    parsed Liberty shared with another corner group keeps its own marks (or none). All or nothing: when a copy cannot
+    be written, the paths and `libs` come back unchanged."""
     paths, marks = list(map(str, lib_paths)), []
     for k, lib in enumerate(libs):
         mine = {key: value for key, value in caps.items() if key[0] in lib["cells"]}
@@ -3252,22 +3300,55 @@ def receiver_libraries(libs, lib_paths, caps, directory):
             continue
         copy = liberty_receiver_copy(paths[k], mine, lib["cap_f"], Path(directory) / f"{k}_{Path(paths[k]).name}")
         if copy is None:
-            return list(map(str, lib_paths))
+            return list(map(str, lib_paths)), list(libs)
         paths[k] = str(copy)
-        marks += [(lib, key, value) for key, value in mine.items()]
-    for lib, (cell, pin), value in marks:
-        lib["cells"][cell]["pins"][pin]["receiver_capacitance_f"] = value
-    return paths
+        marks += [(k, key, value) for key, value in mine.items()]
+    out = list(libs)
+    for k, (cell, pin), value in marks:
+        if out[k] is libs[k]:
+            out[k] = {**libs[k], "cells": dict(libs[k]["cells"])}
+        cells = out[k]["cells"]
+        if cells[cell] is libs[k]["cells"][cell]:
+            cells[cell] = {**cells[cell], "pins": dict(cells[cell]["pins"])}
+        cells[cell]["pins"][pin] = {**cells[cell]["pins"][pin], "receiver_capacitance_f": value}
+    return paths, out
+
+
+def union_windows(measured, liberty):
+    """`measured` slews (OpenSTA with measured IO receiver capacitances, receiver_libraries()) with every arrival
+    window widened to [earliest, latest] over both runs: the measured (least) capacitance gives the earliest late
+    arrival, the Liberty run a later one, and the real arrival lies between them. A pin or edge one run leaves
+    unbounded stays unbounded. Without the Liberty run's windows no window is used (every placement is legal and
+    the screen has no window-limited sum)."""
+    if measured is None:
+        return None
+    out = dict(measured)
+    ours, theirs = measured.get("_windows"), (liberty or {}).get("_windows")
+    if ours is None:
+        return out
+    if not isinstance(ours, dict) or not isinstance(theirs, dict):
+        out["_windows"] = None
+        return out
+    merged = {}
+    for pin in ours.keys() | theirs.keys():
+        a, b = ours.get(pin) or {}, theirs.get(pin) or {}
+        merged[pin] = {edge: (min(a[edge][0], b[edge][0]), max(a[edge][1], b[edge][1]))
+                       if a.get(edge) and b.get(edge) else None for edge in ("rise", "fall")}
+    out["_windows"] = merged
+    out["_unbounded_arrival_pins"] = (set(measured.get("_unbounded_arrival_pins") or ())
+                                      | set(liberty.get("_unbounded_arrival_pins") or ()))
+    return out
 
 
 def liberty_receiver_copy(path, caps, cap_f, destination):
     """A copy of the Liberty file at `path` whose pins in `caps` {(cell, pin): F} state that capacitance (capacitance,
     rise/fall_capacitance and their ranges), for OpenSTA's slews of the nets those pins load. None when a requested
-    pin is not found exactly once."""
+    pin is not found exactly once, or when no capacitance attribute of it was rewritten (for example a pin group
+    written on one line): a pin is never marked measured while OpenSTA keeps its Liberty value."""
     text = Path(path).read_text(errors="replace") if not str(path).endswith(".gz") else gzip.open(path, "rt").read()
     wanted = {cell: {p for c, p in caps if c == cell} for cell, _ in caps}
-    out, stack, found = [], [], set()
-    value = {}
+    out, stack, found, rewritten = [], [], set(), set()
+    value, owner = {}, {}
     for line in text.splitlines(keepends=True):
         stripped = line.strip()
         group = re.match(r'(\w+)\s*\(\s*"?([^")]*)"?\s*\)\s*\{', stripped)
@@ -3283,17 +3364,21 @@ def liberty_receiver_copy(path, caps, cap_f, destination):
                         return None
                     found.add((stack[-2][1], pin))
                     value[len(stack)] = caps[(stack[-2][1], pin)] / cap_f
+                    owner[len(stack)] = (stack[-2][1], pin)
         elif len(stack) in value and stack[-1][0] == "pin":
             v = value[len(stack)]
-            line = re.sub(r"^(\s*(?:rise_|fall_)?capacitance\s*:\s*)[-+\d.eE]+", rf"\g<1>{v:.6f}", line)
-            line = re.sub(r"^(\s*(?:rise|fall)_capacitance_range\s*\(\s*)[^)]*", rf"\g<1>{v:.6f},{v:.6f}", line)
+            line, a = re.subn(r"^(\s*(?:rise_|fall_)?capacitance\s*:\s*)[-+\d.eE]+", rf"\g<1>{v:.6f}", line)
+            line, b = re.subn(r"^(\s*(?:rise|fall)_capacitance_range\s*\(\s*)[^)]*", rf"\g<1>{v:.6f},{v:.6f}", line)
+            if a or b:
+                rewritten.add(owner[len(stack)])
         out.append(line)
         stack += [("", "")] * opens
         for _ in range(stripped.count("}")):
             if stack:
                 value.pop(len(stack), None)
+                owner.pop(len(stack), None)
                 stack.pop()
-    if found != set(caps):
+    if found != set(caps) or rewritten != set(caps):
         return None
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -3937,6 +4022,7 @@ def _screen_setup(case, spef, libs, ports, chords):
     start, dt = 1e-9, window / SCREEN_STEPS
     return {"nets": nets, "libs": libs, "case": case, "stepped": stepped, "aggs": aggs, "wired": wired, "root": root,
             "watch": watch, "tau": tau, "swing": swing, "quiet": quiet, "hold": hold, "io_nets": io_nets,
+            "u_all_only": list(case.get("receiver_cap_nets", ())),
             "kept": kept, "start": start, "dt": dt, "end": start + window + dt}
 
 
@@ -4109,6 +4195,7 @@ def _screen_facts(setup, elements, columns):
     return {"stepped": sorted(setup["stepped"]), "quiet_basis": {k: v[1] for k, v in setup["quiet"].items()},
             "elements": elements, "columns": columns,
             **({"io_sink_nets": setup["io_nets"]} if setup["io_nets"] else {}),
+            **({"u_all_only_nets": setup["u_all_only"]} if setup.get("u_all_only") else {}),
             **({"kept_coupling_f": {f"{net}:{node}": cap for net, node, cap in kept}} if kept else {})}
 
 
@@ -4184,8 +4271,10 @@ def _screen_values(case, spef, slews, h, dt, lag, root, facts):
 
 
 def screen_value(screen, node):
-    """The screen tier's linear worst case at a node: the tighter of its two bounds of the linear model."""
-    values = [v[node] for v in (screen.get("U_all_v"), screen.get("U_win_v")) if v and node in v]
+    """The screen tier's linear worst case at a node: the tighter of its two bounds of the linear model; U_all alone
+    where a measured IO pin loads an aggressor net (u_all_only_nets, see victims())."""
+    bounds = (screen.get("U_all_v"),) + (() if screen.get("u_all_only_nets") else (screen.get("U_win_v"),))
+    values = [v[node] for v in bounds if v and node in v]
     return min(values) if values else None
 
 
