@@ -3034,23 +3034,24 @@ def test_skipped_whole_replay_is_disclosed_in_the_row_text():
     assert "upper bound detected" in text and "The original serial program detected" not in text
 
 
-HELD_NETLIST = PAR_NETLIST.replace("module chip (clk, se, si, a, so, y);", "module chip (clk, se, si, a, k, so, y, z);").replace(
-    "  output y;\n", "  output y;\n  input k;\n  output z;\n").replace(
-    "endmodule", "  AND2 g1 (.A1(k), .A2(q0), .Z(n1));\n  INV i1 (.I(n1), .ZN(z));\nendmodule")
-HELD_MODELS = PAR_MODELS + "module INV (input I, output ZN); assign ZN = ~I; endmodule\n"
+HELD_NETLIST = PAR_NETLIST.replace("  BUF b0 (.I(so), .Z(y));\n", """  TIE0 t0 (.Z(k));
+  AND2 g1 (.A1(k), .A2(q0), .Z(n1));
+  OR2 o1 (.A1(so), .A2(n1), .Z(w));
+  INV i1 (.I(w), .ZN(m));
+  INV i2 (.I(m), .ZN(y));
+""")
+HELD_MODELS = PAR_MODELS + """module INV (input I, output ZN); assign ZN = ~I; endmodule
+module OR2 (input A1, input A2, output Z); assign Z = A1 | A2; endmodule
+module TIE0 (output Z); assign Z = 1'b0; endmodule
+"""
 HELD_LOGIC = {**PAR_LOGIC, "DFF": {"outputs": {"Q"}, "sequential": True},
-              "INV": {"outputs": {"ZN"}, "constant_outputs": {}, "buffer_outputs": {}, "inverter_outputs": {"ZN": "I"}}}
-
-
-def _held(program):
-    """The program with input k driven 0 in every cycle and output z never strobed."""
-    cycles = [{**cycle, "pins": [*cycle["pins"], _pin("k", "0", ("D", "'0ns'")), _pin("z", "X")]}
-              for cycle in program["cycles"]]
-    return {**program, "cycles": cycles,
-            "signals": [*program["signals"], {"name": '"k"', "role": "In"}, {"name": '"z"', "role": "Out"}]}
+              "INV": {"outputs": {"ZN"}, "constant_outputs": {}, "buffer_outputs": {}, "inverter_outputs": {"ZN": "I"}},
+              "OR2": {"outputs": {"Z"}, "constant_outputs": {}, "buffer_outputs": {}},
+              "TIE0": {"outputs": {"Z"}, "constant_outputs": {"Z": 0}, "buffer_outputs": {}}}
 
 
 def test_equivalence_joins_single_branch_stems_and_buffer_or_inverter_pins_only():
+    # y = so through OR2 with a held-0 input and two inverters, as PAR_NETLIST's buffer does.
     _, sites = grader.fault_sites(HELD_NETLIST, "chip")
     name = {fault: f"{sites[fault // 2]} {fault % 2}" for fault in range(2 * len(sites))}
 
@@ -3061,17 +3062,14 @@ def test_equivalence_joins_single_branch_stems_and_buffer_or_inverter_pins_only(
             found.setdefault(first, set()).add(name[fault])
         return sorted(sorted(group) for group in found.values() if len(group) > 1)
 
-    stems = [["g0.Z 0", "s1.D 0"], ["g0.Z 1", "s1.D 1"], ["g1.A1 0", "k 0"], ["g1.A1 1", "k 1"],
-             ["g1.Z 0", "i1.I 0"], ["g1.Z 1", "i1.I 1"], ["i1.ZN 0", "z 0"], ["i1.ZN 1", "z 1"],
-             ["s1.Q 0", "so 0"], ["s1.Q 1", "so 1"], ["b0.Z 0", "y 0"], ["b0.Z 1", "y 1"],
-             ["s0.SI 0", "si 0"], ["s0.SI 1", "si 1"]]
-    assert classes(False) == sorted(sorted(group) for group in stems)
-    # Through the buffer b0 (so -> y) the polarity stays; through the inverter i1 it flips.
-    assert classes(True) == sorted(sorted(group) for group in [
-        ["g0.Z 0", "s1.D 0"], ["g0.Z 1", "s1.D 1"], ["g1.A1 0", "k 0"], ["g1.A1 1", "k 1"],
-        ["g1.Z 0", "i1.I 0", "i1.ZN 1", "z 1"], ["g1.Z 1", "i1.I 1", "i1.ZN 0", "z 0"],
-        ["s1.Q 0", "so 0"], ["s1.Q 1", "so 1"], ["b0.I 0", "b0.Z 0", "y 0"], ["b0.I 1", "b0.Z 1", "y 1"],
-        ["s0.SI 0", "si 0"], ["s0.SI 1", "si 1"]])
+    stems = [["g0.Z", "s1.D"], ["t0.Z", "g1.A1"], ["g1.Z", "o1.A2"], ["o1.Z", "i1.I"], ["i1.ZN", "i2.I"],
+             ["i2.ZN", "y"], ["s1.Q", "so"], ["s0.SI", "si"]]
+    pairs = [[f"{one} {edge}", f"{other} {edge}"] for one, other in stems for edge in (0, 1)]
+    assert classes(False) == sorted(sorted(group) for group in pairs)
+    # Through an inverter the polarity flips: o1.Z v = i1.I v = i1.ZN !v = i2.I !v = i2.ZN v = y v.
+    chain = [[f"o1.Z {v}", f"i1.I {v}", f"i1.ZN {1 - v}", f"i2.I {1 - v}", f"i2.ZN {v}", f"y {v}"] for v in (0, 1)]
+    rest = [pair for pair in pairs if not pair[0].startswith(("o1.Z", "i1.", "i2."))]
+    assert classes(True) == sorted(sorted(group) for group in [*chain, *rest])
 
 
 def test_not_excited_reads_changes_for_transitions_and_held_values_for_stuck_at():
@@ -3091,7 +3089,7 @@ def test_exact_reductions_change_no_verdict(tmp_path, model, jobs):
     loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1), (0, 0, 1), (1, 0, 0), (0, 1, 0), (1, 1, 1)]
     (tmp_path / "cells.v").write_text(HELD_MODELS)
     (tmp_path / "chip.v").write_text(HELD_NETLIST)
-    (tmp_path / "patterns.json").write_text(json.dumps(_held(_par_long_program(loads))))
+    (tmp_path / "patterns.json").write_text(json.dumps(_par_long_program(loads)))
     reports = {}
     for reduced in (False, True):
         reports[reduced] = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
@@ -3106,9 +3104,8 @@ def test_exact_reductions_change_no_verdict(tmp_path, model, jobs):
         name: sorted(faults) for name, faults in full["classes"].items()}
     assert reduced["fault_coverage_pct"] == full["fault_coverage_pct"]
     assert reduced["not_excited"]["applied"], reduced["not_excited"]
-    held = (["k str", "k stf", "g1.A1 str", "g1.A1 stf", "g1.Z str", "g1.Z stf", "i1.I str", "i1.I stf",
-             "i1.ZN str", "i1.ZN stf", "z str", "z stf"] if model == "transition" else
-            ["k sa0", "g1.A1 sa0", "g1.Z sa0", "i1.I sa0", "i1.ZN sa1", "z sa1"])
+    held = ([f"{site} {edge}" for site in ("t0.Z", "g1.A1", "g1.Z", "o1.A2") for edge in ("str", "stf")]
+            if model == "transition" else [f"{site} sa0" for site in ("t0.Z", "g1.A1", "g1.Z", "o1.A2")])
     assert sorted(reduced["not_excited_faults"]) == sorted(held)
     assert reduced["fault_equivalence"]["copied"] > 0
     assert ("buffer and inverter input and output" in reduced["fault_equivalence"]["rules"]) == (model == "stuck_at")
