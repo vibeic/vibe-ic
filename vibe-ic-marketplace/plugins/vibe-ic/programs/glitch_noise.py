@@ -1311,33 +1311,23 @@ def _standard_b_summary(cases):
                                         "method (standard B), not on a proof; a decision-tier PASS names the numerics "
                                         "that decided it (REF-B, or the PDK's candidate with its band and clearance) "
                                         "and, where g_two_sample is declared, the rule (two_sample or all_samples) "
-                                        "with the bands it used",
+                                        "with the bands it used and, for all_samples, why the two samples did not "
+                                        "decide",
                            "by_tier_and_verdict": dict(sorted(counts.items())),
                            **({"two_sample_shortfall": shortfall} if (shortfall := two_sample_shortfall(decided)) else {}),
                            "cases": [_brief(c) for c in decided]}}
 
 
 def two_sample_shortfall(cases):
-    """Self-check of the declared g_two_sample band, no verdict depends on it: over every decision-tier case that ran
-    every sample, the largest (highest level over all samples - higher level of all_aligned and linear_worst_all) as
-    a fraction of the receiver's margin, with its case; None when no case ran every sample."""
+    """Report of the declared g_two_sample band over the given cases (the run's own decisions already failed closed
+    in settle: two_sample_withdrawals): the largest relative shortfall of the two samples over every decision-tier
+    case that ran every sample (relative_two_sample_shortfall), with its case and the band; None when none did."""
     worst = None
     for case in cases:
-        record = case.get("standard_b") or {}
-        samples = {s["sample"]: s.get("receivers_level_v") for s in record.get("samples") or ()}
-        if record.get("tier") != "decision" or record.get("rule") == "two_sample" or "all_aligned" not in samples \
-                or any(levels is None for levels in samples.values()):
-            continue
-        for r in case["receivers"]:
-            key, margin = f"{r['inst']}/{r['pin']}", r.get("margin_v")
-            if not margin or any(key not in levels for levels in samples.values()):
-                continue
-            two = max(samples[name][key] for name in ("all_aligned", "linear_worst_all") if name in samples)
-            value = (max(levels[key] for levels in samples.values()) - two) / margin
-            if worst is None or value > worst["margin_fraction"]:
-                worst = {"margin_fraction": value, "net": case["net"], "state": case["state"], "receiver": key,
-                         "samples": sorted(samples),
-                         "band": (record.get("guards") or {}).get("g_two_sample_margin_fraction")}
+        found = relative_two_sample_shortfall(case, case.get("standard_b"))
+        if found is not None and (worst is None or found["level_fraction"] > worst["level_fraction"]):
+            worst = {**found, "band": ((case.get("standard_b") or {}).get("guards") or {}).get(
+                "g_two_sample_level_fraction")}
     return worst
 
 
@@ -2284,7 +2274,7 @@ def _decide(case, result):
             closest = min(standard["candidate"].items(), key=lambda item: item[1]["clearance_v"] - item[1]["band_v"])
             _set(case, "PASS", "standard_b_decision",
                  f"decided by the {standard['decided_by']} candidate numerics: highest receiver level over the "
-                 + ("two-sample rule's native samples + declared g_align + g_two_sample"
+                 + ("two-sample rule's native samples x (1 + declared g_two_sample) + declared g_align"
                     if standard.get("rule") == "two_sample" else "decision-tier native samples + declared g_align")
                  + " within every receiver margin by at least the "
                  f"candidate band (closest {closest[0]}: level {closest[1]['level_v']:.4g} V, band "
@@ -2293,7 +2283,8 @@ def _decide(case, result):
         elif standard.get("rule") == "two_sample":
             _set(case, "PASS", "standard_b_decision",
                  "two-sample rule: higher receiver level of the all-aligned and linear worst all-alignment native "
-                 "decks + declared g_align + declared g_two_sample within every receiver margin under REF-B numerics "
+                 "decks x (1 + declared g_two_sample) + declared g_align within every receiver margin under REF-B "
+                 "numerics "
                  "(standard B: a calibrated method, not a proof)")
         else:
             _set(case, "PASS", "standard_b_decision",
@@ -3639,11 +3630,15 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
 #                  NOT_MEASURED, and an incomplete candidate deck (never retried) are decided by the REF-B
 #                  decks exactly as above. A candidate decision names the candidate as decided_by, with
 #                  each receiver's level, band and clearance.
-#                  Where the declaration also sets g_two_sample, the all-aligned and the linear worst
-#                  all-alignment decks run first and decide a PASS alone when every receiver's higher level of
-#                  the two + g_align + g_two_sample is within its margin (rule "two_sample", with its bands);
-#                  otherwise the remaining samples run and the case is decided exactly as above (rule
-#                  "all_samples"). A FAIL still needs its legal witness among the samples.
+#                  Where the declaration also sets g_two_sample (a fraction of the LEVEL, for the PDKs it
+#                  names), the all-aligned and the linear worst all-alignment decks run first and decide a PASS
+#                  alone when every receiver's higher level of the two x (1 + g_two_sample) + g_align is within
+#                  its margin (rule "two_sample", with its bands and the skipped samples' offsets); otherwise the
+#                  remaining samples run and the case is decided exactly as above (rule "all_samples", with the
+#                  reason the two samples did not decide). A FAIL still needs its legal witness among the
+#                  samples. Fail closed: when a run's own all-sample cases show a relative shortfall
+#                  (highest level of every sample over the higher of the two, minus 1) above g_two_sample, every
+#                  two-sample PASS of that run is decided again with every sample (two_sample_withdrawn).
 # Limits are unchanged: the receiver INPUT level (quiet level plus bump) against its margin.
 GUARD_CONVENTION = "distributed_glitch_guard_bands"
 _CONVENTIONS = Path(__file__).resolve().parent.parent / "flow" / "rtl_conventions.json"
@@ -3670,7 +3665,9 @@ def declared_guards(path=_CONVENTIONS):
        "g_screen": <relative, >= 0>,
        optional "a_screen_v": <volts, >= 0>  or  "a_screen_margin_fraction": <of each receiver's margin, >= 0>,
        "g_align_v": <volts, >= 0>  or  "g_align_margin_fraction": <of each receiver's margin, >= 0>,
-       optional "g_two_sample_margin_fraction": <of each receiver's margin, >= 0> (two samples first)}"""
+       optional, all three together (two samples first):
+         "g_two_sample_level_fraction": <of the two-sample level, >= 0>,
+         "g_two_sample_pdks": [<PDK name the basis measured>, ...], "g_two_sample_authority": "<who, basis>"}"""
     try:
         table = json.loads(Path(path).read_text())
     except (OSError, ValueError):
@@ -3684,22 +3681,45 @@ def declared_guards(path=_CONVENTIONS):
         return value if ok else None
     align = [name for name in ("g_align_v", "g_align_margin_fraction") if name in entry]
     offset = [name for name in ("a_screen_v", "a_screen_margin_fraction") if name in entry]
-    two = [name for name in ("g_two_sample_margin_fraction",) if name in entry]
+    two = [name for name in TWO_SAMPLE_KEYS if name in entry]
+    if two and (len(two) != len(TWO_SAMPLE_KEYS) or number(entry["g_two_sample_level_fraction"]) is None
+                or not isinstance(entry["g_two_sample_pdks"], list) or not entry["g_two_sample_pdks"]
+                or not all(isinstance(pdk, str) and pdk for pdk in entry["g_two_sample_pdks"])
+                or not str(entry["g_two_sample_authority"] or "").strip()):
+        return None
     if (number(entry.get("g_screen")) is None or len(align) != 1 or number(entry[align[0]]) is None
-            or len(offset) > 1 or any(number(entry[name]) is None for name in (*offset, *two))):
+            or len(offset) > 1 or any(number(entry[name]) is None for name in offset)):
         return None
     return {"g_screen": entry["g_screen"], **{name: entry[name] for name in (*offset, align[0], *two)},
             "authority": entry["authority"], "declaration": f"flow/rtl_conventions.json#{GUARD_CONVENTION}"}
+
+
+#: The two-sample rule's declaration: all three keys, or none (every sample runs).
+TWO_SAMPLE_KEYS = ("g_two_sample_level_fraction", "g_two_sample_pdks", "g_two_sample_authority")
 
 
 def _align_guard(guards, margin):
     return guards["g_align_v"] if "g_align_v" in guards else guards["g_align_margin_fraction"] * margin
 
 
-def _decision_guard(guards, margin, record):
-    """The guard a decision-tier PASS cleared: g_align, plus g_two_sample when the two-sample rule decided it."""
-    two = guards.get("g_two_sample_margin_fraction", 0.0) * margin if record.get("rule") == "two_sample" else 0.0
+def _decision_guard(guards, margin, record, level):
+    """The guard a decision-tier PASS cleared at a receiver whose highest sampled level is `level`: g_align, plus
+    g_two_sample x level when the two-sample rule decided it."""
+    two = guards["g_two_sample_level_fraction"] * level if record.get("rule") == "two_sample" else 0.0
     return _align_guard(guards, margin) + two
+
+
+def two_sample_scope(guards, tech_dir):
+    """(applies, reason) of the two-sample rule for a run on `tech_dir` (<pdk>/libs.tech/<tool>): it applies only
+    where it is declared and only on a PDK its basis measured; elsewhere every sample runs. reason None = not
+    declared (the decision tier is exactly the one without the rule)."""
+    if not guards or "g_two_sample_level_fraction" not in guards:
+        return False, None
+    pdk = Path(str(tech_dir)).parent.parent.name
+    if pdk not in guards["g_two_sample_pdks"]:
+        return False, (f"PDK {pdk or '(unknown)'} is outside the two-sample basis "
+                       f"({', '.join(guards['g_two_sample_pdks'])}): every sample runs")
+    return True, None
 
 
 def _screen_offset(guards, margin):
@@ -4115,35 +4135,75 @@ def _linear_offsets(screen, centres):
     return plans
 
 
+def _two_sample_room(guards, margin, level):
+    """True when a two-sample level clears its margin by both guards: level x (1 + g_two_sample) + g_align <= m."""
+    return level + _decision_guard(guards, margin, {"rule": "two_sample"}, level) <= margin
+
+
 def two_sample_plan(case, aligned, screen, guards):
-    """The linear worst all-alignment offsets the two-sample rule simulates next to the all-aligned deck, or None
-    when the rule does not apply: no declared g_two_sample, no usable screen offsets, no deck shifts, or an
-    all-aligned level that already leaves no room for the two guards (that case runs every sample as before)."""
-    if "g_two_sample_margin_fraction" not in guards or "offsets_all_s" not in (screen or {}) \
-            or aligned.get("shifts") is None:
-        return None
+    """(offsets, None): the linear worst all-alignment offsets the two-sample rule simulates next to the all-aligned
+    deck; or (None, reason) when the rule cannot decide this case, which then runs every sample as before."""
+    if "offsets_all_s" not in (screen or {}):
+        return None, "the screen gave no linear worst all-alignment offsets"
+    if aligned.get("shifts") is None:
+        return None, "the all-aligned deck gave no aggressor shifts"
     levels = aligned.get("receivers_level_v") or {}
     for r in case["receivers"]:
         key = f"{r['inst']}/{r['pin']}"
-        if key not in levels or r.get("margin_v") is None or levels[key] + _decision_guard(
-                guards, r["margin_v"], {"rule": "two_sample"}) > r["margin_v"]:
-            return None
-    return {k: round(v, 15) for k, v in screen["offsets_all_s"].items()}
+        if key not in levels or r.get("margin_v") is None:
+            return None, f"receiver {key} has no all-aligned level or no margin"
+        if not _two_sample_room(guards, r["margin_v"], levels[key]):
+            return None, f"the all-aligned level at {key} leaves no room for g_two_sample and g_align"
+    return {k: round(v, 15) for k, v in screen["offsets_all_s"].items()}, None
 
 
-def two_sample_decision(case, aligned, linear_all, offsets, screen, guards):
-    """Standard B's two-sample rule: a PASS on the all-aligned and the linear worst all-alignment decks alone when
-    every receiver's higher level of the two + g_align + g_two_sample is within its margin; else None, and the
-    decision tier runs its remaining samples and decides exactly as before."""
+def two_sample_skipped(case, screen, spef, slews):
+    """What an audit needs to run the samples the two-sample rule skipped without re-preparing the round: the
+    window-centre offsets and arrival spans, the linear worst window offsets, both linear targets and the legality
+    mode the decision tier would judge them by."""
+    _, legality = _legality(case, spef, slews)
+    out = {"legality": legality, "worst_all": screen.get("worst_all"), "worst_win": screen.get("worst_win"),
+           "offsets_all_s": screen.get("offsets_all_s"), "offsets_win_s": screen.get("offsets_win_s"),
+           "window_reason": screen.get("window_reason")}
+    try:
+        found, why = _window_spans(case, spef, slews)
+    except (TypeError, ValueError, AttributeError, IndexError, KeyError) as exc:
+        found, why = None, f"arrival windows unreadable: {exc!r}"
+    out["window_reason"] = why or out["window_reason"]
+    if found:
+        spans = found[0]
+        out["window_spans_s"] = {net: (list(span) if span is not None else None) for net, span in spans.items()}
+        if spans and all(span is not None for span in spans.values()):
+            centres = {net: (lo + hi) / 2 for net, (lo, hi) in spans.items()}
+            out["window_centres_offsets_s"] = {net: c - min(centres.values()) for net, c in centres.items()}
+    return out
+
+
+def _two_sample_band(guards):
+    return {"g_two_sample_level_fraction": guards["g_two_sample_level_fraction"],
+            "g_two_sample_pdks": list(guards["g_two_sample_pdks"]),
+            "g_two_sample_authority": guards["g_two_sample_authority"]}
+
+
+def two_sample_decision(case, aligned, linear_all, offsets, screen, guards, skipped):
+    """Standard B's two-sample rule: (a PASS, None) on the all-aligned and the linear worst all-alignment decks alone
+    when every receiver's higher level of the two x (1 + g_two_sample) + g_align is within its margin; else
+    (None, reason), and the decision tier runs its remaining samples and decides exactly as before."""
     keys = {f"{r['inst']}/{r['pin']}": r for r in case["receivers"]}
     samples = [("all_aligned", {}, aligned), ("linear_worst_all", offsets, linear_all)]
-    if not keys or not all(keys.keys() <= (s[2].get("receivers_level_v") or {}).keys()
-                           and keys.keys() <= (s[2].get("receivers_v") or {}).keys() for s in samples):
-        return None
+    if not keys:
+        return None, "no receiver"
+    for name, _, result in samples:
+        if result.get("receivers_level_v") is None:
+            return None, f"the {name} deck did not complete ({result.get('error') or 'no level'})"
+        for key in keys:
+            if key not in result["receivers_level_v"] or key not in (result.get("receivers_v") or {}):
+                return None, f"the {name} deck gave no level at receiver {key}"
     level = {key: max(s[2]["receivers_level_v"][key] for s in samples) for key in keys}
-    record = {"rule": "two_sample"}
-    if not all(level[key] + _decision_guard(guards, r["margin_v"], record) <= r["margin_v"] for key, r in keys.items()):
-        return None
+    for key, r in keys.items():
+        if not _two_sample_room(guards, r["margin_v"], level[key]):
+            return None, (f"receiver {key}: two-sample level {level[key]:.4g} V x (1 + g_two_sample) + g_align is "
+                          f"above its margin {r['margin_v']:.4g} V")
     bump = {key: max(s[2]["receivers_v"][key] for s in samples) for key in keys}
     passes = [*aligned.get("passes", ()), *({**item, "attempt": "window"} for item in linear_all.get("passes", ()))]
     worst = max(samples, key=lambda s: max(s[2]["receivers_level_v"][k] / keys[k]["margin_v"] for k in keys))
@@ -4155,16 +4215,76 @@ def two_sample_decision(case, aligned, linear_all, offsets, screen, guards):
               "samples": [{"sample": name, "offsets_s": offs, "receivers_level_v": result.get("receivers_level_v"),
                            "error": result.get("error")} for name, offs, result in samples],
               "bands_v": {key: {"g_align_v": _align_guard(guards, r["margin_v"]),
-                                "g_two_sample_v": guards["g_two_sample_margin_fraction"] * r["margin_v"]}
+                                "g_two_sample_v": guards["g_two_sample_level_fraction"] * level[key]}
                           for key, r in keys.items()},
+              "two_sample": {**_two_sample_band(guards), "skipped": skipped},
               "max_level_v": level, "decks": sum(1 for item in passes if not item.get("reused_probe")),
               "verdict": "PASS"}
     return {**worst[2], "receivers_level_v": level, "receivers_v": bump, "receiver_level_max_v": max(level.values()),
             "receiver_max_v": max(bump.values()), "passes": passes, "standard_b": record,
-            "alignment": {"mode": "standard_b", "samples": [s[0] for s in samples]}}
+            "alignment": {"mode": "standard_b", "samples": [s[0] for s in samples]}}, None
 
 
-def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards, *, simulate_pair=None):
+def relative_two_sample_shortfall(case, record):
+    """The largest relative shortfall of the two samples at any receiver of one decision record that ran every
+    sample: (highest level over all samples - higher of all_aligned and linear_worst_all) / that higher level, with
+    its receiver; None when the record did not run every sample (a two-sample PASS, an incomplete sample)."""
+    samples = {s["sample"]: s.get("receivers_level_v") for s in (record or {}).get("samples") or ()}
+    if (record or {}).get("tier") != "decision" or record.get("rule") == "two_sample" or "all_aligned" not in samples \
+            or any(levels is None for levels in samples.values()):
+        return None
+    worst = None
+    for r in case["receivers"]:
+        key, margin = f"{r['inst']}/{r['pin']}", r.get("margin_v")
+        if not margin or any(key not in levels for levels in samples.values()):
+            continue
+        two = max(samples[name][key] for name in ("all_aligned", "linear_worst_all") if name in samples)
+        four = max(levels[key] for levels in samples.values())
+        value = (four - two) / two if two > 0 else (math.inf if four > two else 0.0)
+        if worst is None or value > worst["level_fraction"]:
+            worst = {"level_fraction": value, "margin_fraction": (four - two) / margin, "net": case["net"],
+                     "state": case["state"], "receiver": key, "samples": sorted(samples)}
+    return worst
+
+
+def two_sample_withdrawals(pending, records, guards):
+    """Fail closed (leader ruling R4): (witness, [record positions]) when the records' own every-sample cases show a
+    relative shortfall above the declared g_two_sample, with the positions of the two-sample PASSes to decide again
+    with every sample; (witness or None, []) otherwise. `records` [(index into pending, result, ...)]."""
+    if not guards or "g_two_sample_level_fraction" not in guards:
+        return None, []
+    worst, held = None, []
+    for position, (index, result, *_) in enumerate(records):
+        record = result.get("standard_b") or {}
+        if record.get("rule") == "two_sample":
+            held.append(position)
+            continue
+        found = relative_two_sample_shortfall(pending[index][0], record)
+        if found is not None and (worst is None or found["level_fraction"] > worst["level_fraction"]):
+            worst = found
+    if worst is None or worst["level_fraction"] <= guards["g_two_sample_level_fraction"]:
+        return worst, []
+    return worst, held
+
+
+def two_sample_withdrawal(witness, guards):
+    return {"reason": f"this run's own every-sample cases show a relative two-sample shortfall of "
+                      f"{witness['level_fraction']:.4g} (receiver {witness['receiver']} of {witness['net']}), above "
+                      f"the declared g_two_sample {guards['g_two_sample_level_fraction']:.4g}: every two-sample PASS "
+                      f"of the run is decided with every sample", "witness": witness, **_two_sample_band(guards)}
+
+
+def withdraw_without_decks(result, withdrawn):
+    """A two-sample PASS that a round's self-check withdrew where no deck can run (an offline merge): NOT_MEASURED,
+    never a PASS on the two samples."""
+    record = result.get("standard_b") or {}
+    return {**result, "reason": "distributed_guard_band",
+            "error": "two-sample PASS withdrawn (" + withdrawn["reason"] + "); no deck could run here",
+            "standard_b": {**record, "verdict": "NOT_MEASURED", "two_sample_withdrawn": withdrawn}}
+
+
+def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards, *, simulate_pair=None,
+                        two_sample=None):
     """Decision tier for a case _distributed_window() left unresolved (see the block comment)."""
     legal, legality = _legality(case, spef, slews)
     keys = {f"{r['inst']}/{r['pin']}": r for r in case["receivers"]}
@@ -4194,9 +4314,12 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
                            "receivers_level_v": result.get("receivers_level_v"),
                            "error": result.get("error")} for name, offsets, result in samples],
               "decks": sum(1 for item in passes if not item.get("reused_probe"))}
-    if "g_two_sample_margin_fraction" in guards:  # the two-sample rule did not decide: every sample, as before
+    if two_sample is not None:  # declared, but the two-sample rule did not decide: every sample, as before
         record["rule"] = "all_samples"
         record["bands_v"] = {key: {"g_align_v": _align_guard(guards, r["margin_v"])} for key, r in keys.items()}
+        record["two_sample"] = {k: v for k, v in two_sample.items() if k != "withdrawn"}
+        if two_sample.get("withdrawn"):
+            record["two_sample_withdrawn"] = two_sample["withdrawn"]
     for name, offsets, result in samples:
         levels = result.get("receivers_level_v") or {}
         if legal(result) and any(levels.get(key, -math.inf) > r["margin_v"] for key, r in keys.items()):
@@ -4638,7 +4761,7 @@ def candidate_standard_b_clearance(case, result, two_stage, guards):
     """{receiver: {level_v, guard_v, band_v, clearance_v}} of a candidate-numerics standard B decision that may decide
     (TWO_STAGE "decision_tier"), else None. It may decide only a PASS with every sample complete and no retry;
     clearance_v = margin - (highest sampled level + declared alignment guard), band_v = max(2 x candidate_error_v,
-    1 % of the margin); under the two-sample rule the guard is g_align + g_two_sample."""
+    1 % of the margin); under the two-sample rule the guard is g_align + g_two_sample x the level."""
     record = result.get("standard_b") or {}
     if record.get("tier") != "decision" or record.get("verdict") != "PASS" or not case["receivers"]:
         return None
@@ -4651,7 +4774,7 @@ def candidate_standard_b_clearance(case, result, two_stage, guards):
         margin = r.get("margin_v")
         if key not in level or margin is None:
             return None
-        guard = _decision_guard(guards, margin, record)
+        guard = _decision_guard(guards, margin, record, level[key])
         out[key] = {"level_v": level[key], "guard_v": guard,
                     "band_v": max(2 * two_stage["candidate_error_v"], 0.01 * margin),
                     "clearance_v": margin - (level[key] + guard)}
@@ -4681,7 +4804,7 @@ def reference_decides(case, result, base_error_v):
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
            two_stage=None, on_settled=None, prepared_views=None, collect_records=None,
            batch_candidates=False, judgement_shadow=None, near_step_error_fraction=None, shadow_run=None,
-           shadow_folder=None, holding_chords=None):
+           shadow_folder=None, holding_chords=None, two_sample_withdrawn=None):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -4689,12 +4812,15 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
     `two_stage` (a TWO_STAGE entry) first runs the candidate numerics; each simulated case records
     in `numerics` which setting decided it. With the owner's declared guard bands (declared_guards),
     a distributed multi-aggressor case takes standard B (screen tier, then decision tier);
-    `holding_chords` {id(spef): holding_chords(corner cases)} holds its quiet aggressors."""
+    `holding_chords` {id(spef): holding_chords(corner cases)} holds its quiet aggressors.
+    `two_sample_withdrawn` (two_sample_withdrawal()): a round's self-check withdrew the two-sample rule for these
+    cases; each is decided with every sample and the record says why."""
     import threading
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     unbounded_run = run
     guards = declared_guards()
+    two_sample_on, two_sample_off = two_sample_scope(guards, tech_dir)
     views, lock, numbers = {}, threading.Lock(), itertools.count()
     candidate_spefs = {}
     if two_stage and prepared_views is None and Path(tech_dir).parent.parent.name == "sky130A":
@@ -4717,12 +4843,12 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                                  libs, power, ground, unbounded_run)
             return views[key]
 
-    def simulate(case, context, submit_idle=None):
+    def simulate(case, context, submit_idle=None, withdrawn=two_sample_withdrawn):
         number = next(numbers)
         with TemporaryDirectory(prefix=".tier2-", dir=folder) as scratch:
-            return simulate_deck(case, context, number, Path(scratch) / f"deck_{number:04d}", submit_idle)
+            return simulate_deck(case, context, number, Path(scratch) / f"deck_{number:04d}", submit_idle, withdrawn)
 
-    def simulate_deck(case, context, number, deck_dir, submit_idle):
+    def simulate_deck(case, context, number, deck_dir, submit_idle, withdrawn=None):
         key, spef, libs, slews = context
         began = time.monotonic()
         found = view(key, libs)
@@ -4929,15 +5055,20 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 last_result = final(last, shifts)
                 return final(first, shifts), last_result
 
-            if screen is not None and not screen.get("error"):
-                offsets = two_sample_plan(case, aligned, screen, guards)
+            # Standard B's two samples first (where declared and in scope): the all-aligned and the linear worst
+            # all-alignment decks. two_sample: why they did not decide, recorded with an every-sample decision.
+            two_sample = None if guards is None or "g_two_sample_level_fraction" not in guards else (
+                {"reason": withdrawn["reason"], "withdrawn": withdrawn} if withdrawn else {"reason": two_sample_off})
+            if two_sample_on and not withdrawn and screen is not None and not screen.get("error"):
+                offsets, why = two_sample_plan(case, aligned, screen, guards)
                 if offsets is not None:
-                    # Standard B's two samples first: the all-aligned and the linear worst all-alignment decks.
                     linear_all = aligned if not offsets else final(offsets, aligned["shifts"])
                     known[json.dumps(offsets, sort_keys=True)] = linear_all
-                    decided = two_sample_decision(case, aligned, linear_all, offsets, screen, guards)
+                    decided, why = two_sample_decision(case, aligned, linear_all, offsets, screen, guards,
+                                                       two_sample_skipped(case, screen, spef, slews))
                     if decided is not None:
                         return aligned, decided, stepped, models
+                two_sample = {"reason": why}
 
             try:
                 result = window_resolve(case, aligned, window, spef, slews, waveforms=lambda period: linear_waveforms(
@@ -4946,7 +5077,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                         stage_seconds=timing, stepped=stepped)
                 if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
                     result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
-                                                 simulate_pair=pair if submit_idle and not scheduled else None)
+                                                 simulate_pair=pair if submit_idle and not scheduled else None,
+                                                 two_sample=two_sample)
             finally:
                 if scheduled:
                     # A legal centre violation decides immediately. Drain unused work before
@@ -5002,10 +5134,39 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
                 "original_receivers_level_v": result.get("receivers_level_v")}
 
+    share = collect_records is not None and workers > 1 and prepared_views is not None and seconds is None
+
+    def fail_closed(records):
+        """Every record of the run; when the run's own every-sample cases show a relative shortfall above the
+        declared g_two_sample (two_sample_withdrawals), its two-sample PASSes are decided again here with every
+        sample, and the record says why (two_sample_withdrawn). Two-sample PASSes are held until the run ends."""
+        if not two_sample_on:
+            yield from records
+            return
+        seen, held = [], []
+        for record in records:
+            if ((record[1].get("standard_b") or {}).get("rule")) == "two_sample":
+                held.append(record)
+            else:
+                yield record
+            seen.append(record[:2])
+        witness, again = two_sample_withdrawals(pending, seen, guards)
+        if not again:
+            yield from held
+            return
+        withdrawn = two_sample_withdrawal(witness, guards)
+        redo = [pending[index] for index, *_ in held]
+
+        def every_sample(case, context, submit_idle=None):
+            return simulate(case, context, submit_idle, withdrawn=withdrawn)
+        for position, result, spent, waiting in simulation_records(redo, every_sample, workers, share_pool=share):
+            index, _, first_spent, first_waiting = held[position]
+            yield index, result, first_spent + spent, first_waiting
+
+    records = fail_closed(simulation_records(pending, simulate, workers, share_pool=share))
     if collect_records is not None:
-        share = workers > 1 and prepared_views is not None and seconds is None
-        return collect_records(simulation_records(pending, simulate, workers, share_pool=share))
-    return resolve(pending, seconds, simulate, workers, on_settled=on_settled)
+        return collect_records(records)
+    return reduce_simulations(pending, records, seconds, workers, on_settled=on_settled)
 
 
 def characterizer(libs, cell_sources, tech_dir, power, ground, directory, run, workers=1):

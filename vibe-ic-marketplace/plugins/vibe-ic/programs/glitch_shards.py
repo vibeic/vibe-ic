@@ -221,6 +221,23 @@ class GlitchShards:
 
             simulate_missing([pending[index] for index in missing], collect_records=collect)
             grants.append(workers)
+        # Fail closed over the whole round (leader ruling R4): a range cannot see the others' every-sample cases.
+        guards = glitch.declared_guards()
+        witness, again = glitch.two_sample_withdrawals(pending, [records[i][:2] for i in range(len(pending))], guards)
+        if again:
+            withdrawn = glitch.two_sample_withdrawal(witness, guards)
+            if simulate_missing is not None:
+                def collect_again(native):
+                    for position, result, spent, waiting in native:
+                        index = again[position]
+                        records[index] = (index, result, records[index][2] + spent, records[index][3])
+
+                simulate_missing([pending[index] for index in again], collect_records=collect_again,
+                                 two_sample_withdrawn=withdrawn)
+            else:
+                for index in again:
+                    records[index] = (index, glitch.withdraw_without_decks(records[index][1], withdrawn),
+                                      *records[index][2:])
         return glitch.reduce_simulations(pending, (records[i] for i in range(len(pending))),
                                          glitch.SIMULATION_SECONDS, max(grants, default=workers),
                                          on_settled=on_settled)
