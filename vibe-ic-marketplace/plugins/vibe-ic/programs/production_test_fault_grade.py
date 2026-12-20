@@ -2977,7 +2977,7 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
         info = logic.get(statement[1], {})
         for pin, net in pins[name].items():
             (drivers if pin in info.get("outputs", ()) else loads).setdefault(net, []).append((name, pin))
-    aliases, unread_assigns = _assign_aliases(body)
+    aliases, unread_assigns = _assign_aliases(body, driven=drivers)
     for target, source in aliases:
         if isinstance(source, str):
             loads.setdefault(source, []).append((None, target))
@@ -3005,7 +3005,8 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
                    and port["left"] is not None
                    for bit in range(min(port["left"], port["right"]), max(port["left"], port["right"]) + 1)}
     observable |= {net for name in chain if name in pins for net in pins[name].values()}
-    observable |= unread_assigns
+    base = lambda net: net.split(" ")[0] if net.startswith("\\") else re.sub(r"\s*\[\s*\d+\s*\]$", "", net)
+    observable |= {net for net in {*loads, *drivers, *observable} if base(net) in unread_assigns}
     changed = True
     while changed:
         changed = False
@@ -3057,22 +3058,45 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
     return classes
 
 
-def _assign_aliases(body):
-    """([(target bit, source bit, 0, 1 or None)], names an unread assign mentions).
+def _uncommented(text):
+    """Verilog text with its // and /* */ comments blanked; an escaped identifier stays whole."""
+    return re.sub(r"(\\\S+)|//[^\n]*|/\*.*?\*/", lambda match: match[1] or " ", text, flags=re.S)
 
-    Reads the continuous assigns netlist writers emit: a net, a bit- or part-select, a
-    constant and concatenations of these, matched bit by bit from the right as Verilog
-    assigns them. An x/z constant bit drives nothing (None). An assign with any other
-    expression is not followed; every name it mentions is returned instead, so that the
-    caller can keep what it reads observable."""
-    widths = {name.strip(): (int(left), int(right)) for left, right, names in re.findall(
-        r"^\s*(?:input|output|inout|wire|reg)\s+(?:wire\s+)?\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]\s*([^;]+);", body, re.M)
-        for name in names.split(",")}
+
+def _assign_aliases(body, driven=()):
+    """([(target bit, source bit or 0/1)], names in assigns that are not followed).
+
+    An assign is followed only when it is resolved exactly, bit for bit: every name in it has
+    its width from a plain declaration (`input|output|inout|wire [m:l] names;`), each select lies
+    in that range, every constant is unsigned with its size written out and only 0/1 digits,
+    both sides have the same number of bits, and no target bit is an input or inout port, a net
+    in `driven` (the cells' output nets) or the target of another assign. Anything else leaves
+    the whole statement unread: nothing is tied through it, and every name it mentions is
+    returned so the caller keeps every bit of it observable."""
+    body = _uncommented(body)
+    name_re = r"\\\S+|[A-Za-z_][\w$]*"
 
     def selected(name, high, low):
         space = " " if name.startswith("\\") else ""
         step = -1 if high >= low else 1
         return [f"{name}{space}[{bit}]" for bit in range(high, low + step, step)]
+
+    widths, unknown, inputs = {}, set(), set()
+    for statement in body.split(";"):
+        declared = re.fullmatch(rf"\s*(input|output|inout|wire)\s+(?:wire\s+)?(?:\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]\s*)?"
+                                rf"((?:{name_re})(?:\s*,\s*(?:{name_re}))*)\s*", statement)
+        if not declared:
+            if re.match(r"\s*(input|output|inout|wire|reg|tri[01]?|triand|trior|trireg|wand|wor|supply[01]|logic|uwire"
+                        r"|integer)\b", statement):
+                unknown.update(re.findall(name_re, statement))
+            continue
+        kind, left, right, names = declared.groups()
+        for name in re.findall(name_re, names):
+            width = None if left is None else (int(left), int(right))
+            if widths.setdefault(name, width) != width:
+                unknown.add(name)
+            if kind in ("input", "inout"):
+                inputs.update([name] if width is None else selected(name, *width))
 
     def split(text):
         parts, depth, start = [], 0, 0
@@ -3089,39 +3113,42 @@ def _assign_aliases(body):
             inner = text[1:-1].strip()
             repeat = re.fullmatch(r"(\d+)\s*\{(.*)\}", inner, re.S)
             parts = [bits(part) for part in split(repeat[2] if repeat else inner)]
-            if any(part is None for part in parts):
+            if any(part is None for part in parts) or (repeat and int(repeat[1]) < 1):
                 return None
             return [bit for part in parts for bit in part] * (int(repeat[1]) if repeat else 1)
-        number = re.fullmatch(r"(?:(\d*)\s*'\s*[sS]?([bBoOhHdD])\s*)?([0-9a-fA-FxXzZ?_]+)", text)
-        if number and (number[2] or number[3].isdigit()):
-            size, base, digits = int(number[1] or 32), (number[2] or "d").lower(), number[3].replace("_", "").lower()
-            if base == "d":
-                if not digits.isdigit():
-                    return None
-                value = [int(bit) for bit in bin(int(digits))[2:]]
-            else:
-                step = {"b": 1, "o": 3, "h": 4}[base]
-                value = [None if digit in "xz?" else int(bit) for digit in digits
-                         for bit in (digit * step if digit in "xz?" else format(int(digit, 16), f"0{step}b"))]
-            return ([0] * size + value)[-size:]
-        select = re.fullmatch(r"(\\\S+|[A-Za-z_][\w$]*)\s*(?:\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\])?", text)
-        if not select:
+        number = re.fullmatch(r"(\d+)\s*'\s*([bBoOhHdD])\s*([0-9a-fA-F_]+)", text)
+        if number:
+            size, base, digits = int(number[1]), number[2].lower(), number[3].replace("_", "")
+            radix = {"b": 2, "o": 8, "d": 10, "h": 16}[base]
+            if not digits or size < 1 or any(int(digit, 16) >= radix for digit in digits):
+                return None
+            value = int(digits, radix)
+            return [int(bit) for bit in format(value, f"0{size}b")] if value < 1 << size else None
+        select = re.fullmatch(rf"({name_re})\s*(?:\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\])?", text)
+        if not select or select[1] not in widths or select[1] in unknown:
             return None
-        name, high, low = select[1], select[2], select[3]
+        name, high, low, width = select[1], select[2], select[3], widths[select[1]]
         if high is None:
-            return selected(name, *widths[name]) if name in widths else [name]
-        return selected(name, int(high), int(high if low is None else low))
+            return [name] if width is None else selected(name, *width)
+        high, low = int(high), int(high if low is None else low)
+        if width is None or not all(min(width) <= bit <= max(width) for bit in (high, low)) or (
+                high != low and (high > low) != (width[0] > width[1])):
+            return None
+        return selected(name, high, low)
 
-    aliases, unread = [], set()
+    statements = []
     for target, source in re.findall(r"\bassign\s+((?:\\\S+\s|[^=;])+?)\s*=\s*((?:\\\S+\s|[^;])+?)\s*;", body):
         left, right = bits(target), bits(source)
-        if left is None or right is None or not all(isinstance(bit, str) for bit in left):
-            for name, bit in re.findall(r"(\\\S+|[A-Za-z_][\w$]*)(?:\s*\[\s*(\d+)\s*[\]:])?", source):
-                unread.update([name, *selected(name, *widths[name])] if name in widths else [name])
-                if bit:
-                    unread.update(selected(name, int(bit), int(bit)))
-            continue
-        aliases += zip(left, ([0] * len(left) + right)[-len(left):])
+        exact = (left is not None and right is not None and len(left) == len(right)
+                 and all(isinstance(bit, str) and bit not in inputs and bit not in driven for bit in left))
+        statements.append((target + " " + source, list(zip(left, right)) if exact else None))
+    assigned = Counter(target for _, pairs in statements for target, _ in pairs or ())
+    aliases, unread = [], set()
+    for text, pairs in statements:
+        if pairs is None or any(assigned[target] > 1 for target, _ in pairs):
+            unread.update(re.findall(name_re, text))
+        else:
+            aliases += pairs
     return aliases, unread
 
 
