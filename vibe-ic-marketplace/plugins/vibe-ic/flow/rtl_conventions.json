@@ -618,8 +618,8 @@
     "g_screen": 0,
     "a_screen_margin_fraction": 0.15,
     "g_align_margin_fraction": 0.07,
-    "g_two_sample_margin_fraction": 0.06,
-    "g_two_sample_authority": "Vibe-IC leader ruling of 2026-12-20 (two samples first): the decision tier may PASS on the all-aligned and linear worst all-alignment decks alone with this further band; measured shortfall of those two against all four samples, as a fraction of each receiver's margin, on six gf180mcuD layouts: largest 4.98 % (1,609 decision-tier cases, 7,097 receivers), others 0.89 % to 2.40 %, no verdict changed; rounded up with one point of headroom."
+    "g_two_sample_margin_fraction": 0.1,
+    "g_two_sample_authority": "Vibe-IC leader ruling of 2026-12-20 (two samples first; the earlier 0.06 was withdrawn when one more design exceeded it): an empirical band like g_align, not a bound. Basis: the largest shortfall of the all-aligned and linear worst all-alignment decks against every decision-tier sample, as a fraction of the receiver's margin, over all readable decision-tier records of every design (first-vector and weakest-vector records; gf180mcuD SPM-DFT IC, Subservient IC, PWM4-DFT IC, PWM4-DFT IP and PWM4 IP; 4,018 cases, 13,560 receivers): 6.58 %, rounded up to the next ten-percent step above 1.5 times it. Each round reports its own largest shortfall (standard_b_two_sample_shortfall)."
   },
   "pad_ring_reset_receiver_enable": {
     "authority": "Vibe-IC leader as IC expert under the owner's standing fleet authorization, 2026-12-13 (SHA256 IC Step 75 block): a declared, general pad-ring option. Not the default: a chip that does not declare `pad_enable_reset_port` in input/step_0_5ic_answers.json keeps the supply-tied enable ring (pad_ring_supply_tied_enable_power_up) byte for byte. No limit, check or foundry model is changed.",

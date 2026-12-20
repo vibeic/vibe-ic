@@ -659,6 +659,10 @@ class GlitchNoise(Step):
                             })
                 report["judgement_shadow"]["corners"][entry] = diagnostics
         corners = list(report["corners"].values())
+        shortfalls = [{**c["standard_b"]["two_sample_shortfall"], "corner": name} for name, c in report["corners"].items()
+                      if (c.get("standard_b") or {}).get("two_sample_shortfall")]
+        if shortfalls:  # standard B's two-sample self-check over the round (no verdict depends on it)
+            report["standard_b_two_sample_shortfall"] = max(shortfalls, key=lambda s: s["margin_fraction"])
         count, reasons = glitch.row_verdict(corners, report.get("spice_correlation"), extra)
         report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,
                              "status": "FAIL" if count else "PASS" if count == 0 else "NOT_MEASURED"}

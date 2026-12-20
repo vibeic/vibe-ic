@@ -1313,7 +1313,32 @@ def _standard_b_summary(cases):
                                         "and, where g_two_sample is declared, the rule (two_sample or all_samples) "
                                         "with the bands it used",
                            "by_tier_and_verdict": dict(sorted(counts.items())),
+                           **({"two_sample_shortfall": shortfall} if (shortfall := two_sample_shortfall(decided)) else {}),
                            "cases": [_brief(c) for c in decided]}}
+
+
+def two_sample_shortfall(cases):
+    """Self-check of the declared g_two_sample band, no verdict depends on it: over every decision-tier case that ran
+    every sample, the largest (highest level over all samples - higher level of all_aligned and linear_worst_all) as
+    a fraction of the receiver's margin, with its case; None when no case ran every sample."""
+    worst = None
+    for case in cases:
+        record = case.get("standard_b") or {}
+        samples = {s["sample"]: s.get("receivers_level_v") for s in record.get("samples") or ()}
+        if record.get("tier") != "decision" or record.get("rule") == "two_sample" or "all_aligned" not in samples \
+                or any(levels is None for levels in samples.values()):
+            continue
+        for r in case["receivers"]:
+            key, margin = f"{r['inst']}/{r['pin']}", r.get("margin_v")
+            if not margin or any(key not in levels for levels in samples.values()):
+                continue
+            two = max(samples[name][key] for name in ("all_aligned", "linear_worst_all") if name in samples)
+            value = (max(levels[key] for levels in samples.values()) - two) / margin
+            if worst is None or value > worst["margin_fraction"]:
+                worst = {"margin_fraction": value, "net": case["net"], "state": case["state"], "receiver": key,
+                         "samples": sorted(samples),
+                         "band": (record.get("guards") or {}).get("g_two_sample_margin_fraction")}
+    return worst
 
 
 # ----------------------------------------------------- ngspice correlation
