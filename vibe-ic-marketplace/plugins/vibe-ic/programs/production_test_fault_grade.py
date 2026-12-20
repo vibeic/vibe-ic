@@ -21,6 +21,7 @@ from another tool.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -2169,7 +2170,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         facts["hit_windows"] = (_hit_windows(native_for_matrix, parallel_scan)
                                 if has_scan and parallel_scan and bench_run["prefix"] != "parallel" else [])
     if prepare_shards is not None:
-        _prepare_fault_shards(directory, report, bench_run, plusargs, spans, sites, facts, crashes)
+        _prepare_fault_shards(directory, report, bench_run, plusargs, spans, sites, facts, crashes, vvp)
         report.update(status="NOT_MEASURED", detail="Native controls passed; awaiting the prepared fault spans.")
         return report
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
@@ -2582,9 +2583,24 @@ def _fault_report(report, sites, facts, golden_checks, fresh, spans, records, cr
     return report
 
 
-def _prepare_fault_shards(directory, report, bench, plusargs, spans, sites, facts, crashes):
+def _file_digest(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _simulator_build(vvp):
+    process = subprocess.run([vvp, "-V"], capture_output=True, text=True)
+    return ((process.stdout + process.stderr).strip().splitlines() or [""])[0]
+
+
+def _prepare_fault_shards(directory, report, bench, plusargs, spans, sites, facts, crashes, vvp):
     # The compiled bench has absolute table paths. Mount this directory at
     # the same path on every worker. Never recompile or change process spans.
+    # A shard binds to this plan by content: the plan carries the digest of every
+    # file a shard reads, of the fault-free controls and the simulator build.
     paths = [Path(bench["binary"])]
     if bench["prefix"] == "parallel":
         paths += [directory / name for name in ("p_load.hex", "p_exp.hex", "p_mask.hex", "p_in.hex", "p_known.hex",
@@ -2596,12 +2612,16 @@ def _prepare_fault_shards(directory, report, bench, plusargs, spans, sites, fact
     with times.open("wb") as stream:
         array("q", facts["times_ps"]).tofile(stream)
     paths.append(times)
+    controls = ["vvp_-1_-1.log"] + ([] if bench["prefix"] == "vvp" else [f"{bench['prefix']}_-1_-1.log"])
     plan = {
         "files": list(map(str, sorted(paths))),
         "bench": {"binary": str(bench["binary"]), "prefix": bench["prefix"], "finish": bench["finish"].pattern},
         "plusargs": plusargs, "spans": spans, "report": report, "sites": sites,
         "facts": {key: facts[key] for key in ("rows", "preload_cycles", "readback_strobes")},
         "crashes": crashes,
+        "simulator": _simulator_build(vvp),
+        "digests": {str(path): _file_digest(path) for path in sorted(paths)},
+        "controls": {name: _file_digest(directory / name) for name in controls},
     }
     if bench["prefix"] != "parallel" and not report.get("all_hits"):
         # Serial scan: the merge checks each span's walk against these per-row compare counts.
@@ -2620,9 +2640,35 @@ def _fault_shard_plan(directory):
     return json.loads((Path(directory) / "fault_shards.json").read_text())
 
 
-def run_fault_shard(directory, first, last, output, *, jobs=1, vvp="vvp"):
-    """Run an inclusive range of complete prepared simulator spans."""
+def shard_binding(directory):
+    """The prepared bundle a shard ran on: the plan's own digest. The plan names the fault
+    list, spans and simulator arguments and carries the digest of every file it uses."""
+    return _file_digest(Path(directory) / "fault_shards.json")
+
+
+def check_prepared_bundle(directory, *, controls=True):
+    """ValueError naming the first prepared file whose content differs from the plan.
+    A worker has no use for the fault-free control logs (`controls=False`)."""
+    directory = Path(directory)
     plan = _fault_shard_plan(directory)
+    digests, logs = plan.get("digests"), plan.get("controls")
+    if not isinstance(digests, dict) or sorted(digests) != sorted(plan["files"]) or not isinstance(logs, dict):
+        raise ValueError(f"The prepared plan in {directory} has no content digest of its files; prepare it again.")
+    checked = [*digests.items(), *((str(directory / name), digest) for name, digest in logs.items() if controls)]
+    for path, digest in checked:
+        if not Path(path).is_file() or _file_digest(path) != digest:
+            raise ValueError(f"Prepared file {path} is missing or differs from the plan in {directory}.")
+    return plan
+
+
+def run_fault_shard(directory, first, last, output, *, jobs=1, vvp="vvp"):
+    """Run an inclusive range of complete prepared simulator spans on this
+    copy of the prepared bundle, after checking it is the plan's content."""
+    plan = check_prepared_bundle(directory, controls=False)
+    binding = shard_binding(directory)
+    build = _simulator_build(vvp)
+    if build != plan["simulator"]:
+        raise ValueError(f"Simulator build {build!r} differs from the prepared {plan['simulator']!r}.")
     spans = [span for span in plan["spans"] if first <= span[0] and span[1] <= last]
     if not spans or spans[0][0] != first or spans[-1][1] != last:
         raise ValueError("The range must begin and end on prepared simulator span boundaries.")
@@ -2654,59 +2700,88 @@ def run_fault_shard(directory, first, last, output, *, jobs=1, vvp="vvp"):
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         spans = list(pool.map(run, spans))
     pending = output.with_suffix(output.suffix + ".part")
-    pending.write_text(json.dumps({"spans": spans}) + "\n")
+    pending.write_text(json.dumps({"binding": binding, "spans": spans}) + "\n")
     pending.replace(output)
     return all(span["records"] for span in spans)
 
 
 def merge_fault_shards(directory, outputs, *, vvp="vvp"):
-    """Reduce the entire native fault population with the normal grader."""
+    """Reduce the entire native fault population with the normal grader. Every shard
+    must carry this plan's binding (graded on the same prepared content) and the
+    spans must cover the plan exactly once; a refusal names the shard and span."""
     try:
         directory = Path(directory)
-        plan = _fault_shard_plan(directory)
+        plan = check_prepared_bundle(directory)
+        binding = shard_binding(directory)
         serial = (directory / "vvp_-1_-1.log").read_text()
         prefix = plan["bench"]["prefix"]
         control = serial if prefix == "vvp" else (directory / f"{prefix}_-1_-1.log").read_text()
         dimensions = _fault_range_header(control, (-1, -1))
         golden, = _GRADE_RE.findall(serial)
         expected = {tuple(span) for span in plan["spans"]}
-        found, matrix, walks = {}, {}, {}
+        found, matrix, walks, sources = {}, {}, {}, {}
         for path in outputs:
-            shard = json.loads(Path(path).read_text())
-            for span in shard["spans"]:
+            try:
+                shard = json.loads(Path(path).read_text())
+                spans = shard["spans"]
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise ValueError(f"Unreadable or truncated Icarus fault shard {path}: {exc}") from exc
+            if shard.get("binding") != binding:
+                raise ValueError(f"Foreign Icarus fault shard {path}: not graded on the prepared bundle "
+                                 f"(binding {shard.get('binding')}, prepared {binding}).")
+            for span in spans:
                 key = tuple(span["span"])
-                if key not in expected or key in found:
-                    raise ValueError("Unexpected or duplicate Icarus fault span.")
-                if _fault_range_header(span["header"], key) != dimensions:
-                    raise ValueError("Icarus fault range pattern or row count differs from the control.")
+                if key in found:
+                    raise ValueError(f"Unexpected or duplicate Icarus fault span {list(key)} in {path} "
+                                     f"(also in {sources[key]}).")
+                if key not in expected:
+                    raise ValueError(f"Unexpected or overlapping Icarus fault span {list(key)} in {path}: "
+                                     "not a prepared span.")
+                try:
+                    header = _fault_range_header(span["header"], key)
+                except ValueError as exc:
+                    raise ValueError(f"{exc} Span {list(key)} in {path}.") from exc
+                if header != dimensions:
+                    raise ValueError(f"Icarus fault range pattern or row count differs from the control: span "
+                                     f"{list(key)} in {path}.")
                 records = [_GRADE_RE.fullmatch(line) for line in span["records"]]
                 first, last = key
                 if (span["exit"] != 0 or len(records) != last - first + 1
                         or any(not match or match[1] != str(fault) for fault, match in enumerate(records, first))):
-                    raise ValueError("Invalid or incomplete Icarus fault output.")
+                    raise ValueError(f"Invalid or incomplete Icarus fault output: span {list(key)} in {path} "
+                                     f"(exit {span['exit']}, {len(records)} of {last - first + 1} records).")
                 groups = [match.groups() for match in records]
                 if plan["report"].get("all_hits"):
-                    _matrix_records(span["hits"], groups, plan["facts"]["rows"], prefix,
-                                    fresh=plan["report"].get("fresh_replay", False))
+                    try:
+                        _matrix_records(span["hits"], groups, plan["facts"]["rows"], prefix,
+                                        fresh=plan["report"].get("fresh_replay", False))
+                    except ValueError as exc:
+                        raise ValueError(f"{exc} Span {list(key)} in {path}.") from exc
                     matrix[key] = span["hits"]
                 found[key] = (0, groups, span["crashes"])
                 walks[key] = span.get("walk")
+                sources[key] = str(path)
         if found.keys() != expected:
-            raise ValueError("Missing Icarus fault spans.")
+            missing = sorted(expected - found.keys())
+            raise ValueError(f"Missing Icarus fault spans: {len(missing)} of {len(expected)}, "
+                             + ", ".join(str(list(span)) for span in missing[:20]) + (" ..." if len(missing) > 20 else ""))
         if prefix == "parallel" and not plan["report"].get("all_hits"):
             bench = plan["bench"]
             bench["checks"] = plan["report"]["fault_simulation"]["fault_free_checks"]
             bench["stops"] = set(map(tuple, bench.get("stops", ())))
-            if any(not _scan_walk(groups, None, bench, plan["facts"]) for _, groups, _ in found.values()):
-                raise ValueError("Invalid or incomplete Icarus parallel scan walk.")
+            bad = [key for key, (_, groups, _) in found.items() if not _scan_walk(groups, None, bench, plan["facts"])]
+            if bad:
+                raise ValueError(f"Invalid or incomplete Icarus parallel scan walk: span {list(bad[0])} in "
+                                 f"{sources[bad[0]]}.")
         elif prefix != "parallel" and not plan["report"].get("all_hits"):
             if "row_checks" not in plan["facts"]:
                 raise ValueError("The prepared serial plan has no per-row compare counts to check the scan walk.")
-            if plan["facts"]["row_checks"] is not None and any(
-                    not isinstance(walks[key], list) or not _scan_walk(
-                        found[key][1], "\n".join(walks[key]), plan["bench"], plan["facts"])
-                    for key in found):
-                raise ValueError("Invalid or incomplete Icarus serial scan walk.")
+            bad = [key for key in found if plan["facts"]["row_checks"] is not None and (
+                not isinstance(walks[key], list)
+                or not _scan_walk(found[key][1], "\n".join(walks[key]), plan["bench"], plan["facts"]))]
+            if bad:
+                raise ValueError(f"Invalid or incomplete Icarus serial scan walk: span {list(bad[0])} in "
+                                 f"{sources[bad[0]]}.")
         times = array("q")
         times.frombytes((directory / "fault_row_times.bin").read_bytes())
         spans = [tuple(span) for span in plan["spans"]]

@@ -2072,6 +2072,13 @@ def test_fault_matrix_keeps_first_hits_and_supports_subsets_and_shards(tmp_path,
 
 
 
+def _prepared_with_damaged_file(work):
+    """As if preparation had produced the damaged table: the plan carries its digest."""
+    plan = json.loads((work / "fault_shards.json").read_text())
+    plan["digests"] = {path: grader._file_digest(path) for path in plan["files"]}
+    (work / "fault_shards.json").write_text(json.dumps(plan))
+
+
 @pytest.mark.parametrize("state", [0, 1])
 def test_fault_matrix_refuses_swapped_preload_flags(state):
     flags = ("1", "0") if state == 0 else ("0", "1")
@@ -2110,6 +2117,9 @@ def test_parallel_shard_refuses_an_incomplete_walk(tmp_path, table, checks):
     # Losing the offset produces a hard hit outside the program's compare events.
     path = work / table
     path.write_bytes(path.read_bytes()[:-2])
+    with pytest.raises(ValueError, match=f"{table} is missing or differs"):
+        grader.run_fault_shard(work, fault, fault, output)
+    _prepared_with_damaged_file(work)
     grader.run_fault_shard(work, fault, fault, output)
     log = (tmp_path / f"parallel_{fault}_{fault}.log").read_text()
     assert "$finish called" in log and "$readmemh" not in log
@@ -2140,8 +2150,11 @@ def test_serial_shard_refuses_an_incomplete_walk(tmp_path, model, site, word):
     plan = json.loads(plan_path.read_text())
     plan_path.write_text(json.dumps({**plan, "facts": {key: value for key, value in plan["facts"].items()
                                                        if key != "row_checks"}}))
-    assert grader.merge_fault_shards(work, [output])["status"] == "NOT_MEASURED"
+    assert grader.merge_fault_shards(work, [output])["detail"].startswith("Foreign Icarus fault shard")
+    assert grader.run_fault_shard(work, fault, fault, output)
+    assert "per-row compare counts" in grader.merge_fault_shards(work, [output])["detail"]
     plan_path.write_text(json.dumps(plan))
+    assert grader.run_fault_shard(work, fault, fault, output)
     document = json.loads(output.read_text())
     for field in ("walk", None):
         returned = {**document, "spans": [{key: value for key, value in span.items() if key != field}
@@ -2160,6 +2173,7 @@ def test_serial_shard_refuses_an_incomplete_walk(tmp_path, model, site, word):
     assert words[word].startswith("44")
     words[word] = words[word][:-1]
     table.write_text("\n".join(words))
+    _prepared_with_damaged_file(work)
     grader.run_fault_shard(work, fault, fault, output)
     log = (tmp_path / f"vvp_{fault}_{fault}.log").read_text()
     assert "$finish called" in log and "$readmemh" not in log
@@ -2258,7 +2272,7 @@ def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unlo
         for local_row, serial_row in zip(native_local, native_serial, strict=True) if local_row != serial_row
     ], indent=2))
 
-    assert grader.merge_fault_shards(work, outputs[:-1])["detail"] == "Missing Icarus fault spans."
+    assert grader.merge_fault_shards(work, outputs[:-1])["detail"].startswith("Missing Icarus fault spans: 1 of")
     assert "duplicate" in grader.merge_fault_shards(work, outputs + outputs[:1])["detail"]
     retry = json.loads(outputs[0].read_text())
     record = retry["spans"][0]["records"]

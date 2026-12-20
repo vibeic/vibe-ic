@@ -762,7 +762,12 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
         native_steps = [{**item, "status": "NOT_MEASURED"} if item["status"] == "PASS" else item
                         for item in native_steps]
     failed = status == "FAIL" or any(item["status"] == "FAIL" for item in native_steps)
-    reports = [source, report, *Path(directory).rglob("production_test_grade.json")]
+    grades = list(Path(directory).rglob("production_test_grade.json"))
+    linked = Path(directory) / "transition"
+    if linked.is_symlink():  # a sharded grade's prepared directory (sdd_shards)
+        grades += [linked / path.relative_to(linked.resolve())
+                   for path in linked.resolve().rglob("production_test_grade.json")]
+    reports = [source, report, *dict.fromkeys(grades)]
     primary_grade = directory / "transition/serial/sdd_fault_grade"
     if primary_grade.is_symlink():
         serial = primary_grade.resolve().parent
@@ -790,8 +795,19 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
                           f"SDF corners {sorted(sdfs)}.")
         return {}, [step], step["detail"]
     from librelane.steps import StepException
+    from sdd_shards import SddShards
 
     folder = Path(directory) / "transition"
+    try:
+        # VIBEIC_SDD_SHARDS: prepare the grade there, or merge the spans graded from it.
+        shards = SddShards.from_environment()
+        if shards is not None:
+            shards.attach(folder)
+            if shards.prepared():
+                shards.check(state["nl"], sdfs[corner])
+    except (OSError, ValueError) as exc:
+        step["detail"] = f"Sharded small-delay grade refused: {exc}"
+        return {}, [step], step["detail"]
     try:
         # Resolve the same scan inputs as export before the expensive SAT run.
         from atpg_pattern_replay import _context
@@ -802,15 +818,20 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
         if native_sdf.gf180_timing_families(cells):
             deck = Path(sdfs[corner])
             native_sdf._check_sdf_state_owner(project, deck, state["nl"], corner, deck.read_text())
-        (folder / "atpg").mkdir(parents=True)
-        generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False,
-                                compact_loc=True, **({"fault_dropping": True} if fault_dropping else {}))
-        failed = [item for item in generation.get("native_steps", []) if item["status"] != "PASS"]
-        report = json.loads((folder / "atpg/transition_fault_atpg_run.json").read_text())
-        if failed or report.get("verdict") != "PASS":
-            raise StepException(f"transition ATPG on this implementation: verdict {report.get('verdict')}")
-        serial_detail, serial_steps = _serial_stil(project, folder, state=state, config=config,
-                                                   model="transition", report=report)
+        if shards is not None and shards.prepared():
+            # Generated and exported by the preparation this directory holds (checked above).
+            report = json.loads((folder / "atpg/transition_fault_atpg_run.json").read_text())
+            serial_detail, serial_steps = "", []
+        else:
+            (folder / "atpg").mkdir(parents=True)
+            generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False,
+                                    compact_loc=True, **({"fault_dropping": True} if fault_dropping else {}))
+            failed = [item for item in generation.get("native_steps", []) if item["status"] != "PASS"]
+            report = json.loads((folder / "atpg/transition_fault_atpg_run.json").read_text())
+            if failed or report.get("verdict") != "PASS":
+                raise StepException(f"transition ATPG on this implementation: verdict {report.get('verdict')}")
+            serial_detail, serial_steps = _serial_stil(project, folder, state=state, config=config,
+                                                       model="transition", report=report)
         expanded = [path for path in sorted(folder.rglob("native_stil_expanded.json"))
                     if json.loads((path.parent / "stil_roundtrip.json").read_text()).get("form") == "serial_scan_protocol"]
         if serial_steps or len(expanded) != 1:
@@ -834,8 +855,12 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
                      **({"sta_screen": True} if sta_screen else {}),
                      **({"sdd_serial_supplement": True} if serial_supplement else {})}
     original_grade = expanded[0].parent.parent / "sdd_fault_grade"
-    selected, selection_detail = _compact_small_delay(project, folder, expanded[0], report, grade_options)
-    if selected is None:
+    selected, selection_detail = (None, "") if shards is not None else _compact_small_delay(
+        project, folder, expanded[0], report, grade_options)
+    if shards is not None:
+        graded, steps, detail = _sharded_small_delay(project, shards, expanded[0], original_grade, grade_options,
+                                                     inputs=(state["nl"], sdfs[corner]))
+    elif selected is None:
         graded, steps, detail = _grade_production_set(expanded[0], original_grade, **grade_options)
     else:
         selected_grade, (graded, steps, detail) = selected
@@ -847,6 +872,27 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
         metrics["sdd_graded_fault_coverage"] = metrics["sdd_native_coverage_lower"]
     return metrics, steps, ("Native small-delay-defect fault simulation at " + str(corner) + ": "
                             + detail.replace("Production transition set", "transition set"))
+
+
+def _sharded_small_delay(project, shards, expanded, work, options, *, inputs):
+    """The same grade, prepared here and merged from spans graded elsewhere (sdd_shards).
+    `inputs`: the State's netlist and default-corner SDF the preparation is sealed with."""
+    from sdd_report import read, _referenced_report
+
+    step = {"name": "Icarus.SmallDelayFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    if options["parallel_scan"] and _referenced_report(project, read(project / "input/sdd_observations.json"),
+                                                       "loc_witnesses"):
+        # The witness selection grades every candidate set in turn; it cannot wait for shards.
+        step["detail"] = "Sharded small-delay grade refused: the LOC witness selection grades in this process."
+        return {}, [step], step["detail"]
+    if shards.prepared():
+        return _grade_production_set(expanded, work, **options, fault_shards=shards.outputs())
+    graded, steps, detail = _grade_production_set(expanded, work, **options, shard_spans=shards.spans)
+    if not shards.prepared():  # the controls did not pass: the grade's own result stands
+        return graded, steps, detail
+    shards.seal(*inputs)
+    detail = shards.prepared_detail()
+    return {}, [{**item, "status": "NOT_MEASURED", "detail": detail} for item in steps], detail
 
 
 def _compact_small_delay(project, folder, expanded, report, options):
