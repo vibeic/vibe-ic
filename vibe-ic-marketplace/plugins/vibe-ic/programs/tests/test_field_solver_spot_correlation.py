@@ -114,3 +114,36 @@ def test_normal_run_solves_with_the_step_thread_count(tmp_path, monkeypatch):
     [observation] = correlation.observe(directory, config)['observations']
     assert observation['status'] == 'OBSERVED'
     assert seen['threads'] == 6 and seen['spef'] == {'nom_*': 'chip.nom.spef'}
+
+
+def test_other_conductors_share_one_grounded_name(tmp_path):
+    kdb = pytest.importorskip('klayout.db')
+    labels = {(34, 0): (34, 10), (36, 0): (36, 10)}
+    ly = kdb.Layout(); ly.dbu = .001
+    top = ly.create_cell('TOP')
+    m1, cut, m2 = ly.layer(34, 0), ly.layer(35, 0), ly.layer(36, 0)
+    via = ly.create_cell('via1')
+    for layer, box in ((m1, kdb.Box(-200, -200, 200, 200)), (cut, kdb.Box(-100, -100, 100, 100)),
+                       (m2, kdb.Box(-200, -200, 200, 200))):
+        via.shapes(layer).insert(box)
+    assert correlation.via_pairs(ly, labels) == {((35, 0), (34, 0)), ((35, 0), (36, 0))}
+
+    clip = kdb.Layout(); clip.dbu = ly.dbu
+    cell = clip.create_cell('TOP')
+    wire = kdb.Box(0, -200, 10000, 200)                       # the net, on metal2
+    shapes = {(36, 0): [wire, kdb.Box(0, 1000, 10000, 1400)],  # one metal2 neighbor
+              (35, 0): [kdb.Box(-100, -100, 100, 100)],         # via down to a metal1 pad of the net
+              (34, 0): [kdb.Box(-200, -200, 200, 200),          # that pad: part of the net
+                        kdb.Box(3000, -200, 4000, 200),          # a metal1 neighbor under the wire
+                        kdb.Box(6000, -200, 7000, 200)]}         # and another, apart from it
+    for key, boxes in shapes.items():
+        for box in boxes:
+            cell.shapes(clip.layer(*key)).insert(box)
+    pairs = correlation.via_pairs(ly, labels)
+    correlation.label_environment(clip, cell, labels, pairs, {(36, 0): kdb.Region(wire)})
+    found = {key: sorted((text.trans.disp.x, text.trans.disp.y) for text in
+                         (shape.text for shape in cell.shapes(clip.layer(*label)).each()))
+             for key, label in labels.items()}
+    assert found == {(34, 0): [(3500, 0), (6500, 0)], (36, 0): [(5000, 1200)]}
+    assert {shape.text.string for label in labels.values()
+            for shape in cell.shapes(clip.layer(*label)).each()} == {correlation.ENVIRONMENT}
