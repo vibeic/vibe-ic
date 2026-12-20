@@ -3091,7 +3091,7 @@ def test_exact_reductions_change_no_verdict(tmp_path, model, jobs):
     loads = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 1, 1), (0, 0, 1), (1, 0, 0), (0, 1, 0), (1, 1, 1)]
     (tmp_path / "cells.v").write_text(HELD_MODELS)
     (tmp_path / "chip.v").write_text(HELD_NETLIST)
-    (tmp_path / "patterns.json").write_text(json.dumps(_held(_par_long_program(loads, shift_outputs=False))))
+    (tmp_path / "patterns.json").write_text(json.dumps(_held(_par_long_program(loads))))
     reports = {}
     for reduced in (False, True):
         reports[reduced] = grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "patterns.json",
