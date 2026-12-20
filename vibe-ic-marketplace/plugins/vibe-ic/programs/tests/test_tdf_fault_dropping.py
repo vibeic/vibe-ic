@@ -219,8 +219,9 @@ def _producer(tmp_path, monkeypatch, dropping, answers=None, cover=None, rc=None
         text_out, code = [], 0
         for script in scripts:
             if write_models:  # what the SAT model export would leave: one file per -dump_json
-                for model in re.findall(r"-dump_json /work/(\S+)", (project / script).read_text()):
-                    (project / model).write_text(model)
+                for model in re.findall(r"-dump_json (\S+)", (project / script).read_text()):
+                    # In the image (no container route) the script already names the project path.
+                    Path(tdf._CE.localise_mounted_paths(model, [("/work", str(project))])).write_text(model)
             log = [tdf._SETUP_MARKER]
             last = None
             for net, kind in re.findall(r"log VIBEICTDF (\S+) (STR|STF)", (project / script).read_text()):
@@ -276,10 +277,13 @@ def test_report_fields_in_both_modes(tmp_path, monkeypatch):
         (0, "sat"), (0, "simulation"), (0, "simulation"), (1, "sat"), (1, "simulation"), (1, "simulation")]
 
 
+@pytest.mark.parametrize("local_route", [False, True])
 @pytest.mark.parametrize("dropping", [False, True])
-def test_the_report_names_each_exported_model_by_its_digest(tmp_path, monkeypatch, dropping):
+def test_the_report_names_each_exported_model_by_its_digest(tmp_path, monkeypatch, dropping, local_route):
     import hashlib
 
+    # Both script forms: /work paths for a container, project paths in the image itself.
+    monkeypatch.setattr(tdf._CE, "no_container_route", lambda: local_route)
     code, report = _producer(tmp_path, monkeypatch, dropping, write_models=True,
                              cover={0: {0, 1, 2}, 3: {3, 4, 5}} if dropping else None)
     models = report["native_two_pattern_models"]["models"]
