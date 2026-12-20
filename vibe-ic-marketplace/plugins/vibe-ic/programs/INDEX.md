@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 759
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 759)
+- **Total programs (excluding helpers / shims):** 763
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 763)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 758 |
+| `any` | 762 |
 
 ## Alphabetical listing
 
@@ -165,6 +165,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `catalog_synth_safe_params_check` | any | — | Step 1: every elaborated catalog-IP instance carries its synth-safe values. |
 | `cdc_async_input_check` | any | — | deterministic compliance check derived from <chip-class> v040 debug. |
 | `cdc_signoff` | any | — | Clock-domain crossings after routing: OpenSTA cross-check and synchroniser MTBF. |
+| `cell_model_zero_delay` | any | — | Remove the delays of Verilog gate and switch primitives from a cell model handed to Fault's stuck-at fault simulation. |
 | `cellular_automaton_synth` | any | — | cellular_automaton_synth |
 | `child_input_prepare` | any | — | Prepare physical child inputs from the native, parent-bound port interface. |
 | `clause_smoke_tb` | any | — | ORGANIC #740 (G2) [chip-AGNOSTIC] |
@@ -449,6 +450,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `l_doc_generator_stamp` | any | v0.1.51 | every emitted L document records WHICH RELEASE produced it, and a consumer can act on that. |
 | `l_doc_path_portability_check` | any | — | no emitted L document may carry an absolute filesystem path. |
 | `l_doc_taxonomy` | any | v0.1.51 | L-doc taxonomy single source of truth. |
+| `lane_fault_sim` | any | — | Exact bit-parallel replacement for the Icarus fault processes of production_test_fault_grade. |
+| `lane_fault_sim_net` | any | — | Network side of the lane fault simulator (lane_fault_sim.py): read the netlist part of the compiled Icarus `.vvp` file and write the flat... |
 | `latchup_esd_spacing_check` | any | v0.2.30 | the OPEN-SOURCE GEOMETRY-LAYER half of PERC latch-up / ESD sign-off (v0.2.30), built from the routed DEF, deterministic + pure + chip-AGN... |
 | `latency_conformance_check` | any | — | v1.0 plugin gate (ORGANIC #705). |
 | `leaf_typo_alias_emit` | any | — | Emit only an explicitly requested interface alias from the design input. |
@@ -720,6 +723,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `step_metrics` | any | — | Native per-step metrics, collection, deltas and value reconciliation. |
 | `step_required_inputs_check` | any | — | Read and project the Router's declared input metadata. |
 | `structured_table_extractor` | any | — | ONE general extractor for the whole TABLE tier. |
+| `stuck_at_topup` | any | — | Deterministic stuck-at top-up of Fault's test vectors (Step 74). |
 | `submission_template_answers` | any | — | the operator's constants, as an answers file. |
 | `submission_template_check` | any | — | Gate the shuttle-template ingest — step 0.5ic's verdict. |
 | `submission_template_fetch` | any | — | step 0.5ic's missing half: GO AND GET IT. |
@@ -811,7 +815,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (758 programs)
+### `any` (762 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -952,6 +956,7 @@ _(no programs in this group)_
 - `catalog_synth_safe_params_check` — Step 1: every elaborated catalog-IP instance carries its synth-safe values.
 - `cdc_async_input_check` — deterministic compliance check derived from <chip-class> v040 debug.
 - `cdc_signoff` — Clock-domain crossings after routing: OpenSTA cross-check and synchroniser MTBF.
+- `cell_model_zero_delay` — Remove the delays of Verilog gate and switch primitives from a cell model handed to Fault's stuck-at fault simulation.
 - `cellular_automaton_synth` — cellular_automaton_synth
 - `child_input_prepare` — Prepare physical child inputs from the native, parent-bound port interface.
 - `clause_smoke_tb` — ORGANIC #740 (G2) [chip-AGNOSTIC]
@@ -1236,6 +1241,8 @@ _(no programs in this group)_
 - `l_doc_generator_stamp` — every emitted L document records WHICH RELEASE produced it, and a consumer can act on that.  _[v0.1.51]_
 - `l_doc_path_portability_check` — no emitted L document may carry an absolute filesystem path.
 - `l_doc_taxonomy` — L-doc taxonomy single source of truth.  _[v0.1.51]_
+- `lane_fault_sim` — Exact bit-parallel replacement for the Icarus fault processes of production_test_fault_grade.
+- `lane_fault_sim_net` — Network side of the lane fault simulator (lane_fault_sim.py): read the netlist part of the compiled Icarus `.vvp` file and write the flat...
 - `latchup_esd_spacing_check` — the OPEN-SOURCE GEOMETRY-LAYER half of PERC latch-up / ESD sign-off (v0.2.30), built from the routed DEF, deterministic + pure + chip-AGN...  _[v0.2.30]_
 - `latency_conformance_check` — v1.0 plugin gate (ORGANIC #705).
 - `leaf_typo_alias_emit` — Emit only an explicitly requested interface alias from the design input.
@@ -1507,6 +1514,7 @@ _(no programs in this group)_
 - `step_metrics` — Native per-step metrics, collection, deltas and value reconciliation.
 - `step_required_inputs_check` — Read and project the Router's declared input metadata.
 - `structured_table_extractor` — ONE general extractor for the whole TABLE tier.
+- `stuck_at_topup` — Deterministic stuck-at top-up of Fault's test vectors (Step 74).
 - `submission_template_answers` — the operator's constants, as an answers file.
 - `submission_template_check` — Gate the shuttle-template ingest — step 0.5ic's verdict.
 - `submission_template_fetch` — step 0.5ic's missing half: GO AND GET IT.

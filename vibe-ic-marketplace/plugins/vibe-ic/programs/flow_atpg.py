@@ -424,6 +424,66 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
     return selected
 
 
+SDD_GRADED_SELECTION = "reports/phase2/dft/sdd_graded_selection.json"
+
+
+def _loc_selection(report):
+    """The LOC set a transition report exports: the kind of compaction and each model's SHA-256 in order, as
+    the report records them (the model files need not be present). A model without a digest makes no set."""
+    compaction = report.get("loc_compaction")
+    digests = [model.get("sha256") for model in (report.get("native_two_pattern_models") or {}).get("models") or []]
+    return {"loc_compaction": compaction if isinstance(compaction, dict) else
+                              "original models retained" if isinstance(compaction, str) else None,
+            "models": digests if all(isinstance(digest, str) for digest in digests) else None}
+
+
+def _loc_note(report):
+    record, count = report.get("loc_compaction"), report.get("launch_capture_pattern_count")
+    if isinstance(record, dict):
+        return (f"LOC patterns: {record.get('original')} generated, {record.get('selected')} kept as an ordered "
+                "cover of the SAT-detected targets. ")
+    if isinstance(record, str):
+        return f"LOC patterns: all {count} generated kept ({record}). "
+    return f"LOC patterns: {count} generated, no compaction attempted. "
+
+
+def _small_delay_claim(project, shipped):
+    """Step 98's small-delay claim: Step 73's native grade status, and (when Step 98 exported a transition
+    set) that set equals the one Step 73 exported and graded (a witness selection grades a subset of it)."""
+    try:
+        graded = json.loads((Path(project) / SDD_GRADED_SELECTION).read_text())
+        status = graded["status"]
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return [{"name": "small_delay native grading", "ran": False, "exit_code": None, "status": "NOT_MEASURED",
+                 "detail": f"No readable record of Step 73's native small-delay grade ({type(exc).__name__})."}]
+    steps = []
+    if status != "PASS":
+        failed = status in {"ERROR", "FAIL"}
+        steps.append({"name": "small_delay native grading", "ran": failed, "exit_code": 1 if failed else None,
+                      "status": "FAIL" if failed else "NOT_MEASURED",
+                      "detail": f"Step 73 native small-delay grade status {status}."})
+    selection = {key: graded.get(key) for key in ("loc_compaction", "models")}
+    if shipped is not None and (shipped["models"] is None or selection != shipped):
+        size = lambda record: (f"{len(record['models'])} models, compaction {record['loc_compaction']}"
+                               if isinstance(record["models"], list) else "no model digests")
+        steps.append({"name": "small_delay graded pattern set", "ran": False, "exit_code": None,
+                      "status": "NOT_MEASURED",
+                      "detail": "Small-delay coverage is not measured for the shipped set: the shipped transition "
+                                f"patterns differ from the set Step 73 graded (graded: {size(selection)}; "
+                                f"shipped: {size(shipped)})."})
+    return steps
+
+
+def _record_small_delay_grade(project, report, metrics, steps):
+    """Step 73's native grade status and the transition set it graded, for Step 98 (_small_delay_claim)."""
+    status = ("FAIL" if any(item["status"] == "FAIL" for item in steps) else
+              "PASS" if steps and all(item["status"] == "PASS" for item in steps)
+              and "sdd_graded_fault_coverage" in metrics else "NOT_MEASURED")
+    record = Path(project) / SDD_GRADED_SELECTION
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"status": status, **_loc_selection(report)}, indent=1) + "\n")
+
+
 def transition(project, directory, *, state, config, canonical_report=True, fault_dropping=False,
                require_full_population=False, compact_loc=False):
     from flow_native_adapters import Commands
@@ -623,11 +683,20 @@ def stuck_at(project, directory, *, state, config):
         "judged on the production test set by the final test-pattern replay row.")
     if unreadable:
         result["detail"] += " The current fault coverage report is unreadable."
+    if "cell_model_zero_delay" in data:
+        import cell_model_zero_delay
+        disclosed = cell_model_zero_delay.disclosure(data["cell_model_zero_delay"])
+        if disclosed:
+            result["detail"] += " " + disclosed
     status, code = _stuck_at_status(process.returncode if process else None, data, valid)
     if process is not None and code != process.returncode:
         result["exit_code"] = code
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
                                "exit_code": code, "status": status}]
+    if valid:
+        topup_detail = _deterministic_topup(project, directory, state, config, chain, capture, reset, data, clocks[0])
+        if topup_detail:
+            result["detail"] += " " + topup_detail
     before = time.perf_counter()
     try:
         if not state.get("odb") or not Path(str(state["odb"])).is_file():
@@ -646,6 +715,111 @@ def stuck_at(project, directory, *, state, config):
     result["metrics"] = metrics
     result["reports"] += [str(path) for path in directory.glob("scan_*") if path.is_file()]
     return result
+
+
+def _deterministic_topup(project, directory, state, config, chain, capture, reset, data, clock):
+    """When a declared stuck-at target exists and Fault's vectors miss it, target every fault they
+    leave undetected (stuck_at_topup) and append the kept tests to Fault's TVInfo, but only after a
+    native Icarus replay of exactly those vectors on the implementation netlist reproduces every
+    expected response. Anything else, an error included, leaves Fault's tv.json byte for byte and
+    Step 74's status and numbers as they are. Returns one detail sentence ("" when not run)."""
+    if data.get("stuck_at_ge_target") is not False:
+        return ""
+    source = project / "phase2/stage2/dft/tv.json"
+    folder = directory / "stuck_at_topup"
+    report = {}
+    try:
+        original = source.read_bytes()
+    except OSError as exc:
+        return f"Deterministic top-up not run: Fault's TVInfo is unreadable ({exc})."
+    try:
+        import production_test_fault_grade as grader
+        import stuck_at_topup
+
+        folder.mkdir(parents=True, exist_ok=True)
+        fixed = {chain["scan_enable"]: int(capture), chain["scan_in"]: 0}
+        if str(data.get("reset_in_capture") or "").startswith("held"):
+            fixed[reset["signal"]] = int(reset["shift_value"])
+        netlist_text = Path(state["nl"]).read_text()
+        input_ports = None
+        ports, _ = grader.top_ports(netlist_text, config["DESIGN_NAME"])
+        if any(port["direction"] == "inout" for port in ports):
+            from sdf_gate_sim import declared_dut_binding
+            input_ports = declared_dut_binding(project, None, netlist_text).get("input_ports") or {}
+        document = json.loads(original)
+        updated, report = stuck_at_topup.topup(netlist_text, config["DESIGN_NAME"], _atpg_libraries(config, state["nl"]),
+                                               document, clock=clock, fixed=fixed, work=folder,
+                                               input_ports=input_ports)
+        appended = (updated or {}).get("coverageList", [])[len(document["coverageList"]):]
+        if updated is not None and appended:
+            replay = _native_topup_replay(project, folder, state, config, document, appended)
+            report["native_replay"] = replay
+            if replay.get("verdict") == "PASS" and replay.get("good_machine_errors") == 0 \
+                    and replay.get("vector_count") == len(appended):
+                (folder / "fault_tv.json").write_bytes(original)
+                staged = source.with_name(".tv.json.topup")
+                staged.write_text(json.dumps(updated) + "\n")
+                os.replace(staged, source)
+                report["applied"] = True
+            else:
+                report.update(status="NOT_APPLIED", detail="the native replay of the appended vectors did not "
+                              f"reproduce their responses ({replay.get('detail') or replay.get('verdict')})")
+        elif updated is not None:
+            report.update(status="NOT_APPLIED", detail="no vector to append")
+    except Exception as exc:   # the top-up never changes Step 74's own result
+        report = {**report, "status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}"}
+    if not report.get("applied"):
+        try:
+            if source.read_bytes() != original:
+                source.write_bytes(original)
+            for leftover in (source.with_name(".tv.json.topup"), folder / "fault_tv.json"):
+                leftover.unlink(missing_ok=True)
+        except OSError as exc:
+            report["restore_error"] = str(exc)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "stuck_at_topup.json").write_text(json.dumps(report, indent=1) + "\n")
+    except (OSError, TypeError, ValueError):
+        pass
+    if not report.get("applied"):
+        return f"Deterministic top-up not applied: {report.get('detail')}."
+    return (f"Deterministic top-up: {report['kept_vectors']} vectors appended to Fault's "
+            f"{report['fault_vectors']}, their responses reproduced by a native replay "
+            f"({report['native_replay']['vector_count']} vectors, 0 mismatches). Generation bookkeeping, "
+            f"not a coverage figure (the coverage above is Fault's; the production grade decides detection): "
+            f"of {report['targeted']} faults Fault's vectors leave undetected, the top-up's own fault simulation "
+            f"sees {report['newly_detected']} detected by the appended vectors, the solver finds no test under "
+            f"the capture constraints for {report['untestable_under_frame_constraints']}, {report['aborted']} "
+            f"were not decided; {report['undecided_unknown_source']} faults read an unknown source and were "
+            f"not targeted.")
+
+
+def _native_topup_replay(project, folder, state, config, document, rows):
+    """Icarus replay (the final pattern replay's own bench and step) of `rows` only, before they are
+    published: {"verdict", "vector_count", "good_machine_errors", "detail"}."""
+    import atpg_pattern_replay as producer
+    from librelane.state import DesignFormat
+    from librelane_plugins.librelane_plugin_vibeic import TestPatternReplay
+
+    work = folder / "native_replay"
+    manifest = producer.prepare_stuck_at_replay(project, work, state=state, config=config,
+                                                document={**document, "coverageList": rows},
+                                                case_id="stuck_at_topup")
+    step = SimpleNamespace(id=TestPatternReplay.id, step_dir=str(work / "run"),
+                           config={"VIBEIC_PATTERN_MANIFEST": str(manifest)}, _run=TestPatternReplay._run)
+    detail = None
+    try:
+        TestPatternReplay.run(step, {DesignFormat.NETLIST: state["nl"]})
+    except Exception as exc:   # a FAIL or a missing input: the results file (if any) says which
+        detail = f"{type(exc).__name__}: {exc}"
+    results = work / "run" / "pattern_replay_results.json"
+    if not results.is_file():
+        return {"verdict": "NOT_MEASURED", "detail": detail or "no replay results"}
+    data = json.loads(results.read_text())
+    runs = data.get("runs") or []
+    return {"verdict": data.get("verdict"), "good_machine_errors": data.get("good_machine_errors"),
+            "vector_count": runs[0].get("vector_count") if len(runs) == 1 else None,
+            "detail": detail, "results": str(results)}
 
 
 def path_delay(project, directory, *, state, config):
@@ -708,6 +882,8 @@ def small_delay(project, directory, *, config, state=None, sta_screen=True, faul
     import sdd_atpg_run as producer
     from flow_engine import document_value
 
+    # Written again only by a native grade below: no return may leave an earlier run's record behind.
+    (Path(project) / SDD_GRADED_SELECTION).unlink(missing_ok=True)
     source = project / "reports/phase2/dft/path_delay_coverage.json"
     clock = (config or {}).get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
@@ -883,7 +1059,8 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
     if _coverage_number(metrics.get("sdd_native_coverage_lower")):
         metrics["sdd_graded_fault_coverage"] = metrics["sdd_native_coverage_lower"]
-    return metrics, steps, ("Native small-delay-defect fault simulation at " + str(corner) + ": "
+    _record_small_delay_grade(project, report, metrics, steps)
+    return metrics, steps, ("Native small-delay-defect fault simulation at " + str(corner) + ": " + _loc_note(report)
                             + detail.replace("Production transition set", "transition set"))
 
 
@@ -1728,6 +1905,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
     if "small_delay" in required:
         required.add("path_delay")
     cases, models, missing, details = [], [], [], []
+    shipped = None
     for model, report_name in plans:
         if model not in required:
             continue
@@ -1747,6 +1925,10 @@ def _native_pattern_manifest(project, directory, *, state, config):
             else:
                 source = project / "reports/phase2/dft" / report_name
             report = json.loads(source.read_text())
+            if model == "transition":
+                details.append(_loc_note(report))
+                if "small_delay" in required and report.get("verdict") == "PASS":
+                    shipped = _loc_selection(report)
             if model == "stuck_at":
                 verdict = ("ERROR" if report.get("atpg_exit") not in (None, 0) else
                            "PASS" if report.get("atpg_exit") == 0 and report.get("coverage_measured") is True
@@ -1779,19 +1961,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
             missing.append({"name": model + " native patterns", "ran": False, "exit_code": None,
                             "status": "NOT_MEASURED", "detail": str(exc)})
     if "small_delay" in required:
-        try:
-            grade = json.loads((project / "reports/phase2/dft/sdd_coverage.json").read_text())
-            verdict = grade.get("verdict")
-            if verdict != "PASS":
-                failed = verdict in {"ERROR", "FAIL"}
-                missing.append({"name": "small_delay native grading", "ran": failed,
-                    "exit_code": 1 if failed else None, "status": "FAIL" if failed else "NOT_MEASURED",
-                    "detail": "Native small-delay grading verdict " + str(verdict)})
-            if not grade.get("sdd_records"):
-                raise StepException("Native small-delay grading has no path population")
-        except (StepException, OSError, ValueError) as exc:
-            missing.append({"name": "small_delay native patterns", "ran": False, "exit_code": None,
-                            "status": "NOT_MEASURED", "detail": str(exc)})
+        missing.extend(_small_delay_claim(project, shipped))
     for model in sorted(required - {"stuck_at", "transition", "path_delay", "small_delay"}):
         missing.append({"name": str(model) + " native patterns", "ran": False, "exit_code": None,
                         "status": "NOT_MEASURED", "detail": "No native pattern importer for this fault model."})
