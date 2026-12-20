@@ -159,6 +159,12 @@ def read_observations(reports, *, project):
             and ("fault_subset" not in grade or fault_ids(requested) and set(screened) <= set(requested))
             and (screened or grade.get("sta_screen_applied") is True)):
         sta["screened_faults"] = len(screened)
+        quiet = grade.get("not_excited_fault_ids", [])
+        if (fault_ids(quiet) and len(set(quiet)) == len(quiet) and all(fault < universe for fault in quiet)
+                and not set(quiet) & set(screened)
+                and ("fault_subset" not in grade or set(quiet) <= set(requested))):
+            sta["not_excited_faults"] = len(quiet)
+            sta["simulated_faults"] = (len(requested) if fault_ids(requested) else universe) - len(screened) - len(quiet)
         screened = set(screened)
         for mode in ("parallel_scan_load", "serial"):
             sample = _referenced_report(project, sources.get("sta_samples"), mode)
@@ -209,7 +215,8 @@ def descriptions(metrics):
         + (f", requested subset={faults['requested_faults']}" if "requested_faults" in faults else ""),
         "Fault classes (full universe): " + fields(classes, (
             ("clock", "clock"), ("control", "control"), ("scan_path", "scan path"), ("data", "data"))),
-        "STA screen: " + fields(sta, (("screened_faults", "screened"),))
+        "STA screen: " + fields(sta, (("screened_faults", "screened"), ("not_excited_faults", "not excited"),
+                                      ("simulated_faults", "simulated")))
         + (f" ({sta['detail']})" if "detail" in sta else ""),
         "Patterns: " + fields(patterns, (("generated", "generated"), ("serial_readback", "serial read back"),
                                        ("selection_pool", "before selection"), ("selected", "selected")))

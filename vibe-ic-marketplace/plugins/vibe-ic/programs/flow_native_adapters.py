@@ -2044,7 +2044,7 @@ def execute(project, directory, tool, route, *, state=None, config=None, chip_l9
     if tool.get("adapter") == "small_delay_atpg":
         from flow_atpg import small_delay
         return small_delay(project, work, config=config, state=state,
-                           **({"sta_screen": True} if tool.get("sta_screen") is True else {}),
+                           sta_screen=tool.get("sta_screen") is not False,
                            **({"fault_dropping": True} if tool.get("fault_dropping") is True else {}),
                            **({"serial_supplement": True} if tool.get("serial_supplement") is True else {}))
     if tool.get("adapter") == "final_patterns":

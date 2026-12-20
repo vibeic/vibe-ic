@@ -2128,30 +2128,31 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         branched, branches = branch_netlist(text, top, logic)
         netlist = directory / "branched_netlist.v"
         netlist.write_text(branched)
-    screened, class_counts, screen_applied, screen_error = [], None, False, None
+    screened, held, slack_ns, classes, class_counts = [], [], {}, None, None
+    screen_applied, screen_error = False, None
     if model == "transition" and not gross and sdf and parallel_scan and not fresh:
-        # The same classification supplies both the report and the optional OpenSTA screen.
+        # The same classification supplies both the report and the OpenSTA screen.
         reset = sta_screen["reset"] if sta_screen is not None else parallel_scan.get("reset_port")
         if sta_screen is not None or (isinstance(reset, str) and reset):
             try:
                 classes = transition_fault_classes(text, top, logic, native["scan_chains"],
                     control_ports=(parallel_scan["controls"]["scan_enable"], reset))
                 class_counts = Counter(classes[site]["class"] for site in sites)
-            except (ValueError, KeyError):
-                if sta_screen is not None:
-                    raise
-        if sta_screen is not None:
-            from sdd_sta_screen import screened_faults
-
+            except (ValueError, KeyError) as exc:
+                classes, screen_error = None, f"fault sites not classified: {exc}"
+        if sta_screen is not None and classes is not None:
             try:
-                screened = screened_faults(directory, sta_netlist, top, sta_screen["libraries"], native,
-                                           sites, classes, set(unmodeled), sdf, delay_ps, parallel_scan, reset)
+                held, screened, slack_ns = small_delay_screen(
+                    directory, text, sta_netlist, top, logic, sta_screen["libraries"], native, sites, classes,
+                    unmodeled, sdf, delay_ps, parallel_scan, reset)
                 screen_applied = True
             except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
                 screen_error = str(exc)
-                (directory / "sta-screen.log").write_text(f"Using native grading for all candidate faults: {exc}\n")
-            if fault_subset is not None:
-                screened = sorted(set(screened).intersection(fault_subset))
+        if sta_screen is not None and screen_error is not None:
+            (directory / "sta-screen.log").write_text(f"Using native grading for all candidate faults: {screen_error}\n")
+        if fault_subset is not None:
+            screened = sorted(set(screened).intersection(fault_subset))
+            held = sorted(set(held).intersection(fault_subset))
     groups = selections = None
     if exact_reductions and logic and not parallel_control_only and not all_hits:
         groups, selections = fault_equivalence(text, top, logic, sites,
@@ -2227,7 +2228,16 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             kind: 2 * class_counts[kind] for kind in ("clock", "control", "scan_path", "data")}
     if sta_screen is not None:
         report["sta_screened_fault_ids"] = screened
+        report["sta_screen_slack_ns"] = {site: slack_ns[site] for site in
+                                         dict.fromkeys(transition_fault_name(sites, f).rsplit(" ", 1)[0]
+                                                       for f in screened)}
         report["sta_screen_applied"] = screen_applied
+        report["small_delay_screen"] = {
+            "delay_ps": delay_ps, "reserve_ns": SCREEN_RESERVE_NS,
+            "slack_rule": "worst OpenSTA setup slack through the site above the delay plus the reserve in every "
+                          "tester timing mode that times its class (capture, shift; scan_enable for scan-enable "
+                          "sites); clock sites, sites reaching an asynchronous set/reset pin and sites held "
+                          "constant by the program (left to the not-excited rule) are not slack-screened"}
         if screen_error is not None:
             report["sta_screen_error"] = screen_error
     if all_hits:
@@ -2474,6 +2484,10 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         book_not_excited(report, not_excited, source="monitored fault-free control", why=excitation_why,
                          rule="no assignment of the site changes to the faulted value or to X/Z (transition), "
                               "the net only ever holds the stuck value (stuck-at)")
+    if screen_applied:
+        book_not_excited(report, held, source="held by the program",
+                         rule="the site is driven only by tester inputs held at one level for the whole program "
+                              "and by tie cells, through combinational cells")
     if golden_only:
         report.update(status="PASS", detail="Fault-free replay only.")
         return report
@@ -2518,6 +2532,13 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
                         if not sdf and model != "transition" else []),
             "simulated": len(first_of), "copied": len(copies)}
         idle.update(member for member, _ in copies)
+    if "small_delay_screen" in report:
+        # Counts by basis; every fault stays in the population, screened and not-excited ones as undetected.
+        size = len(fault_subset) if fault_subset is not None else total
+        report["small_delay_screen"]["basis"] = {
+            "slack": len(screened), "not_excited": len(report.get("not_excited_fault_ids", ())),
+            "simulated": size - len(screened) - len(report.get("not_excited_fault_ids", ())),
+            "simulated_by_equivalent_fault": len(report.get("equivalent_faults", ()))}
     if idle:
         spans = [span for first, last in spans for span in _unscreened_spans(first, last, idle)]
     if all_hits:
@@ -3415,6 +3436,92 @@ def transition_fault_classes(netlist_text, top, logic, scan_chains, *, control_p
             kind, reason = "data", "functional fanout" if site in functional_path else "no clock, control or scan path"
         classified[site] = {"class": kind, "reason": reason}
     return classified
+
+
+def held_ports(native):
+    """{input port: 0 or 1} for every tester input the program drives at one level in every cycle
+    (only drive-low or only drive-high events, at least one)."""
+    from serial_scan_stil import _cycle_events
+
+    roles = {_name(signal["name"]): signal["role"] for signal in native["signals"]}
+    seen = {name: set() for name, role in roles.items() if role == "In"}
+    for _, _, events, _, _ in _cycle_events(native, roles):
+        for _, name, event, _ in events:
+            if name in seen:
+                seen[name].add(event)
+    return {name: int(events == {"U"}) for name, events in seen.items() if events in ({"D"}, {"U"})}
+
+
+def held_sites(netlist_text, top, logic, ports):
+    """Fault sites whose net keeps one level for the whole program: driven only through
+    combinational cells (or assigns) from the held tester inputs `ports` and from ties, every
+    driver of the net included. Neither transition fault of such a pin is ever excited."""
+    norm = lambda net: net.lstrip("\\").strip()
+    top_ports_, cells, _, _, tied = _cell_graph(netlist_text, top, logic)
+    _, body = top_ports(netlist_text, top)
+    inputs = set()
+    for port in top_ports_:
+        if port["direction"] == "input":
+            inputs.update([port["name"]] if port["left"] is None else
+                          [f"{port['name']}[{bit}]" for bit in range(min(port["left"], port["right"]),
+                                                                    max(port["left"], port["right"]) + 1)])
+    drivers = {}
+    for name, (cell, pins) in cells.items():
+        for out in logic.get(cell, {}).get("outputs", ()):
+            if pins.get(out):
+                drivers.setdefault(norm(pins[out]), []).append((name, out))
+    for target, source in re.findall(r"assign\s+(\\\S+|[\w\[\]$]+)\s*=\s*(\\\S+|[\w\[\]$]+)\s*;", body):
+        drivers.setdefault(norm(target), []).append((None, norm(source)))
+    # A cell without Liberty facts may drive any net it touches.
+    unknown = {norm(net) for cell, pins in cells.values() if cell not in logic for net in pins.values() if net}
+    held = set(ports) - unknown
+    constant = {norm(net) for net in tied} | {net for net in held if net not in drivers}
+
+    def settled(name, out):
+        if name is None:
+            return out in constant
+        cell, pins = cells[name]
+        if logic.get(cell, {}).get("sequential"):
+            return False
+        read = _sources(logic, cell, pins, out)
+        # An unconnected bidirectional pin the function does not read (a pad's supply pin) carries no signal.
+        function = set((logic[cell].get("reads") or {}).get(out) or ())
+        return read is not None and all(pins.get(pin) and norm(pins[pin]) in constant
+                                        for pin in read if pin in function or pins.get(pin))
+
+    changed = True
+    while changed:
+        changed = False
+        for net, sources in drivers.items():
+            if net in constant or net in unknown or (net in inputs and net not in held):
+                continue
+            if all(settled(*source) for source in sources):
+                constant.add(net)
+                changed = True
+    found = {net for net in constant if net in inputs or net in drivers}
+    for name, (cell, pins) in cells.items():
+        found.update(f"{name}.{pin}" for pin, net in pins.items() if net and norm(net) in constant)
+    return found
+
+
+SCREEN_RESERVE_NS = 0.5
+
+
+def small_delay_screen(directory, netlist_text, sta_netlist, top, logic, libraries, native, sites, classes,
+                       unmodeled, sdf, delay_ps, scan, reset):
+    """(held fault IDs, slack-screened fault IDs, {screened site: {mode: slack ns}}) for a small delay
+    of `delay_ps` on the tester program `native`. Neither set is simulated; both stay in the population
+    as undetected. Held faults sit on sites the program holds constant (`held_sites`) and are booked as
+    not excited (`book_not_excited`); they are not slack-screened. Unmodeled sites are left to the grade."""
+    from sdd_sta_screen import _RESERVE_NS, screened_faults
+
+    assert _RESERVE_NS == SCREEN_RESERVE_NS
+    unmodeled = set(unmodeled)
+    held = held_sites(netlist_text, top, logic, held_ports(native))
+    ids = [fault for index, site in enumerate(sites) if site in held - unmodeled for fault in (2 * index, 2 * index + 1)]
+    screened, slack = screened_faults(directory, sta_netlist, top, libraries, native, sites, classes,
+                                      unmodeled | held, sdf, delay_ps, scan, reset, constant=held)
+    return ids, screened, slack
 
 
 def structural_classes(netlist_text, top, faults, logic, chain_cells):

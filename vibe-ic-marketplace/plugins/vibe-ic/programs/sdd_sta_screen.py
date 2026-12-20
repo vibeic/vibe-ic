@@ -1,4 +1,9 @@
-"""Measure data-site slack on the tester's capture and shift timing with OpenSTA."""
+"""Measure small-delay fault-site slack on the tester's own timing with OpenSTA.
+
+Timing modes, all from the tester program: capture and shift (scan enable held at each level by
+case analysis) and, for scan-enable network sites, scan_enable (no case analysis on scan enable,
+which arrives at its tester input delay). A delay smaller than every slack through a site cannot
+change any captured value (Majhi and Agrawal: a defect is detectable only above Tc - Tpath)."""
 
 from collections import defaultdict
 import math
@@ -48,7 +53,7 @@ def _tester_constraints(native, scan, reset):
     inputs = defaultdict(lambda: defaultdict(set))
     outputs = defaultdict(lambda: defaultdict(set))
     last_mode, last_edge, last_fall = None, None, None
-    reset_levels = set()
+    reset_levels, enable_changes, rises = set(), [], []
     for _, _, events, duplicates, _ in _cycle_events(native, roles):
         if duplicates:
             raise ValueError("Duplicate tester events")
@@ -56,6 +61,7 @@ def _tester_constraints(native, scan, reset):
             time_ps = time_ns * 1000
             if roles[name] == "In" and event in ("D", "U"):
                 if name == clock and event == "U":
+                    rises.append(time_ps)
                     mode = "shift" if levels[enable] == ("D", "U")[shift] else "capture"
                     if mode == last_mode:
                         intervals[mode].add(time_ps - last_edge)
@@ -65,6 +71,8 @@ def _tester_constraints(native, scan, reset):
                     edges[last_mode].add(last_fall)
                 elif name == reset:
                     reset_levels.add(event)
+                elif name == enable and levels.get(enable) not in (None, event):
+                    enable_changes.append(time_ps)
                 elif last_mode is not None and name not in (clock, enable):
                     inputs[last_mode][name].add(time_ps - last_edge)
                 levels[name] = event
@@ -94,16 +102,55 @@ def _tester_constraints(native, scan, reset):
             earliest = min(offset % period for offset in offsets)
             lines.append(f"set_output_delay -clock tester -max {(period - earliest) / 1000} {port(name)}")
         constraints[mode] = lines
+    # Scan enable as a timed input: its tightest window from a change to the next clock edge,
+    # on the capture clock, with the capture mode's other inputs and outputs.
+    windows = [next(edge for edge in rises if edge > change) - change
+               for change in enable_changes if rises and rises[-1] > change]
+    if windows:
+        period = next(iter(intervals["capture"]))
+        enable_port = f"[get_ports [list {_quoted(enable)}]]"
+        constraints["scan_enable"] = [
+            f"set_input_delay -clock tester -max {max(0, period - min(windows)) / 1000} {enable_port}"
+            if line.startswith("set_case_analysis") and line.endswith(enable_port) else line
+            for line in constraints["capture"]]
     return constraints
 
 
-def screened_faults(directory, netlist, top, libraries, native, sites, classes, unmodeled,
-                    sdf, delay_ps, scan, reset):
-    """Return original fault IDs whose reported setup slack clears both tester modes."""
+# The timing modes that time each fault class. Clock-network sites are never screened: a late
+# clock edge breaks hold as well as setup checks. Nor is a site that reaches an asynchronous set
+# or reset pin: its recovery timing is not a setup path (a held one is not excited at all).
+MODES = {"data": ("capture", "shift"), "scan_path": ("capture", "shift"),
+         "control": ("capture", "shift", "scan_enable")}
+_ASYNCHRONOUS = "reaches an asynchronous set or reset pin"
+
+
+def _modes(item):
+    return () if item["reason"] == _ASYNCHRONOUS else MODES.get(item["class"], ())
+
+
+def _incomplete(transcript, constant):
+    """Whether OpenSTA reports an error, a missing input delay, or an unconstrained endpoint that is
+    not driven by constants alone (such an output, e.g. a tied-off pad, lies on no site's path)."""
+    if re.search(r"^Error:|missing set_input_delay", transcript, re.M | re.I):
+        return True
+    for block in re.finditer(r"^Warning: There (?:is|are) \d+ unconstrained endpoints?\.\n((?:[ \t]+\S.*\n?)*)",
+                             transcript, re.M):
+        if not block[1].split() or set(block[1].split()) - set(constant):
+            return True
+    return bool(re.search(r"unconstrained endpoint", re.sub(
+        r"^Warning: There (?:is|are) \d+ unconstrained endpoints?\.$", "", transcript, flags=re.M), re.I))
+
+
+def screened_faults(directory, netlist, top, libraries, native, sites, classes, excluded,
+                    sdf, delay_ps, scan, reset, *, constant=()):
+    """(original fault IDs, {site: {mode: slack ns}}) of the sites whose worst setup slack in
+    every timing mode of their class that times them exceeds the delay plus the reserve. A site a
+    mode cannot resolve, or that no mode times, is left to simulation; `excluded` sites are too.
+    `constant`: ports driven by constants alone, which OpenSTA may list as unconstrained endpoints."""
     directory = Path(directory)
-    data = [site for site in sites if classes[site]["class"] == "data" and site not in unmodeled]
-    if not data:
-        return []
+    candidates = [site for site in sites if _modes(classes[site]) and site not in excluded]
+    if not candidates:
+        return [], {}
     if sdf["mtm"] != "TYPICAL":
         raise ValueError("The tester STA projection is qualified for TYPICAL")
     constraints = _tester_constraints(native, scan, reset)
@@ -115,9 +162,12 @@ def screened_faults(directory, netlist, top, libraries, native, sites, classes, 
 
     projection = directory / "sta-typical.sdf"
     projection.write_text(_TRIPLES.sub(typical, source))
-    pins = {site: site.replace(".", "/", 1) for site in data}
+    pins = {site: site.replace(".", "/", 1) for site in candidates}
     slacks = {}
     for mode, commands in constraints.items():
+        timed = {site: pin for site, pin in pins.items() if mode in _modes(classes[site])}
+        if not timed:
+            continue
         script = directory / f"sta-{mode}.tcl"
         result = directory / f"sta-{mode}.tsv"
         result.unlink(missing_ok=True)
@@ -131,7 +181,7 @@ def screened_faults(directory, netlist, top, libraries, native, sites, classes, 
             "report_annotated_delay -cell -net",
             "check_setup -verbose",
             "report_checks -path_delay max -format full_clock_expanded",
-            "set sites [list " + " ".join(map(_quoted, pins.values())) + "]",
+            "set sites [list " + " ".join(map(_quoted, timed.values())) + "]",
             f"set out [open {_quoted(result)} w]",
             _PATHS,
         ]))
@@ -140,19 +190,20 @@ def screened_faults(directory, netlist, top, libraries, native, sites, classes, 
                            stderr=subprocess.STDOUT, check=True)
             log.seek(0)
             transcript = log.read()
-        if re.search(r"^Error:|unconstrained endpoint|missing set_input_delay", transcript, re.M | re.I):
+        if _incomplete(transcript, constant):
             raise ValueError(f"Incomplete OpenSTA {mode} constraints or annotation")
         by_pin = dict(line.split("\t") for line in result.read_text().splitlines())
-        slacks[mode] = {site: by_pin[pin] for site, pin in pins.items()}
+        slacks[mode] = {site: by_pin[pin] for site, pin in timed.items()}
 
-    screened = []
+    screened, measured = [], {}
     for index, site in enumerate(sites):
         if site not in pins:
             continue
-        through = [mode[site] for mode in slacks.values()]
-        if "UNRESOLVED" in through:
+        through = {mode: slacks[mode][site] for mode in _modes(classes[site]) if mode in slacks}
+        if "UNRESOLVED" in through.values():
             continue
-        slack = [float(value) for value in through if value != "NO_PATH"]
-        if slack and all(math.isfinite(value) and value > delay_ps / 1000 + _RESERVE_NS for value in slack):
+        slack = {mode: float(value) for mode, value in through.items() if value != "NO_PATH"}
+        if slack and all(math.isfinite(value) and value > delay_ps / 1000 + _RESERVE_NS for value in slack.values()):
             screened.extend((2 * index, 2 * index + 1))
-    return screened
+            measured[site] = slack
+    return screened, measured

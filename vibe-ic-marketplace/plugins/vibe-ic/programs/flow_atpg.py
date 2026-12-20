@@ -703,7 +703,7 @@ def path_delay(project, directory, *, state, config):
                       + "; ".join(data.get("reasons", []))}
 
 
-def small_delay(project, directory, *, config, state=None, sta_screen=False, fault_dropping=False,
+def small_delay(project, directory, *, config, state=None, sta_screen=True, fault_dropping=False,
                 serial_supplement=False):
     import sdd_atpg_run as producer
     from flow_engine import document_value
@@ -746,7 +746,7 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
               f"plugin default {producer.SDD_MARGIN_FRACTION_DEFAULT} x clock period (no declared margin)")
     native, native_steps, native_detail = _native_small_delay(project, directory, state=state or {}, config=config,
                                                               margin_ns=float(data.get("margin_ns") or 0),
-                                                              **({"sta_screen": True} if sta_screen else {}),
+                                                              **({} if sta_screen else {"sta_screen": False}),
                                                               **({"fault_dropping": True} if fault_dropping else {}),
                                                               **({"serial_supplement": True} if serial_supplement else {}))
     if serial_supplement:
@@ -784,11 +784,17 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
             "detail": native_detail + " " + estimate}
 
 
-def _native_small_delay(project, directory, *, state, config, margin_ns, sta_screen=False,
+def _native_small_delay(project, directory, *, state, config, margin_ns, sta_screen=True,
                         fault_dropping=False, serial_supplement=False):
     """Native SDD fault coverage: transition patterns generated on this implementation, written as
     the serial tester STIL, fault-simulated in Icarus with the default corner's SDF and a small
-    delay of the disclosed margin at every transition fault site of the chip pins."""
+    delay of the disclosed margin at every transition fault site of the chip pins.
+
+    `sta_screen` (default): a fault whose OpenSTA slack in every tester timing mode clears the
+    delay plus a reserve is not simulated and stays undetected in the population
+    (production_test_fault_grade.small_delay_screen; faults the program never excites are
+    not_excited_faults'). If a declared floor is then missed, every fault is simulated before the
+    row can fail."""
     corner = config.get("DEFAULT_CORNER")
     sdfs = state.get("sdf") if isinstance(state.get("sdf"), dict) else {}
     mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0])
@@ -856,8 +862,7 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
         return {}, [step], step["detail"]
     sdf = {"path": sdfs[corner], "mtm": mtm, "corner": corner, "project": project, "netlist": state["nl"]}
     grade_options = {"state": state, "config": config, "chain": chain, "model": "transition",
-                     "delay_ps": delay_ps, "sdf": sdf, "parallel_scan": parallel_scan,
-                     **({"sta_screen": True} if sta_screen else {}),
+                     "delay_ps": delay_ps, "sdf": sdf, "parallel_scan": parallel_scan, "sta_screen": sta_screen,
                      **({"sdd_serial_supplement": True} if serial_supplement else {})}
     original_grade = expanded[0].parent.parent / "sdd_fault_grade"
     selected, selection_detail = (None, "") if shards is not None else _compact_small_delay(
@@ -870,6 +875,8 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     else:
         selected_grade, (graded, steps, detail) = selected
         original_grade.symlink_to(os.path.relpath(selected_grade, original_grade.parent), target_is_directory=True)
+    if sta_screen and _screen_misses_floor(project, graded, original_grade):
+        graded, steps, detail = _unscreened_small_delay(original_grade, shards, grade_options)
     detail = selection_detail + detail
     steps = [{**item, "name": "Icarus.SmallDelayFaultGrade", "corner": corner} for item in steps]
     metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
@@ -877,6 +884,37 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
         metrics["sdd_graded_fault_coverage"] = metrics["sdd_native_coverage_lower"]
     return metrics, steps, ("Native small-delay-defect fault simulation at " + str(corner) + ": "
                             + detail.replace("Production transition set", "transition set"))
+
+
+def _screen_misses_floor(project, graded, grade_dir):
+    """Whether screened or not-excited faults left the native lower bound under a declared floor."""
+    from sdd_report import read
+
+    report = read(Path(grade_dir) / "production_test_grade.json")
+    if not (report.get("sta_screened_fault_ids") or report.get("not_excited_fault_ids")):
+        return False
+    try:
+        target = coverage_target(project, "sdd_graded_fault_coverage")
+    except ValueError:
+        return False   # an unresolved declaration is the row's own NOT_MEASURED, never a FAIL
+    lower = graded.get("production_test_transition_coverage_lower")
+    return target is not None and _coverage_number(lower) and lower < target
+
+
+def _unscreened_small_delay(grade_dir, shards, options):
+    """The screen may not decide a FAIL: grade every fault of the same pattern set. The screened
+    grade is kept beside it as `<grade directory>_screened`."""
+    step = {"name": "Icarus.SmallDelayFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    if shards is not None:
+        step["detail"] = ("The static screen left the native lower bound under the declared floor; prepare the shards "
+                          "again with the tool option sta_screen false so every fault is simulated.")
+        return {}, [step], step["detail"]
+    grade_dir = Path(grade_dir).resolve()
+    expanded = Path(json.loads((grade_dir / "production_test_grade.json").read_text())["pattern_set"])
+    grade_dir.rename(grade_dir.with_name(grade_dir.name + "_screened"))
+    graded, steps, detail = _grade_production_set(expanded, grade_dir, **{**options, "sta_screen": False})
+    return graded, steps, ("The static screen left the native lower bound under the declared floor; every fault "
+                           "simulated. " + detail)
 
 
 def _sharded_small_delay(project, shards, expanded, work, options, *, inputs):
