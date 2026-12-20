@@ -503,6 +503,24 @@ def not_excited_faults(model, sites, selections, flags):
                   if not bits & mask)
 
 
+NOT_EXCITED_LABEL = "undetected, not excited by the program"
+
+
+def book_not_excited(report, faults, *, source, rule=None, why=None):
+    """Record faults the program never excites, the one field every source writes: their IDs join
+    `report["not_excited_fault_ids"]` (not simulated, graded undetected, kept in the population and
+    the denominator) and `report["not_excited"]` lists each source with its count and rule. With
+    `why` the source did not apply and adds no fault."""
+    entry = ({"source": source, "applied": True, "faults": len(faults), **({"rule": rule} if rule else {})}
+             if why is None else {"source": source, "applied": False, "why": why})
+    booked = report.setdefault("not_excited", {"label": NOT_EXCITED_LABEL, "sources": []})
+    booked["sources"].append(entry)
+    ids = set(report.get("not_excited_fault_ids", ())) | (set(faults) if why is None else set())
+    report["not_excited_fault_ids"] = sorted(ids)
+    booked["faults"] = len(ids)
+    return report
+
+
 def _reference(site, ports, branches=None):
     if branches and site in branches:
         return "dut." + branches[site]
@@ -2395,10 +2413,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             not_excited = sorted(set(not_excited).intersection(fault_subset))
         not_excited = [fault for fault in not_excited if fault not in set(screened)]
     if groups is not None:
-        report["not_excited"] = ({"applied": True, "faults": len(not_excited),
-                                  "label": "undetected, not excited by the program"}
-                                 if excitation_why is None else {"applied": False, "why": excitation_why})
-        report["not_excited_fault_ids"] = not_excited
+        book_not_excited(report, not_excited, source="monitored fault-free control", why=excitation_why,
+                         rule="no assignment of the site changes to the faulted value or to X/Z (transition), "
+                              "the net only ever holds the stuck value (stuck-at)")
     if golden_only:
         report.update(status="PASS", detail="Fault-free replay only.")
         return report
@@ -2426,7 +2443,7 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     # Icarus's pending delayed events. Start each fault in its own process.
     if fresh or all_hits or fault_subset is not None or (model == "transition" and gross):
         spans = [(fault, fault) for fault in (range(total) if fault_subset is None else fault_subset)]
-    idle = set(screened) | set(not_excited)
+    idle = set(screened) | set(report.get("not_excited_fault_ids", ()))
     if groups is not None:
         first_of, copies = {}, []
         for fault in range(total) if fault_subset is None else fault_subset:

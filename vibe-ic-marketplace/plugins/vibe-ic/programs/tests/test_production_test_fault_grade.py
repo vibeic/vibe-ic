@@ -3072,6 +3072,17 @@ def test_equivalence_joins_single_branch_stems_and_buffer_or_inverter_pins_only(
     assert classes(True) == sorted(sorted(group) for group in [*chain, *rest])
 
 
+def test_every_not_excited_source_books_into_one_field():
+    report = grader.book_not_excited({}, [4, 1], source="static held pins", rule="held")
+    grader.book_not_excited(report, [], source="monitored fault-free control", why="no monitor")
+    grader.book_not_excited(report, [1, 7], source="monitored fault-free control")
+    assert report["not_excited_fault_ids"] == [1, 4, 7]
+    assert report["not_excited"]["label"] == grader.NOT_EXCITED_LABEL and report["not_excited"]["faults"] == 3
+    assert [(entry["source"], entry["applied"], entry.get("faults")) for entry in report["not_excited"]["sources"]] == [
+        ("static held pins", True, 2), ("monitored fault-free control", False, None),
+        ("monitored fault-free control", True, 2)]
+
+
 def test_not_excited_reads_changes_for_transitions_and_held_values_for_stuck_at():
     # bits: changed to 1, changed to 0, held X/Z, held 1, held 0
     selections = [("__pin_0", [0]), ("__pin_1", [1, 2]), ("__pin_2", [2])]
@@ -3103,7 +3114,7 @@ def test_exact_reductions_change_no_verdict(tmp_path, model, jobs):
     assert {name: sorted(faults) for name, faults in reduced["classes"].items()} == {
         name: sorted(faults) for name, faults in full["classes"].items()}
     assert reduced["fault_coverage_pct"] == full["fault_coverage_pct"]
-    assert reduced["not_excited"]["applied"], reduced["not_excited"]
+    assert [entry["applied"] for entry in reduced["not_excited"]["sources"]] == [True], reduced["not_excited"]
     held = ([f"{site} {edge}" for site in ("t0.Z", "g1.A1", "g1.Z", "o1.A2") for edge in ("str", "stf")]
             if model == "transition" else [f"{site} sa0" for site in ("t0.Z", "g1.A1", "g1.Z", "o1.A2")])
     assert sorted(reduced["not_excited_faults"]) == sorted(held)
