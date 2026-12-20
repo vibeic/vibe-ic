@@ -3948,7 +3948,8 @@ def pad_parametric_detections(path, scan_detected, structural):
         return [], [], []
     detected = set(json.loads(path.read_text()).get("detected") or [])
     scan = set(scan_detected)
-    contradictions = sorted(fault for fault in detected - scan if structural.get(fault) in ("tied", "unobservable"))
+    contradictions = sorted(fault for fault in detected - scan
+                            if structural.get(fault) in ("tied", "unobservable", "redundant"))
     ignored = sorted(detected & scan)
     covered = sorted(detected - scan - set(contradictions))
     return covered, ignored, contradictions

@@ -1032,6 +1032,83 @@ def topup(netlist_text, top, liberty_paths, document, *, clock, fixed, work, see
     return out, report
 
 
+REDUNDANCY_METHOD = (
+    "per-fault CNF miter on the single-frame full-scan view with NO input held: every primary input "
+    "(reset, scan enable, scan in and clock included) and every cell's loaded value free; observed: every "
+    "primary output and every cell's captured value. UNSAT, or no observation point able to differ, means "
+    "no clock cycle of any tester sequence can tell the faulty machine from the good one (AEC-Q100-007 "
+    "TYPE 1). A fault whose site or cone reaches a clock pin, an asynchronous set/reset pin, a pin no "
+    "Liberty function reads (three-state enables, pad controls) or an unknown source is outside this "
+    "model and stays in, as does every fault the solver does not answer UNSAT.")
+
+
+def redundancy_proof(netlist_text, top, liberty_paths, faults, *, work, input_ports=None):
+    """Prove stuck-at faults (names "site saV") redundant on the unconstrained frame. Returns a
+    report: "redundant" {fault: reason}, "refused" {fault: reason it stays in}, "testable" count.
+    Anything not proven, an unsupported design or a missing solver included, excludes nothing."""
+    report = {"method": REDUNDANCY_METHOD, "redundant": {}, "refused": {}, "testable": 0}
+    solver = sat_solver()
+    if solver is None:
+        return {**report, "status": "NOT_MEASURED", "detail": "no kissat or cadical on PATH"}
+    report.update(solver=Path(solver).name, solver_version=solver_version(solver))
+    cells = liberty_cells(liberty_paths)
+    try:
+        model = Model(netlist_text, top, cells, None, fixed={}, input_ports=input_ports)
+    except (Unsupported, ValueError, KeyError) as exc:
+        return {**report, "status": "NOT_MEASURED", "detail": f"model not built: {exc}"}
+    read = {branch for _, _, ins, _ in model.nodes for _, branch in ins if branch}
+    clock_pins, clock_nets, async_pins, async_nets = set(), set(), set(), set()
+    for flop in model.flops:
+        clock_pins.add(flop["clock"])
+        if flop["clock"] in model.pin_net:
+            clock_nets.add(model.pin_net[flop["clock"]])
+        read |= {f"{flop['inst']}.{name}" for name in flop["ins"]}
+        for key in ("clear", "preset"):
+            for name in (flop[key][0] if flop[key] else ()):
+                async_pins.add(f"{flop['inst']}.{name}")
+                async_nets.add(flop["ins"][name])
+    outputs = {f"{inst}.{pin}" for inst, cell in model.inst_cell.items() for pin in cells[cell]["outputs"]}
+    unmodelled = {label for label in model.pin_net if label not in read | outputs | clock_pins}
+    unmodelled_nets = {model.pin_net[label] for label in unmodelled}
+    index = {site: position for position, site in enumerate(model.sites)}
+    with tempfile.TemporaryDirectory(dir=work) as scratch:
+        for name in faults:
+            site, _, polarity = name.rpartition(" sa")
+            if site not in index or polarity not in ("0", "1"):
+                report["refused"][name] = "not in the model's fault universe"
+                continue
+            fault = 2 * index[site] + int(polarity)
+            kind, key = model.site_kind[fault // 2]
+            nodes, _, _ = model.cone(fault)
+            nets = {model.nodes[node][0] for node in nodes} | ({key} if kind == "stem" else set())
+            pin = key if kind == "branch" else None
+            if pin in clock_pins or nets & clock_nets:
+                report["refused"][name] = "reaches a clock pin"
+            elif pin in async_pins or nets & async_nets:
+                report["refused"][name] = "reaches an asynchronous set/reset pin (no clock-free frame)"
+            elif pin in unmodelled or nets & unmodelled_nets:
+                report["refused"][name] = "reaches a pin no Liberty function reads"
+            elif model.unknown_reach(fault):
+                report["refused"][name] = "reads an unknown source: " + ", ".join(sorted(model.unknown_reach(fault)))
+            else:
+                try:
+                    built = miter(model, fault, {})
+                except UnknownSource as exc:
+                    report["refused"][name] = f"reads an unknown source: {exc}"
+                    continue
+                if built is None:
+                    report["redundant"][name] = "no observation point can differ"
+                    continue
+                verdict, detail = solve(solver, built[0], built[1], scratch)
+                if verdict == "UNSAT":
+                    report["redundant"][name] = "UNSAT with every input and every cell state free"
+                elif verdict == "SAT":
+                    report["testable"] += 1
+                else:
+                    report["refused"][name] = f"solver did not answer UNSAT: {detail}"
+    return {**report, "status": "PASS"}
+
+
 def _row(document, values, golden):
     from native_stil_readback import _bits
 

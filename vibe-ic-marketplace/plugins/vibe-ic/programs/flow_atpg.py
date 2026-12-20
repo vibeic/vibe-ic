@@ -1991,11 +1991,15 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
     everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
     every_class = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], everything, logic, chain)
+    if chain and model == "stuck_at":
+        # Scan: a fault the netlist rule leaves unclassified, detected ones included (the control below),
+        # is asked of a SAT miter with every input and cell state free. Only UNSAT excludes it.
+        every_class.update(_proven_redundant(report, simulated, config, libraries, every_class, work))
     report["structural_cross_table"] = grader.cross_table(every_class, report["classes"])
     covered, ignored, parametric_contradictions = grader.pad_parametric_detections(
         parametric_file or work / grader.PAD_PARAMETRIC_FILE, report["classes"]["detected"], every_class)
     contradictions = [fault for fault in report["classes"]["detected"]
-                      if every_class[fault] in ("tied", "unobservable")] + parametric_contradictions
+                      if every_class[fault] in ("tied", "unobservable", "redundant")] + parametric_contradictions
     if contradictions:
         # Built-in control: the netlist rule and a detection disagree; neither number can be trusted.
         report["contradictions"] = contradictions
@@ -2022,7 +2026,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
         if proof["status"] == "PASS":
             for fault in proof["untestable"]:
                 classes[fault] = "sequentially_untestable"
-    design = sum(1 for verdict in classes.values() if verdict in ("tied", "unobservable", "sequentially_untestable"))
+    design = sum(1 for verdict in classes.values()
+                 if verdict in ("tied", "unobservable", "redundant", "sequentially_untestable"))
     parametric = [fault for fault, verdict in classes.items() if verdict == "needs_pad_parametric_test"]
     not_proven = sum(1 for fault, verdict in classes.items() if verdict is None and fault not in covered)
     lower, upper = grader.coverage_bounds(report["faults"], report["detected"] + len(covered), design, not_proven)
@@ -2055,6 +2060,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
                "production_test_possibly_detected": report["possibly_detected"],
                "production_test_fault_coverage": report["fault_coverage_pct"],
                "production_test_undetectable_in_design": design,
+               **({"production_test_proven_redundant": sum(1 for verdict in classes.values() if verdict == "redundant")}
+                  if "redundancy_proof" in report else {}),
                "production_test_not_classified": not_proven,
                **({"production_test_proven_untestable": len(proof.get("untestable") or ()),
                    "production_test_proof_undecided": len(proof.get("undecided") or ())}
@@ -2083,6 +2090,7 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
               f"pad parametric vectors detect {len(covered)} faults the scan set does not "
               f"({len(ignored)} reported detections already detected by the scan set); "
               f"not classified {not_proven}; test coverage {lower} to {upper} %."
+              + _redundancy_detail(report.get("redundancy_proof"), classes)
               + (f" Of the undetectable in the design, {len(proof['untestable'])} are proven untestable by a "
                  f"sequential proof ({proof['engine']}: fault-free and faulty netlist from the test set's first "
                  f"reset {proof['held_first_cycle']}, inputs free, every observed output compared; "
@@ -2267,6 +2275,39 @@ def _serial_prefix_note(report, prefix, metrics):
     return text
 
 
+def _proven_redundant(report, simulated, config, libraries, every_class, work):
+    """{fault: "redundant"} for the structurally unclassified faults a complete SAT proof shows no test
+    exists for (stuck_at_topup.redundancy_proof); the proof record goes into the report."""
+    import production_test_fault_grade as grader
+    import stuck_at_topup
+
+    todo = [fault for fault, verdict in every_class.items() if verdict is None]
+    text = simulated.read_text()
+    try:
+        input_ports = None
+        project = _pad_binding_project(simulated, config)
+        if project is not None:
+            from sdf_gate_sim import declared_dut_binding
+            input_ports = declared_dut_binding(project, None, text).get("input_ports") or {}
+        proof = stuck_at_topup.redundancy_proof(text, config["DESIGN_NAME"], libraries, todo, work=work,
+                                                input_ports=input_ports)
+    except Exception as exc:   # an unfinished proof excludes nothing
+        proof = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}", "redundant": {}}
+    report["redundancy_proof"] = {**proof, "candidates": len(todo)}
+    return {fault: "redundant" for fault in (proof.get("redundant") or {}) if proof.get("status") == "PASS"}
+
+
+def _redundancy_detail(proof, classes):
+    if not proof:
+        return ""
+    if proof.get("status") != "PASS":
+        return f" Redundancy proof not used: {proof.get('detail')}"
+    left = sum(1 for verdict in classes.values() if verdict == "redundant")
+    return (f" Of the undetectable in the design, {left} are proven redundant ({proof.get('solver')}: no test with every "
+            f"input and scan state free; {len(proof['redundant'])} of {proof['candidates']} unclassified faults proven, "
+            f"{proof['testable']} testable, {len(proof['refused'])} outside the model stay in).")
+
+
 def _shift_upper(report, verdicts, covered, design, not_proven):
     """Upper coverage bound when faults were not graded on the whole serial program: each counts
     as detected unless the netlist rule already makes it undetectable in the design."""
@@ -2274,7 +2315,7 @@ def _shift_upper(report, verdicts, covered, design, not_proven):
 
     covered = set(covered)
     open_faults = [fault for fault in report["not_graded_faults"]
-                   if verdicts.get(fault) not in ("tied", "unobservable", "sequentially_untestable")
+                   if verdicts.get(fault) not in ("tied", "unobservable", "redundant", "sequentially_untestable")
                    and fault not in covered]
     unclassified = sum(1 for fault in open_faults if verdicts.get(fault) is None)
     return grader.coverage_bounds(report["faults"], report["detected"] + len(covered) + len(open_faults),
