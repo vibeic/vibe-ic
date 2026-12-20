@@ -621,6 +621,15 @@ def stuck_at(project, directory, *, state, config):
         result["exit_code"] = code
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
                                "exit_code": code, "status": status}]
+    if valid:
+        import scan_reset_test
+
+        reset_detail, reset_step, reset_reports = scan_reset_test.generate(
+            project, directory, state=state, config=config, reset=reset, capture_level=capture,
+            libraries=capture_libraries)
+        result["detail"] += " " + reset_detail
+        result["native_steps"] += [reset_step] if reset_step else []
+        result["reports"] += reset_reports
     before = time.perf_counter()
     try:
         if not state.get("odb") or not Path(str(state["odb"])).is_file():
@@ -960,7 +969,10 @@ def _serial_stil(project, directory, *, state, config, model="stuck_at", report=
                           "status": "FAIL", "detail": f"{readback['errors']} mismatches against the native ATPG data."})
         details.append(f"{output.name} at the chip pins: a chain (flush) test of {facts['chain_patterns']} patterns "
                        f"({readback['chain_test_strobes']} scan-out strobes, {readback['chain_test_mismatches']} mismatches) "
-                       f"then {facts['patterns']} patterns, {facts['cells']} scan cells, "
+                       + (f"then {facts['leading_patterns']} reset-test pattern(s) "
+                          f"({readback.get('reset_test_patterns', 0)} read back as reset captures), "
+                          if facts.get("leading_patterns") else "")
+                       + f"then {facts['patterns']} patterns, {facts['cells']} scan cells, "
                        f"{facts['frames']} capture frame(s), {readback['iddq_points']} IDDQ strobe points, "
                        f"{readback['tester_cycles']} tester cycles of {facts['period_ns']} ns "
                        f"({readback['test_time_ns']} ns); native read-back rebuilt every flop's load/unload "

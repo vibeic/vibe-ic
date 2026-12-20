@@ -54,7 +54,15 @@ def chain_patterns(cells):
     return [value[::-1] for value in (stream, complement)]
 
 
-def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=1, iddq=False, parametric=()):
+def program_inputs(context):
+    """The input pins every serial program drives (scalar names, no clock and no supply)."""
+    clock, supplies = context.controls["clock"], context.chain.supplies
+    return [name for port in context.ports if port.name not in supplies and port.direction == "input"
+            and port.name != clock for name in _scalar_names(port)]
+
+
+def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=1, iddq=False, parametric=(),
+               leading=()):
     """The writer's input: encoded native rows in the native scan-list order.
 
     Every frame drives the primary inputs and strobes its outputs in one cycle
@@ -66,6 +74,9 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
     chip in a quiet state (chain loaded, clocks static); an input is held at
     the forced level, an output is driven to the measured value by the load and
     inputs of a native pattern whose good-machine response gives that value.
+
+    ``leading`` patterns (scan_reset_test.program_patterns: load, clock-idle cycles of input
+    levels, unload) follow the chain test, before every other pattern.
     """
     from atpg_pattern_replay import _missing
     from sdc_constraints import bench_input_timing, bench_output_deadline
@@ -75,8 +86,7 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
     ports = [port for port in context.ports if port.name not in supplies]
     if any(port.direction not in ("input", "output") for port in ports):
         _missing("has no bidirectional-port stimulus")
-    inputs = [name for port in ports if port.direction == "input" and port.name != clock
-              for name in _scalar_names(port)]
+    inputs = program_inputs(context)
     outputs = [name for port in ports if port.direction == "output" for name in _scalar_names(port)]
     try:
         clocking = bench_input_timing(context.sdc_text, inputs, clock, context.period)
@@ -105,6 +115,17 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
     for load in chain_patterns(cells):
         # No capture: the next load_unload observes exactly what was shifted in.
         lines += ["L\t" + load, "U\t" + load.translate(str.maketrans("01", "LH"))]
+    for pattern in leading:
+        if len(pattern["load"]) != cells or len(pattern["unload"]) != cells:
+            raise ValueError("a leading pattern does not cover the scan chain")
+        hold = pattern.get("hold")
+        if hold and hold["cycles"] * period < Decimal(str(hold["minimum_ns"])):
+            raise ValueError(f"a leading pattern holds {hold['pin']} for {hold['cycles']} cycles of {period} ns, "
+                             f"shorter than the documented {hold['minimum_ns']} ns")
+        lines.append("L\t" + "".join(pattern["load"]))
+        lines += ["F\t0" + "".join(levels[name] for name in inputs) + "X" * len(outputs)
+                  for levels in pattern["frames"]]
+        lines.append("U\t" + "".join(pattern["unload"]))
     quiet = "".join(held.get(name, "0") for name in inputs)
     produced, unproduced = [], []
     measured_inputs = [item for item in parametric if "level" in item]
@@ -146,6 +167,7 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
         lines.append("U\t" + "".join("H" if bit(state_offset + index) == "1" else "L"
                                      for index in range(cells)))
     return "\n".join(lines) + "\n", {"patterns": len(rows), "chain_patterns": 2, "cells": cells, "frames": len(frames),
+                                      "leading_patterns": len(leading),
                                       "parametric_measurements": len(produced), "parametric_statements": produced,
                                       "parametric_unproduced": unproduced,
                                       "inputs": len(inputs), "outputs": len(outputs),
@@ -262,6 +284,11 @@ def rebuild(native, controls, scan_enable_level=1):
     the edge and its outputs the strobes since the previous edge. Scan-out
     strobes after the last capture are that pattern's unload, the first one
     observing the cell next to scan-out; `unload_ps` holds each unload strobe's time per cell.
+
+    When the program declares an asynchronous reset (`asynchronous_reset`: {"signal", "active"},
+    written with a reset test), the reset changing to its active level while scan enable is
+    inactive and no clock edge occurs is a capture frame too: its inputs are the pin levels after
+    the assertion. Without the declaration a reset event is only a level change.
     """
     from native_stil_readback import _name
 
@@ -284,6 +311,11 @@ def rebuild(native, controls, scan_enable_level=1):
             or roles.get(enable) != "In" or [_name(c) for c in chain["clocks"]] != [clock]
             or (scan_in, scan_out) != (controls["scan_in"], controls["scan_out"])):
         raise ValueError("Native ScanChain pins do not match the documented scan interface")
+    reset = native.get("asynchronous_reset")
+    if reset is not None and (not isinstance(reset, dict) or roles.get(reset.get("signal")) != "In"
+                              or reset.get("active") not in (0, 1) or reset.get("signal") in (clock, enable)):
+        raise ValueError("The declared asynchronous reset is not an input pin with a binary active level")
+    asserted = None if reset is None else ("U" if reset["active"] else "D")
     iddq, end, duplicates = [], Decimal(0), 0
 
     def scan_events():
@@ -321,12 +353,30 @@ def rebuild(native, controls, scan_enable_level=1):
                 extra.append((name, event))
         return []
 
+    def capture(time):
+        """A capture frame at `time`: a new pattern after a load, or the next frame of the pattern."""
+        nonlocal window, since, last
+        outputs = {}
+        for pin, value, _ in settle("capture"):
+            outputs.setdefault(pin, set()).add(value)
+        frame = {"inputs": {pin: {"D": "0", "U": "1"}.get(value) for pin, value in level.items()
+                            if pin != clock and roles[pin] == "In"}, "outputs": outputs}
+        if last == "capture":
+            patterns[-1]["frames"].append(frame)
+        else:
+            patterns.append({"load": dict(zip(cells, register)), "frames": [frame],
+                             "unload": {}, "unload_ps": {}, "edge": time})
+        window, since, last = [], 0, "capture"
+        origin.clear()
+        origin.extend(["capture"] * len(cells))
+
     for _, events in groupby(scan_events(), key=lambda item: item[0]):
         row = list(events)
         edge = any(name == clock and event == "U" for _, name, event, _ in row)
         if edge and any(roles[name] == "In" and name != clock and event in ("D", "U")
                         for _, name, event, _ in row):
             raise ValueError("An input changes at a clock edge")
+        before = level.get(reset["signal"]) if asserted else None
         for time, name, event, _ in row:
             if roles[name] == "In" and event in ("D", "U"):
                 if name == clock and event == "U":
@@ -337,19 +387,7 @@ def rebuild(native, controls, scan_enable_level=1):
                         since = None if since is None else since + 1
                         last = "shift"
                     else:
-                        outputs = {}
-                        for pin, value, _ in settle("capture"):
-                            outputs.setdefault(pin, set()).add(value)
-                        frame = {"inputs": {pin: {"D": "0", "U": "1"}.get(value) for pin, value in level.items()
-                                            if pin != clock and roles[pin] == "In"}, "outputs": outputs}
-                        if last == "capture":
-                            patterns[-1]["frames"].append(frame)
-                        else:
-                            patterns.append({"load": dict(zip(cells, register)), "frames": [frame],
-                                             "unload": {}, "unload_ps": {}, "edge": time})
-                        window, since, last = [], 0, "capture"
-                        origin.clear()
-                        origin.extend(["capture"] * len(cells))
+                        capture(time)
                 level[name] = event
             elif roles[name] == "Out" and event in ("L", "H", "X"):
                 if event == "X":
@@ -359,6 +397,9 @@ def rebuild(native, controls, scan_enable_level=1):
                 window.append((name, event, time))
             else:
                 raise ValueError("Unsupported native event " + str(event) + " on " + name)
+        if (asserted and not edge and before != asserted and level.get(reset["signal"]) == asserted
+                and level.get(enable) != active):
+            capture(row[0][0])
     settle("end")
     points = []
     for time in iddq:
@@ -411,7 +452,10 @@ def compare(expected, rebuilt, *, iddq_expected=0, chain_expected=0):
 
 
 def measure(expected, stil, controls, directory, *, model, form="serial_scan_protocol",
-            scan_enable_level=1, iddq_expected=0, chain_expected=0, statements=(), pattern_ids=None):
+            scan_enable_level=1, iddq_expected=0, chain_expected=0, statements=(), pattern_ids=None,
+            reset_pulse=None):
+    """Read the STIL back natively and compare it with `expected`. `reset_pulse` declares the
+    program's asynchronous reset (rebuild); it is kept in the expansion the grader reads."""
     from flow_native_adapters import Commands
     from native_stil_readback import read_expanded
 
@@ -435,6 +479,8 @@ def measure(expected, stil, controls, directory, *, model, form="serial_scan_pro
         if process is None or process.returncode or not decoded.is_file():
             raise ValueError("Native OpenSTIL expansion unavailable; see command log")
         native = read_expanded(decoded, compact_required=compact)
+        if reset_pulse is not None:
+            native["asynchronous_reset"] = dict(reset_pulse)
         rebuilt = rebuild(native, controls, scan_enable_level)
         report.update(compare(expected, rebuilt, iddq_expected=iddq_expected, chain_expected=chain_expected))
         read = [cycle.get("text") for cycle in native["cycles"] if cycle.get("user") == "ParametricMeasure"]
@@ -442,13 +488,19 @@ def measure(expected, stil, controls, directory, *, model, form="serial_scan_pro
         report["parametric_statements"] = len(read)
         report["errors"] += sum(a != b for a, b in zip(read, statements)) + abs(len(read) - len(statements))
         report["measured"] = True
-        if pattern_ids is not None and report["errors"] == 0:
+        if reset_pulse is not None or (pattern_ids is not None and report["errors"] == 0):
             from _atomic_artefact import write_json
 
             # Preserve the verified source order on the exact input the grader reads.
             # Keep OpenSTIL's compact cycle table intact.
             expansion = json.loads(decoded.read_text())
-            expansion["loc_pattern_ids"] = list(pattern_ids)
+            if pattern_ids is not None and report["errors"] == 0:
+                expansion["loc_pattern_ids"] = list(pattern_ids)
+            if reset_pulse is not None:
+                expansion["asynchronous_reset"] = dict(reset_pulse)
+                report["reset_test_patterns"] = sum(1 for pattern in rebuilt["patterns"]
+                                                    if pattern["frames"][0]["inputs"].get(reset_pulse["signal"])
+                                                    == str(reset_pulse["active"]))
             write_json(decoded, expansion, indent=None)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         report["reason"] = str(exc)
@@ -528,7 +580,10 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
     context = _context(project, state, config)
     level = scan_enable_level(project)
     results = []
+    leading, reset_pulse, leading_expected = (), None, []
     if model == "stuck_at":
+        import scan_reset_test
+
         source = project / "phase2/stage2/dft"
         _, _, _, pairs = parse_cut_ports((source / "cut_netlist.v").read_text())
         document = json.loads((source / "tv.json").read_text())
@@ -538,6 +593,10 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
             document, context.ports, context.chain, context.controls, pairs, bypassing)
         frames, expected = (Frame(drive, observe),), expected_stuck_at(document, pairs)
         plans = [("stuck_at_serial", False), ("iddq_serial", True)]
+        # Step 74's reset test opens the stuck-at program after the chain test.
+        cells = [_plain(cell).strip() for cell in context.chain.cells]
+        leading, reset_pulse = scan_reset_test.program_patterns(project, cells, program_inputs(context))
+        leading_expected = scan_reset_test.expected(leading, cells, reset_pulse) if leading else []
     else:
         metadata = report.get("native_two_pattern_models") if isinstance(report, dict) else None
         if pattern_ids is not None:
@@ -552,15 +611,18 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
         expected = expected_two_pattern(project, context, metadata)
         plans = [(model + "_serial", False)]
     for name, iddq in plans:
+        opening = leading if name == "stuck_at_serial" else ()
         data, facts = build_data(context, rows, frames, state_offset, width, scan_enable_level=level, iddq=iddq,
-                                 parametric=parametric if name == "stuck_at_serial" else ())
+                                 parametric=parametric if name == "stuck_at_serial" else (), leading=opening)
         output = _write(directory, name, data)
-        readback = measure(expected, output, context.controls, directory / ("native_" + name + "_readback"),
+        readback = measure((leading_expected if opening else []) + expected, output, context.controls,
+                           directory / ("native_" + name + "_readback"),
                            model=model if not iddq else "iddq", scan_enable_level=level,
                            iddq_expected=len(rows) if iddq else 0,
                            chain_expected=facts["chain_patterns"] * facts["cells"],
                            statements=facts["parametric_statements"],
-                           pattern_ids=ids if pattern_ids is not None else None)
+                           pattern_ids=ids if pattern_ids is not None else None,
+                           reset_pulse=reset_pulse if opening else None)
         results.append((output, readback, facts))
     return results
 
