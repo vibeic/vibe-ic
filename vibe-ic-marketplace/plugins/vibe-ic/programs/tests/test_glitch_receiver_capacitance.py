@@ -1,6 +1,6 @@
 """IO-cell receiver capacitance for Step 70: measured with ngspice, least value taken, and used only where it makes the
 step stricter (the tier-1 and tier-1.5 bounds at the steeper edges, extra legal decision samples). The pad exclusion,
-the screen and every decision sample stay exactly as without it."""
+the Liberty screen and every decision sample stay exactly as without it."""
 import copy
 import re
 from pathlib import Path
@@ -76,7 +76,7 @@ def test_the_receiver_capacitance_is_the_least_incremental_capacitance_over_vect
         return (1 + k) * (7e-15 if 3.0 <= v < 3.1 else 10e-15 + 5e-15 * v / VDD)
     run, calls = _fake_ngspice(cap)
     found = _measure(tmp_path, run)[("PADIN", "A")]
-    assert len(calls) == 4 and found["vectors"] == 2  # a fast and a quasi-static ramp, OE in both states
+    assert len(calls) == 8 and found["vectors"] == 2  # a fast and a quasi-static ramp, OE in both states
     assert abs(found["min_f"] - 7e-15) < 0.01e-15 and found["min_f"] == found["step_min_f"]  # per native step
     assert abs(found["max_f"] - 2 * 15e-15) < 0.05e-15
     assert found["liberty_f"] == 38e-15
@@ -120,7 +120,7 @@ def test_only_the_vectors_that_hold_the_three_state_outputs_off_are_measured(tmp
     models.write_text("* models\n")
     found = glitch.receiver_capacitance(libs, cells, models, glitch.cell_devices(CELL, "VDD", "VSS"),
                                         {("PADIN", "A")}, "VDD", "VSS", tmp_path / "work", run)[("PADIN", "A")]
-    assert found["vectors"] == 1 and len(calls) == 2
+    assert found["vectors"] == 1 and len(calls) == 4
     assert all(re.search(r"^X1 p 0 x_Y vdd 0 PADIN$", text, re.M) for text in calls)  # OE = 0: PAD output off
 
 
@@ -414,7 +414,7 @@ def test_the_step_falls_back_to_the_liberty_run_alone_and_says_why(tmp_path, mon
                                                                "voltage": 5.0, "time_s": 1e-9, "cap_f": 1e-12})
     monkeypatch.setattr(glitch, "characterizer", lambda *args: (lambda receivers, drivers: ({}, {}, {})))
     monkeypatch.setattr(glitch, "read_spef", lambda path: {"nets": {}})
-    monkeypatch.setattr(glitch, "switching_pad_pins", lambda *args: {("PADIN", "A")})
+    monkeypatch.setattr(glitch, "switching_receiver_pins", lambda *args: {("PADIN", "A")})
     monkeypatch.setattr(glitch, "spice_views", lambda *args: (str(views), str(views), {}))
     monkeypatch.setattr(glitch, "receiver_capacitance", lambda *args: (
         {} if mode == "nothing_measured" else {("PADIN", "A"): {"min_f": 6e-15}}))
@@ -439,3 +439,26 @@ def test_the_step_falls_back_to_the_liberty_run_alone_and_says_why(tmp_path, mon
     assert {"run_failed": "did not complete", "not_written": "PADIN/A in cells.lib",
             "nothing_measured": "no IO-cell input pin was measured"}[mode] in reason
     assert runs == ([["cells.lib"], ["measured.lib"]] if mode == "run_failed" else [["cells.lib"]])
+
+
+def test_rail_measurements_ignore_settling_and_keep_the_two_ramp_sta_minimum(tmp_path):
+    fake, calls = _fake_ngspice(lambda k, v: 8e-15 if v < 2 else 12e-15)
+
+    def settling(argv, cwd):
+        result = fake(argv, cwd)
+        wave = cwd / "cap.txt"
+        rows = wave.read_text().splitlines()
+        # A tail after the ramp is not the pin's DC current at either rail.
+        for i in range(len(rows) - 50, len(rows)):
+            fields = rows[i].split()
+            fields[2] = "1e-4"
+            rows[i] = " ".join(fields)
+        wave.write_text("\n".join(rows) + "\n")
+        return result
+
+    record = _measure(tmp_path, settling)["PADIN", "A"]
+    assert len(calls) == 8 and sum("PWL(0 5" in deck for deck in calls) == 4
+    assert record["min_f"] == pytest.approx(8e-15, abs=1e-18)
+    assert record["excursion_f"]["low"][0] == pytest.approx(8e-15, abs=1e-18)
+    assert record["excursion_f"]["high"][0] == pytest.approx(12e-15, abs=1e-18)
+    assert record["excursion_f"]["high"][-1] == pytest.approx(8e-15, abs=1e-18)

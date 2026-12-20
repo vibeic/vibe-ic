@@ -732,7 +732,7 @@ def _measured_edge_tau(slews, pin, edge, lib, tau):
 
 
 def _measured_edges(case):
-    """`case` with every aggressor at its measured_ramp_s where it has one (for tiers 1 and 1.5 only)."""
+    """`case` with every aggressor at its measured_ramp_s where it has one (for the bounds and the additional screen)."""
     return {**case, "aggressors": [{**a, "ramp_s": a.get("measured_ramp_s", a["ramp_s"])}
                                    for a in case["aggressors"]]}
 
@@ -3167,21 +3167,20 @@ def attach_holding_vectors(cases, drivers):
             case["holding_vectors"] = vectors
 
 
-#: Receiver capacitance of an IO-cell input pin (the CCS receiver_capacitance idea, measured with ngspice): a pad
+#: Receiver capacitance of an input pin (the CCS receiver_capacitance idea, measured with ngspice): a pad
 #: cell's Liberty pin capacitance is not its transistor input loading (gf180mcuD bi_24t A: 38 fF), so a network
 #: that takes it there slows the edge driving the pin and loads the net it is on. The pin is ramped across the full
 #: swing and back, once with the libraries' stimulus edge and once quasi-statically (RECEIVER_CAP_SLOW_S), in every
 #: static vector of the cell's other inputs that holds its three-state outputs off (as deck() holds an IO load). Each
-#: native time step inside a ramp gives the incremental capacitance C(V) = dq / dV of that step. Its minimum over
-#: vectors, ramps, edges and steps, clamped to the Liberty value, is the pin's receiver capacitance: a linear
-#: capacitor of that value takes no more charge than the pin over any excursion of the swing. (On gf180mcuD bi_24t
+#: native time step gives C(V) = dq / dV. The STA copy keeps the least magnitude on the two-ramp deck, clamped
+#: to Liberty. The screen uses signed minima from each DC rail, including a separate high-start deck. (On gf180mcuD bi_24t
 #: an output-off vector gave the least at tt, ff_n40 and ss only; output-on vectors are not measured.)
 RECEIVER_CAP_SLOW_S = 2e-9
 #: PWL corners per ramp: ngspice puts a time point at each, so no step straddles a ramp end.
 RECEIVER_CAP_WINDOWS = 10
 #: A pin that draws DC current (more than this fraction of its swing charge over a ramp) is not a capacitance.
 RECEIVER_CAP_DC_FRACTION = 0.01
-RECEIVER_CAP_VERSION = "receiver_capacitance v3 (per-step C(V))"
+RECEIVER_CAP_VERSION = "receiver_capacitance v4 (rail-specific signed increments)"
 
 
 def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, ground, directory, run, workers=1):
@@ -3219,7 +3218,7 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
 
         def measure(job):
             # One deck per (edge rate, static vector), so the decks run side by side and a slow one holds no other.
-            ramp, k, vector = job
+            ramp, k, vector, high = job
             hold = max(5e-10, ramp / 2)
             t1, t3 = hold, 2 * hold + ramp
             stop = t3 + ramp + hold
@@ -3227,7 +3226,10 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
             mapped = ["vdd" if port == power or (port in level and level[port]) else
                       "0" if port == ground or port in level else "p" if port == pin_name else f"x_{port}"
                       for port in ports]
-            folder = directory / "receiver_cap" / re.sub(r"[^\w]", "_", f"{cell_name}_{pin_name}_{ramp:.3g}_{k}")
+            if high:
+                stop = t1 + ramp + hold
+            ramps = ((t1, vdd, 0),) if high else ((t1, 0, vdd), (t3, vdd, 0))
+            folder = directory / "receiver_cap" / ("high" if high else "low") / re.sub(r"[^\w]", "_", f"{cell_name}_{pin_name}_{ramp:.3g}_{k}")
             folder.mkdir(parents=True, exist_ok=True)
             wave, deck = folder / "cap.txt", folder / "cap.sp"
             deck.write_text("\n".join([
@@ -3235,9 +3237,9 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                 f"VSUP vdd 0 {vdd}",
                 # A corner at every window edge: ngspice puts a time point there, so each window's charge is a sum
                 # over native points, not an interpolation.
-                "VIN in 0 PWL(0 0 " + " ".join(
+                f"VIN in 0 PWL(0 {vdd if high else 0} " + " ".join(
                     f"{t0 + w * ramp / RECEIVER_CAP_WINDOWS:.9g} {v0 + (v1 - v0) * w / RECEIVER_CAP_WINDOWS:.9g}"
-                    for t0, v0, v1 in ((t1, 0, vdd), (t3, vdd, 0)) for w in range(RECEIVER_CAP_WINDOWS + 1))
+                    for t0, v0, v1 in ramps for w in range(RECEIVER_CAP_WINDOWS + 1))
                 + f" {stop:.9g} 0)", "VM in p 0", f"X1 {' '.join(mapped)} {cell_name}"])
                 + f"\n.option method=gear maxord=1\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=10"
                 f"\ntran {ramp / 25:.6g} {stop:.6g} 0 {hold / 20:.6g}\nlet vibeic_sample = vector(length(time))\n"
@@ -3265,10 +3267,11 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                 t0, t1_ = times[j - 1], times[j]
                 return series[j - 1] + (series[j] - series[j - 1]) * ((t - t0) / (t1_ - t0) if t1_ > t0 else 0.0)
             steps, swings = [], []
-            for start in (t1, t3):
+            for start, initial, final in ramps:
                 swing = abs(at(start + ramp) - at(start))
-                leak = max(abs(at(start - hold * 0.01, current)), abs(at(start + ramp + hold * 0.99, current)))
-                if not swing or leak * ramp > RECEIVER_CAP_DC_FRACTION * swing:
+                # Only the first ramp starts at a DC operating point. A post-ramp tail can be settling.
+                leak = abs(at(t1 - hold * 0.01, current))
+                if not swing or (start == t1 and leak * ramp > RECEIVER_CAP_DC_FRACTION * swing):
                     return None
                 swings.append(swing / vdd)
                 # Every native step inside the ramp: C(V) = dq / dV over that step.
@@ -3276,8 +3279,16 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                           and times[j] <= (start + ramp) * (1 + 1e-12) and volts[j] != volts[j - 1]]
                 if not inside:
                     return None
-                steps += [abs((charge[j] - charge[j - 1]) / (volts[j] - volts[j - 1])) for j in inside]
-            return steps, swings
+                signed = [(charge[j] - charge[j - 1]) / (volts[j] - volts[j - 1]) for j in inside]
+                steps.extend(map(abs, signed))
+                if start == t1:
+                    # Include every step intersecting the excursion, including a partial last step.
+                    if (abs(volts[inside[0] - 1] - initial) > 1e-6 * vdd
+                            or abs(volts[inside[-1]] - final) > 1e-6 * vdd):
+                        return None
+                    table = [min(c for j, c in zip(inside, signed)
+                                 if abs(volts[j - 1] - initial) < vdd * i / 20) for i in range(1, 21)]
+            return steps, swings, table
 
         # The static vectors with the cell's three-state outputs held off, as deck() holds an IO load (its input
         # loading is what couples): on gf180mcuD bi_24t an enabled output stage gave a larger A loading (ss_125C,
@@ -3301,9 +3312,12 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                 return json.loads(cached.read_text())
             except (OSError, ValueError):
                 pass
-        jobs = [(ramp, k, vector) for ramp in (fast, RECEIVER_CAP_SLOW_S) for k, vector in enumerate(vectors)]
+        jobs = [(ramp, k, vector, high) for high in (False, True)
+                for ramp in (fast, RECEIVER_CAP_SLOW_S) for k, vector in enumerate(vectors)]
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             measured = list(pool.map(measure, jobs))
+        # Keep the original two-ramp deck for STA, even if the extra rail measurement failed.
+        measured, falling = measured[:len(jobs) // 2], measured[len(jobs) // 2:]
         valid = all(m is not None for m in measured)
         steps = [w for m in measured if m for w in m[0]]
         swings = [w for m in measured if m for w in m[1]]
@@ -3313,6 +3327,10 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
         record = {"min_f": min(min(steps), liberty), "step_min_f": min(steps), "max_f": max(steps),
                   "swing_min_f": min(swings), "swing_max_f": max(swings), "vectors": len(vectors),
                   "ramps_s": [fast, RECEIVER_CAP_SLOW_S], "liberty_f": liberty, "key": key}
+        if all(falling):
+            record["vdd"] = vdd
+            record["excursion_f"] = {rail: list(map(min, zip(*(m[2] for m in runs))))
+                                     for rail, runs in (("low", measured), ("high", falling))}
         if simulator is not None:
             cached.parent.mkdir(parents=True, exist_ok=True)
             cached.write_text(json.dumps(record))
@@ -3341,8 +3359,8 @@ def _subckt_closure(text, name):
     return "\n".join(sorted(bodies))
 
 
-def switching_pad_pins(spef, libs, pads):
-    """{(IO cell, input pin)} on core nets a switching cell drives: the pins a screen network or an aggressor edge
+def switching_receiver_pins(spef, libs):
+    """{(cell, input pin)} on switching nets: the pins a screen network or an aggressor edge
     can see (a pin on a tie or constant net never switches and never sits on a screened net)."""
     found = set()
     for entry in spef["nets"].values():
@@ -3353,7 +3371,7 @@ def switching_pad_pins(spef, libs, pads):
         for sink in entry["sinks"]:
             _, cell = _cell(libs, sink.get("cell"))
             pin = (cell["pins"].get(sink.get("pin")) or {}) if cell else {}
-            if sink.get("cell") in pads and pin.get("direction") == "input":
+            if pin.get("direction") == "input":
                 found.add((sink["cell"], sink["pin"]))
     return found
 
@@ -4071,9 +4089,12 @@ def _screen_setup(case, spef, libs, ports, chords):
             for sink in nets[net]["sinks"] if kept_pins and sink.get("inst") is not None
             and sink["inst"] == victim["driver"].get("inst") and sink["pin"] in kept_pins]
 
+    caps = case.get("_screen_caps")
+
     def total(net):
         e = nets[net]
-        return e["ground_f"] + sum(e["coupling_f"].values()) + sum(_pin_capacitance(libs, s) for s in e["sinks"])
+        return e["ground_f"] + sum(e["coupling_f"].values()) + sum(
+            caps[net, j] if caps is not None else _pin_capacitance(libs, s) for j, s in enumerate(e["sinks"]))
     window = max(30 * max(tau.values()), 15 * (hold * total(case["net"]) + max(
         [(nets[n]["wire_ohm"] + quiet[n][0]) * total(n) for n in wired[1:]] + [0.0])), 2e-9)
     start, dt = 1e-9, window / SCREEN_STEPS
@@ -4099,7 +4120,8 @@ def _screen_elements(setup):
             [(i, node(net, a), node(net, b), max(ohm, 1e-3)) for i, (a, b, ohm) in enumerate(e["res"])],
             [(i, node(net, nd), cap) for i, (nd, cap) in enumerate(e["caps"]) if cap > 0],
             [(j, node(net, sink["node"]), cap) for j, sink in enumerate(e["sinks"])
-             for cap in (_pin_capacitance(libs, sink),) if cap > 0]))
+             for cap in (setup["case"].get("_screen_caps", {}).get((net, j), _pin_capacitance(libs, sink)),)
+             if cap > 0]))
     pairs, seen = [], set()
     for net in wired:
         for own, other, other_net, cap in nets[net]["pairs"]:
@@ -4346,7 +4368,49 @@ def screen_clears(case, screen, guards, reach):
                for r in case["receivers"])
 
 
+def _receiver_screen_caps(case, spef, libs, ports, guards):
+    records = libs[0]["receiver_capacitance"]
+    if not case.get("receivers"):
+        return None
+    limit = max(r["margin_v"] * (1 + guards["g_screen"]) + _screen_offset(guards, r["margin_v"])
+                for r in case["receivers"])
+    stepped = stepped_aggressors(case, spef, libs, ports)
+    caps = {}
+    for net in [case["net"]] + [a["net"] for a in case["aggressors"] if a["net"] not in stepped]:
+        for j, sink in enumerate(spef["nets"][net]["sinks"]):
+            record = records.get((sink.get("cell"), sink.get("pin")))
+            if not record or not record.get("excursion_f"):
+                return None
+            if net == case["net"]:
+                table = record["excursion_f"][case["state"]]
+                i = math.ceil(len(table) * limit / record["vdd"])
+                if not 1 <= i <= len(table):
+                    return None
+                cap = min(table[i - 1], record["liberty_f"])
+            else:
+                cap = min(record["min_f"], *(t[-1] for t in record["excursion_f"].values()))
+            if not math.isfinite(cap) or cap <= 0:
+                return None
+            caps[net, j] = cap
+    return caps
+
+
 def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach):
+    """Keep the Liberty screen and its decision offsets. Measured receivers add a second necessary test."""
+    screen, cleared = _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach)
+    if not cleared or not libs or "receiver_capacitance" not in libs[0]:
+        return screen, cleared
+    caps = _receiver_screen_caps(case, spef, libs, ports, guards)
+    if caps is None or not (slews or {}).get("_measured"):
+        return {**screen, "unmeasured_receivers": True}, False
+    measured = full_network_screen({**_measured_edges(case), "_screen_caps": caps}, spef, libs, ports, chords,
+                                   Path(folder) / "measured", run, slews, timing)
+    # Changing RC also moves peaks, so window alignment is diagnostic only for this second test.
+    cleared = bool(measured.get("U_all_v")) and screen_clears(case, {**measured, "U_win_v": None}, guards, reach)
+    return {**screen, "measured_screen": measured}, cleared
+
+
+def _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach):
     """(screen, cleared) of the screen tier: a case with many aggressors first runs its copies one per ngspice deck
     (SCREEN_DECK_COPIES), which costs a fraction of the one-deck screen; where that clears the guarded limit by
     SCREEN_SPLIT_BAND it is the screen. Otherwise the one-deck screen decides and feeds the decision tier, as before."""
