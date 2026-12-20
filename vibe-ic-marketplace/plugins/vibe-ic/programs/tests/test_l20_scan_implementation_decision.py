@@ -62,3 +62,8 @@ def test_a_decision_without_the_functional_scan_enable_level_is_refused(tmp_path
     bad = {"dft": {**DECISION["dft"], "test_mode": {"reset": {"signal": "rst", "shift_value": 0}}}}
     found = _project(tmp_path, "## Production test\n\n" + DENIAL, decision=bad)
     assert not found["scan_chains"] and "functional level of the scan enable" in found["scan_decision_refused"]
+
+
+def test_a_record_holding_only_other_decisions_is_silent(tmp_path):
+    found = _project(tmp_path, "## Production test\n\n" + DENIAL, decision={"reset_test": {"reason": "<reason>"}})
+    assert found["dft_intent_status"] == "NOT_REQUIRED" and "scan_decision_refused" not in found

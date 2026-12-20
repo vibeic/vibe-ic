@@ -8,14 +8,21 @@ reset forces, then, with the clock idle and the scan enable at its capture level
 reset for at least the documented minimum assertion time, release it and unload. A cell whose
 reset path is stuck inactive keeps the loaded value and the unload shows it.
 
-Everything comes from the project: the reset signal and its level during shifting from the L20
-scan intent, the scan-enable capture level as the ATPG run derives it, the minimum assertion time
-from the design documents, the scan cells and pins from the implementation (the same context the
-serial export uses), and the expected unload from a zero-delay good-machine simulation of the
-implementation netlist with the cells' Liberty functions and asynchronous clear/preset (unknowns
-propagate; a cell whose response is unknown is not compared). When the documents give no minimum
-assertion time, or hold the reset at a level outside shifting, no reset test is built and the
-record says why. The record (`RECORD`) is bound to the Fault test vectors of the same run.
+The test is an implementation decision of the IC expert, recorded with its reason in the
+project (`DECISIONS`, key `reset_test`) after reading the documents against the pattern's plain
+values; without one no test is built and the record lists the values the pattern would apply.
+The program reads the documents only positively: an explicit prohibition in a test context, or a
+hold of the reset outside scan shifting, refuses the test whatever the decision says; the active
+level, the minimum assertion time (or the decision's, with its source; the largest is used),
+release levels, quiet time and release margin it parses are obeyed. A sentence it does not read
+neither blocks nor permits.
+
+Everything else comes from the project: the reset signal and its level during shifting from the
+L20 scan intent, the scan-enable capture level as the ATPG run derives it, the scan cells and pins
+from the implementation (the same context the serial export uses), and the expected unload from a
+zero-delay good-machine simulation of the implementation netlist with the cells' Liberty functions
+and asynchronous clear/preset (unknowns propagate; a cell whose response is unknown is not
+compared). The record (`RECORD`) is bound to the Fault test vectors of the same run.
 """
 from __future__ import annotations
 
@@ -28,6 +35,10 @@ import os
 import re
 
 RECORD = "phase2/stage2/dft/reset_test.json"
+#: The IC expert's implementation decisions in the design project (the scan-insertion decision
+#: lives there too, under "dft").
+DECISIONS = "plugin_output/implementation_decisions.json"
+DECISION_KEY = "reset_test"
 TV = "phase2/stage2/dft/tv.json"
 SCHEMA = 1
 
@@ -41,9 +52,6 @@ _TIME = {"ps": 1e-3, "ns": 1.0, "us": 1e3, "µs": 1e3, "ms": 1e6}
 # A test word may stand alone or be part of a pin or mode name ("test_mode", "scan_rst").
 _TEST = (r"(?<![A-Za-z])(?:test|tests|testing|tester|scan|shift|shifts|shifting|shifted|capture|captures|captured|"
          r"production|atpg|dft|bist|jtag)(?![A-Za-z])")
-_SHIFT_ONLY = {"scan", "shift", "shifts", "shifting", "shifted"}
-_PROHIBIT = (r"\b(?:never|only|must\s+not|shall\s+not|may\s+not|cannot|can\s+not|do\s+not|does\s+not|not\s+be|"
-             r"remain|remains|stay|stays|always|entire|whole|throughout|all\s+times|tied|tie|ties|whenever|while)\b")
 _HOLD = r"\b(?:hold|holds|held|keep|keeps|kept|tie|tied|ties|leave|left|maintain|maintains|maintained)\b"
 
 
@@ -80,18 +88,6 @@ def _ns(number, unit, period_ns):
     return value * scale
 
 
-def _shift_only_hold(sentence, signal, inactive):
-    """The documented hold of the reset at its inactive level during scan shifting, and nothing
-    more: a hold verb, the pin, its inactive level, a shift word, no other test word, no
-    restriction word."""
-    words = {word.lower() for word in re.findall(_TEST, sentence, re.I)}
-    level = (r"(?:at|to)\s+(?:logic\s+)?" + str(inactive) + r"\b|\b" + ("high" if inactive else "low")
-             + r"\b|\binactive\b|\bde-?asserted\b")
-    return bool(re.search(_HOLD, sentence, re.I) and _names(sentence, signal) and re.search(level, sentence, re.I)
-                and words & {"shift", "shifts", "shifting", "shifted"} and words <= _SHIFT_ONLY
-                and not re.search(_PROHIBIT, sentence, re.I))
-
-
 def _minimum(sentence, signal, period_ns):
     """[(minimum assertion time, span)] a sentence states when its subject is the reset's assertion."""
     pin = r"(?:reset|`?" + re.escape(signal) + r"`?)"
@@ -124,79 +120,65 @@ def _pin_cores(name):
     return bases | {re.sub(r"_(?:n|b|l)$", "", base) for base in bases}
 
 
-_STRONG = r"\b(?:never|only|must|shall|may\s+not|cannot|can\s+not|do\s+not|does\s+not)\b"
 _NEGATIVE = r"\b(?:never|only|must\s+not|shall\s+not|may\s+not|cannot|can\s+not|do\s+not|does\s+not)\b"
-_ACTS = (r"\b(?:assert\w*|de-?assert\w*|releas\w*|hold|holds|held|drive|drives|driven|driving|connect\w*|reserv\w*|"
-         r"dedicat\w*|use|used|uses|toggl\w*|puls\w*|tie|tied|ties|keep|keeps|kept|pull\w*|gate|gated|gates)\b")
-# Words that may not remain in a rule sentence once the parts the pattern obeys are taken out.
-_RESIDUE = (r"\b(?:edges?|synchron\w*|clock|clk|cycles?|periods?|while|when|whenever|until|only|never|must|shall|not|"
-            r"after|within|falling|rising|\d+(?:\.\d+)?\s*(?:ps|ns|us))\b")
-# Positive shapes of a sentence that speaks of the reset without asking anything of the pin: each
-# consumes the reset mentions it explains.
-_SHAPES = (
-    ("reset behaviour, values or state of the design",
-     r"\breset\s+(?:behaviou?rs?|values?|states?)\b"),
-    ("behaviour during or after a reset in functional mode",
-     r"\b(?:after|during|outside|until|upon|following)\s+(?:an?\s+|the\s+)?(?:asserted\s+)?"
-     r"(?:asynchronous\s+|functional\s+)?reset(?:\s+release)?\b"),
-    ("what a reset does to the design",
-     r"\b(?:an?\s+|the\s+)?reset\b(?:\s+[\w-]+){0,4}?\s+(?:clears|sets|cancels|initiali[sz]es|zeroes|returns)\b"),
-    ("the reset after the test, before normal operation",
-     r"\breset\s+before\s+(?:the\s+)?(?:return\s+to\s+)?(?:normal|functional)\s+operation(?:\s+(?:resumes|starts|begins))?\b"),
-    ("a register table's reset column", r"\|\s*reset\s*(?=\|)"),
-)
-_ELECTRICAL = r"\b(?:transition|slew|capacitance|input\s+delay|rise\s+time|fall\s+time)\s+(?:of|on)\b"
-_VERIFY_HEADING = r"\b(?:verification|directed|testbench|test\s+bench|test\s+plan)\b"
 
 
-def _mentions(sentence, signal):
-    return re.compile(r"\breset\b|(?<![\w$])`?" + re.escape(signal) + r"`?(?![\w$])", re.I)
+def _shift_only_hold(sentence, signal, inactive):
+    """The documented hold of the reset at its inactive level during scan shifting, read as the
+    whole sentence ("During scan shifting, hold rst_n at 1.", "Hold rst_n high during shifting.").
+    Any other words (a second scope, a condition) leave it a hold the program does not accept."""
+    pin = r"(?:the\s+)?(?:active[- ](?:low|high)\s+)?(?:a?synchronous\s+)?(?:functional\s+)?(?:reset\s+)?(?:pin\s+)?`?" \
+          + re.escape(signal) + r"`?"
+    level = r"(?:(?:at|to)\s+(?:logic\s+)?" + str(inactive) + r"|(?:at\s+)?" + ("high" if inactive else "low") \
+            + r"|inactive|de-?asserted)"
+    during = r"(?:during|while|when)\s+(?:the\s+)?(?:scan\s+)?(?:shift|shifting)"
+    hold = r"(?:hold|keep|tie)"
+    shapes = (during + r"\s*,?\s+" + hold + r"\s+" + pin + r"\s+" + level,
+              hold + r"\s+" + pin + r"\s+" + level + r"\s+" + during,
+              pin + r"\s+(?:is|must\s+be|shall\s+be)\s+(?:held|kept|tied)\s+" + level + r"\s+" + during)
+    return any(re.fullmatch(r"\s*" + shape + r"\s*[.;]?\s*", sentence, re.I) for shape in shapes)
 
 
-def _unrelated_shape(sentence, block, heading, signal):
-    """The positive shape that explains every reset mention of a sentence, or None."""
-    mention = _mentions(sentence, signal)
-    if sentence.lstrip().startswith("#"):
-        return "a heading"
-    verifying = (re.search(r"\bexpect\w*\b", block, re.I) or re.search(_VERIFY_HEADING, heading or "", re.I)
-                 or re.match(r"\W*(?:check|verify|expect)\b", sentence, re.I)
-                 or re.search(r"\b(?:is|are)\s+(?:checked|verified)\b", sentence, re.I))
-    if verifying and not re.search(_STRONG, sentence, re.I):
-        return "a verification case (stimulus and checks), not a requirement on the pin"
-    if re.search(_ELECTRICAL, sentence, re.I) and not re.search(_ACTS, sentence, re.I):
-        return "an electrical characterization of the pin"
-    rest, names = sentence, []
-    for name, pattern in _SHAPES:
-        rest, count = re.subn(pattern, " ", rest, flags=re.I)
-        names += [name] * bool(count)
-    return "; ".join(names) if names and not mention.search(rest) and not _restricts(sentence, signal) else None
+def _forbids(sentence, signal, inactive, named, testing):
+    """A sentence the program positively reads as forbidding the pattern: in a test context, a
+    negation, a hold or a restriction of the reset; anywhere, a negation of asserting, pulsing or
+    driving the reset, a hold or restriction of the reset at its inactive level, or a tie of it."""
+    pin = r"(?:\breset\b|`?" + re.escape(signal) + r"`?)"
+    negative = re.search(_NEGATIVE, sentence, re.I)
+    hold = _restricts(sentence, signal) or (named and re.search(_HOLD, sentence, re.I))
+    if testing and (negative or hold):
+        return True
+    cells = [cell.strip(" `*") for cell in sentence.strip().strip("|").split("|")] if sentence.lstrip().startswith("|") else []
+    if testing and cells and re.fullmatch(pin, cells[0], re.I) and re.search(_HOLD, sentence, re.I):
+        return True      # a pin-table row of the reset that holds it in test
+    act = r"\b(?:assert\w*|toggl\w*|puls\w*|driv\w*|use|used)\b"
+    if negative and re.search(pin, sentence, re.I) and re.search(act, sentence, re.I):
+        return True
+    idle = (r"\b(?:inactive|de-?asserted|" + ("high" if inactive else "low") + r")\b|\b(?:at|to)\s+(?:logic\s+)?"
+            + str(inactive) + r"\b")
+    return bool(hold and (re.search(idle, sentence, re.I) or re.search(r"\bti(?:e|es|ed)\b", sentence, re.I)))
 
 
 def _units(text):
-    """(sentence, its block, the heading above it) for every sentence (classify's unit)."""
-    heading = ""
+    """Every sentence of a document (block by block; a table row is a sentence)."""
     for block in re.split(r"\n\s*\n|\n(?=\s*[|#*-])", text):
         block = re.sub(r"\s+", " ", block).strip()
-        if block.startswith("#"):
-            heading = block
         for part in re.split(r"(?<=[.;!?])\s+(?=[A-Z`*|(-])", block):
             if part:
-                yield part, block, heading
+                yield part
 
 
 def classify(project, signal, inactive, controls=(), period_ns=None, inputs=()):
-    """Every document sentence that mentions the reset (its pin name or the word), each with its
-    class, failing closed:
-    - "shift-only hold": the documented hold at the inactive level during scan shifting;
-    - "tester drives the pin";
-    - "forbids the test": a reset sentence in a test context that holds, drives, restricts or names
-      the pin, or one that negates a use of it;
-    - "unrelated": only with a positive shape that explains every reset mention (a verification
-      case, behaviour around a reset in functional mode, a table column, a heading, ...);
-    - "functional reset rule": the active level, a minimum assertion, release levels, quiet time,
-      release margin, each extracted, and nothing else in the sentence that the pattern is not
-      shown to obey;
-    - "cannot classify": everything else.
+    """What the program positively reads in the document sentences that mention the reset (its pin
+    name or the word). The program does not decide from prose that the test is permitted (that is
+    the IC expert's recorded decision); it reads only:
+    - "forbids the test": an explicit prohibition in a test context (a negation such as never,
+      only, must not), or a hold or restriction of the reset in a test context that is not the
+      whole-sentence hold at the inactive level during scan shifting; these refuse the test;
+    - "shift-only hold": that whole-sentence hold during scan shifting;
+    - "functional reset rule": the active level, a minimum assertion, release levels, quiet time
+      and release margin, each extracted with the words it came from.
+    A sentence the program does not read is not listed: it neither blocks nor permits.
     Returns (sentences, facts): facts holds the active levels, minimum assertion times, release
     input levels, release margin and quiet time, and the words no pin binds to."""
     control = r"\b(?:" + "|".join(re.escape(name) for name in controls if name) + r")\b" if any(controls) else None
@@ -206,75 +188,53 @@ def classify(project, signal, inactive, controls=(), period_ns=None, inputs=()):
     found = []
     polarity = re.compile(r"\b(?:active[- ](low|high)|(low|high)[- ]active|asserted[- ](low|high))\b", re.I)
     for name, text in _documents(project):
-        for sentence, block, heading in _units(text):
+        for sentence in _units(text):
             named = _names(sentence, signal)
             if not named and not re.search(r"\breset\b", sentence, re.I):
                 continue
             testing = bool(re.search(_TEST, sentence, re.I) or (control and re.search(control, sentence)))
-            quote, kind, uses, why = _quote(name, sentence), None, [], None
-            acts = bool(re.search(_ACTS, sentence, re.I) or re.search(_STRONG, sentence, re.I))
+            quote, uses = _quote(name, sentence), []
             if named and _shift_only_hold(sentence, signal, inactive):
-                kind = "shift-only hold"
-            elif named and re.search(r"\btester\s+(?:drives|controls|applies|toggles)\b", sentence, re.I) \
-                    and not re.search(_PROHIBIT, sentence, re.I):
-                kind = "tester drives the pin"
-            elif testing and re.search(_NEGATIVE, sentence, re.I):
-                kind = "forbids the test"
-            elif shape := _unrelated_shape(sentence, block, heading, signal):
-                kind, why = "unrelated", shape
-            elif testing and (named or acts or _restricts(sentence, signal) or re.search(_HOLD, sentence, re.I)
-                              or re.search(_PROHIBIT, sentence, re.I)):
-                kind = "forbids the test"
-            else:
-                spans = []
-                pin_polarity = named or re.search(r"\bactive[- ](?:low|high)\s+(?:a?synchronous\s+)?reset\b", sentence, re.I)
-                for match in polarity.finditer(sentence) if pin_polarity else ():
-                    level = 0 if next(group for group in match.groups() if group).lower() == "low" else 1
-                    facts["polarity"].setdefault(level, []).append(quote)
-                    uses.append("active level")
-                    spans.append(match.span())
-                for value, span in _minimum(sentence, signal, period_ns):
-                    facts["minimum"].append((value, quote))
-                    uses.append(f"minimum assertion {value:g} ns")
-                    spans.append(span)
-                if re.search(r"\breleas", sentence, re.I):
-                    for match in re.finditer(r"\bwith\s+((?:`?[A-Za-z_]\w*`?\s+(?:high|low)\b(?:\s*,\s*(?:and\s+)?|\s+and\s+)?)+)",
-                                             sentence, re.I):
-                        spans.append(match.span())
-                        for word, level in re.findall(r"`?([A-Za-z_]\w*)`?\s+(high|low)\b", match[1], re.I):
-                            if word == signal:
-                                continue
-                            hits = [pin for pin in others if word.lower() in cores[pin]]
-                            if len(hits) != 1:
-                                facts["unbound"].append((word, hits, quote))
-                                uses.append(f"release condition on '{word}' (no single pin)")
-                                continue
-                            value = "1" if level.lower() == "high" else "0"
-                            if facts["levels"].get(hits[0], (value,))[0] != value:
-                                facts["conflict"].append((hits[0], quote))
-                            facts["levels"][hits[0]] = (value, word)
-                            uses.append(f"{hits[0]}={value} at release ({word})")
-                    for match in re.finditer(r"\bstable\s+(?:for\s+)?at\s+least\s+" + _NUMBER + r"\s*(ps|ns|us)\s+before\s+"
-                                             r"and\s+after\s+(?:a|the|any|each)?\s*(?:rising\s+)?(?:(?:system|functional|"
-                                             r"main)\s+)?(?:clock|clk)?\s*edges?\b", sentence, re.I):
-                        facts["margin"].append((_ns(match[1], match[2], period_ns), quote))
-                        uses.append("release margin to a clock edge")
-                        spans.append(match.span())
-                    for match in re.finditer(r"\breleas\w*[^.;]*?\bat\s+least\s+" + _NUMBER + r"\s*(ps|ns|us|µs|ms)\s+"
-                                             r"before\b(?!\s+and\s+after)", sentence, re.I):
-                        facts["quiet"].append((_ns(match[1], match[2], period_ns), quote))
-                        uses.append("quiet time after release")
-                        spans.append(match.span())
-                rest = "".join(char for index, char in enumerate(sentence)
-                               if not any(low <= index < high for low, high in spans))
-                if uses and (not acts or not re.search(_RESIDUE, rest, re.I)):
-                    kind = "functional reset rule"
-                elif uses:
-                    kind, why = "cannot classify", f"a condition the pattern is not shown to obey remains: {rest.strip()[:120]}"
-                else:
-                    kind = "cannot classify"
-            found.append({"source": quote, "class": kind, **({"uses": uses} if uses else {}),
-                          **({"why": why} if why else {})})
+                found.append({"source": quote, "class": "shift-only hold"})
+                continue
+            if _forbids(sentence, signal, inactive, named, testing):
+                found.append({"source": quote, "class": "forbids the test"})
+                continue
+            pin_polarity = named or re.search(r"\bactive[- ](?:low|high)\s+(?:a?synchronous\s+)?reset\b", sentence, re.I)
+            for match in polarity.finditer(sentence) if pin_polarity else ():
+                level = 0 if next(group for group in match.groups() if group).lower() == "low" else 1
+                facts["polarity"].setdefault(level, []).append(quote)
+                uses.append("active level")
+            for value, _span in _minimum(sentence, signal, period_ns):
+                facts["minimum"].append((value, quote))
+                uses.append(f"minimum assertion {value:g} ns")
+            if re.search(r"\breleas", sentence, re.I):
+                for match in re.finditer(r"\bwith\s+((?:`?[A-Za-z_]\w*`?\s+(?:high|low)\b(?:\s*,\s*(?:and\s+)?|\s+and\s+)?)+)",
+                                         sentence, re.I):
+                    for word, level in re.findall(r"`?([A-Za-z_]\w*)`?\s+(high|low)\b", match[1], re.I):
+                        if word == signal:
+                            continue
+                        hits = [pin for pin in others if word.lower() in cores[pin]]
+                        if len(hits) != 1:
+                            facts["unbound"].append((word, hits, quote))
+                            uses.append(f"release condition on '{word}' (no single pin)")
+                            continue
+                        value = "1" if level.lower() == "high" else "0"
+                        if facts["levels"].get(hits[0], (value,))[0] != value:
+                            facts["conflict"].append((hits[0], quote))
+                        facts["levels"][hits[0]] = (value, word)
+                        uses.append(f"{hits[0]}={value} at release ({word})")
+                for match in re.finditer(r"\bstable\s+(?:for\s+)?at\s+least\s+" + _NUMBER + r"\s*(ps|ns|us)\s+before\s+"
+                                         r"and\s+after\s+(?:a|the|any|each)?\s*(?:rising\s+)?(?:(?:system|functional|"
+                                         r"main)\s+)?(?:clock|clk)?\s*edges?\b", sentence, re.I):
+                    facts["margin"].append((_ns(match[1], match[2], period_ns), quote))
+                    uses.append("release margin to a clock edge")
+                for match in re.finditer(r"\breleas\w*[^.;]*?\bat\s+least\s+" + _NUMBER + r"\s*(ps|ns|us|µs|ms)\s+"
+                                         r"before\b(?!\s+and\s+after)", sentence, re.I):
+                    facts["quiet"].append((_ns(match[1], match[2], period_ns), quote))
+                    uses.append("quiet time after release")
+            if uses:
+                found.append({"source": quote, "class": "functional reset rule", "uses": uses})
     return found, facts
 
 
@@ -680,29 +640,57 @@ def _simulate(machine, cells, load, frames, shift_inputs):
     return {cell: (None if cell in unsteady else machine.state[cell][0]) for cell in cells}, unsteady
 
 
-def decide(project, reset, period_ns, *, controls=(), inputs=()):
-    """The record's opening (dict) from the documents alone. Every sentence that names the reset
-    pin, or speaks of the reset in a test context, is classified (classify) and quoted. The test
-    is allowed only when no sentence forbids it, the documented active level agrees with the L20
-    shift level, a minimum assertion time is stated by a sentence whose subject is the reset's
-    assertion, and every release condition binds to exactly one input pin. Then: the clock-idle
-    assertion cycles, the documented input levels and the quiet cycles after the release (at least
-    one whole clock-idle period). Otherwise `built` False and the reason, naming the sentence."""
+def read_decision(project):
+    """(decision, None) for the IC expert's recorded reset-test decision, else (None, why).
+
+    The record is ``{"reset_test": {"reason": str, "minimum_assertion_ns": float (optional),
+    "minimum_source": str (with a minimum)}}`` in ``DECISIONS``, under its own key next to other
+    implementation decisions. The program does not decide from the documents that the test is
+    permitted; the expert who read them does, and says what was read in the reason."""
+    path = Path(project) / DECISIONS
+    where = f"{DECISIONS}#/{DECISION_KEY}"
+    if not path.is_file():
+        return None, f"no reset-test implementation decision ({where})"
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        return None, f"the implementation decision record is unreadable ({type(exc).__name__}: {exc})"
+    entry = record.get(DECISION_KEY) if isinstance(record, dict) else None
+    if entry is None:
+        return None, f"no reset-test implementation decision ({where})"
+    if not isinstance(entry, dict) or not isinstance(entry.get("reason"), str) or not entry["reason"].strip():
+        return None, f"the reset-test implementation decision states no reason ({where})"
+    minimum = entry.get("minimum_assertion_ns")
+    if minimum is not None and (type(minimum) not in (int, float) or not minimum > 0
+                                or not isinstance(entry.get("minimum_source"), str) or not entry["minimum_source"].strip()):
+        return None, f"the decision's minimum assertion time needs a positive value in ns and its source ({where})"
+    return entry, None
+
+
+def decide(project, reset, period_ns, *, controls=(), inputs=(), decision=None):
+    """The record's opening (dict) from the documents and the recorded decision. The sentences the
+    program reads (classify) are listed as parsed rules. The test is refused, whatever the
+    decision, when a sentence positively forbids it; otherwise it needs the documented active level
+    to agree with the L20 shift level, a minimum assertion time (documented, or stated in the
+    decision with its source; the largest is used) and every documented release condition bound
+    to exactly one input pin. Then: the clock-idle assertion cycles, the documented input levels
+    and the quiet cycles after the release (at least one whole clock-idle period). Otherwise
+    `built` False and the reason, naming the sentence."""
     signal, inactive = reset["signal"], int(reset["shift_value"])
     record = {"schema": SCHEMA, "built": False, "reset": {"signal": signal, "active": 1 - inactive},
               "shift_level_source": f"L20 test_mode.reset: {signal} at {inactive} during scan shifting"}
     sentences, facts = classify(project, signal, inactive, controls, period_ns, inputs)
-    record["sentences"] = sentences
+    record["parsed_rules"] = sentences
+    if decision is not None:
+        record["decision"] = {"source": f"{DECISIONS}#/{DECISION_KEY}", **decision}
+        if decision.get("minimum_assertion_ns") is not None:
+            facts["minimum"].append((float(decision["minimum_assertion_ns"]),
+                                     f"{DECISIONS}#/{DECISION_KEY}: {decision['minimum_source'].strip()}"))
     forbidding = [item["source"] for item in sentences if item["class"] == "forbids the test"]
     if forbidding:
+        record["refusal"] = forbidding[0]
         record["reason"] = f"a document sentence about {signal} in test, or restricting how it is driven, forbids the test: " \
                            + forbidding[0]
-        return record
-    unclassified = [item for item in sentences if item["class"] == "cannot classify"]
-    if unclassified:
-        item = unclassified[0]
-        record["reason"] = ("a document sentence about the reset cannot be classified as a rule the pattern obeys or as "
-                            "unrelated" + (f" ({item['why']})" if item.get("why") else "") + ": " + item["source"])
         return record
     if set(facts["polarity"]) != {1 - inactive}:
         record["reason"] = (f"no design document sentence states {signal}'s active level" if not facts["polarity"] else
@@ -714,7 +702,7 @@ def decide(project, reset, period_ns, *, controls=(), inputs=()):
         return record
     if not facts["minimum"]:
         record["reason"] = ("no design document sentence whose subject is the reset's assertion states a minimum "
-                            "assertion time")
+                            "assertion time, and the decision states none")
         return record
     if facts["unbound"]:
         word, hits, quote = facts["unbound"][0]
@@ -809,6 +797,27 @@ def reset_reach(machine, signal, cells):
     return None
 
 
+def pattern_values(record, frames, *, clock, controls, capture_level):
+    """The plain values the reset pattern applies, for the IC expert to judge against the documents:
+    the reset, the clock held idle, the scan enable at its capture level with no capture pulse, the
+    level of every other input during the pattern, and the load and unload around it."""
+    signal, active = record["reset"]["signal"], record["reset"]["active"]
+    enable = controls["scan_enable"]
+    others = sorted(name for name in frames[0] if name not in (signal, enable))
+    return {
+        "period_ns": float(record["period_ns"]),
+        "reset": {"signal": signal, "active_level": active, "asserted_cycles": record["assert_cycles"],
+                  "asserted_ns": record["assert_cycles"] * float(record["period_ns"]),
+                  "minimum_assertion_ns": record["minimum_assertion_ns"],
+                  "clock_idle_cycles_after_release": len(frames) - 1 - record["assert_cycles"]},
+        "clock": {"pin": clock, "level": 0, "idle_cycles": len(frames), "pulses": 0},
+        "scan_enable": {"pin": enable, "level": int(capture_level), "cycles": len(frames), "capture_pulses": 0},
+        "other_inputs": {name: sorted({frame[name] for frame in frames}) for name in others},
+        "load": "a scan load of every scan cell with the value opposite to the one the reset forces",
+        "unload": "a scan unload after the release, with no capture pulse between load and unload",
+    }
+
+
 def build(record, *, project, netlist_text, top, models, cells, inputs, clock, controls, capture_level):
     """Complete a `decide` record whose documents allow a reset test: the pattern and its expected
     unload from the good-machine simulation. `cells`: the scan cells in scan-in to scan-out order;
@@ -843,6 +852,7 @@ def build(record, *, project, netlist_text, top, models, cells, inputs, clock, c
     record.update(liberty_recovery_ns=recovery, liberty_removal_ns=removal)
     frames = _frames(inputs, controls["scan_enable"], capture_level, signal, active, record["assert_cycles"],
                      record["release_levels"], record["quiet_cycles"])
+    record["pattern_values"] = pattern_values(record, frames, clock=clock, controls=controls, capture_level=capture_level)
     clocked = [{**frame, clock: "0"} for frame in frames]
     shift = {**frames[-1], controls["scan_enable"]: str(1 - int(capture_level)), controls["scan_in"]: "X",
              signal: str(1 - active), clock: "0"}
@@ -941,9 +951,10 @@ def generate(project, directory, *, state, config, reset, capture_level, librari
         context = atpg_pattern_replay._context(project, state, config)
         cells, inputs = [_norm(cell) for cell in context.chain.cells], serial_scan_stil.program_inputs(context)
         controls = context.controls
+        decision, undecided = read_decision(project)
         record = decide(project, reset, float(period) if period not in (None, "") else None,
                         controls=[controls.get(key) for key in ("scan_enable", "scan_in", "scan_out")],
-                        inputs=inputs)
+                        inputs=inputs, decision=decision)
         if record.get("assert_cycles"):
             netlist_text = Path(str(state["nl"])).read_text()
             corners = corner_libraries(config) or list(libraries)
@@ -952,6 +963,11 @@ def generate(project, directory, *, state, config, reset, capture_level, librari
                            models=models, cells=cells, inputs=inputs, clock=controls["clock"],
                            controls=controls, capture_level=capture_level)
             record["liberty_arc_libraries"] = sorted({Path(path).name for path in [*libraries, *corners]})
+        if record["built"] and decision is None:
+            # The program does not decide from the documents that the test is permitted.
+            record.pop("patterns", None)
+            record.update(built=False, reason=f"{undecided}; the pattern values it would apply are listed "
+                                              "(pattern_values) for the IC expert to judge against the documents")
         if record["built"]:
             record["tv_sha256"] = _sha256(project / TV)
             path.parent.mkdir(parents=True, exist_ok=True)

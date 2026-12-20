@@ -70,7 +70,7 @@ def test_liberty_functions_evaluate_in_three_values_with_liberty_precedence(expr
 
 
 # ----------------------------------------------------------------------------- documents
-def test_every_reset_sentence_is_classified_and_every_rule_is_quoted(tmp_path):
+def test_the_rules_the_program_reads_are_obeyed_and_quoted(tmp_path):
     record = _decide(tmp_path, DOCS)
     assert record["assert_cycles"] == 2 and record["reset"] == {"signal": "rst_n", "active": 0}
     assert record["minimum_assertion_ns"] == 80.0
@@ -80,86 +80,80 @@ def test_every_reset_sentence_is_classified_and_every_rule_is_quoted(tmp_path):
     assert record["release_levels"] == {"a": "1"} and record["release_bindings"] == {"a": "A"}
     assert record["release_margin_ns"] == 10.0 and record["release_quiet_ns"] == 100.0
     assert record["quiet_cycles"] == 3
-    classes = {item["source"].split(": ", 1)[1]: item["class"] for item in record["sentences"]}
+    classes = {item["source"].split(": ", 1)[1]: item["class"] for item in record["parsed_rules"]}
     assert classes["During scan shifting, hold the reset `rst_n` at 1."] == "shift-only hold"
     assert classes["Reset assertion lasts at least two system clock periods."] == "functional reset rule"
 
 
-@pytest.mark.parametrize("sentence", [
+# Sentences the program positively reads as forbidding the pattern: no decision overrides them.
+FORBIDDING = [
     "Hold rst_n at 1 during scan shifting and capture.",
+    "Hold rst_n at 1 during shifting and between patterns.",
     "Keep rst_n high for the entire test, including shift.",
     "rst_n must remain deasserted for the whole production test.",
-    "The reset rst_n must not be asserted while scan_enable is used for test.",
+    "The reset rst_n must not be asserted while se is used for test.",
     "rst_n is driven only by the on-board power-on reset circuit; the tester never toggles it.",
     "The reset must never be asserted during test.",
     "Hold the reset inactive during capture.",
-    # no scan pin named: a test-mode pin, the clock, the production test, or no context at all
     "Keep rst_n high whenever test_mode is 1.",
     "Hold rst_n high while clk is running.",
     "The reset must stay inactive during production test.",
     "During production test the reset is held inactive by the board.",
     "The reset signal must stay deasserted while the clock runs.",
     "Tie rst_n to the supply on the final board.",
-])
-def test_a_reset_sentence_about_test_or_restricting_the_pin_forbids_the_test_and_is_named(tmp_path, sentence):
-    record = _decide(tmp_path, DOCS + sentence + "\n")
-    assert record["built"] is False and "assert_cycles" not in record
-    assert sentence[:30] in record["reason"]
-    assert {item["class"] for item in record["sentences"] if sentence[:30] in item["source"]} <= {
-        "forbids the test", "cannot classify"}
-
-
-@pytest.mark.parametrize("sentence", [
     "Never assert the reset while clk is stopped.",
+    "Reset must be asserted only while the system clock runs.",
+    "The reset is not used during test.",
+    "After reset release, it must not be asserted again until 1 ms has passed.",
+    # a heading or a test plan around it does not hide a hold of the reset in test
+    "## Reset\n\nThe reset must stay high during production test.",
+    "## Reset pin\n\nrst_n is tied high on the tester.",
+    "## Test plan\n\nrst_n is held high during the whole test.",
+    "- Hold rst_n high for the whole production test; expect so to toggle.",
+    "| reset | input | 1 | Tied high during production test. |",
+]
+
+
+@pytest.mark.parametrize("sentence", FORBIDDING)
+def test_a_positively_read_prohibition_refuses_the_test_and_is_named(tmp_path, sentence):
+    record = _decide(tmp_path, DOCS + "\n" + sentence + "\n")
+    last = sentence.split("\n")[-1]
+    assert record["built"] is False and "assert_cycles" not in record
+    assert last[:30] in record["reason"] and last[:30] in record["refusal"]
+    assert [item["class"] for item in record["parsed_rules"] if last[:30] in item["source"]] == ["forbids the test"]
+
+
+# Sentences the program does not read: they neither block nor permit (the IC expert's decision
+# reads them), and the record does not list them as rules.
+UNREAD = [
     "The reset input is connected to the power-on reset generator on the board.",
     "The functional reset is reserved for the BIST controller.",
     "Release rst_n synchronously to the falling edge of clk.",
-    "Reset release occurs with A high, synchronously to the falling edge of clk.",
     "Assert rst_n while clk is running.",
-    "Reset must be asserted only while the system clock runs.",
-    "While test_mode is high the reset input has no effect.",
     "rst_n has no effect while test_mode is high.",
-    "The reset is not used during test.",
     "rst_n pulses shorter than 5 ns are ignored by the input filter.",
-    "The reset is gated by the watchdog.",
-])
-def test_a_reset_sentence_that_matches_no_obeyed_rule_and_no_unrelated_shape_refuses(tmp_path, sentence):
-    record = _decide(tmp_path, DOCS + sentence + "\n")
-    assert record["built"] is False and "assert_cycles" not in record and sentence.rstrip(".") in record["reason"]
-    classes = [item["class"] for item in record["sentences"] if sentence.rstrip(".") in item["source"]]
-    assert classes and set(classes) <= {"forbids the test", "cannot classify"}
+    "Upon reset release, the clock must run for 8 cycles before se is raised.",
+    "During reset, se must be held high.",
+    "After reset, wait 1 ms before asserting it again.",
+    "The reset clears the counters only when clk is running.",
+    "Reset values are not guaranteed while se is low.",
+    "With se at 0, reset behaviour is undefined.",
+    "The rise time of rst_n is 2 us, set by an external RC filter.",
+    "The tester drives rst_n high.",
+    "The tester drives rst_n once, at power-up.",
+    "Check chain shifting, capture and reset before return to normal operation as specified in production_test.md.",
+    "With `se` at 0, the chip must retain all functional behaviour, reset behaviour and timing requirements in the "
+    "other design documents.",
+    "Outputs remain low after reset release until enabled.",
+    "Reset clears the counters and the configuration registers to zero.",
+]
 
 
-@pytest.mark.parametrize("sentence, shape", [
-    ("Check chain shifting, capture and reset before return to normal operation as specified in production_test.md.",
-     "a verification case"),
-    ("With `se` at 0, the chip must retain all functional behaviour, reset behaviour and timing requirements in the "
-     "other design documents.", "reset behaviour, values or state"),
-    ("Outputs remain low after reset release until enabled.", "behaviour during or after a reset"),
-    ("Reset clears the counters and the configuration registers to zero.", "what a reset does"),
-    ("Apply the existing functional reset before normal operation resumes.", "the reset after the test"),
-    ("- **Directed reset release**: Drive rst_n low for 80 ns, release it halfway between rising clk edges; expect "
-     "data_out == 0.", "a verification case"),
-    ("For chip timing, the external source has a 0.8 ns transition on `rst_n` and `a`.", "an electrical"),
-])
-def test_a_sentence_is_unrelated_only_by_a_positive_shape_and_is_recorded(tmp_path, sentence, shape):
+@pytest.mark.parametrize("sentence", UNREAD)
+def test_a_sentence_the_program_does_not_read_neither_blocks_nor_permits(tmp_path, sentence):
     record = _decide(tmp_path, DOCS + "\n" + sentence + "\n")
     assert record["assert_cycles"] == 2, record.get("reason")
-    items = [item for item in record["sentences"] if sentence[:30] in item["source"]]
-    assert items and all(item["class"] == "unrelated" and shape in item["why"] for item in items)
-
-
-def test_a_verification_case_gives_no_rule(tmp_path):
-    record = _decide(tmp_path, DOCS.replace("Reset assertion lasts at least two system clock periods. ", "")
-                     + "\n- **Directed reset**: drive rst_n low for at least 80 ns; expect data_out == 0.\n")
-    assert record["built"] is False and "minimum assertion time" in record["reason"]
-
-
-def test_sentences_about_other_reset_behaviour_stay_unrelated(tmp_path):
-    record = _decide(tmp_path, DOCS + "Check chain shifting, capture and reset before return to normal operation.\n"
-                     "With `se` at 0, the chip must retain all functional behaviour, reset behaviour and timing.\n"
-                     "After reset release the outputs remain low.\n")
-    assert record["assert_cycles"] == 2
+    assert not [item for item in record["parsed_rules"] if sentence[:30] in item["source"]]
 
 
 def test_a_functional_power_up_rule_is_a_minimum_not_a_prohibition(tmp_path):
@@ -323,11 +317,19 @@ def test_a_set_reset_still_active_at_the_shift_levels_or_an_unpredicted_cell_bui
 
 
 # ----------------------------------------------------------------------------- Step 74: an addition only
-def _generate(tmp_path, monkeypatch, replay=(None, {"fault_free": {"checks": 4, "mismatches": 0}}), fail=None):
+DECISION = {"reset_test": {"reason": "Read every design document: no sentence forbids asserting the reset with the "
+                                     "clock idle and the scan enable at its capture level."}}
+
+
+def _generate(tmp_path, monkeypatch, replay=(None, {"fault_free": {"checks": 4, "mismatches": 0}}), fail=None,
+              decision=DECISION, text=DOCS):
     import atpg_pattern_replay
 
-    project = _docs(tmp_path, DOCS)
-    (project / "phase2/stage2/dft").mkdir(parents=True)
+    project = _docs(tmp_path, text)
+    if decision is not None:
+        (project / subject.DECISIONS).parent.mkdir(parents=True, exist_ok=True)
+        (project / subject.DECISIONS).write_text(json.dumps(decision) if isinstance(decision, dict) else decision)
+    (project / "phase2/stage2/dft").mkdir(parents=True, exist_ok=True)
     (project / subject.TV).write_text("{}")
     netlist = tmp_path / "chip.v"
     netlist.write_text(NETLIST)
@@ -335,7 +337,7 @@ def _generate(tmp_path, monkeypatch, replay=(None, {"fault_free": {"checks": 4, 
     monkeypatch.setattr(subject, "liberty_models", lambda paths: MODELS)
     monkeypatch.setattr(subject, "native_replay", lambda *a, **k: replay)
     directory = tmp_path / "step"
-    directory.mkdir()
+    directory.mkdir(exist_ok=True)
     return subject.generate(project, directory, state={"nl": str(netlist)},
                             config={"DESIGN_NAME": "chip", "CLOCK_PERIOD": 40.0}, reset=RESET, capture_level=0,
                             libraries=()), project
@@ -345,7 +347,63 @@ def test_a_confirmed_reset_test_adds_one_passing_step(tmp_path, monkeypatch):
     (detail, step, reports), project = _generate(tmp_path, monkeypatch)
     assert step == {"name": subject.STEP_NAME, "ran": True, "exit_code": 0, "status": "PASS"}
     assert "fault-free replay 4 compares, 0 mismatches" in detail
-    assert json.loads((project / subject.RECORD).read_text())["built"] is True
+    record = json.loads((project / subject.RECORD).read_text())
+    assert record["built"] is True and record["decision"]["reason"] == DECISION["reset_test"]["reason"]
+    assert record["decision"]["source"] == "plugin_output/implementation_decisions.json#/reset_test"
+    assert record["pattern_values"]["clock"]["pulses"] == 0 and record["parsed_rules"]
+
+
+def test_without_a_decision_no_test_is_built_and_the_pattern_values_are_listed(tmp_path, monkeypatch):
+    (detail, step, reports), project = _generate(tmp_path, monkeypatch, decision=None)
+    record = json.loads((project / subject.RECORD).read_text())
+    assert step is None and "no reset-test implementation decision" in detail
+    assert record["built"] is False and "patterns" not in record
+    assert subject.program_patterns(project, ["f0", "f1"], INPUTS) == ([], None)
+    values = record["pattern_values"]
+    assert values["reset"] == {"signal": "rst_n", "active_level": 0, "asserted_cycles": 2, "asserted_ns": 80.0,
+                               "minimum_assertion_ns": 80.0, "clock_idle_cycles_after_release": 4}
+    assert values["clock"] == {"pin": "clk", "level": 0, "idle_cycles": 7, "pulses": 0}
+    assert values["scan_enable"] == {"pin": "se", "level": 0, "cycles": 7, "capture_pulses": 0}
+    assert values["other_inputs"] == {"a": ["1"], "si": ["0"]}
+
+
+@pytest.mark.parametrize("decision", [
+    {"dft": {"reason": "scan insertion"}},
+    {"reset_test": {"reason": "  "}},
+    {"reset_test": {}},
+    {"reset_test": "yes"},
+    {"reset_test": {"reason": "read", "minimum_assertion_ns": 80}},
+    "{not json",
+])
+def test_a_decision_without_a_reason_or_unreadable_builds_no_test(tmp_path, monkeypatch, decision):
+    (detail, step, reports), project = _generate(tmp_path, monkeypatch, decision=decision)
+    assert step is None and json.loads((project / subject.RECORD).read_text())["built"] is False
+    assert "decision" in detail
+
+
+@pytest.mark.parametrize("sentence", ["## Reset\n\nThe reset must stay high during production test.",
+                                      "- Hold rst_n high for the whole production test; expect so to toggle.",
+                                      "| reset | input | 1 | Tied high during production test. |"])
+def test_a_positively_read_prohibition_refuses_even_with_a_decision(tmp_path, monkeypatch, sentence):
+    (detail, step, reports), project = _generate(tmp_path, monkeypatch, text=DOCS + "\n" + sentence + "\n")
+    record = json.loads((project / subject.RECORD).read_text())
+    assert step is None and record["built"] is False and "forbids the test" in detail
+    assert sentence.split("\n")[-1][:30] in record["refusal"] and record["decision"]["reason"]
+
+
+def test_the_decision_may_state_the_minimum_with_its_source_and_the_largest_is_used(tmp_path, monkeypatch):
+    text = DOCS.replace("Reset assertion lasts at least two system clock periods. ", "")
+    (detail, step, reports), project = _generate(tmp_path, monkeypatch, text=text)
+    assert step is None and "minimum assertion time" in detail
+    decision = {"reset_test": {**DECISION["reset_test"], "minimum_assertion_ns": 100,
+                               "minimum_source": "the reset filter datasheet, section 3"}}
+    (detail, step, reports), project = _generate(tmp_path, monkeypatch, text=text, decision=decision)
+    record = json.loads((project / subject.RECORD).read_text())
+    assert step is not None and record["assert_cycles"] == 3 and record["minimum_assertion_ns"] == 100.0
+    assert record["minimum_sources"] == [f"{subject.DECISIONS}#/reset_test: the reset filter datasheet, section 3"]
+    (detail, step, reports), project = _generate(tmp_path, monkeypatch, decision={
+        "reset_test": {**decision["reset_test"], "minimum_assertion_ns": 20}})
+    assert json.loads((project / subject.RECORD).read_text())["minimum_assertion_ns"] == 80.0
 
 
 def test_a_native_replay_that_disagrees_drops_the_pattern_and_leaves_the_row_alone(tmp_path, monkeypatch):

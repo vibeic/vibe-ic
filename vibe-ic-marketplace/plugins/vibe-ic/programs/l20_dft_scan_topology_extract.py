@@ -610,7 +610,7 @@ def extract_dft_scan_topology(project: Path) -> Optional[Dict[str, Any]]:
     if tap is None:
         return _with_scan_decision(Path(project), found)
     fields = {**(found or {"dft_present": True}), "jtag_tap": tap}
-    if (Path(project) / DECISIONS_REL).exists():
+    if has_scan_decision(Path(project)):
         fields["scan_decision_refused"] = (f"{DECISIONS_REL}#/dft: the documents declare a test access port; "
                                            "their test access decides")
     return fields
@@ -619,6 +619,20 @@ def extract_dft_scan_topology(project: Path) -> Optional[Dict[str, Any]]:
 #: The implementation decisions the IC expert records in the design project (next to the
 #: authored declaration), not in its input documents.
 DECISIONS_REL = "plugin_output/implementation_decisions.json"
+
+
+def has_scan_decision(project: Path) -> bool:
+    """Whether the project records a scan-insertion decision: a readable record with a "dft"
+    entry, or an unreadable record (refused visibly). A record holding only other decisions
+    (another key, such as "reset_test") is silent here."""
+    path = Path(project) / DECISIONS_REL
+    if not path.exists():
+        return False
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return True
+    return not isinstance(record, dict) or "dft" in record
 
 
 def _with_scan_decision(project: Path, found: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -630,10 +644,10 @@ def _with_scan_decision(project: Path, found: Optional[Dict[str, Any]]) -> Optio
     "functional_values": {<scan_enable>: 0|1}}}}``; the functional level of the scan enable
     is what equivalence checking ties it to on both sides. It is
     carried into L20 with its reason and marked as an implementation decision. Only an
-    absent record is silent: a record that cannot be applied is refused visibly
+    absent record, or one without a "dft" entry, is silent: a record that cannot be applied is refused visibly
     (``scan_decision_refused``) and L20 stays as the documents leave it."""
     path = project / DECISIONS_REL
-    if not path.exists():
+    if not has_scan_decision(project):
         return found
     fields = dict(found or {})
     try:
