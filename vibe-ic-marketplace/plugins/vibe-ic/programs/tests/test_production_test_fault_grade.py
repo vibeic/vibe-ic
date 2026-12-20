@@ -2029,7 +2029,7 @@ def test_fault_matrix_keeps_first_hits_and_supports_subsets_and_shards(tmp_path,
                 and path.name.split("_")[1] != "-1"
                 for match in grader._GRADE_RE.finditer(path.read_text())}
 
-    normal = _grade_par(tmp_path, "normal", PAR_NETLIST, parallel)
+    normal = _grade_par(tmp_path, "normal", PAR_NETLIST, parallel, exact_reductions=False)
     matrix = _grade_par(tmp_path, "matrix", PAR_NETLIST, parallel, all_hits=True)
     assert matrix["status"] == normal["status"] == "PASS"
     assert matrix["fault_simulation"]["mode"] == normal["fault_simulation"]["mode"]
@@ -2206,7 +2206,8 @@ def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unlo
                                    shard_spans=8)
     plan = json.loads((work / "fault_shards.json").read_text())
     if model == "transition":
-        assert plan["spans"] == [[fault, fault] for fault in range(plan["report"]["faults"])]
+        idle = set(plan["report"]["not_excited_fault_ids"]) | {member for member, _ in plan["report"]["equivalent_faults"]}
+        assert plan["spans"] == [[fault, fault] for fault in range(plan["report"]["faults"]) if fault not in idle]
 
     def dispatch(span):
         lo, hi = span
@@ -2245,17 +2246,22 @@ def test_production_shard_native_replay(tmp_path, monkeypatch, model, final_unlo
         return sorted((match.groups() for log in directory.glob(f"{prefix}_[0-9]*.log")
                        for match in grader._GRADE_RE.finditer(log.read_text())), key=lambda row: int(row[0]))
 
+    def simulated(result):
+        idle = set(result["not_excited_fault_ids"]) | {member for member, _ in result["equivalent_faults"]}
+        return [fault for fault in range(result["faults"]) if fault not in idle]
+
     prefix = plan["bench"]["prefix"]
     native_local = records(tmp_path / "local", prefix)
     native_external = records(work, prefix)
     assert native_external == native_local
-    assert [int(row[0]) for row in native_external] == list(range(serial["faults"]))
+    assert [int(row[0]) for row in native_external] == simulated(external)
     assert Path(external["vvp_command"][2]).name == Path(plan["bench"]["binary"]).name
     native_serial = records(tmp_path / "serial", "vvp")
-    assert [int(row[0]) for row in native_serial] == list(range(serial["faults"]))
+    assert [int(row[0]) for row in native_serial] == simulated(serial)
+    by_fault = {row[0]: row for row in native_serial}
     (tmp_path / "serial-record-deltas.json").write_text(json.dumps([
-        {"local": local_row, "serial": serial_row}
-        for local_row, serial_row in zip(native_local, native_serial, strict=True) if local_row != serial_row
+        {"local": local_row, "serial": by_fault[local_row[0]]}
+        for local_row in native_local if local_row[0] in by_fault and local_row != by_fault[local_row[0]]
     ], indent=2))
 
     assert grader.merge_fault_shards(work, outputs[:-1])["detail"] == "Missing Icarus fault spans."
@@ -2788,7 +2794,7 @@ def test_serial_shift_replay(tmp_path, monkeypatch, stage, damage, expected):
     monkeypatch.setattr(flow_atpg, "_atpg_libraries", lambda *_: ())
     monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **_: 1)
     monkeypatch.setattr(grader, "liberty_logic", lambda *_: CONE_LOGIC)
-    monkeypatch.setattr(grader, "transition_netlist", lambda text, *_: (text, []))
+    monkeypatch.setattr(grader, "transition_netlist", lambda text, *_, **__: (text, []))
     monkeypatch.setattr(grader, "structural_classes", lambda text, top, names, *_: dict.fromkeys(names))
     net = tmp_path / "chip.v"
     net.write_text(PAR_NETLIST)
@@ -2917,7 +2923,7 @@ def test_scan_control_fallback_keeps_observations(tmp_path, monkeypatch, damage,
 
     monkeypatch.setattr(grader.subprocess, "run", reply)
     report = grader.grade(net, "chip", [], program, work, logic=CONE_LOGIC, jobs=2, golden_only=True,
-                          parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1})
+                          parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1}, exact_reductions=False)
     assert report["serial_control_fallback"]
     assert report["status"] == expected
 
@@ -3093,7 +3099,9 @@ def test_exact_reductions_change_no_verdict(tmp_path, model, jobs):
                                         parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1},
                                         exact_reductions=reduced)
     full, reduced = reports[False], reports[True]
-    assert full["status"] == reduced["status"] == "PASS", (full, reduced)
+    assert full["status"] == reduced["status"] == "PASS", [(report["status"], report.get("detail"), report.get("fault_free"),
+                                                            report.get("fault_free_mismatches"), report.get("not_excited"))
+                                                           for report in (full, reduced)]
     assert {name: sorted(faults) for name, faults in reduced["classes"].items()} == {
         name: sorted(faults) for name, faults in full["classes"].items()}
     assert reduced["fault_coverage_pct"] == full["fault_coverage_pct"]

@@ -2107,9 +2107,11 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
             try:
                 start, end = _excitation_window(native, parallel_scan["controls"], parallel_scan["shift_value"],
                                                 facts["times_ps"])
-                excitation = {"start": start, "end": end, "signals": (
-                    ["dut." + _ident(target) for target, _ in selections] if model == "transition"
-                    else [_reference(site, ports, branches) for site in sites])}
+                signals = (["dut." + _ident(target) for target, _ in selections] if model == "transition"
+                           else [_reference(site, ports, branches) for site in sites])
+                if not signals:
+                    raise ValueError("no fault site to monitor")
+                excitation = {"start": start, "end": end, "signals": signals}
             except (ValueError, KeyError) as exc:
                 excitation_why = str(exc)
     flags, plusargs, split_checks = ["-g2012"], [], None
