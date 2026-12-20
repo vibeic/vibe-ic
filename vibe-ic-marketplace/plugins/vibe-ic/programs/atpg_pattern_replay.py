@@ -422,21 +422,23 @@ def _check_pg_models(context, manifest, state, project):
     return manifest
 
 
-def prepare_stuck_at_replay(project, directory, *, state, config) -> Path:
+def prepare_stuck_at_replay(project, directory, *, state, config, document=None, case_id="stuck_at") -> Path:
+    """The bench of Fault's TVInfo, or of `document` (TVInfo rows not yet published) when given."""
     from transition_fault_atpg_run import parse_cut_ports
 
     project, directory = Path(project).resolve(), Path(directory).resolve()
     source = project / "phase2/stage2/dft"
-    if not (source / "tv.json").is_file() or not (source / "cut_netlist.v").is_file():
+    if (document is None and not (source / "tv.json").is_file()) or not (source / "cut_netlist.v").is_file():
         _missing("needs the native cut view and Fault TVInfo")
     context = _context(project, state, config)
     _, _, _, pairs = parse_cut_ports((source / "cut_netlist.v").read_text())
-    document = json.loads((source / "tv.json").read_text())
+    if document is None:
+        document = json.loads((source / "tv.json").read_text())
     coverage = project / "reports/phase2/dft/coverage.json"
     bypassing = json.loads(coverage.read_text()).get("bypassed_inputs", []) if coverage.is_file() else []
     rows, drive, observe, state_offset, width = _vectors(document, context.ports, context.chain,
                                                       context.controls, pairs, bypassing)
-    manifest = _write_replay(context, directory, rows, (Frame(drive, observe),), state_offset, width, "stuck_at")
+    manifest = _write_replay(context, directory, rows, (Frame(drive, observe),), state_offset, width, case_id)
     return _check_pg_models(context, manifest, state, project)
 
 
