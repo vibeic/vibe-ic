@@ -421,9 +421,12 @@ class GlitchNoise(Step):
                         cell_dc_seconds = time.monotonic() - began
                     return measured
 
-            # IO-cell receiver capacitance (glitch.receiver_capacitance): this group's OpenSTA slews and the screen take
-            # the measured minimum of every IO-cell input pin on a switching core net instead of its Liberty value.
-            sta_libs = list(key)
+            # IO-cell receiver capacitance (glitch.receiver_capacitance): a second OpenSTA run per corner reads Liberty
+            # copies that state the measured minimum of every IO-cell input pin on a switching core net. Its steeper
+            # edges are an extra condition on the tier-1 and tier-1.5 bounds and its windows can only add legal
+            # decision samples (slews["_measured"]); everything else stays on the Liberty run. Without it (nothing
+            # measured, a pin not written, the run failed) the step is the Liberty run alone, and the detail says why.
+            measured_libs = None
             if corner_pads and cells and tech.is_dir():
                 try:
                     power, ground = self.config["VDD_PIN"], self.config["GND_PIN"]
@@ -436,13 +439,23 @@ class GlitchNoise(Step):
                         libraries, cells_path, models_path,
                         glitch.cell_devices(Path(cells_path).read_text(), power, ground),
                         pins, power, ground, root / "receiver_cap" / str(index), deck_run, workers)
-                    sta_libs, libraries = glitch.receiver_libraries(libraries, key,
-                                                                    {k: v["min_f"] for k, v in caps.items()},
-                                                                    root / "receiver_cap" / str(index))
                     report.setdefault("receiver_capacitance", {}).update(
                         {f"{key[0]}|{c}/{p}": v for (c, p), v in caps.items()})
-                except Exception as exc:  # the pins keep their Liberty value and the screen keeps excluding them
-                    report.setdefault("receiver_capacitance_errors", {})[key[0]] = repr(exc)
+                    unmeasured = sorted(f"{c}/{p}" for c, p in set(pins) - set(caps))
+                    if unmeasured:
+                        report.setdefault("receiver_capacitance_unmeasured", {})[key[0]] = unmeasured
+                    problem = None
+                    if caps:
+                        measured_libs, problem = glitch.receiver_libraries(libraries, key,
+                                                                           {k: v["min_f"] for k, v in caps.items()},
+                                                                           root / "receiver_cap" / str(index))
+                    elif pins:
+                        problem = "no IO-cell input pin was measured"
+                    if problem:
+                        report.setdefault("receiver_capacitance_fallback", {})[key[0]] = problem
+                except Exception as exc:  # the Liberty run alone
+                    measured_libs = None
+                    report.setdefault("receiver_capacitance_fallback", {})[key[0]] = repr(exc)
 
             results, timing = {}, {}
             for position, corner in members:
@@ -454,17 +467,20 @@ class GlitchNoise(Step):
                 began = time.monotonic()
                 slews = None
                 if netlist:
-                    slews = glitch.sta_slews(sta_libs, str(netlist), str(sdc) if sdc else None, str(path),
+                    slews = glitch.sta_slews(key, str(netlist), str(sdc) if sdc else None, str(path),
                                              self.config["DESIGN_NAME"], libraries[0]["time_s"],
                                              run, directory)
-                    if sta_libs != list(key) and slews is not None:
-                        # Measured IO receiver capacitances: the slews come from that run, the arrival windows
-                        # span it and the Liberty run (glitch.union_windows).
-                        stock = directory / "liberty_windows"
-                        stock.mkdir(parents=True, exist_ok=True)
-                        slews = glitch.union_windows(slews, glitch.sta_slews(
-                            list(key), str(netlist), str(sdc) if sdc else None, str(path),
-                            self.config["DESIGN_NAME"], libraries[0]["time_s"], Commands(stock).run, stock))
+                    if measured_libs and slews:
+                        folder = directory / "receiver_cap_sta"
+                        folder.mkdir(parents=True, exist_ok=True)
+                        measured = glitch.sta_slews(measured_libs, str(netlist), str(sdc) if sdc else None, str(path),
+                                                    self.config["DESIGN_NAME"], libraries[0]["time_s"],
+                                                    Commands(folder).run, folder)
+                        if measured:
+                            slews["_measured"] = measured
+                        else:
+                            report.setdefault("receiver_capacitance_fallback", {})[corner] = (
+                                "the OpenSTA run with the measured IO receiver capacitances did not complete")
                     if input_driver and sdc and slews and slews.get("_ports") is not None:
                         slews["_input_driver"] = input_driver
                 sta_seconds = time.monotonic() - began if netlist else None
@@ -661,7 +677,7 @@ class GlitchNoise(Step):
         for corner, spef, cases, libraries, key, first, _ in analysed:
             result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
             for name in ("input_drivers", "characterization", "aggressor_edges", "annotation", "non_receiver_loads",
-                                 "zero_couplings", "linear"):
+                                 "zero_couplings", "linear", "measured_edges"):
                 if name in first:
                     result[name] = first[name]
             result["bound_exceeded_list"] = [{**glitch._brief(c), "bound_exceeded": c.get("bound_exceeded_detail")}

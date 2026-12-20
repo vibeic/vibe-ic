@@ -11,7 +11,9 @@ driver its constraints declare, then the configured or LibreLane PDK holding cel
   * tier 1, the bound (rc_bound): the charge-sharing bound, sum over aggressors of swing x the
     largest Cc / C of any victim node, which holds for any aggressor edge, alignment and
     holding driver (charge_sharing_bound), never below the resistive and linear RC values
-    from the aggressors' OpenSTA slopes. Within every receiver's margin passes;
+    from the aggressors' OpenSTA slopes. Within every receiver's margin passes; where a second
+    OpenSTA run with measured IO-cell receiver capacitances (receiver_capacitance) gives an
+    aggressor a steeper edge, the same bound must also hold at that edge;
   * tier 2, ngspice: the PDK cells and the full SPEF RC and coupling, aggressors aligned; each
     receiver's simulated bump against its margin. Where that all-aligned deck fails a receiver,
     the aggressors are constrained by their OpenSTA switching windows (window_bound): the
@@ -682,9 +684,11 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     aload = (oentry["ground_f"] + sum(oentry["coupling_f"].values())) if oentry else 0.0
                     tau = edge_tau_s(alib, apin, edge, aload)
                     basis_edge = "liberty" if tau is not None else basis_edge
+                steeper = _measured_edge_tau(slews, at, edge, alib or libs[0], tau if basis_edge == "sta" else None)
                 aggressors.append({"net": other, "cc_f": cc, "driver": odrv.get("cell"),
                                    "ramp_s": tau if tau is not None else 0.0, "ramp_basis": basis_edge,
-                                   "swing_v": (alib or libs[0])["voltage"] or max(l["voltage"] for l in libs)})
+                                   "swing_v": (alib or libs[0])["voltage"] or max(l["voltage"] for l in libs),
+                                   **({"measured_ramp_s": steeper} if steeper is not None else {})})
             if not aggressors and scope != "core":
                 continue
             case = {"net": net, "state": state, "scope": scope, "driver": driver.get("cell"),
@@ -701,25 +705,49 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
             gaps = _endpoint_gaps(entry, nets, aggressors, components)
             if gaps:
                 case["endpoint_gaps"] = gaps
-            # An IO pad cell without a measured receiver capacitance (receiver_capacitance()) loads these nets: the
-            # screen cannot model it. On the victim net any IO sink counts (that case stays out of the screen).
             pad_nets = [n for n in [net] + [a["net"] for a in aggressors]
-                        if any(s.get("cell") in pads and (n == net or not _receiver_characterized(libs, s))
-                               for s in (nets.get(n) or {}).get("sinks", ()))]
-            if pad_nets:
+                        if any(s.get("cell") in pads for s in (nets.get(n) or {}).get("sinks", ()))]
+            if pad_nets:  # an IO pad cell loads these nets (standard B's screen does not model it)
                 case["pad_sink_nets"] = pad_nets
-            # Aggressor nets that a measured IO pin loads: its least capacitance is the worst side for each
-            # aggressor's own bump and so for the aligned sum U_all, not for the window-limited sum (a slower edge
-            # gives a wider bump and a later arrival), so the screen clears such a case on U_all alone.
-            measured = [a["net"] for a in aggressors
-                        if any(s.get("cell") in pads and _receiver_characterized(libs, s)
-                               for s in (nets.get(a["net"]) or {}).get("sinks", ()))]
-            if measured:
-                case["receiver_cap_nets"] = measured
             case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
                                         max(l["voltage"] for l in libs))
+            if any("measured_ramp_s" in a for a in aggressors):
+                # The same bound at the steeper edges of the OpenSTA run with measured IO receiver capacitances:
+                # the case passes tier 1 or 1.5 only where both hold (judge(), tighten()).
+                case["measured_edge_bound"] = rc_bound(_measured_edges(case), entry, None if ohm is None else ohm,
+                                                       max(l["voltage"] for l in libs))
             out.append(case)
     return out
+
+
+def _measured_edge_tau(slews, pin, edge, lib, tau):
+    """The aggressor edge at `pin` in the OpenSTA run with measured IO receiver capacitances (slews["_measured"],
+    receiver_libraries()) where it is steeper than `tau`, the Liberty run's edge; else None."""
+    found = ((slews or {}).get("_measured") or {}).get(pin)
+    value = found[0 if edge == "rise" else 1] if found else None
+    if tau is None or not value:
+        return None
+    steeper = slew_tau_s(lib, value)
+    return steeper if steeper < tau else None
+
+
+def _measured_edges(case):
+    """`case` with every aggressor at its measured_ramp_s where it has one (for tiers 1 and 1.5 only)."""
+    return {**case, "aggressors": [{**a, "ramp_s": a.get("measured_ramp_s", a["ramp_s"])}
+                                   for a in case["aggressors"]]}
+
+
+def _measured_edges_clear(case, bound, reach):
+    """True when the case has no steeper measured aggressor edge, or when `bound` (its tier-1 or tier-1.5 bound at
+    those edges) keeps every receiver within its margin and, for a chord, the driver node within reach."""
+    if not any("measured_ramp_s" in a for a in case["aggressors"]):
+        return True
+    if not bound or bound.get("error") is not None:
+        return False
+    nodes, driver = bound.get("nodes") or {}, bound.get("driver_v")
+    return ((case["holding_basis"] == DECLARED_LABEL or (driver is not None and driver <= reach))
+            and all(nodes.get(r["node"]) is not None and nodes[r["node"]] <= r["margin_v"]
+                    for r in case["receivers"]))
 
 
 def rc_bound(case, entry, holding_ohm, swing):
@@ -1085,10 +1113,19 @@ def judge(cases, libs, margins=None, design=None, connections=None):
         elif (case["rc_bound"].get("error") is None and case["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
               and (case["holding_basis"] == DECLARED_LABEL or case["rc_bound"]["driver_v"] <= reach)
               and all(r["bound_v"] is not None and r["bound_v"] <= r["margin_v"] for r in receivers)):
-            _set(case, "PASS", "bound", "bound below margin")
+            if _measured_edges_clear(case, case.get("measured_edge_bound"), reach):
+                _set(case, "PASS", "bound", "bound below margin")
+            else:
+                case["liberty_edge_pass"] = "bound"
+                _set(case, "NOT_MEASURED", "pending", MEASURED_EDGE_HELD % "bound")
         else:
             _set(case, "NOT_MEASURED", "pending", "bound does not establish margin clearance; not simulated")
     return cases
+
+
+#: Why a case the Liberty-run aggressor edges pass on a bound stays pending (liberty_edge_pass).
+MEASURED_EDGE_HELD = ("%s below margin at the Liberty-run aggressor edges, not at the steeper edges of the OpenSTA run "
+                      "with measured IO receiver capacitances; not simulated")
 
 
 def _set(case, verdict, reason, basis):
@@ -1149,23 +1186,30 @@ def linear_deck(cases, spef, *, start=1e-9):
 def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIMULATION_SECONDS):
     """The linear RC bound (linear_deck) for core cases pending after the resistive bound, in
     chunked decks side by side; a case within every receiver's margin passes ("linear bound"),
-    the rest stay pending for the full deck. Returns run statistics."""
+    the rest stay pending for the full deck. A case with steeper measured aggressor edges
+    (measured_ramp_s) passes only where the same bound at those edges, in decks of their own,
+    holds too; so does a case judge() held at tier 1 for them (liberty_edge_pass "bound"). The
+    Liberty-edge decks and every bound_v are exactly what they are without measured edges.
+    Returns run statistics."""
     import time
     from concurrent.futures import ThreadPoolExecutor
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     run = bounded(run, None if seconds is None else time.monotonic() + seconds)
-    todo = [c for c in cases if c.get("reason") == "pending" and not c.get("endpoint_gaps") and c["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
-            and not c["rc_bound"].get("error") and spef["nets"][c["net"]]["driver"]]
+
+    def eligible(c):
+        return (not c.get("endpoint_gaps") and c["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
+                and not c["rc_bound"].get("error") and spef["nets"][c["net"]]["driver"])
+    todo = [c for c in cases if c.get("reason") == "pending" and not c.get("liberty_edge_pass") and eligible(c)]
     todo.sort(key=lambda c: (c["holding_ohm"] or 0) * (spef["nets"][c["net"]]["ground_f"]
                                                        + sum(spef["nets"][c["net"]]["coupling_f"].values()))
               + 20 * max((a["ramp_s"] for a in c["aggressors"]), default=0))
     groups = [todo[i:i + chunk] for i in range(0, len(todo), chunk)]
 
-    def one(indexed):
+    def one(indexed, measured=False):
         index, group = indexed
-        text, probes, stop = linear_deck(group, spef)
-        place = folder / f"linear_{index:04d}"
+        text, probes, stop = linear_deck([_measured_edges(c) for c in group] if measured else group, spef)
+        place = folder / f"linear_{'measured_' if measured else ''}{index:04d}"
         place.mkdir(parents=True, exist_ok=True)
         path = place / "linear.sp"
         path.write_text(text + f"\n.option method=gear\n.tran {stop / LINEAR_STEPS:.6g} {stop:.6g} 0 {stop / LINEAR_STEPS:.6g}\n.end\n")
@@ -1175,22 +1219,25 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
         values = {m.lower(): float(v) for m, v in
                   re.findall(r"^\s*(m\d+_\d+_\d+)\s*=\s*([-+\d.eE]+)", process.stdout or "", re.M)}
         return group, probes, values
+
+    def node_peaks(bound, names_by_node, values):
+        peaks = {}
+        for node, names in names_by_node.items():
+            found = [values.get(name) for name in names]
+            if None in found:
+                return None
+            # The deck takes each aggressor's OpenSTA edge, so like the resistive value it
+            # bounds nothing alone; the charge-sharing bound under it is the proof (rc_bound).
+            peaks[node] = max(LINEAR_ALLOWANCE * sum(max(v, 0.0) for v in found), bound.get("charge_sharing_v", 0.0))
+        return peaks
     started, decided = time.monotonic(), 0
+    steeper = [c for c in cases if c.get("liberty_edge_pass") == "bound" and eligible(c)]
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         for group, probes, values in pool.map(one, enumerate(groups)):
             if values is None:
                 continue
             for c, case in enumerate(group):
-                peaks = {}
-                for node, names in probes[c].items():
-                    found = [values.get(name) for name in names]
-                    if None in found:
-                        peaks = None
-                        break
-                    # The deck takes each aggressor's OpenSTA edge, so like the resistive value it
-                    # bounds nothing alone; the charge-sharing bound under it is the proof (rc_bound).
-                    peaks[node] = max(LINEAR_ALLOWANCE * sum(max(v, 0.0) for v in found),
-                                      case["rc_bound"].get("charge_sharing_v", 0.0))
+                peaks = node_peaks(case["rc_bound"], probes[c], values)
                 if peaks is None:
                     continue
                 root = spef["nets"][case["net"]]["driver"]["node"]
@@ -1200,10 +1247,32 @@ def tighten(cases, spef, folder, run, *, reach, chunk=25, workers=1, seconds=SIM
                 case["bound_v"] = max(r["bound_v"] for r in case["receivers"])
                 linear_driver = case["holding_basis"] == DECLARED_LABEL  # a declared resistance is linear
                 if (linear_driver or peaks.get(root, math.inf) <= reach) and all(r["bound_v"] <= r["margin_v"] for r in case["receivers"]):
+                    if any("measured_ramp_s" in a for a in case["aggressors"]):
+                        case["liberty_edge_pass"] = "linear_bound"
+                        steeper.append(case)
+                        continue
                     _set(case, "PASS", "linear_bound", "linear RC bound below margin")
                     decided += 1
+        measured_groups = [steeper[i:i + chunk] for i in range(0, len(steeper), chunk)]
+        for group, probes, values in pool.map(lambda item: one(item, measured=True), enumerate(measured_groups)):
+            for c, case in enumerate(group):
+                bound = case["measured_edge_bound"]
+                peaks = None if values is None else node_peaks(bound, probes[c], values)
+                if peaks is not None:
+                    root = spef["nets"][case["net"]]["driver"]["node"]
+                    case["measured_edge_linear_bound"] = {"nodes": peaks, "driver_v": peaks.get(root)}
+                    tight = {r["node"]: min(bound["nodes"].get(r["node"], math.inf), peaks.get(r["node"], math.inf))
+                             for r in case["receivers"]}
+                    if ((case["holding_basis"] == DECLARED_LABEL or peaks.get(root, math.inf) <= reach)
+                            and all(tight[r["node"]] <= r["margin_v"] for r in case["receivers"])):
+                        del case["liberty_edge_pass"]
+                        _set(case, "PASS", "linear_bound", "linear RC bound below margin, also at the steeper measured "
+                             "aggressor edges")
+                        decided += 1
+                        continue
+                _set(case, "NOT_MEASURED", "pending", MEASURED_EDGE_HELD % case["liberty_edge_pass"])
     return {"pending": len(todo), "decks": len(groups), "passed": decided,
-            "seconds": time.monotonic() - started}
+            "measured_edge_decks": len(measured_groups), "seconds": time.monotonic() - started}
 
 
 def summary(cases, voltage):
@@ -2046,9 +2115,11 @@ def simulatable(case, spef, libs, ports=None):
 
 def choose_samples(cases, spef, libs, count, ports=None):
     """Spot check of the bound where it decided: among core cases passed by bound, the `count`
-    closest to their margin, plus the weakest-driver and the longest-wire victims."""
-    usable = [c for c in cases if c.get("reason") in ("bound", "linear_bound") and c["aggressors"]
-              and simulatable(c, spef, libs, ports)]
+    closest to their margin, plus the weakest-driver and the longest-wire victims. A case only the
+    steeper measured aggressor edges kept from a bound pass (liberty_edge_pass) is one of them, so
+    the measured edges never change which cases are checked."""
+    usable = [c for c in cases if (c.get("reason") in ("bound", "linear_bound") or c.get("liberty_edge_pass"))
+              and c["aggressors"] and simulatable(c, spef, libs, ports)]
     picks, reasons = [], {}
     for case in sorted(usable, key=lambda c: c["bound_v"] / c["margin_v"], reverse=True)[:count]:
         picks.append(case)
@@ -3288,30 +3359,25 @@ def switching_pad_pins(spef, libs, pads):
 
 
 def receiver_libraries(libs, lib_paths, caps, directory):
-    """(paths, libraries): Liberty paths for OpenSTA in which every pin of `caps` {(cell, pin): F} states that
-    capacitance, and the parsed `libs` (same order) with those pins marked (pin["receiver_capacitance_f"]: the screen
-    then models the pin and stops excluding it). The marked libraries are copies: `libs` are never changed, so a
-    parsed Liberty shared with another corner group keeps its own marks (or none). All or nothing: when a copy cannot
-    be written, the paths and `libs` come back unchanged."""
-    paths, marks = list(map(str, lib_paths)), []
+    """(paths, problem): Liberty paths for the second OpenSTA run, in which every pin of `caps` {(cell, pin): F}
+    states that capacitance (receiver_capacitance's measured minimum); `libs` (the parsed `lib_paths`, same order)
+    only say which file holds which cell and are never changed. All or nothing: when a pin cannot be written,
+    paths is None and `problem` names the pins and the file."""
+    paths = list(map(str, lib_paths))
+    placed = set()
     for k, lib in enumerate(libs):
-        mine = {key: value for key, value in caps.items() if key[0] in lib["cells"]}
+        mine = {key: value for key, value in caps.items() if key[0] in lib["cells"] and key not in placed}
         if not mine:
             continue
+        placed |= mine.keys()
         copy = liberty_receiver_copy(paths[k], mine, lib["cap_f"], Path(directory) / f"{k}_{Path(paths[k]).name}")
         if copy is None:
-            return list(map(str, lib_paths)), list(libs)
+            return None, (f"the Liberty copy could not state {', '.join(f'{c}/{p}' for c, p in sorted(mine))} "
+                          f"in {Path(paths[k]).name}")
         paths[k] = str(copy)
-        marks += [(k, key, value) for key, value in mine.items()]
-    out = list(libs)
-    for k, (cell, pin), value in marks:
-        if out[k] is libs[k]:
-            out[k] = {**libs[k], "cells": dict(libs[k]["cells"])}
-        cells = out[k]["cells"]
-        if cells[cell] is libs[k]["cells"][cell]:
-            cells[cell] = {**cells[cell], "pins": dict(cells[cell]["pins"])}
-        cells[cell]["pins"][pin] = {**cells[cell]["pins"][pin], "receiver_capacitance_f": value}
-    return paths, out
+    if placed != set(caps):
+        return None, f"no Liberty file holds {', '.join(f'{c}/{p}' for c, p in sorted(set(caps) - placed))}"
+    return paths, None
 
 
 def union_windows(measured, liberty):
@@ -3947,17 +4013,9 @@ def holding_chords(cases):
 
 
 def _pin_capacitance(libs, sink):
-    """The sink pin's capacitance in the screen network: its measured receiver capacitance where
-    receiver_capacitance() characterized it (an IO-cell input), else its Liberty capacitance."""
     _, cell = _cell(libs, sink["cell"])
     pin = cell["pins"].get(sink["pin"]) if cell else None
-    return pin.get("receiver_capacitance_f", pin["capacitance_f"]) if pin else 0.0
-
-
-def _receiver_characterized(libs, sink):
-    _, cell = _cell(libs, sink.get("cell"))
-    pin = cell["pins"].get(sink.get("pin")) if cell else None
-    return bool(pin) and pin.get("receiver_capacitance_f") is not None
+    return pin["capacitance_f"] if pin else 0.0
 
 
 def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None, *, split=False):
@@ -4001,9 +4059,8 @@ def _screen_setup(case, spef, libs, ports, chords):
         return 1e-3, "stiff"
     quiet = {net: chord(net) for net in wired[1:]}
     hold = max(case["holding_ohm"] - case["wire_ohm"], 1e-3)
-    # A pad cell's Liberty pin capacitance is far above its transistor input loading (bi_24t A: 38 fF): a pad pin
-    # without a measured receiver capacitance (receiver_capacitance(); victims() lists its nets) would shrink the
-    # linear bump, so such a case is never cleared by the screen.
+    # A pad cell's Liberty pin capacitance is far above its transistor input loading (bi_24t A: 38 fF vs 8-13 fF):
+    # on a screened net it would shrink the linear bump, so such a case is never cleared by the screen.
     io_nets = [net for net in wired if net in set(case.get("pad_sink_nets", ()))]
     # A victim-driver input the native deck keeps on its (aggressor) net couples that net into the held output
     # through the cell's gate: bounded by the pin's whole Liberty capacitance, from the pin's node to the driver
@@ -4022,7 +4079,6 @@ def _screen_setup(case, spef, libs, ports, chords):
     start, dt = 1e-9, window / SCREEN_STEPS
     return {"nets": nets, "libs": libs, "case": case, "stepped": stepped, "aggs": aggs, "wired": wired, "root": root,
             "watch": watch, "tau": tau, "swing": swing, "quiet": quiet, "hold": hold, "io_nets": io_nets,
-            "u_all_only": list(case.get("receiver_cap_nets", ())),
             "kept": kept, "start": start, "dt": dt, "end": start + window + dt}
 
 
@@ -4195,7 +4251,6 @@ def _screen_facts(setup, elements, columns):
     return {"stepped": sorted(setup["stepped"]), "quiet_basis": {k: v[1] for k, v in setup["quiet"].items()},
             "elements": elements, "columns": columns,
             **({"io_sink_nets": setup["io_nets"]} if setup["io_nets"] else {}),
-            **({"u_all_only_nets": setup["u_all_only"]} if setup.get("u_all_only") else {}),
             **({"kept_coupling_f": {f"{net}:{node}": cap for net, node, cap in kept}} if kept else {})}
 
 
@@ -4271,10 +4326,8 @@ def _screen_values(case, spef, slews, h, dt, lag, root, facts):
 
 
 def screen_value(screen, node):
-    """The screen tier's linear worst case at a node: the tighter of its two bounds of the linear model; U_all alone
-    where a measured IO pin loads an aggressor net (u_all_only_nets, see victims())."""
-    bounds = (screen.get("U_all_v"),) + (() if screen.get("u_all_only_nets") else (screen.get("U_win_v"),))
-    values = [v[node] for v in bounds if v and node in v]
+    """The screen tier's linear worst case at a node: the tighter of its two bounds of the linear model."""
+    values = [v[node] for v in (screen.get("U_all_v"), screen.get("U_win_v")) if v and node in v]
     return min(values) if values else None
 
 
@@ -4343,6 +4396,21 @@ def _legality(case, spef, slews):
     return legal, "OpenSTA arrival windows"
 
 
+def _measured_legality(case, spef, slews):
+    """legal(result) under the arrival windows widened to span the OpenSTA run with measured IO receiver
+    capacitances (slews["_measured"], union_windows()), or None without that run. standard_b_decision() takes a
+    sample as legal where either test says so: it adds legal samples, never removes one, and every sample, offset
+    and window centre stays the Liberty run's."""
+    measured = (slews or {}).get("_measured")
+    ours, theirs = (measured or {}).get("_windows"), (slews or {}).get("_windows")
+    if not (isinstance(ours, dict) and ours and isinstance(theirs, dict) and theirs):
+        return None
+    union = union_windows(measured, slews)
+    legal, _ = _legality(case, spef, {**slews, "_windows": union["_windows"],
+                                      "_unbounded_arrival_pins": union["_unbounded_arrival_pins"]})
+    return legal
+
+
 def _linear_offsets(screen, centres):
     """Distinct native decision offsets, in the same order for scheduling and judgement."""
     seen = [{}]
@@ -4361,6 +4429,10 @@ def _linear_offsets(screen, centres):
 def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards, *, simulate_pair=None):
     """Decision tier for a case _distributed_window() left unresolved (see the block comment)."""
     legal, legality = _legality(case, spef, slews)
+    wider = _measured_legality(case, spef, slews)
+    if wider is not None:
+        legal = (lambda result, stock=legal: True if wider(result) is True else stock(result))
+        legality += "; also legal within the union with the measured-capacitance run's windows"
     keys = {f"{r['inst']}/{r['pin']}": r for r in case["receivers"]}
     samples = [("all_aligned", {}, aligned)]
     timed = (unresolved.get("alignment") or {}).get("timed_sample")
@@ -4458,6 +4530,14 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
         result["characterization"] = detail
     result["aggressor_edges"] = {basis: sum(a["ramp_basis"] == basis for c in cases for a in c["aggressors"])
                                  for basis in ("sta", "liberty", "step (no driver arc)")}
+    if (slews or {}).get("_measured"):
+        # The OpenSTA run with measured IO receiver capacitances: steeper aggressor edges, the cases whose tier-1 or
+        # tier-1.5 bound had to hold at them too, and those it kept pending (their Liberty-edge bound passed).
+        result["measured_edges"] = {
+            "steeper_aggressor_edges": sum("measured_ramp_s" in a for c in cases for a in c["aggressors"]),
+            "cases": sum("measured_edge_bound" in c for c in cases),
+            "held_pending": {basis: sum(c.get("liberty_edge_pass") == basis for c in cases)
+                             for basis in ("bound", "linear_bound")}}
     result["zero_couplings"] = sum(e["zero_couplings"] for e in spef["nets"].values())
     return spef, cases, result
 
