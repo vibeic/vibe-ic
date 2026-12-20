@@ -53,7 +53,8 @@ ASSUMPTIONS = [
     "do not propagate, or without the linear network, the all-aligned result stands.",
     "Holding resistance: the chord resistance of the driving PDK cell's output forced HOLD_DEVIATION x VDD "
     "from its rail (the largest over the input sets that hold it); a tier-1 pass needs the bound at the "
-    "driver node within that deviation.",
+    "driver node within that deviation. The transistor decks hold the victim driver with that same weakest "
+    "input set among those the netlist ties allow (a driver without measured sets: its first holding set).",
     "Aggressor edge: OpenSTA's fastest transition at its driver pin (else the Liberty's fastest at its "
     "load), as an exponential edge whose steepest slope is swing / time constant. The tier-2 deck drives "
     "each aggressor by its real PDK driver cell and wire; an aggressor without a PDK subcircuit (an IO pad) "
@@ -1537,7 +1538,7 @@ def victim_kept_inputs(case, spef, libs, ports):
     if not pins:
         return []
     _, cell = _cell(libs, drv["cell"])
-    plan, _ = _victim_plan(cell, drv, case["state"] == "low", netlist_ties(spef, libs, drv))
+    plan, _ = _victim_plan(cell, drv, case["state"] == "low", netlist_ties(spef, libs, drv), case.get("holding_vectors"))
     return _victim_inputs(cell, drv, case["state"] == "low", plan, pins)[1]
 
 
@@ -1549,16 +1550,36 @@ def netlist_ties(spef, libs, driver):
     return {p: v for p, v in found.items() if v is not None}
 
 
-def _victim_plan(cell, drv, target_low, ties):
+def _victim_plan(cell, drv, target_low, ties, vectors=None):
     """(plan, tie_conflict): the victim driver's holding plan with the netlist ties fixed (deck() and the screen
-    share it); when the ties leave no holding assignment, the plan of the free cell and tie_conflict True."""
+    share it); when the ties leave no holding assignment, the plan of the free cell and tie_conflict True.
+    A combinational driver is held by its WEAKEST holding input vector among those the ties allow: the one with
+    the largest holding chord in `vectors` ([[input levels, ohm], ...] of every holding vector, the case's
+    holding_vectors from hold_resistance), the same basis as the screen's holding chord. Without measured vectors
+    (or none the ties allow) the plan is the first holding vector, as before."""
     plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False, fixed=ties)
     conflict = plan is None
     if plan is None:
         plan = drive_plan(cell, drv["pin"], 0 if target_low else 1, toggle=False)
     if plan is not None and plan.get("sequential"):
         plan = {**plan, "before": plan["after"]}
+    elif plan is not None and not conflict:
+        weakest = weakest_holding_vector(vectors, ties)
+        if weakest is not None:
+            plan = {"static": weakest, "clock": None}
     return plan, conflict
+
+
+def weakest_holding_vector(vectors, ties):
+    """The input levels of the holding vector with the largest chord among those that keep every netlist tie, or
+    None (no measured vector, or a vector the characterization could not measure: the weakest is then unknown)."""
+    if not vectors or any(ohm is None for _, ohm in vectors):
+        return None
+    allowed = [(ohm, values) for values, ohm in vectors
+               if all(values.get(pin, level) == level for pin, level in (ties or {}).items())]
+    if not allowed:
+        return None
+    return dict(max(allowed, key=lambda item: item[0])[1])  # the first of equal chords (max keeps the first)
 
 
 def holding_independent(cell, pin_name, target, free, plan_static):
@@ -1792,7 +1813,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                      f"{drv['declared_ohm']['low' if target_low else 'high']:.9g}")
     else:
         lib, cell = _cell(libs, drv["cell"])
-        plan, conflict = _victim_plan(cell, drv, target_low, ties(drv))
+        plan, conflict = _victim_plan(cell, drv, target_low, ties(drv), case.get("holding_vectors"))
         if conflict:  # the netlist ties leave no holding assignment: the plan of the free cell, noted
             lines.append(f"* tie_conflict {drv.get('inst')}: {sorted(ties(drv))}")
         # The victim driver's other pins on nets of this deck stay connected when its Liberty function holds
@@ -3009,7 +3030,7 @@ def hold_resistance(libs, cells_path, models_path, devices, drivers, power, grou
             lines.append(f"{name} {' '.join(mapped)} {cell_name}")
             forced = level if state == "low" else vdd - level
             lines.append(f"VF{name} {name}_{pin} 0 {forced}")
-            probes.append((cell_name, pin, state, f"vf{name}"))
+            probes.append((cell_name, pin, state, f"vf{name}", None if plan.get("sequential") else plan.get("static")))
     if not probes:
         return {}, {}
     wave = directory / "hold.txt"
@@ -3029,15 +3050,18 @@ def hold_resistance(libs, cells_path, models_path, devices, drivers, power, grou
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"ngspice holding characterization waveform is unreadable: {exc}") from exc
     holding, detail = {}, {}
-    for k, (cell_name, pin, state, _) in enumerate(probes):
+    for k, (cell_name, pin, state, _, values) in enumerate(probes):
         current = last[k]
         # ngspice reports a source's current flowing into its + node: the cell sinks it when
         # holding low (source current negative) and sources it when holding high (positive).
         pulls_back = current < 0 if state == "low" else current > 0
         key = (cell_name, pin, state)
-        record = detail.setdefault(f"{cell_name}/{pin}/{state}", {"sets": 0, "valid": 0, "ohm": None})
+        record = detail.setdefault(f"{cell_name}/{pin}/{state}", {"sets": 0, "valid": 0, "ohm": None, "vectors": []})
         record["sets"] += 1
-        if not pulls_back or current == 0:
+        valid = pulls_back and current != 0
+        if values is not None:  # each combinational holding vector's own chord (the deck holds with the weakest)
+            record["vectors"].append([values, level / abs(current) if valid else None])
+        if not valid:
             continue
         record["valid"] += 1
         ohm = level / abs(current)
@@ -3049,6 +3073,15 @@ def hold_resistance(libs, cells_path, models_path, devices, drivers, power, grou
             holding.pop((cell_name, pin, state), None)
             record["ohm"] = None
     return holding, {"level_v": level, "drivers": detail}
+
+
+def attach_holding_vectors(cases, drivers):
+    """Each case held by the PDK holding chord gets its driver's per-vector chords (hold_resistance detail), so the
+    transistor deck holds the victim with the weakest vector the netlist ties allow (_victim_plan)."""
+    for case in cases:
+        vectors = (drivers.get(f"{case.get('driver')}/{case.get('driver_pin')}/{case['state']}") or {}).get("vectors")
+        if case.get("holding_basis") == HOLDING_LABEL and vectors:
+            case["holding_vectors"] = vectors
 
 
 # ------------------------------------------------------------- orchestration
@@ -4081,6 +4114,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
         margins, holding, detail = characterization(*needs(spef, libs, pads, connections))
     unannotated = (slews or {}).get("_unannotated")
     cases = victims(spef, libs, holding, slews, pads, unannotated or frozenset())
+    attach_holding_vectors(cases, ((detail or {}).get("holding") or {}).get("drivers") or {})
     tcl = directory / "glitch_engine.tcl"
     engine_tcl(cases, tcl)
     began = time.monotonic()
@@ -4843,7 +4877,8 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
         driver = spef["nets"][case["net"]]["driver"]
         if not sharded and not driver.get("declared_ohm"):
             _, cell = _cell(libs, driver["cell"])
-            plan, _ = _victim_plan(cell, driver, case["state"] == "low", _ties_of(spef, libs, driver))
+            plan, _ = _victim_plan(cell, driver, case["state"] == "low", _ties_of(spef, libs, driver),
+                                   case.get("holding_vectors"))
             inputs = plan.get("static") or plan.get("before") or {}
             pins = [driver["pin"], *inputs]
             if plan.get("clock"):
