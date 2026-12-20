@@ -3400,14 +3400,16 @@ def transition_fault_classes(netlist_text, top, logic, scan_chains, *, control_p
 def structural_classes(netlist_text, top, faults, logic, chain_cells):
     """Classify faults by plain connectivity, without a solver.
 
-    tied: the site's net carries a constant (a tie output, followed through
-      buffers only) and the fault sticks it at that same value.
+    tied: the site's net carries a constant (a tie output or an assigned
+      constant, followed through buffers only) and the fault sticks it at
+      that same value.
     unobservable: the fault's effect has no path, through pins the cells'
       Liberty functions read, to a scan-chain flop or an output port.
     needs_pad_parametric_test: a pin no Liberty function reads, on a tied net,
       stuck at the opposite value; or a tie output stuck at the opposite value
       whose every load is such a pin. Only a parametric test sees these.
-    Anything else is None (not classified here).
+    Anything else is None (not classified here). A continuous assign is a
+    wire: its right-hand side drives its left-hand side for both rules.
     """
     import sdf_gate_sim as native
 
@@ -3422,7 +3424,17 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
         info = logic.get(statement[1], {})
         for pin, net in pins[name].items():
             (drivers if pin in info.get("outputs", ()) else loads).setdefault(net, []).append((name, pin))
-    constant = {}
+    opaque = {net for name, cell in cell_of.items() if not logic.get(cell, {}).get("outputs")
+              for net in pins[name].values()}
+    driving_ports = {bit for port in ports if port["direction"] != "output"
+                     for bit in ([port["name"]] if port["left"] is None else
+                                 [f"{port['name']}[{index}]" for index in range(min(port["left"], port["right"]),
+                                                                              max(port["left"], port["right"]) + 1)])}
+    aliases, unread_assigns = _assign_aliases(body, driven={*drivers, *opaque, *driving_ports})
+    for target, source in aliases:
+        if isinstance(source, str):
+            loads.setdefault(source, []).append((None, target))
+    constant = {target: source for target, source in aliases if source in (0, 1)}
     for name, cell in cell_of.items():
         for pin, value in logic.get(cell, {}).get("constant_outputs", {}).items():
             if pin in pins[name]:
@@ -3430,6 +3442,10 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
     changed = True
     while changed:
         changed = False
+        for target, source in aliases:
+            if isinstance(source, str) and source in constant and target not in constant:
+                constant[target] = constant[source]
+                changed = True
         for name, cell in cell_of.items():
             for out, source in logic.get(cell, {}).get("buffer_outputs", {}).items():
                 net, feed = pins[name].get(out), pins[name].get(source)
@@ -3442,9 +3458,17 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
                    and port["left"] is not None
                    for bit in range(min(port["left"], port["right"]), max(port["left"], port["right"]) + 1)}
     observable |= {net for name in chain if name in pins for net in pins[name].values()}
+    base = lambda net: net.split(" ")[0] if net.startswith("\\") else re.sub(r"\s*\[\s*\d+\s*\]$", "", net)
+    candidates = {*loads, *drivers, *observable, *unread_assigns,
+                  *(net for pair in aliases for net in pair if isinstance(net, str))}
+    observable |= {net for net in candidates if base(net) in unread_assigns}
     changed = True
     while changed:
         changed = False
+        for target, source in aliases:
+            if isinstance(source, str) and target in observable and source not in observable:
+                observable.add(source)
+                changed = True
         for name, cell in cell_of.items():
             if name in chain:
                 continue
@@ -3460,6 +3484,8 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
 
     def unread_load(item):
         name, pin = item
+        if name is None:              # an assign reads its source only where its target is seen
+            return pin not in observable
         return pin in logic.get(cell_of[name], {}).get("unread_inputs", ())
 
     classes = {}
@@ -3487,6 +3513,106 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
             verdict = "unobservable"
         classes[fault] = verdict
     return classes
+
+
+def _uncommented(text):
+    """Verilog text with its // and /* */ comments, (* *) attributes and strings blanked, read left
+    to right so that an escaped identifier stays whole and a comment mark inside a string does not count."""
+    return re.sub(r'(\\\S+)|"(?:\\.|[^"\\])*"|\(\*(?!\s*\))(?:"(?:\\.|[^"\\])*"|[^"])*?\*\)|//[^\n]*|/\*.*?\*/',
+                  lambda match: match[1] or " ", text, flags=re.S)
+
+
+def _assign_aliases(body, driven=()):
+    """([(target bit, source bit or 0/1)], names in assigns that are not followed).
+
+    An assign is followed only when it is resolved exactly, bit for bit: every name in it has
+    its width from a plain declaration (`input|output|inout|wire [m:l] names;`), each select lies
+    in that range, every constant is unsigned with its size written out and only 0/1 digits,
+    both sides have the same number of bits, and no target bit is an input or inout port, a net
+    in `driven` (the cells' output nets) or the target of another assign. Anything else leaves
+    the whole statement unread: nothing is tied through it, and every name it mentions is
+    returned so the caller keeps every bit of it observable."""
+    body = _uncommented(body)
+    name_re = r"\\\S+|[A-Za-z_][\w$]*"
+
+    def selected(name, high, low):
+        space = " " if name.startswith("\\") else ""
+        step = -1 if high >= low else 1
+        return [f"{name}{space}[{bit}]" for bit in range(high, low + step, step)]
+
+    widths, unknown, inputs = {}, set(), set()
+    for statement in body.split(";"):
+        declared = re.fullmatch(rf"\s*(input|output|inout|wire)\s+(?:wire\s+)?(?:\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]\s*)?"
+                                rf"((?:{name_re})(?:\s*,\s*(?:{name_re}))*)\s*", statement)
+        if not declared:
+            if re.match(r"\s*(input|output|inout|wire|reg|tri[01]?|triand|trior|trireg|wand|wor|supply[01]|logic|uwire"
+                        r"|integer)\b", statement):
+                unknown.update(re.findall(name_re, statement))
+            continue
+        kind, left, right, names = declared.groups()
+        for name in re.findall(name_re, names):
+            width = None if left is None else (int(left), int(right))
+            if widths.setdefault(name, width) != width:
+                unknown.add(name)
+            if kind in ("input", "inout"):
+                inputs.update([name] if width is None else selected(name, *width))
+
+    def split(text):
+        parts, depth, start = [], 0, 0
+        for index, char in enumerate(text):
+            depth += (char == "{") - (char == "}")
+            if char == "," and depth == 0:
+                parts.append(text[start:index])
+                start = index + 1
+        return parts + [text[start:]]
+
+    def bits(text):
+        text = text.strip()
+        if text.startswith("{") and text.endswith("}"):
+            inner = text[1:-1].strip()
+            repeat = re.fullmatch(r"(\d+)\s*\{(.*)\}", inner, re.S)
+            parts = [bits(part) for part in split(repeat[2] if repeat else inner)]
+            if any(part is None for part in parts) or (repeat and int(repeat[1]) < 1):
+                return None
+            return [bit for part in parts for bit in part] * (int(repeat[1]) if repeat else 1)
+        number = re.fullmatch(r"(\d+)\s*'\s*([bBoOhHdD])\s*([0-9a-fA-F_]+)", text)
+        if number:
+            size, base, digits = int(number[1]), number[2].lower(), number[3].replace("_", "")
+            radix = {"b": 2, "o": 8, "d": 10, "h": 16}[base]
+            if not digits or size < 1 or any(int(digit, 16) >= radix for digit in digits):
+                return None
+            value = int(digits, radix)
+            return [int(bit) for bit in format(value, f"0{size}b")] if value < 1 << size else None
+        select = re.fullmatch(rf"({name_re})\s*(?:\[\s*(\d+)\s*(?::\s*(\d+)\s*)?\])?", text)
+        if not select or select[1] not in widths or select[1] in unknown:
+            return None
+        name, high, low, width = select[1], select[2], select[3], widths[select[1]]
+        if high is None:
+            return [name] if width is None else selected(name, *width)
+        high, low = int(high), int(high if low is None else low)
+        if width is None or not all(min(width) <= bit <= max(width) for bit in (high, low)) or (
+                high != low and (high > low) != (width[0] > width[1])):
+            return None
+        return selected(name, high, low)
+
+    statements, assigned, unresolved = [], Counter(), set()
+    for target, source in re.findall(r"\bassign\s+((?:\\\S+\s|[^=;])+?)\s*=\s*((?:\\\S+\s|[^;])+?)\s*;", body):
+        left, right = bits(target), bits(source)
+        exact = (left is not None and right is not None and len(left) == len(right)
+                 and all(isinstance(bit, str) and bit not in inputs and bit not in driven for bit in left))
+        statements.append((target + " " + source, list(zip(left, right)) if exact else None))
+        if left is not None and all(isinstance(bit, str) for bit in left):
+            assigned.update(left)
+        else:                         # every name of a target that cannot be resolved may be driven
+            unresolved.update(re.findall(name_re, target))
+    base = lambda bit: bit.split(" ")[0] if bit.startswith("\\") else re.sub(r"\[\d+\]$", "", bit)
+    aliases, unread = [], set()
+    for text, pairs in statements:
+        if pairs is None or any(assigned[target] > 1 or base(target) in unresolved for target, _ in pairs):
+            unread.update(re.findall(name_re, text))
+        else:
+            aliases += pairs
+    return aliases, unread
 
 
 def _strobes(native):
