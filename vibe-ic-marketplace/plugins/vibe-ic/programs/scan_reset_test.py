@@ -24,6 +24,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import os
 import re
 
 RECORD = "phase2/stage2/dft/reset_test.json"
@@ -54,15 +55,6 @@ def _restricts(sentence, signal):
                 or re.search(pin + r"\s+(?:signal\s+|pin\s+|input\s+|line\s+)?(?:must|shall|should|may|cannot|can\s+not|"
                              r"is\s+(?:held|kept|tied|not|never|only|driven\s+only)|stays?|remains?|never|only)\b",
                              sentence, re.I))
-
-
-def _sentences(text):
-    """Sentences, with every table row, list item and heading its own unit."""
-    units = []
-    for block in re.split(r"\n\s*\n|\n(?=\s*[|#*-])", text):
-        block = re.sub(r"\s+", " ", block).strip()
-        units += [part for part in re.split(r"(?<=[.;!?])\s+(?=[A-Z`*|(-])", block) if part]
-    return units
 
 
 def _names(sentence, signal):
@@ -101,7 +93,7 @@ def _shift_only_hold(sentence, signal, inactive):
 
 
 def _minimum(sentence, signal, period_ns):
-    """The minimum assertion time a sentence states when its subject is the reset's assertion."""
+    """[(minimum assertion time, span)] a sentence states when its subject is the reset's assertion."""
     pin = r"(?:reset|`?" + re.escape(signal) + r"`?)"
     patterns = (
         pin + r"\s+(?:assertion|pulse)\s+(?:lasts|must\s+last|shall\s+last|is|of|width\s+is|width\s+of)?\s*"
@@ -120,7 +112,7 @@ def _minimum(sentence, signal, period_ns):
         for match in re.finditer(pattern, sentence, re.I):
             value = _ns(match.group(1), match.group(2), period_ns)
             if value is not None:
-                found.append(value)
+                found.append((value, match.span()))
     return found
 
 
@@ -132,14 +124,81 @@ def _pin_cores(name):
     return bases | {re.sub(r"_(?:n|b|l)$", "", base) for base in bases}
 
 
+_STRONG = r"\b(?:never|only|must|shall|may\s+not|cannot|can\s+not|do\s+not|does\s+not)\b"
+_NEGATIVE = r"\b(?:never|only|must\s+not|shall\s+not|may\s+not|cannot|can\s+not|do\s+not|does\s+not)\b"
+_ACTS = (r"\b(?:assert\w*|de-?assert\w*|releas\w*|hold|holds|held|drive|drives|driven|driving|connect\w*|reserv\w*|"
+         r"dedicat\w*|use|used|uses|toggl\w*|puls\w*|tie|tied|ties|keep|keeps|kept|pull\w*|gate|gated|gates)\b")
+# Words that may not remain in a rule sentence once the parts the pattern obeys are taken out.
+_RESIDUE = (r"\b(?:edges?|synchron\w*|clock|clk|cycles?|periods?|while|when|whenever|until|only|never|must|shall|not|"
+            r"after|within|falling|rising|\d+(?:\.\d+)?\s*(?:ps|ns|us))\b")
+# Positive shapes of a sentence that speaks of the reset without asking anything of the pin: each
+# consumes the reset mentions it explains.
+_SHAPES = (
+    ("reset behaviour, values or state of the design",
+     r"\breset\s+(?:behaviou?rs?|values?|states?)\b"),
+    ("behaviour during or after a reset in functional mode",
+     r"\b(?:after|during|outside|until|upon|following)\s+(?:an?\s+|the\s+)?(?:asserted\s+)?"
+     r"(?:asynchronous\s+|functional\s+)?reset(?:\s+release)?\b"),
+    ("what a reset does to the design",
+     r"\b(?:an?\s+|the\s+)?reset\b(?:\s+[\w-]+){0,4}?\s+(?:clears|sets|cancels|initiali[sz]es|zeroes|returns)\b"),
+    ("the reset after the test, before normal operation",
+     r"\breset\s+before\s+(?:the\s+)?(?:return\s+to\s+)?(?:normal|functional)\s+operation(?:\s+(?:resumes|starts|begins))?\b"),
+    ("a register table's reset column", r"\|\s*reset\s*(?=\|)"),
+)
+_ELECTRICAL = r"\b(?:transition|slew|capacitance|input\s+delay|rise\s+time|fall\s+time)\s+(?:of|on)\b"
+_VERIFY_HEADING = r"\b(?:verification|directed|testbench|test\s+bench|test\s+plan)\b"
+
+
+def _mentions(sentence, signal):
+    return re.compile(r"\breset\b|(?<![\w$])`?" + re.escape(signal) + r"`?(?![\w$])", re.I)
+
+
+def _unrelated_shape(sentence, block, heading, signal):
+    """The positive shape that explains every reset mention of a sentence, or None."""
+    mention = _mentions(sentence, signal)
+    if sentence.lstrip().startswith("#"):
+        return "a heading"
+    verifying = (re.search(r"\bexpect\w*\b", block, re.I) or re.search(_VERIFY_HEADING, heading or "", re.I)
+                 or re.match(r"\W*(?:check|verify|expect)\b", sentence, re.I)
+                 or re.search(r"\b(?:is|are)\s+(?:checked|verified)\b", sentence, re.I))
+    if verifying and not re.search(_STRONG, sentence, re.I):
+        return "a verification case (stimulus and checks), not a requirement on the pin"
+    if re.search(_ELECTRICAL, sentence, re.I) and not re.search(_ACTS, sentence, re.I):
+        return "an electrical characterization of the pin"
+    rest, names = sentence, []
+    for name, pattern in _SHAPES:
+        rest, count = re.subn(pattern, " ", rest, flags=re.I)
+        names += [name] * bool(count)
+    return "; ".join(names) if names and not mention.search(rest) and not _restricts(sentence, signal) else None
+
+
+def _units(text):
+    """(sentence, its block, the heading above it) for every sentence (classify's unit)."""
+    heading = ""
+    for block in re.split(r"\n\s*\n|\n(?=\s*[|#*-])", text):
+        block = re.sub(r"\s+", " ", block).strip()
+        if block.startswith("#"):
+            heading = block
+        for part in re.split(r"(?<=[.;!?])\s+(?=[A-Z`*|(-])", block):
+            if part:
+                yield part, block, heading
+
+
 def classify(project, signal, inactive, controls=(), period_ns=None, inputs=()):
-    """Every document sentence that names the reset pin, or speaks of the reset in a test context,
-    with its class: "shift-only hold" (the documented hold during shifting), "tester drives the
-    pin", "functional reset rule" (the active level, a minimum assertion, release conditions:
-    obeyed), "forbids the test" (a reset sentence in a test context that is none of these, or one
-    that restricts how the pin may be driven), or "unrelated". Returns (sentences, facts): facts
-    holds the documented active levels, minimum assertion times, release input levels, release
-    margin and quiet time, and the words no pin binds to."""
+    """Every document sentence that mentions the reset (its pin name or the word), each with its
+    class, failing closed:
+    - "shift-only hold": the documented hold at the inactive level during scan shifting;
+    - "tester drives the pin";
+    - "forbids the test": a reset sentence in a test context that holds, drives, restricts or names
+      the pin, or one that negates a use of it;
+    - "unrelated": only with a positive shape that explains every reset mention (a verification
+      case, behaviour around a reset in functional mode, a table column, a heading, ...);
+    - "functional reset rule": the active level, a minimum assertion, release levels, quiet time,
+      release margin, each extracted, and nothing else in the sentence that the pattern is not
+      shown to obey;
+    - "cannot classify": everything else.
+    Returns (sentences, facts): facts holds the active levels, minimum assertion times, release
+    input levels, release margin and quiet time, and the words no pin binds to."""
     control = r"\b(?:" + "|".join(re.escape(name) for name in controls if name) + r")\b" if any(controls) else None
     others = [name for name in inputs if name != signal]
     cores = {name: _pin_cores(name) for name in others}
@@ -147,60 +206,75 @@ def classify(project, signal, inactive, controls=(), period_ns=None, inputs=()):
     found = []
     polarity = re.compile(r"\b(?:active[- ](low|high)|(low|high)[- ]active|asserted[- ](low|high))\b", re.I)
     for name, text in _documents(project):
-        for sentence in _sentences(text):
+        for sentence, block, heading in _units(text):
             named = _names(sentence, signal)
-            testing = bool(re.search(_TEST, sentence, re.I) or (control and re.search(control, sentence)))
-            if not named and not re.search(r"\breset", sentence, re.I):
+            if not named and not re.search(r"\breset\b", sentence, re.I):
                 continue
-            quote, kind, uses = _quote(name, sentence), "unrelated", []
+            testing = bool(re.search(_TEST, sentence, re.I) or (control and re.search(control, sentence)))
+            quote, kind, uses, why = _quote(name, sentence), None, [], None
+            acts = bool(re.search(_ACTS, sentence, re.I) or re.search(_STRONG, sentence, re.I))
             if named and _shift_only_hold(sentence, signal, inactive):
                 kind = "shift-only hold"
             elif named and re.search(r"\btester\s+(?:drives|controls|applies|toggles)\b", sentence, re.I) \
                     and not re.search(_PROHIBIT, sentence, re.I):
                 kind = "tester drives the pin"
-            elif named and (testing or re.search(_PROHIBIT, sentence, re.I)):
+            elif testing and re.search(_NEGATIVE, sentence, re.I):
                 kind = "forbids the test"
-            elif not named and testing and (re.search(_PROHIBIT, sentence, re.I) or re.search(_HOLD, sentence, re.I)):
+            elif shape := _unrelated_shape(sentence, block, heading, signal):
+                kind, why = "unrelated", shape
+            elif testing and (named or acts or _restricts(sentence, signal) or re.search(_HOLD, sentence, re.I)
+                              or re.search(_PROHIBIT, sentence, re.I)):
                 kind = "forbids the test"
-            elif named or re.search(r"\breset", sentence, re.I):
-                for match in polarity.finditer(sentence) if named else ():
+            else:
+                spans = []
+                pin_polarity = named or re.search(r"\bactive[- ](?:low|high)\s+(?:a?synchronous\s+)?reset\b", sentence, re.I)
+                for match in polarity.finditer(sentence) if pin_polarity else ():
                     level = 0 if next(group for group in match.groups() if group).lower() == "low" else 1
                     facts["polarity"].setdefault(level, []).append(quote)
                     uses.append("active level")
-                for value in _minimum(sentence, signal, period_ns):
+                    spans.append(match.span())
+                for value, span in _minimum(sentence, signal, period_ns):
                     facts["minimum"].append((value, quote))
                     uses.append(f"minimum assertion {value:g} ns")
+                    spans.append(span)
                 if re.search(r"\breleas", sentence, re.I):
-                    for group in re.findall(r"\bwith\s+((?:`?[A-Za-z_]\w*`?\s+(?:high|low)\b(?:\s*,\s*(?:and\s+)?|\s+and\s+)?)+)",
-                                            sentence, re.I):
-                        for word, level in re.findall(r"`?([A-Za-z_]\w*)`?\s+(high|low)\b", group, re.I):
+                    for match in re.finditer(r"\bwith\s+((?:`?[A-Za-z_]\w*`?\s+(?:high|low)\b(?:\s*,\s*(?:and\s+)?|\s+and\s+)?)+)",
+                                             sentence, re.I):
+                        spans.append(match.span())
+                        for word, level in re.findall(r"`?([A-Za-z_]\w*)`?\s+(high|low)\b", match[1], re.I):
                             if word == signal:
                                 continue
                             hits = [pin for pin in others if word.lower() in cores[pin]]
                             if len(hits) != 1:
                                 facts["unbound"].append((word, hits, quote))
+                                uses.append(f"release condition on '{word}' (no single pin)")
                                 continue
                             value = "1" if level.lower() == "high" else "0"
                             if facts["levels"].get(hits[0], (value,))[0] != value:
                                 facts["conflict"].append((hits[0], quote))
                             facts["levels"][hits[0]] = (value, word)
                             uses.append(f"{hits[0]}={value} at release ({word})")
-                    for number, unit in re.findall(r"\bstable\s+(?:for\s+)?at\s+least\s+" + _NUMBER + r"\s*(ps|ns|us)\s+"
-                                                   r"before\s+and\s+after\s+(?:a|the|any|each)?\s*(?:rising|clock)",
-                                                   sentence, re.I):
-                        facts["margin"].append((_ns(number, unit, period_ns), quote))
+                    for match in re.finditer(r"\bstable\s+(?:for\s+)?at\s+least\s+" + _NUMBER + r"\s*(ps|ns|us)\s+before\s+"
+                                             r"and\s+after\s+(?:a|the|any|each)?\s*(?:rising\s+)?(?:(?:system|functional|"
+                                             r"main)\s+)?(?:clock|clk)?\s*edges?\b", sentence, re.I):
+                        facts["margin"].append((_ns(match[1], match[2], period_ns), quote))
                         uses.append("release margin to a clock edge")
-                    for number, unit in re.findall(r"\breleas\w*[^.;]*?\bat\s+least\s+" + _NUMBER + r"\s*(ps|ns|us|µs|ms)\s+"
-                                                   r"before\b(?!\s+and\s+after)", sentence, re.I):
-                        facts["quiet"].append((_ns(number, unit, period_ns), quote))
+                        spans.append(match.span())
+                    for match in re.finditer(r"\breleas\w*[^.;]*?\bat\s+least\s+" + _NUMBER + r"\s*(ps|ns|us|µs|ms)\s+"
+                                             r"before\b(?!\s+and\s+after)", sentence, re.I):
+                        facts["quiet"].append((_ns(match[1], match[2], period_ns), quote))
                         uses.append("quiet time after release")
-                if uses:
+                        spans.append(match.span())
+                rest = "".join(char for index, char in enumerate(sentence)
+                               if not any(low <= index < high for low, high in spans))
+                if uses and (not acts or not re.search(_RESIDUE, rest, re.I)):
                     kind = "functional reset rule"
-                elif _restricts(sentence, signal) or (named and re.search(_HOLD, sentence, re.I)):
-                    kind = "forbids the test"     # a hold or restriction of the pin that states no rule we obey
-                elif not named and not testing:
-                    continue      # a sentence about some other reset behaviour: no rule for the pin
-            found.append({"source": quote, "class": kind, **({"uses": uses} if uses else {})})
+                elif uses:
+                    kind, why = "cannot classify", f"a condition the pattern is not shown to obey remains: {rest.strip()[:120]}"
+                else:
+                    kind = "cannot classify"
+            found.append({"source": quote, "class": kind, **({"uses": uses} if uses else {}),
+                          **({"why": why} if why else {})})
     return found, facts
 
 
@@ -356,6 +430,47 @@ def liberty_models(liberty_paths):
     return cells
 
 
+def corner_libraries(config):
+    """Every Liberty file the project declares, for every corner (CELL_LIBS or LIB, and EXTRA_LIBS),
+    each once, in declaration order."""
+    found = {}
+
+    def add(value):
+        if isinstance(value, dict):
+            for group in value.values():
+                add(group)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                add(item)
+        elif value:
+            found.setdefault(os.path.realpath(str(value)), str(value))
+
+    add(config.get("CELL_LIBS") or config.get("LIB"))
+    add(config.get("EXTRA_LIBS"))
+    return list(found.values())
+
+
+def worst_corner_arcs(models, paths):
+    """Set each modelled cell's recovery and removal ("async_arcs") to the largest value over every
+    Liberty file in `paths` that defines it. A cell with a set/reset that one of those files gives no
+    recovery or removal arc keeps no arcs, and "async_arcs_missing" names the files."""
+    seen = {}
+    for path in paths:
+        for kind, model in liberty_models([path]).items():
+            if kind not in models:
+                continue
+            entry = seen.setdefault(kind, {"arcs": {}, "missing": []})
+            arcs = model.get("async_arcs") or {}
+            if _async_terms(model) and not {"recovery", "removal"} <= set(arcs):
+                entry["missing"].append(Path(path).name)
+            for key, value in arcs.items():
+                entry["arcs"][key] = max(entry["arcs"].get(key, value), value)
+    for kind, entry in seen.items():
+        models[kind]["async_arcs"] = {} if entry["missing"] else entry["arcs"]
+        models[kind]["async_arcs_missing"] = entry["missing"]
+    return models
+
+
 # ----------------------------------------------------------------------------- good machine
 def _norm(net):
     return str(net).lstrip("\\").strip()
@@ -379,10 +494,12 @@ class GoodMachine:
         _ports, body = grader.top_ports(netlist_text, top)
         self.assigns = [(_norm(left), _norm(right)) for left, right in
                         re.findall(r"assign\s+(\\\S+|[\w\[\]$.']+)\s*=\s*(\\\S+|[\w\[\]$.']+)\s*;", body)]
-        self.trees, self.readers, self.drivers = {}, {}, {}
+        self.trees, self.readers, self.drivers, self.unmodelled = {}, {}, {}, {}
         for name, (cell, pins) in self.cells.items():
             model = models.get(cell)
-            if model is None:
+            if model is None:     # no Liberty model: every net on its pins may be read or driven by it
+                for net in pins.values():
+                    self.unmodelled.setdefault(_norm(net), set()).add(name)
                 continue
             for pin, net in pins.items():
                 net = _norm(net)
@@ -581,6 +698,12 @@ def decide(project, reset, period_ns, *, controls=(), inputs=()):
         record["reason"] = f"a document sentence about {signal} in test, or restricting how it is driven, forbids the test: " \
                            + forbidding[0]
         return record
+    unclassified = [item for item in sentences if item["class"] == "cannot classify"]
+    if unclassified:
+        item = unclassified[0]
+        record["reason"] = ("a document sentence about the reset cannot be classified as a rule the pattern obeys or as "
+                            "unrelated" + (f" ({item['why']})" if item.get("why") else "") + ": " + item["source"])
+        return record
     if set(facts["polarity"]) != {1 - inactive}:
         record["reason"] = (f"no design document sentence states {signal}'s active level" if not facts["polarity"] else
                             f"the documents' active level of {signal} ({facts['polarity']}) is not the opposite of its "
@@ -641,6 +764,12 @@ def reset_reach(machine, signal, cells):
             if net in seen or _CONSTANT.match(net) or net.split("[")[0] in machine.ports:
                 continue
             seen.add(net)
+            if net in machine.unmodelled:
+                other = sorted(machine.unmodelled[net])[0]
+                return (f"scan cell {cell}'s asynchronous set/reset net {net} touches {other} "
+                        f"({machine.cells[other][0]}), a cell without a Liberty model")
+            if not machine.drivers.get(net):
+                return f"scan cell {cell}'s asynchronous set/reset net {net} has no driver and is not a port"
             for driver, _pin in machine.drivers.get(net, []):
                 if isinstance(driver, tuple):
                     stack.append(machine.assigns[driver[1]][1])
@@ -657,6 +786,9 @@ def reset_reach(machine, signal, cells):
         if net in seen:
             continue
         seen.add(net)
+        if net in machine.unmodelled:
+            other = sorted(machine.unmodelled[net])[0]
+            return f"the reset reaches {other} ({machine.cells[other][0]}), a cell without a Liberty model"
         for reader in machine.readers.get(net, ()):
             if isinstance(reader, tuple):
                 stack.append(machine.assigns[reader[1]][0])
@@ -699,7 +831,9 @@ def build(record, *, project, netlist_text, top, models, cells, inputs, clock, c
     arcs = {kind: models[kind].get("async_arcs") or {} for kind in kinds}
     lacking = [kind for kind, arc in arcs.items() if _async_terms(models[kind]) and not {"recovery", "removal"} <= set(arc)]
     if lacking:
-        return {**record, "reason": f"no Liberty recovery/removal arc on the set/reset pins of {lacking[:5]}"}
+        files = sorted({name for kind in lacking for name in models[kind].get("async_arcs_missing") or ()})
+        return {**record, "reason": f"no Liberty recovery/removal arc on the set/reset pins of {lacking[:5]}"
+                                    + (f" in {files[:5]}" if files else "")}
     recovery = max([arc["recovery"] for arc in arcs.values() if "recovery" in arc] or [0.0])
     removal = max([arc["removal"] for arc in arcs.values() if "removal" in arc] or [0.0])
     period = float(record["period_ns"])
@@ -812,9 +946,12 @@ def generate(project, directory, *, state, config, reset, capture_level, librari
                         inputs=inputs)
         if record.get("assert_cycles"):
             netlist_text = Path(str(state["nl"])).read_text()
+            corners = corner_libraries(config) or list(libraries)
+            models = worst_corner_arcs(liberty_models(libraries), [*libraries, *corners])
             record = build(record, project=project, netlist_text=netlist_text, top=config["DESIGN_NAME"],
-                           models=liberty_models(libraries), cells=cells, inputs=inputs, clock=controls["clock"],
+                           models=models, cells=cells, inputs=inputs, clock=controls["clock"],
                            controls=controls, capture_level=capture_level)
+            record["liberty_arc_libraries"] = sorted({Path(path).name for path in [*libraries, *corners]})
         if record["built"]:
             record["tv_sha256"] = _sha256(project / TV)
             path.parent.mkdir(parents=True, exist_ok=True)

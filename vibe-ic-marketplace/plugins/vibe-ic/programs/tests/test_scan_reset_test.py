@@ -23,7 +23,12 @@ MODELS = {
               "state": {**FF, "next_state": "D", "clear": "(!RN)"}, "opaque": False, "async_arcs": ARCS},
 }
 NETLIST = """module chip (clk, rst_n, se, si, a, so);
- input clk; input rst_n; input se; input si; input a; output so;
+ input clk;
+ input rst_n;
+ input se;
+ input si;
+ input a;
+ output so;
  BUF b0 (.I(rst_n), .Z(r1));
  SDFFRN f0 (.D(a), .SE(se), .SI(si), .CLK(clk), .RN(r1), .Q(q0));
  SDFFSN f1 (.D(q0), .SE(se), .SI(q0), .CLK(clk), .SETN(r1), .Q(q1));
@@ -99,7 +104,55 @@ def test_every_reset_sentence_is_classified_and_every_rule_is_quoted(tmp_path):
 def test_a_reset_sentence_about_test_or_restricting_the_pin_forbids_the_test_and_is_named(tmp_path, sentence):
     record = _decide(tmp_path, DOCS + sentence + "\n")
     assert record["built"] is False and "assert_cycles" not in record
-    assert "forbids the test" in record["reason"] and sentence[:30] in record["reason"]
+    assert sentence[:30] in record["reason"]
+    assert {item["class"] for item in record["sentences"] if sentence[:30] in item["source"]} <= {
+        "forbids the test", "cannot classify"}
+
+
+@pytest.mark.parametrize("sentence", [
+    "Never assert the reset while clk is stopped.",
+    "The reset input is connected to the power-on reset generator on the board.",
+    "The functional reset is reserved for the BIST controller.",
+    "Release rst_n synchronously to the falling edge of clk.",
+    "Reset release occurs with A high, synchronously to the falling edge of clk.",
+    "Assert rst_n while clk is running.",
+    "Reset must be asserted only while the system clock runs.",
+    "While test_mode is high the reset input has no effect.",
+    "rst_n has no effect while test_mode is high.",
+    "The reset is not used during test.",
+    "rst_n pulses shorter than 5 ns are ignored by the input filter.",
+    "The reset is gated by the watchdog.",
+])
+def test_a_reset_sentence_that_matches_no_obeyed_rule_and_no_unrelated_shape_refuses(tmp_path, sentence):
+    record = _decide(tmp_path, DOCS + sentence + "\n")
+    assert record["built"] is False and "assert_cycles" not in record and sentence.rstrip(".") in record["reason"]
+    classes = [item["class"] for item in record["sentences"] if sentence.rstrip(".") in item["source"]]
+    assert classes and set(classes) <= {"forbids the test", "cannot classify"}
+
+
+@pytest.mark.parametrize("sentence, shape", [
+    ("Check chain shifting, capture and reset before return to normal operation as specified in production_test.md.",
+     "a verification case"),
+    ("With `se` at 0, the chip must retain all functional behaviour, reset behaviour and timing requirements in the "
+     "other design documents.", "reset behaviour, values or state"),
+    ("Outputs remain low after reset release until enabled.", "behaviour during or after a reset"),
+    ("Reset clears the counters and the configuration registers to zero.", "what a reset does"),
+    ("Apply the existing functional reset before normal operation resumes.", "the reset after the test"),
+    ("- **Directed reset release**: Drive rst_n low for 80 ns, release it halfway between rising clk edges; expect "
+     "data_out == 0.", "a verification case"),
+    ("For chip timing, the external source has a 0.8 ns transition on `rst_n` and `a`.", "an electrical"),
+])
+def test_a_sentence_is_unrelated_only_by_a_positive_shape_and_is_recorded(tmp_path, sentence, shape):
+    record = _decide(tmp_path, DOCS + "\n" + sentence + "\n")
+    assert record["assert_cycles"] == 2, record.get("reason")
+    items = [item for item in record["sentences"] if sentence[:30] in item["source"]]
+    assert items and all(item["class"] == "unrelated" and shape in item["why"] for item in items)
+
+
+def test_a_verification_case_gives_no_rule(tmp_path):
+    record = _decide(tmp_path, DOCS.replace("Reset assertion lasts at least two system clock periods. ", "")
+                     + "\n- **Directed reset**: drive rst_n low for at least 80 ns; expect data_out == 0.\n")
+    assert record["built"] is False and "minimum assertion time" in record["reason"]
 
 
 def test_sentences_about_other_reset_behaviour_stay_unrelated(tmp_path):
@@ -190,6 +243,60 @@ CONTROLLER = NETLIST.replace(" DFF f2 (.D(q1), .CLK(clk), .Q(q2));", " DFFRN f2 
 def test_a_reset_through_a_sequential_element_or_clearing_other_state_builds_no_test(tmp_path, netlist, why):
     record = _build(tmp_path, netlist=netlist)
     assert record["built"] is False and why in record["reason"]
+
+
+MACRO_READER = NETLIST.replace(" BUF b0 (.I(rst_n), .Z(r1));",
+                               " HARDIP m0 (.RSTN(rst_n), .CLK(clk), .Q(mq));\n BUF b0 (.I(rst_n), .Z(r1));")
+MACRO_DRIVER = NETLIST.replace(" BUF b0 (.I(rst_n), .Z(r1));", " HARDIP m0 (.RSTN(rst_n), .CLK(clk), .Q(r1));")
+UNDRIVEN = NETLIST.replace(" BUF b0 (.I(rst_n), .Z(r1));", "")
+
+
+@pytest.mark.parametrize("netlist, why", [
+    (MACRO_READER, "the reset reaches m0 (HARDIP), a cell without a Liberty model"),
+    (MACRO_DRIVER, "touches m0 (HARDIP), a cell without a Liberty model"),
+    (UNDRIVEN, "net r1 has no driver and is not a port"),
+])
+def test_a_reset_tree_with_an_unmodelled_cell_or_an_undriven_set_reset_builds_no_test(tmp_path, netlist, why):
+    record = _build(tmp_path, netlist=netlist)
+    assert record["built"] is False and why in record["reason"]
+
+
+def test_the_recovery_and_removal_are_the_worst_over_every_declared_corner(tmp_path, monkeypatch):
+    corners = {"fast.lib": {"recovery": 0.2, "removal": 0.9}, "slow.lib": {"recovery": 1.7, "removal": 0.3}}
+    def per_corner(paths):
+        arcs = corners.get(paths[0].name if hasattr(paths[0], "name") else str(paths[0]))
+        return {"SDFFRN": {**MODELS["SDFFRN"], "async_arcs": dict(arcs) if arcs else {}}}
+    monkeypatch.setattr(subject, "liberty_models", per_corner)
+    config = {"LIB": {"*_fast": ["fast.lib"], "*_slow": ["slow.lib"]}, "EXTRA_LIBS": []}
+    assert subject.corner_libraries(config) == ["fast.lib", "slow.lib"]
+    models = subject.worst_corner_arcs({kind: dict(model) for kind, model in MODELS.items()}, ["fast.lib", "slow.lib"])
+    assert models["SDFFRN"]["async_arcs"] == {"recovery": 1.7, "removal": 0.9}
+    corners["slow.lib"] = {}
+    models = subject.worst_corner_arcs({kind: dict(model) for kind, model in MODELS.items()}, ["fast.lib", "slow.lib"])
+    assert models["SDFFRN"]["async_arcs"] == {} and models["SDFFRN"]["async_arcs_missing"] == ["slow.lib"]
+    record = _build(tmp_path, models=models)
+    assert record["built"] is False and "no Liberty recovery/removal arc" in record["reason"] and "slow.lib" in record["reason"]
+
+
+def test_the_reset_test_is_step_74s_last_action_by_construction():
+    """The record binds the final tv.json: no producer of vectors may run after it. stuck_at must
+    return _with_reset_test(...) and nothing else may call the generator."""
+    import ast
+    import inspect
+
+    import flow_atpg
+
+    tree = ast.parse(inspect.getsource(flow_atpg))
+    stuck_at = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "stuck_at")
+    last = stuck_at.body[-1]
+    assert isinstance(last, ast.Return) and isinstance(last.value, ast.Call) \
+        and getattr(last.value.func, "id", None) == "_with_reset_test"
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    assert sum(getattr(node.func, "id", None) == "_with_reset_test" for node in calls) == 1
+    generators = [node for node in calls if getattr(node.func, "attr", None) == "generate"
+                  and getattr(node.func.value, "id", None) == "scan_reset_test"]
+    wrapper = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_with_reset_test")
+    assert len(generators) == 1 and generators[0] in list(ast.walk(wrapper))
 
 
 def test_the_scan_cells_must_carry_liberty_recovery_and_removal_that_fit_the_idle_cycles(tmp_path):

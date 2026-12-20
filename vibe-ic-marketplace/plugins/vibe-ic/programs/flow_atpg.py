@@ -621,15 +621,6 @@ def stuck_at(project, directory, *, state, config):
         result["exit_code"] = code
     result["native_steps"] = [{"name": "fault_atpg_run", "ran": process is not None,
                                "exit_code": code, "status": status}]
-    if valid:
-        import scan_reset_test
-
-        reset_detail, reset_step, reset_reports = scan_reset_test.generate(
-            project, directory, state=state, config=config, reset=reset, capture_level=capture,
-            libraries=capture_libraries)
-        result["detail"] += (" " + reset_detail) if reset_detail else ""
-        result["native_steps"] += [reset_step] if reset_step else []
-        result["reports"] += reset_reports
     before = time.perf_counter()
     try:
         if not state.get("odb") or not Path(str(state["odb"])).is_file():
@@ -647,6 +638,23 @@ def stuck_at(project, directory, *, state, config):
     result["native_steps"].append(protocol)
     result["metrics"] = metrics
     result["reports"] += [str(path) for path in directory.glob("scan_*") if path.is_file()]
+    return _with_reset_test(result, project, directory, state=state, config=config, reset=reset, capture=capture,
+                            libraries=capture_libraries, valid=valid)
+
+
+def _with_reset_test(result, project, directory, *, state, config, reset, capture, libraries, valid):
+    """Step 74's last action, by construction: the reset-test record binds the Fault test vectors by
+    their sha256, so it is made after every producer of tv.json (Fault, any top-up) has run. Nothing
+    may follow it in stuck_at (test_scan_reset_test checks that it is stuck_at's return)."""
+    if not valid:
+        return result
+    import scan_reset_test
+
+    detail, step, reports = scan_reset_test.generate(project, directory, state=state, config=config, reset=reset,
+                                                     capture_level=capture, libraries=libraries)
+    result["detail"] += (" " + detail) if detail else ""
+    result["native_steps"] += [step] if step else []
+    result["reports"] += reports
     return result
 
 
