@@ -174,6 +174,31 @@ def test_an_assign_not_resolved_exactly_is_not_followed(netlist, expected):
     assert grader.structural_classes(netlist, "chip", list(expected), ALIAS_LOGIC, ["f0"]) == expected
 
 
+@pytest.mark.parametrize("decl, body, expected", [
+    # an assign reads its net only where its target is seen: the tie keeps main's parametric verdict
+    pytest.param("  wire t0, w;", "  TIE_LO tl (.ZN(t0));\n  PAD p0 (.A(a), .PDRV(t0), .PAD(y));\n  assign w = t0;",
+                 {"tl.ZN sa1": "needs_pad_parametric_test", "tl.ZN sa0": "tied"}, id="alias to a dangling wire"),
+    # a target that an unread assign also drives is not followed
+    pytest.param("  wire h, n;", "  TIE_HI th (.Z(h));\n  BUF b0 (.I(a), .Z(n));\n  assign y = h;\n  assign y = n ^ a;",
+                 {"y sa1": None, "b0.Z sa0": None}, id="target of an unread assign too"),
+    # a cell the Liberty does not describe may drive any of its nets
+    pytest.param("  wire n;", "  XX x0 (.A(a), .Z(y));\n  assign y = 1'b0;", {"y sa0": None},
+                 id="cell without logic drives it"),
+    # a followed alias that feeds an unread assign keeps its source observable
+    pytest.param("  wire n, m;", "  BUF b0 (.I(a), .Z(n));\n  assign m = n;\n  assign y = ~m;",
+                 {"b0.Z sa0": None, "b0.Z sa1": None}, id="alias into an unread assign"),
+    # a comment mark inside an attribute string hides neither of two drivers
+    pytest.param("  wire h, n;", "  TIE_HI th (.Z(h));\n  BUF b0 (.I(a), .Z(n));\n"
+                 "  (* src = \"p/*q\" *) assign y = n;\n  /* note */\n  assign y = h;",
+                 {"y sa1": None, "b0.Z sa0": None}, id="comment mark in an attribute"),
+])
+def test_an_assign_is_not_followed_past_another_reader_or_driver(decl, body, expected):
+    logic = {**ALIAS_LOGIC, "XX": {},
+             "PAD": {"outputs": {"PAD"}, "constant_outputs": {}, "buffer_outputs": {}, "unread_inputs": {"PDRV"}}}
+    netlist = _review_chip(f"  input a;\n  output y;\n{decl}", body)
+    assert grader.structural_classes(netlist, "chip", list(expected), logic, ["f0"]) == expected
+
+
 def test_an_assign_the_grader_cannot_read_excludes_nothing():
     netlist = _alias_chip("  BUF b1 (.I(a), .Z(n1));\n  assign y = n1 ^ clk;\n  FF f0 (.D(a), .CLK(clk), .Q(so));")
     assert grader.structural_classes(netlist, "chip", ["b1.Z sa0", "b1.I sa1"], ALIAS_LOGIC, ["f0"]) == {

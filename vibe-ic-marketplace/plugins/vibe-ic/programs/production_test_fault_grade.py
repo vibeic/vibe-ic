@@ -2977,7 +2977,9 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
         info = logic.get(statement[1], {})
         for pin, net in pins[name].items():
             (drivers if pin in info.get("outputs", ()) else loads).setdefault(net, []).append((name, pin))
-    aliases, unread_assigns = _assign_aliases(body, driven=drivers)
+    opaque = {net for name, cell in cell_of.items() if not logic.get(cell, {}).get("outputs")
+              for net in pins[name].values()}
+    aliases, unread_assigns = _assign_aliases(body, driven={*drivers, *opaque})
     for target, source in aliases:
         if isinstance(source, str):
             loads.setdefault(source, []).append((None, target))
@@ -3006,7 +3008,9 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
                    for bit in range(min(port["left"], port["right"]), max(port["left"], port["right"]) + 1)}
     observable |= {net for name in chain if name in pins for net in pins[name].values()}
     base = lambda net: net.split(" ")[0] if net.startswith("\\") else re.sub(r"\s*\[\s*\d+\s*\]$", "", net)
-    observable |= {net for net in {*loads, *drivers, *observable} if base(net) in unread_assigns}
+    candidates = {*loads, *drivers, *observable, *unread_assigns,
+                  *(net for pair in aliases for net in pair if isinstance(net, str))}
+    observable |= {net for net in candidates if base(net) in unread_assigns}
     changed = True
     while changed:
         changed = False
@@ -3029,7 +3033,9 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
 
     def unread_load(item):
         name, pin = item
-        return name is not None and pin in logic.get(cell_of[name], {}).get("unread_inputs", ())
+        if name is None:              # an assign reads its source only where its target is seen
+            return pin not in observable
+        return pin in logic.get(cell_of[name], {}).get("unread_inputs", ())
 
     classes = {}
     for fault in faults:
@@ -3059,8 +3065,10 @@ def structural_classes(netlist_text, top, faults, logic, chain_cells):
 
 
 def _uncommented(text):
-    """Verilog text with its // and /* */ comments blanked; an escaped identifier stays whole."""
-    return re.sub(r"(\\\S+)|//[^\n]*|/\*.*?\*/", lambda match: match[1] or " ", text, flags=re.S)
+    """Verilog text with its // and /* */ comments, (* *) attributes and strings blanked, read left
+    to right so that an escaped identifier stays whole and a comment mark inside a string does not count."""
+    return re.sub(r'(\\\S+)|"(?:\\.|[^"\\])*"|\(\*(?:"(?:\\.|[^"\\])*"|[^"])*?\*\)|//[^\n]*|/\*.*?\*/',
+                  lambda match: match[1] or " ", text, flags=re.S)
 
 
 def _assign_aliases(body, driven=()):
@@ -3136,16 +3144,20 @@ def _assign_aliases(body, driven=()):
             return None
         return selected(name, high, low)
 
-    statements = []
+    statements, assigned, unresolved = [], Counter(), set()
     for target, source in re.findall(r"\bassign\s+((?:\\\S+\s|[^=;])+?)\s*=\s*((?:\\\S+\s|[^;])+?)\s*;", body):
         left, right = bits(target), bits(source)
         exact = (left is not None and right is not None and len(left) == len(right)
                  and all(isinstance(bit, str) and bit not in inputs and bit not in driven for bit in left))
         statements.append((target + " " + source, list(zip(left, right)) if exact else None))
-    assigned = Counter(target for _, pairs in statements for target, _ in pairs or ())
+        if left is not None and all(isinstance(bit, str) for bit in left):
+            assigned.update(left)
+        else:                         # every name of a target that cannot be resolved may be driven
+            unresolved.update(re.findall(name_re, target))
+    base = lambda bit: bit.split(" ")[0] if bit.startswith("\\") else re.sub(r"\[\d+\]$", "", bit)
     aliases, unread = [], set()
     for text, pairs in statements:
-        if pairs is None or any(assigned[target] > 1 for target, _ in pairs):
+        if pairs is None or any(assigned[target] > 1 or base(target) in unresolved for target, _ in pairs):
             unread.update(re.findall(name_re, text))
         else:
             aliases += pairs
