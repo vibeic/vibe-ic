@@ -555,6 +555,14 @@ NOT_EXCITED_LABEL = "undetected, not excited by the program"
 HELD_SOURCE = "held by the program"
 
 
+def screen_kept(report):
+    """Whether the static screen kept faults of this grade from simulation: slack-screened ones, or
+    ones booked as held by the program. The monitored not-excited control is not the screen."""
+    return bool(report.get("sta_screened_fault_ids")) or any(
+        item.get("source") == HELD_SOURCE and item.get("applied") and item.get("faults")
+        for item in (report.get("not_excited") or {}).get("sources", ()))
+
+
 def book_not_excited(report, faults, *, source, rule=None, why=None):
     """Record faults the program never excites, the one field every source writes: their IDs join
     `report["not_excited_fault_ids"]` (not simulated, graded undetected, kept in the population and

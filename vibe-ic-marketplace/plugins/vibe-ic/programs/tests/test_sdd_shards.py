@@ -32,6 +32,40 @@ def test_environment_selects_and_validates_the_shard_directory(tmp_path, monkeyp
         monkeypatch.setenv("VIBEIC_SDD_SHARD_SPANS", bad)
         with pytest.raises(ValueError, match="positive span count"):
             SddShards.from_environment()
+    monkeypatch.setenv("VIBEIC_SDD_SHARD_SPANS", "780")
+    monkeypatch.delenv(sdd_shards.SCREEN_INPUT, raising=False)
+    assert SddShards.from_environment().screen is True  # the static screen is on by default
+    monkeypatch.setenv(sdd_shards.SCREEN_INPUT, "off")
+    assert SddShards.from_environment().screen is False
+    monkeypatch.setenv(sdd_shards.SCREEN_INPUT, "false")
+    with pytest.raises(ValueError, match="must be on or off"):
+        SddShards.from_environment()
+
+
+def test_screen_off_refuses_a_directory_prepared_with_the_screen(tmp_path):
+    """VIBEIC_SDD_SHARD_SCREEN=off is the way out of a floor the screen missed; it cannot merge
+    a plan whose screened or held faults were never simulated."""
+    root = tmp_path / "prep"
+    grade = _fake_plan(root)
+    for name in sdd_shards.PREPARED:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(name)
+    netlist, sdf = tmp_path / "chip.nl.v", tmp_path / "chip.sdf"
+    netlist.write_text("module chip; endmodule\n")
+    sdf.write_text("(DELAYFILE)\n")
+    plan = json.loads((grade / "fault_shards.json").read_text())
+    monitored = grader.book_not_excited(dict(plan["report"]), [1], source="monitored fault-free control")
+    for report, refused in ((plan["report"], False), (monitored, False),
+                            ({**plan["report"], "sta_screened_fault_ids": [2, 3]}, True),
+                            (grader.book_not_excited(json.loads(json.dumps(monitored)), [0], source=grader.HELD_SOURCE), True)):
+        (grade / "fault_shards.json").write_text(json.dumps({**plan, "report": report}))
+        SddShards(root).seal(netlist, sdf)
+        SddShards(root).check(netlist, sdf)
+        if refused:
+            with pytest.raises(ValueError, match="prepared with the static screen on"):
+                SddShards(root, screen=False).check(netlist, sdf)
+        else:
+            SddShards(root, screen=False).check(netlist, sdf)
 
 
 def test_attach_refuses_an_unfinished_preparation(tmp_path):

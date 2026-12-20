@@ -223,7 +223,8 @@ def test_a_missed_floor_simulates_every_fault(monkeypatch, tmp_path, target):
         assert (tmp_path / "serial/sdd_fault_grade_screened/production_test_grade.json").is_file()
         assert result[2].startswith("The static screen left")
         refused = flow_atpg._unscreened_small_delay(grade_dir, object(), {"sta_screen": True})
-        assert refused[1][0]["status"] == "NOT_MEASURED" and "sta_screen false" in refused[2]
+        assert refused[1][0]["status"] == "NOT_MEASURED" and "VIBEIC_SDD_SHARD_SCREEN=off" in refused[2]
+        assert "tool option" not in refused[2]  # only a switch the user can set
     (grade_dir / "production_test_grade.json").write_text(json.dumps({"sta_screened_fault_ids": []}))
     assert flow_atpg._screen_misses_floor(tmp_path, graded, grade_dir) is False
 

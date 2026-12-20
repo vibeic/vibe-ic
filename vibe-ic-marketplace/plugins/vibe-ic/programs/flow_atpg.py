@@ -805,7 +805,7 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
                           f"SDF corners {sorted(sdfs)}.")
         return {}, [step], step["detail"]
     from librelane.steps import StepException
-    from sdd_shards import SddShards
+    from sdd_shards import SCREEN_INPUT, SddShards
 
     folder = Path(directory) / "transition"
     delay_ps = round(margin_ns * 1000)
@@ -817,6 +817,7 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
             shards.attach(folder)
             if shards.prepared():
                 shards.check(*sealed)
+            sta_screen = sta_screen and shards.screen
     except (OSError, ValueError) as exc:
         step["detail"] = f"Sharded small-delay grade refused: {exc}"
         return {}, [step], step["detail"]
@@ -890,13 +891,10 @@ def _screen_misses_floor(project, graded, grade_dir):
     """Whether faults the static screen kept from simulation (slack-screened, or held by the program)
     left the native lower bound under a declared floor. The monitored not-excited faults do not
     count: that control runs with or without the screen, so a grade without the screen books them too."""
-    from production_test_fault_grade import HELD_SOURCE
+    from production_test_fault_grade import screen_kept
     from sdd_report import read
 
-    report = read(Path(grade_dir) / "production_test_grade.json")
-    held = any(item.get("source") == HELD_SOURCE and item.get("applied") and item.get("faults")
-               for item in (report.get("not_excited") or {}).get("sources", ()))
-    if not (report.get("sta_screened_fault_ids") or held):
+    if not screen_kept(read(Path(grade_dir) / "production_test_grade.json")):
         return False
     try:
         target = coverage_target(project, "sdd_graded_fault_coverage")
@@ -910,10 +908,13 @@ def _unscreened_small_delay(grade_dir, shards, options):
     """The screen may not decide a FAIL: grade the same pattern set again without it, so every
     slack-screened and held fault is simulated (the monitored not-excited rule still applies). The
     screened grade is kept beside it as `<grade directory>_screened`."""
+    from sdd_shards import SCREEN_INPUT
+
     step = {"name": "Icarus.SmallDelayFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
     if shards is not None:
-        step["detail"] = ("The static screen left the native lower bound under the declared floor; prepare the shards "
-                          "again with the tool option sta_screen false so every fault is simulated.")
+        step["detail"] = (f"The static screen left the native lower bound under the declared floor; prepare a new, "
+                          f"empty VIBEIC_SDD_SHARDS directory with {SCREEN_INPUT}=off so every slack-screened and "
+                          "held fault is simulated (the monitored not-excited rule still applies).")
         return {}, [step], step["detail"]
     grade_dir = Path(grade_dir).resolve()
     expanded = Path(json.loads((grade_dir / "production_test_grade.json").read_text())["pattern_set"])

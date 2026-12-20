@@ -16,6 +16,10 @@ The re-entry refuses a changed netlist, SDF, small-delay size or Liberty file
 count and lists the seal, the plan and the shard files in its reports. Only
 `run` output may be merged. The simulator is bound by the first line of
 `vvp -V`: run Phase A and every shard on one EDA image tag.
+VIBEIC_SDD_SHARD_SCREEN=off prepares without the static small-delay screen, so
+every slack-screened and held fault is simulated (default on, as on one host,
+where a missed floor reruns the grade without it). A directory prepared with
+the screen on is refused with it off: prepare a new, empty directory.
 """
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ import production_test_fault_grade as grader
 
 GRADE = Path("serial/sdd_fault_grade")
 BUNDLE = "bundle.json"
+SCREEN_INPUT = "VIBEIC_SDD_SHARD_SCREEN"
 # What the row reads from preparation besides the fault plan, relative to the directory.
 PREPARED = ("atpg/transition_fault_atpg_run.json", "serial/transition_serial.stil",
             "serial/native_transition_serial_readback/native_stil_expanded.json",
@@ -36,9 +41,10 @@ PREPARED = ("atpg/transition_fault_atpg_run.json", "serial/transition_serial.sti
 
 
 class SddShards:
-    def __init__(self, root, spans=None):
+    def __init__(self, root, spans=None, screen=True):
         self.root = Path(root)
         self.spans = spans
+        self.screen = screen
 
     @classmethod
     def from_environment(cls):
@@ -48,13 +54,16 @@ class SddShards:
             return None
         if not Path(root).is_absolute():
             raise ValueError(f"VIBEIC_SDD_SHARDS must be an absolute path (the bench has absolute paths): {root}")
+        screen = os.environ.get(SCREEN_INPUT, "on")
+        if screen not in ("on", "off"):
+            raise ValueError(f"{SCREEN_INPUT} must be on or off: {screen}")
         spans = os.environ.get("VIBEIC_SDD_SHARD_SPANS")
         if spans is None:
             from flow_native_adapters import container_cpus
-            return cls(root, container_cpus(thread_budget=False))
+            return cls(root, container_cpus(thread_budget=False), screen == "on")
         if not spans.isdecimal() or int(spans) < 1:
             raise ValueError(f"VIBEIC_SDD_SHARD_SPANS must be a positive span count: {spans}")
-        return cls(root, int(spans))
+        return cls(root, int(spans), screen == "on")
 
     @property
     def grade(self):
@@ -114,6 +123,9 @@ class SddShards:
         if plan["report"].get("small_delay_ps") != delay_ps:
             raise ValueError(f"The small-delay size {delay_ps} ps differs from the plan's "
                              f"{plan['report'].get('small_delay_ps')} ps.")
+        if not self.screen and grader.screen_kept(plan["report"]):
+            raise ValueError(f"{self.grade / 'fault_shards.json'} was prepared with the static screen on; "
+                             f"{SCREEN_INPUT}=off needs a new, empty directory.")
 
     def merged_detail(self):
         """The route a merged grade came from: the plan's digest and the shard files."""
