@@ -289,6 +289,20 @@ def test_prepared_deck_requires_actual_bindings_and_object_population(tmp_path):
                                 .replace(f"SDF INFO: {sdf}:{width}: WIDTH CLK limit 40\n", "", 1)):
         assert native.sdf_split_annotation_issue(sdf, "TYPICAL", malformed, inventory, binding)
 
+    scoped = " ($hold in tb.dut.block.u(0))"
+    signed_info = original_result.replace("limit 0", "negative HOLD set to zero" + scoped)
+    prepared_info = transcript.replace("limit 0", "requested limit 0" + scoped)
+    issue, scoped_binding = probe(signed_info)
+    assert not issue and scoped_binding == binding
+    assert not native.sdf_split_annotation_issue(sdf, "TYPICAL", prepared_info, inventory, scoped_binding)
+    for wrong in (signed_info.replace("$hold", "$setup"), signed_info.replace("negative HOLD set", "negative SETUP set"),
+                  signed_info.replace("set to zero", "set to one")):
+        assert probe(wrong)[0]
+    for wrong in (prepared_info.replace("limit 0", "limit 1"),
+                  prepared_info.replace("requested limit 0", "negative HOLD set to zero"),
+                  prepared_info.replace("$hold", "$setup")):
+        assert native.sdf_split_annotation_issue(sdf, "TYPICAL", wrong, inventory, scoped_binding)
+
     # The sidecar is a report of the writer's in-memory reconciliation.
     sdf.with_suffix(".timing.json").write_text("{}")
     assert not native.sdf_split_annotation_issue(sdf, "TYPICAL", transcript, inventory, binding)
