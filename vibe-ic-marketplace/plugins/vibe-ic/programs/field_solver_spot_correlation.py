@@ -132,22 +132,45 @@ def _inside_point(poly):
     return next(kdb.Region(poly).decompose_trapezoids_to_region().each()).bbox().center()
 
 
-def label_environment(ly, top, foot, labels, own, clip, cell):
-    """Label every clipped conductor that is not the sampled net with ENVIRONMENT.
-    The net's total is its Maxwell self term, solved with every other conductor at
-    0 V; the deck's implicit connection of like-named labels makes those one grounded
-    conductor, so FasterCap solves a few excitations instead of one per neighbor."""
+def via_pairs(ly, labels):
+    """(cut, metal) layer pairs joined by the design's own via cells: a cell with
+    one layer that carries no net label (the cut) and labelled metal layers."""
+    pairs = set()
+    for cell in ly.each_cell():
+        found = [ly.get_info(li) for li in ly.layer_indexes() if not cell.shapes(li).is_empty()]
+        keys = [(info.layer, info.datatype) for info in found]
+        cuts = [key for key in keys if key not in labels]
+        if len(cuts) == 1 and len(keys) > 1:
+            pairs.update((cuts[0], key) for key in keys if key in labels)
+    return pairs
+
+
+def label_environment(clip, cell, labels, pairs, own):
+    """Label every clipped conductor that is not connected to the sampled net
+    (own: {(layer, datatype): Region}) with ENVIRONMENT. The net's total is its
+    Maxwell self term, solved with every other conductor at 0 V; the deck's
+    implicit connection of like-named labels makes those one grounded conductor,
+    so FasterCap solves a few excitations instead of one per neighbor."""
     import klayout.db as kdb
-    for li in ly.layer_indexes():
-        info = ly.get_info(li)
-        if (info.layer, info.datatype) not in labels:
+    shapes = {}
+    for li in clip.layer_indexes():
+        info = clip.get_info(li)
+        shapes[(info.layer, info.datatype)] = kdb.Region(cell.shapes(li)).merged()
+    net = {key: region.interacting(own[key]) if key in own else kdb.Region()
+           for key, region in shapes.items()}
+    size = -1
+    while size != sum(region.count() for region in net.values()):
+        size = sum(region.count() for region in net.values())
+        for cut, metal in pairs:
+            if cut in shapes and metal in shapes:
+                net[cut] = shapes[cut].interacting(net[metal]) + net[cut]
+                net[metal] = shapes[metal].interacting(net[cut]) + net[metal]
+        net = {key: region.merged() for key, region in net.items()}
+    for key, region in shapes.items():
+        if key not in labels:
             continue
-        others = (kdb.Region(top.begin_shapes_rec(li)) & foot).merged()
-        if li in own:
-            others = others.not_interacting(own[li])
-        for poly in others.each():
-            cell.shapes(clip.layer(*labels[(info.layer, info.datatype)])).insert(
-                kdb.Text(ENVIRONMENT, kdb.Trans(_inside_point(poly))))
+        for poly in region.not_interacting(net[key]).each():
+            cell.shapes(clip.layer(*labels[key])).insert(kdb.Text(ENVIRONMENT, kdb.Trans(_inside_point(poly))))
 
 
 def correlate(cfg):
@@ -187,6 +210,7 @@ def correlate(cfg):
                          'routing only, no cell internals; neighbor geometry clipped at the halo and solved as '
                          'one grounded conductor; no accuracy limit'}
     halo = int(round(cfg['halo_um'] / ly.dbu))
+    pairs = via_pairs(ly, labels)
     budget = cfg.get('timeout_seconds')
     running = {}
     for role, net in picks.items():
@@ -206,10 +230,10 @@ def correlate(cfg):
         own = {}
         for li, poly in netshapes[net]:
             info = ly.get_info(li)
-            own.setdefault(li, kdb.Region()).insert(poly)
+            own.setdefault((info.layer, info.datatype), kdb.Region()).insert(poly)
             cc.shapes(clip.layer(*labels[(info.layer, info.datatype)])).insert(
                 kdb.Text(safe, kdb.Trans(_inside_point(poly))))
-        label_environment(ly, top, foot, labels, own, clip, cc)
+        label_environment(clip, cc, labels, pairs, own)
         path = out / f'{role}.gds'; clip.write(str(path))
         record = {'net': net, 'openrcx_ff': {c: corners[c].get(net) for c in corners},
                   'labelled_shapes': len(netshapes[net]), 'status': 'NOT_MEASURED'}
