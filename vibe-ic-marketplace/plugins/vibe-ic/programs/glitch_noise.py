@@ -4590,17 +4590,50 @@ def _receiver_screen_caps(case, spef, libs, ports, guards):
     return caps
 
 
-def _qualified_io_aggressors(case, spef, libs, slews, screen):
-    """Only the measured IO input on a wired aggressor in the validated Liberty group.
-    For 586 cases (3230 receivers), the worst recorded level minus U_all among the 3104
-    receivers inside the guarded limit was -1.837% of margin, below the 8% limit.
-    The other groups have missing or nonpositive pin measurements and remain excluded.
+def _complete_io_loads(case, spef, libs, screen):
+    """The supplemental screen needs a passive load throughout both victim excursions.
+
+    For a switching aggressor it uses the measured minimum step load instead. Missing
+    curves on either side and non-passive victim curves stay on the native decision path.
+    Check the entire pin class, even bins outside the excursion tested by this case.
     """
-    names = {"gf180mcu_fd_sc_mcu7t5v0__ss_125C_4v50.lib", "gf180mcu_fd_io__ss_125C_4v50.lib"}
-    if not libs or len(libs) != 2 or {Path(lib.get("path") or "").name for lib in libs} != names:
+    records = libs[0].get("receiver_capacitance") or {}
+    victim = case["net"]
+    wired = [a["net"] for a in case["aggressors"] if a["net"] not in screen.get("stepped", ())]
+    for net in [victim, *wired]:
+        for sink in spef["nets"][net]["sinks"]:
+            record = records.get((sink.get("cell"), sink.get("pin"))) or {}
+            if record.get("vdd") != libs[0]["voltage"]:
+                return False
+            curves = record.get("excursion_f") or {}
+            for state in ("low", "high"):
+                table = curves.get(state)
+                if not table or len(table) != 20 or any(
+                        not isinstance(v, (float, int)) or not math.isfinite(v)
+                        or (net == victim and v <= 0) for v in table):
+                    return False
+    return True
+
+
+def _qualified_io_aggressors(case, spef, libs, slews, screen):
+    """Only the characterized IO data input as a wired aggressor in a validated library pair.
+
+    The slow group was tested for the original excursion-specific loads. The additional
+    groups are limited to complete curves with positive loads over both full victim swings.
+    Neither group can use window alignment to clear a receiver.
+    """
+    if not libs or len(libs) != 2:
         return False
-    if any("gf180mcuD" not in Path(lib["path"]).parts or lib.get("voltage") != 4.5
-           or lib.get("temperature") != 125 for lib in libs):
+    condition = (libs[0].get("voltage"), libs[0].get("temperature"))
+    suffix = {(4.5, 125): "ss_125C_4v50", (5.0, 25): "tt_025C_5v00",
+              (5.5, -40): "ff_n40C_5v50", (5.5, 125): "ff_125C_5v50"}.get(condition)
+    if not suffix or any("gf180mcuD" not in Path(lib.get("path") or "").parts
+                         or (lib.get("voltage"), lib.get("temperature")) != condition for lib in libs):
+        return False
+    names = {f"gf180mcu_fd_sc_mcu7t5v0__{suffix}.lib", f"gf180mcu_fd_io__{suffix}.lib"}
+    if {Path(lib["path"]).name for lib in libs} != names:
+        return False
+    if suffix != "ss_125C_4v50" and not _complete_io_loads(case, spef, libs, screen):
         return False
     io_cells = next(lib["cells"] for lib in libs if Path(lib["path"]).name.startswith("gf180mcu_fd_io__"))
     nets = screen["io_sink_nets"]
