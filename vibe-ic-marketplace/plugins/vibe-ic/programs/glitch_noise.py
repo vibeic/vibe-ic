@@ -4662,8 +4662,55 @@ def _all_within_limits(case, screen, spef, guards, reach):
                 and _screen_within_limits(case, {**screen, "U_win_v": None}, guards, reach))
 
 
+# Below 24 copies the paired pad runs saved little or had to repeat the stock solution.
+IO_SPLIT_COPIES = 24
+
+
+def _split_io_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach):
+    """Solve the same independent linear copies separately for both IO load models.
+
+    Only a clearance on both widened all-alignment bounds can be returned. On any
+    doubt the caller runs both original decks as needed, including the original
+    Liberty offsets for any subsequent transistor decisions.
+    """
+    if not libs or not libs[0].get("receiver_capacitance") or not (slews or {}).get("_measured"):
+        return None
+    setup = _screen_setup(case, spef, libs, ports, chords)
+    io = setup.get("io_nets")
+    if not io or not _qualified_io_aggressors(case, spef, libs, slews,
+                                              {"io_sink_nets": io, "stepped": setup["stepped"]}):
+        return None
+    caps = _receiver_screen_caps(case, spef, libs, ports, guards)
+    if caps is None:
+        return None
+    measured = {**_measured_edges(case, screen=True), "_screen_caps": caps}
+    results = []
+    for model, name in ((case, "liberty"), (measured, "measured")):
+        result = full_network_screen(model, spef, libs, ports, chords, Path(folder) / "io_split" / name,
+                                     run, slews, timing, split=True)
+        values = result.get("U_all_v") or {}
+        if (result.get("error") or result.get("io_sink_nets") != io
+                or result.get("stepped") != sorted(setup["stepped"])
+                or list(values) != setup["watch"]
+                or any(v is None or not math.isfinite(v) or v < 0 for v in values.values())):
+            return None
+        raised = {node: v * (1 + SCREEN_SPLIT_BAND) for node, v in values.items()}
+        if not _all_within_limits(case, {**result, "U_all_v": raised}, spef, guards, reach):
+            return None
+        results.append({**result, "screen_decks": "one per aggressor", "split_band": SCREEN_SPLIT_BAND})
+    stock, measured_screen = results
+    effective = {n: max(v, measured_screen["U_all_v"][n]) for n, v in stock["U_all_v"].items()}
+    return {**stock, "U_all_v": effective, "U_win_v": None, "io_all_only": True,
+            "measured_screen": measured_screen}
+
+
 def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach):
     """Keep the Liberty screen and its decision offsets. Measured receivers add a second necessary test."""
+    if case.get("pad_sink_nets") and len(case["aggressors"]) >= IO_SPLIT_COPIES:
+        with suppress(KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
+            quick = _split_io_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach)
+            if quick is not None:
+                return quick, True
     screen, cleared = _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach)
     io = screen.get("io_sink_nets")
     if io:
