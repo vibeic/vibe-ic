@@ -426,7 +426,8 @@ class GlitchNoise(Step):
             # edges are an extra condition on the tier-1 and tier-1.5 bounds and its windows can only add legal
             # decision samples (slews["_measured"]); everything else stays on the Liberty run. Without it (nothing
             # measured, a pin not written, the run failed) the step is the Liberty run alone, and the detail says why.
-            measured_libs = None
+            # Keep the original IO-only STA in mixed designs. Pin minima alone do not order STA slews.
+            io_libs = measured_libs = None
             if cells and tech.is_dir():
                 libraries[0] = {**libraries[0], "receiver_capacitance": {}}
                 try:
@@ -447,6 +448,12 @@ class GlitchNoise(Step):
                         report.setdefault("receiver_capacitance_unmeasured", {})[key[0]] = unmeasured
                     problem = None
                     if caps:
+                        io_caps = {k: v["min_f"] for k, v in caps.items() if k[0] in corner_pads}
+                        if io_caps and len(io_caps) < len(caps):
+                            io_libs, io_problem = glitch.receiver_libraries(
+                                libraries, key, io_caps, root / "receiver_cap_io" / str(index))
+                            if io_problem:
+                                report.setdefault("receiver_capacitance_fallback", {})[key[0] + "|io"] = io_problem
                         measured_libs, problem = glitch.receiver_libraries(libraries, key,
                                                                            {k: v["min_f"] for k, v in caps.items()},
                                                                            root / "receiver_cap" / str(index))
@@ -471,16 +478,20 @@ class GlitchNoise(Step):
                     slews = glitch.sta_slews(key, str(netlist), str(sdc) if sdc else None, str(path),
                                              self.config["DESIGN_NAME"], libraries[0]["time_s"],
                                              run, directory)
-                    if measured_libs and slews:
-                        folder = directory / "receiver_cap_sta"
+                    for paths, field, name in ((io_libs, "_io_measured", "receiver_cap_io_sta"),
+                                               (measured_libs, "_measured", "receiver_cap_sta")):
+                        if not paths or not slews:
+                            continue
+                        folder = directory / name
                         folder.mkdir(parents=True, exist_ok=True)
-                        measured_slews = glitch.sta_slews(measured_libs, str(netlist), str(sdc) if sdc else None, str(path),
-                                                          self.config["DESIGN_NAME"], libraries[0]["time_s"],
-                                                          Commands(folder).run, folder)
+                        measured_slews = glitch.sta_slews(
+                            paths, str(netlist), str(sdc) if sdc else None, str(path),
+                            self.config["DESIGN_NAME"], libraries[0]["time_s"], Commands(folder).run, folder)
                         if measured_slews:
-                            slews["_measured"] = measured_slews
+                            slews[field] = measured_slews
                         else:
-                            report.setdefault("receiver_capacitance_fallback", {})[corner] = (
+                            label = corner + ("|io" if field == "_io_measured" else "")
+                            report.setdefault("receiver_capacitance_fallback", {})[label] = (
                                 "the OpenSTA run with the measured IO receiver capacitances did not complete")
                     if input_driver and sdc and slews and slews.get("_ports") is not None:
                         slews["_input_driver"] = input_driver

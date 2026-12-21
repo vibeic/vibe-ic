@@ -685,10 +685,15 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     tau = edge_tau_s(alib, apin, edge, aload)
                     basis_edge = "liberty" if tau is not None else basis_edge
                 steeper = _measured_edge_tau(slews, at, edge, alib or libs[0], tau if basis_edge == "sta" else None)
+                # Adding core loads can slow a previously steep IO-only STA edge. Keep the faster
+                # edge for both early bounds, but retain the all-pin run for its own RC screen.
+                io = _measured_edge_tau(slews, at, edge, alib or libs[0],
+                                        (steeper or tau) if basis_edge == "sta" else None, "_io_measured")
                 aggressors.append({"net": other, "cc_f": cc, "driver": odrv.get("cell"),
                                    "ramp_s": tau if tau is not None else 0.0, "ramp_basis": basis_edge,
                                    "swing_v": (alib or libs[0])["voltage"] or max(l["voltage"] for l in libs),
-                                   **({"measured_ramp_s": steeper} if steeper is not None else {})})
+                                   **({"measured_ramp_s": io, "screen_ramp_s": steeper or tau} if io is not None
+                                      else {"measured_ramp_s": steeper} if steeper is not None else {})})
             if not aggressors and scope != "core":
                 continue
             case = {"net": net, "state": state, "scope": scope, "driver": driver.get("cell"),
@@ -720,10 +725,9 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
     return out
 
 
-def _measured_edge_tau(slews, pin, edge, lib, tau):
-    """The aggressor edge at `pin` in the OpenSTA run with measured IO receiver capacitances (slews["_measured"],
-    receiver_libraries()) where it is steeper than `tau`, the Liberty run's edge; else None."""
-    found = ((slews or {}).get("_measured") or {}).get(pin)
+def _measured_edge_tau(slews, pin, edge, lib, tau, source="_measured"):
+    """The selected measured STA edge at `pin` if steeper than `tau`, otherwise None."""
+    found = ((slews or {}).get(source) or {}).get(pin)
     value = found[0 if edge == "rise" else 1] if found else None
     if tau is None or not value:
         return None
@@ -731,9 +735,10 @@ def _measured_edge_tau(slews, pin, edge, lib, tau):
     return steeper if steeper < tau else None
 
 
-def _measured_edges(case):
+def _measured_edges(case, *, screen=False):
     """`case` with every aggressor at its measured_ramp_s where it has one (for the bounds and the additional screen)."""
-    return {**case, "aggressors": [{**a, "ramp_s": a.get("measured_ramp_s", a["ramp_s"])}
+    key = "screen_ramp_s" if screen else "measured_ramp_s"
+    return {**case, "aggressors": [{**a, "ramp_s": a.get(key, a.get("measured_ramp_s", a["ramp_s"]))}
                                    for a in case["aggressors"]]}
 
 
@@ -4406,7 +4411,7 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     caps = _receiver_screen_caps(case, spef, libs, ports, guards)
     if caps is None or not (slews or {}).get("_measured"):
         return {**screen, "unmeasured_receivers": True}, False
-    measured = full_network_screen({**_measured_edges(case), "_screen_caps": caps}, spef, libs, ports, chords,
+    measured = full_network_screen({**_measured_edges(case, screen=True), "_screen_caps": caps}, spef, libs, ports, chords,
                                    Path(folder) / "measured", run, slews, timing)
     # Changing RC also moves peaks, so window alignment is diagnostic only for this second test.
     cleared = bool(measured.get("U_all_v")) and screen_clears(case, {**measured, "U_win_v": None}, guards, reach)
@@ -4468,7 +4473,15 @@ def _measured_legality(case, spef, slews):
     capacitances (slews["_measured"], union_windows()), or None without that run. standard_b_decision() takes a
     sample as legal where either test says so: it adds legal samples, never removes one, and every sample, offset
     and window centre stays the Liberty run's."""
-    measured = (slews or {}).get("_measured")
+    # Test the two unions independently. An incomplete full run cannot mask an IO-legal sample.
+    tests = [_union_legality(case, spef, slews, (slews or {}).get(key)) for key in ("_measured", "_io_measured")]
+    checks = [test for test in tests if test is not None]
+    if len(checks) == 2:
+        return lambda result: any(check(result) is True for check in checks)
+    return checks[0] if checks else None
+
+
+def _union_legality(case, spef, slews, measured):
     ours, theirs = (measured or {}).get("_windows"), (slews or {}).get("_windows")
     if not (isinstance(ours, dict) and ours and isinstance(theirs, dict) and theirs):
         return None
@@ -4597,7 +4610,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
         result["characterization"] = detail
     result["aggressor_edges"] = {basis: sum(a["ramp_basis"] == basis for c in cases for a in c["aggressors"])
                                  for basis in ("sta", "liberty", "step (no driver arc)")}
-    if (slews or {}).get("_measured"):
+    if (slews or {}).get("_measured") or (slews or {}).get("_io_measured"):
         # The OpenSTA run with measured IO receiver capacitances: steeper aggressor edges, the cases whose tier-1 or
         # tier-1.5 bound had to hold at them too, and those it kept pending (their Liberty-edge bound passed).
         result["measured_edges"] = {
