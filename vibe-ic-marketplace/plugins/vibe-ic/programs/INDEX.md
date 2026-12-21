@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 760
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 760)
+- **Total programs (excluding helpers / shims):** 764
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 764)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 759 |
+| `any` | 763 |
 
 ## Alphabetical listing
 
@@ -165,6 +165,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `catalog_synth_safe_params_check` | any | — | Step 1: every elaborated catalog-IP instance carries its synth-safe values. |
 | `cdc_async_input_check` | any | — | deterministic compliance check derived from <chip-class> v040 debug. |
 | `cdc_signoff` | any | — | Clock-domain crossings after routing: OpenSTA cross-check and synchroniser MTBF. |
+| `cell_model_zero_delay` | any | — | Remove the delays of Verilog gate and switch primitives from a cell model handed to Fault's stuck-at fault simulation. |
 | `cellular_automaton_synth` | any | — | cellular_automaton_synth |
 | `child_input_prepare` | any | — | Prepare physical child inputs from the native, parent-bound port interface. |
 | `clause_smoke_tb` | any | — | ORGANIC #740 (G2) [chip-AGNOSTIC] |
@@ -449,6 +450,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `l_doc_generator_stamp` | any | v0.1.51 | every emitted L document records WHICH RELEASE produced it, and a consumer can act on that. |
 | `l_doc_path_portability_check` | any | — | no emitted L document may carry an absolute filesystem path. |
 | `l_doc_taxonomy` | any | v0.1.51 | L-doc taxonomy single source of truth. |
+| `lane_fault_sim` | any | — | Exact bit-parallel replacement for the Icarus fault processes of production_test_fault_grade. |
+| `lane_fault_sim_net` | any | — | Network side of the lane fault simulator (lane_fault_sim.py): read the netlist part of the compiled Icarus `.vvp` file and write the flat... |
 | `latchup_esd_spacing_check` | any | v0.2.30 | the OPEN-SOURCE GEOMETRY-LAYER half of PERC latch-up / ESD sign-off (v0.2.30), built from the routed DEF, deterministic + pure + chip-AGN... |
 | `latency_conformance_check` | any | — | v1.0 plugin gate (ORGANIC #705). |
 | `leaf_typo_alias_emit` | any | — | Emit only an explicitly requested interface alias from the design input. |
@@ -645,7 +648,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `sdd_pattern_select` | any | — | Select existing LOC patterns from logical and native timing witnesses. |
 | `sdd_report` | any | — | Read Step 73 observations from native transition ATPG and grading reports. |
 | `sdd_serial_supplement` | any | — | Report serial detections alongside the primary small-delay grade. |
-| `sdd_sta_screen` | any | — | Measure data-site slack on the tester's capture and shift timing with OpenSTA. |
+| `sdd_shards` | any | — | Grade Step 73 Small-delay-defect ATPG from fault shards run in separate jobs. |
+| `sdd_sta_screen` | any | — | Measure small-delay fault-site slack on the tester's own timing with OpenSTA. |
 | `sdf_gate_sim` | any | — | REAL SDF-annotated gate-level simulation (canonical Step 29). |
 | `sdf_timing_limits` | any | — | Conservative SDF timing-limit preparation for GF180 split timing checks. |
 | `sdmmc_protocol_synth` | any | v0.1.84 | SD/MMC storage-protocol synth helper. |
@@ -812,7 +816,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (759 programs)
+### `any` (763 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -953,6 +957,7 @@ _(no programs in this group)_
 - `catalog_synth_safe_params_check` — Step 1: every elaborated catalog-IP instance carries its synth-safe values.
 - `cdc_async_input_check` — deterministic compliance check derived from <chip-class> v040 debug.
 - `cdc_signoff` — Clock-domain crossings after routing: OpenSTA cross-check and synchroniser MTBF.
+- `cell_model_zero_delay` — Remove the delays of Verilog gate and switch primitives from a cell model handed to Fault's stuck-at fault simulation.
 - `cellular_automaton_synth` — cellular_automaton_synth
 - `child_input_prepare` — Prepare physical child inputs from the native, parent-bound port interface.
 - `clause_smoke_tb` — ORGANIC #740 (G2) [chip-AGNOSTIC]
@@ -1237,6 +1242,8 @@ _(no programs in this group)_
 - `l_doc_generator_stamp` — every emitted L document records WHICH RELEASE produced it, and a consumer can act on that.  _[v0.1.51]_
 - `l_doc_path_portability_check` — no emitted L document may carry an absolute filesystem path.
 - `l_doc_taxonomy` — L-doc taxonomy single source of truth.  _[v0.1.51]_
+- `lane_fault_sim` — Exact bit-parallel replacement for the Icarus fault processes of production_test_fault_grade.
+- `lane_fault_sim_net` — Network side of the lane fault simulator (lane_fault_sim.py): read the netlist part of the compiled Icarus `.vvp` file and write the flat...
 - `latchup_esd_spacing_check` — the OPEN-SOURCE GEOMETRY-LAYER half of PERC latch-up / ESD sign-off (v0.2.30), built from the routed DEF, deterministic + pure + chip-AGN...  _[v0.2.30]_
 - `latency_conformance_check` — v1.0 plugin gate (ORGANIC #705).
 - `leaf_typo_alias_emit` — Emit only an explicitly requested interface alias from the design input.
@@ -1433,7 +1440,8 @@ _(no programs in this group)_
 - `sdd_pattern_select` — Select existing LOC patterns from logical and native timing witnesses.
 - `sdd_report` — Read Step 73 observations from native transition ATPG and grading reports.
 - `sdd_serial_supplement` — Report serial detections alongside the primary small-delay grade.
-- `sdd_sta_screen` — Measure data-site slack on the tester's capture and shift timing with OpenSTA.
+- `sdd_shards` — Grade Step 73 Small-delay-defect ATPG from fault shards run in separate jobs.
+- `sdd_sta_screen` — Measure small-delay fault-site slack on the tester's own timing with OpenSTA.
 - `sdf_gate_sim` — REAL SDF-annotated gate-level simulation (canonical Step 29).
 - `sdf_timing_limits` — Conservative SDF timing-limit preparation for GF180 split timing checks.
 - `sdmmc_protocol_synth` — SD/MMC storage-protocol synth helper.  _[v0.1.84]_

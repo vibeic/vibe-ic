@@ -131,7 +131,8 @@ def test_small_delay_adapter_forwards_opt_in(tmp_path, monkeypatch, requested):
     monkeypatch.setattr(flow_atpg, "small_delay", lambda *args, **kwargs: calls.append(kwargs))
     tool = {"adapter": "small_delay_atpg", **({"serial_supplement": True} if requested else {})}
     flow_native_adapters.execute(tmp_path, tmp_path / "out", tool, {}, state={}, config={})
-    assert calls == [{"state": {}, "config": {}, **({"serial_supplement": True} if requested else {})}]
+    assert calls == [{"state": {}, "config": {}, "sta_screen": True,
+                      **({"serial_supplement": True} if requested else {})}]
 
 
 def test_incomplete_primary_does_not_start_serial_replay():

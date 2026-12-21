@@ -206,3 +206,47 @@ def test_stuck_at_leaves_transition_generation_to_its_native_owner(tmp_path):
     assert "transition" not in native
     assert not (tmp_path / "phase2/stage2/dft/transition_atpg_plan.md").exists()
     assert transition.read_bytes() == native_record
+
+
+@pytest.mark.parametrize("summary", ["stripped", "absent"])
+def test_final_atpg_row_says_which_cell_model_fault_simulated(tmp_path, monkeypatch, summary):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    (docs / "L20_DFT_SCAN_TOPOLOGY.json").write_text(json.dumps({"fields": {
+        "scan_chains": [{"scan_in": "sin", "scan_out": "sout", "scan_enable": "shift", "clock": "clk"}],
+        "test_mode": {"reset": {"signal": "rst", "shift_value": 0}, "functional_values": {"shift": 0}}}}))
+    netlist, database, model = (tmp_path / name for name in ["core.v", "core.odb", "models.v"])
+    for path in [netlist, database, model]:
+        path.write_text("")
+    record = {"faults_total": 10, "coverage_pct": 70.0, "coverage_measured": True, "atpg_exit": 0,
+              "cell_model": str(model)}
+    if summary == "stripped":
+        record["cell_model_zero_delay"] = {
+            "simulated_model": "phase2/stage2/dft/cell_model_combined.v", "zero_delay_copy": True,
+            "primitive_delays_removed": 10,
+            "modules_stripped": {"gf180mcu_fd_io__bi_24t": 4, "gf180mcu_fd_io__in_c": 1},
+            "modules_kept": {"keeper": "feedback through net k"}}
+
+    def run(self, argv, **kwargs):
+        argv = list(map(str, argv))
+        Path(argv[argv.index("--json") + 1]).write_text(json.dumps(record))
+        self.records.append({"exit_code": 0, "log": str(self.directory / "native.log")})
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(adapters.Commands, "run", run)
+    monkeypatch.setattr(flow_dft_steps, "replay", lambda step, state, metric: {metric: 0})
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"]
+               if row["name"] == "final_test_patterns_and_test_activity")
+    native = engine.ToolResult(**adapters.execute(tmp_path, tmp_path / "step", row["tool"], {},
+        state={"nl": str(netlist), "odb": str(database)},
+        config={"DESIGN_DIR": str(tmp_path), "DESIGN_NAME": "core", "CLOCK_PORT": "clk",
+                "CELL_VERILOG_MODELS": [str(model)]}))
+    canonical = json.loads((tmp_path / "reports/phase2/dft/coverage.json").read_text())
+    assert canonical["cell_model"] == str(model)
+    if summary == "stripped":
+        assert ("measured on a zero-delay copy of the cell model: 10 primitive delays removed from "
+                "gf180mcu_fd_io__bi_24t, gf180mcu_fd_io__in_c") in native.detail
+        assert "Modules left with their delays: keeper (feedback through net k)." in native.detail
+        assert canonical["cell_model_zero_delay"]["modules_stripped"] == record["cell_model_zero_delay"]["modules_stripped"]
+    else:
+        assert "zero-delay" not in native.detail

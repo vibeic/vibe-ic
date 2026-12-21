@@ -219,6 +219,28 @@ def test_bad_waveforms_never_decide_and_the_original_stays_unresolved(monkeypatc
     assert case["verdict"] == "NOT_MEASURED"
 
 
+@pytest.mark.parametrize("no_retry", [False, True])
+def test_an_incomplete_candidate_decision_deck_is_not_retried(monkeypatch, tmp_path, no_retry):
+    """Ruling: an unfinished candidate decision-tier deck goes to REF-B with no retry (numerics "no_retry")."""
+    monkeypatch.setattr(glitch, "deck", _deck_text)
+    case = {"net": "v", "state": "low", "aggressors": [{"net": "a"}],
+            "receivers": [{"cell": "INV", "inst": "u_r", "pin": "A", "node": "u_r:A", "margin_v": 1.0,
+                           "bound_v": 5.0, "state_changing_input": False}]}
+    spef = {"nets": {"v": {"sinks": [{"inst": "u_r", "pin": "A", "node": "u_r:A"}]}}}
+    args = (spef, [{"voltage": 5.0}], "c.sp", "m.sp", "VDD", "VSS", {})
+    from types import SimpleNamespace
+    ran = []
+
+    def run(argv, cwd):  # ngspice standing in: every transient aborts
+        ran.append(Path(argv[-1]).name)
+        return SimpleNamespace(returncode=0, stdout="tran simulation(s) aborted\n", stderr="")
+    numerics = {**glitch.TWO_STAGE["gf180mcuD"], **({"no_retry": True} if no_retry else {})}
+    result = glitch.simulate_case(case, *args, tmp_path / "c", run, tmp_path, numerics=numerics)
+    assert result.get("receiver_max_v") is None and result["reason"] == "deck_incomplete"
+    retried = [name for name in ran if name.endswith(("_retry.sp", "_aids.sp"))]
+    assert (retried == []) == no_retry and ran
+
+
 # ------------- with the repair-loop deck cache (glitch_deck_cache, v1.47.92)
 def _victim_case():
     return {"net": "v", "state": "low", "aggressors": [{"net": "a"}], "bound_v": 5.0, "margin_v": 1.0,
