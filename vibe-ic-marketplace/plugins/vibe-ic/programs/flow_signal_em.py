@@ -6,12 +6,14 @@ supply voltage times the capacitance on its far side from the driver, whatever t
 one direction, the quantity the foundry limits for a bi-directional current (GF180MCU DRM 14.2.1), is
 that charge times the number of full cycles per second.
 
-Every choice that is not known exactly is taken on the high side: a net completes one full cycle in
-every period of the fastest clock that reaches it (a data net does at most half of that without
-glitches), each neighbour adds its coupling charge at its own rate in the same direction, an element
-also carries the whole capacitance of its near node, a net with several drivers takes the worst one,
-and an element inside a loop carries the whole net. A routed shape carries the largest current of the
-elements that end inside it, and the whole net when none does.
+What is not known exactly is taken on the high side: every net completes one full cycle in every period
+of the design's fastest clock (a glitch-free data net does at most half of that), whatever clock reaches
+it, each neighbour adds its coupling charge in the same direction, an element also carries the whole
+capacitance of its near node, a net with several drivers takes the worst one, and an element inside a
+loop carries the whole net. A routed shape carries the largest current of the elements that end inside
+it, and the whole net when none does. This is not a bound for a net that glitches more than once per
+clock period. A net with a pin that may carry DC (analog, supply, or without a digital function in
+Liberty) is not rated: its current does not follow from switched capacitance.
 """
 from __future__ import annotations
 
@@ -42,7 +44,7 @@ def read_nets(text: str) -> tuple[list[dict], float | None]:
         if kind == "CLOCK":
             clocks.append(float(fields[1]))
         elif kind == "NET":
-            nets.append({"id": fields[0], "name": fields[1].replace("\\", ""), "special_wires": int(fields[2]),
+            nets.append({"id": fields[0], "name": fields[1].replace("\\", ""), "special_wires": int(fields[2]), "use": fields[3],
                          "shapes": [], "elements": [], "pins": []})
         elif kind in ("WIRE", "VIA"):
             nets[-1]["shapes"].append({"layer": fields[0], "cuts": int(fields[1]), "size": float(fields[2]),
@@ -50,10 +52,8 @@ def read_nets(text: str) -> tuple[list[dict], float | None]:
         elif kind == "RC":
             nets[-1]["elements"].append((fields[0], fields[1], int(fields[2]), int(fields[3])))
         elif kind == "PIN":
-            periods = [float(value) for value in fields[4].split(",") if value]
             nets[-1]["pins"].append({"node": fields[0], "name": fields[1].replace("\\", ""), "driver": fields[2] == "1",
-                                     "load": None if fields[3] == "none" else float(fields[3]),
-                                     "periods": [value for value in periods if value > 0]})
+                                     "load": None if fields[3] == "none" else float(fields[3]), "dc": fields[4]})
         else:
             raise StepException(f"NOT_MEASURED: unknown signal-net record {kind}")
     clocks = [period for period in clocks if math.isfinite(period) and period > 0]
@@ -87,14 +87,25 @@ def read_capacitances(text: str) -> dict[str, tuple[dict, list]]:
     return result
 
 
-def port_loads(sdc: str) -> dict[str, float]:
-    """External load in F of each port, from the constraints the tool wrote back in pF."""
+def external_loads(sdc: str) -> tuple[dict[str, float], set[str]]:
+    """(largest external load in F of each port, nets with a load of their own), as the tool wrote them in pF."""
     loads: dict[str, dict[str, float]] = {}
-    for kind, value, port in re.findall(
-            r"^set_load\b.*?-(pin_load|wire_load)\s+(\S+)\s+\[get_ports \{(.+?)\}\]\s*$", sdc, re.M):
-        kinds = loads.setdefault(port.replace("\\", ""), {})
-        kinds[kind] = max(kinds.get(kind, 0.0), float(value) * 1e-12)
-    return {port: sum(kinds.values()) for port, kinds in loads.items()}
+    nets = set()
+    for line in sdc.splitlines():
+        if not line.lstrip().startswith("set_load"):
+            continue
+        found = re.fullmatch(r"\s*set_load((?:\s+-(?:pin_load|wire_load|min|max|rise|fall))*)\s+([0-9][0-9.eE+-]*)"
+                             r"\s+\[get_(ports|nets) \{([^{}]+)\}\]\s*", line)
+        if not found:
+            raise StepException(f"NOT_MEASURED: external load not understood: {line.strip()}")
+        flags, value, kind, name = found[1].split(), float(found[2]), found[3], found[4].replace("\\", "")
+        if kind == "nets":
+            nets.add(name)
+            continue
+        part = "wire" if "-wire_load" in flags else "pin"
+        parts = loads.setdefault(name, {})
+        parts[part] = max(parts.get(part, 0.0), value * 1e-12)
+    return {port: sum(parts.values()) for port, parts in loads.items()}, nets
 
 
 def element_currents(net: dict, node_current: dict[str, float]) -> list[float]:
@@ -158,14 +169,13 @@ def shape_currents(net: dict, node_current: dict[str, float]) -> list[tuple[dict
     return result
 
 
-def judge(nets: list[dict], fastest: float | None, capacitances: dict, loads: dict[str, float],
+def judge(nets: list[dict], rate: float | None, capacitances: dict, loads: tuple[dict[str, float], set[str]],
           voltage: float, limits: dict) -> tuple[list[dict], list[dict]]:
     """(one row per judged net with its worst segment, the nets left unmeasured with the reason)."""
-    rate = {}
-    for net in nets:
-        periods = [period for pin in net["pins"] for period in pin["periods"]]
-        rate[net["name"]] = 1 / min(periods) if periods else fastest
-    owner = {pin["name"]: net["name"] for net in nets for pin in net["pins"]}
+    port_loads, loaded_nets = loads
+    unknown = sorted(port_loads.keys() - {pin["name"] for net in nets for pin in net["pins"]})
+    if unknown:
+        raise StepException(f"NOT_MEASURED: external load on {', '.join(unknown)}, which is on no signal net")
     rows, unmeasured = [], []
     for net in nets:
         name = net["name"]
@@ -177,7 +187,15 @@ def judge(nets: list[dict], fastest: float | None, capacitances: dict, loads: di
                     raise ValueError("the net connects cell pins and has no routed metal")
                 rows.append({"net": name, "segments": 0})
                 continue
-            if rate[name] is None:
+            if net["use"] == "ANALOG":
+                raise ValueError("the net is analog and its DC current is not known")
+            for pin in net["pins"]:
+                if pin["dc"]:
+                    raise ValueError(f"pin {pin['name']} {pin['dc']}, so the net may carry a DC current "
+                                     "that is not known")
+            if name in loaded_nets:
+                raise ValueError("the constraints set a load on the net itself, which is not modelled")
+            if rate is None:
                 raise ValueError("no clock is defined, so the net has no switching rate")
             if name not in capacitances:
                 raise ValueError("the net has routed metal and no extraction")
@@ -191,10 +209,6 @@ def judge(nets: list[dict], fastest: float | None, capacitances: dict, loads: di
                     return pins[f"{slash[0]}/{slash[2]}"]
                 return "J" + slash[2] if slash[0] == name else None
 
-            def neighbour(node):
-                base, _, tail = node.rpartition(":")
-                return owner.get(node) or owner.get(f"{base}/{tail}") or (base if base in rate else None)
-
             ground, coupling = capacitances[name]
             current: dict[str, float] = {}
 
@@ -204,17 +218,16 @@ def judge(nets: list[dict], fastest: float | None, capacitances: dict, loads: di
             for node, farad in ground.items():
                 if key(node) is None:
                     raise ValueError(f"extraction node {node} is not on the net")
-                add(key(node), farad * rate[name])
+                add(key(node), farad * rate)
             for first, second, farad in coupling:
-                near, far = (first, second) if key(first) is not None else (second, first)
+                near = first if key(first) is not None else second
                 if key(near) is None:
                     raise ValueError(f"extraction node {first} is not on the net")
-                other = rate.get(neighbour(far)) or max(fastest or 0.0, rate[name])
-                add(key(near), farad * (rate[name] + other))
+                add(key(near), farad * 2 * rate)  # its own transitions and the neighbour's
             for pin in net["pins"]:
                 if pin["load"] is None:
                     raise ValueError(f"pin {pin['name']} has no Liberty capacitance")
-                add(pin["node"], (pin["load"] + loads.get(pin["name"], 0.0)) * rate[name])
+                add(pin["node"], (pin["load"] + port_loads.get(pin["name"], 0.0)) * rate)
             if not all(map(math.isfinite, current.values())) or not sum(current.values()) > 0:
                 raise ValueError("the net has no finite extracted capacitance")
             worst = None
@@ -226,7 +239,7 @@ def judge(nets: list[dict], fastest: float | None, capacitances: dict, loads: di
                 allowed = limit["A_per_cut"] * cuts if "A_per_cut" in limit else limit["A_per_unit"] * size
                 percent = amount / allowed * 100
                 if worst is None or percent > worst["utilization_pct"]:
-                    worst = {"net": name, "segments": len(net["shapes"]), "rate_hz": rate[name],
+                    worst = {"net": name, "segments": len(net["shapes"]), "rate_hz": rate,
                              "layer": layer, "width_um_or_cut_area_um2": size, "cuts": cuts,
                              "current_a": amount, "limit_a": allowed, "limit": limit["basis"],
                              "utilization_pct": percent}
@@ -271,7 +284,7 @@ class SignalCurrentReport(OpenROADStep):
         views, metrics = super().run(state_in, env=env, corners=[corner], **kwargs)
         nets, fastest = read_nets(files["signal_nets.tsv"].read_text())
         rows, unmeasured = judge(nets, fastest, read_capacitances(files["signal_nets.spef"].read_text()),
-                                 port_loads(files["signal_nets.sdc"].read_text()), max(voltages), limits)
+                                 external_loads(files["signal_nets.sdc"].read_text()), max(voltages), limits)
         routed = [row for row in rows if row["segments"]]
         routed.sort(key=lambda row: -row["utilization_pct"])
         fields = ["net", "segments", "rate_hz", "layer", "width_um_or_cut_area_um2", "cuts",

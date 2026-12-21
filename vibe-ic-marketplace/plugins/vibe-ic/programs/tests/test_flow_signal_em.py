@@ -22,9 +22,9 @@ DOWN = "WIRE\tMetal2\t0\t0.4\t800\t-2100\t1200\t0"
 RC = ("RC\tI10\tJ2\t1000\t0", "RC\tJ2\tJ3\t1000\t0", "RC\tJ3\tI11\t1000\t2000", "RC\tJ3\tJ5\t1000\t-2000",
       "RC\tJ5\tI12\t1000\t-2000")
 NETS = "\n".join((
-    f"CLOCK\tclk\t{PERIOD}", "NET\t7\tn1\t0", M1, VIA, UP, DOWN, *RC,
-    f"PIN\tI10\tdrv/Z\t1\t0\t{PERIOD}", f"PIN\tI11\ta/I\t0\t3e-15\t{PERIOD}",
-    f"PIN\tI12\tb/I\t0\t5e-15\t{PERIOD}",
+    f"CLOCK\tclk\t{PERIOD}", "NET\t7\tn1\t0\tSIGNAL", M1, VIA, UP, DOWN, *RC,
+    "PIN\tI10\tdrv/Z\t1\t0\t", "PIN\tI11\ta/I\t0\t3e-15\t",
+    "PIN\tI12\tb/I\t0\t5e-15\t",
     "END"))
 SPEF = """*C_UNIT 1 PF
 *NAME_MAP
@@ -51,7 +51,7 @@ SPEF = """*C_UNIT 1 PF
 
 def _judge(nets=NETS, spef=SPEF, loads=None, limits=LIMITS):
     parsed, fastest = em.read_nets(nets)
-    return em.judge(parsed, fastest, em.read_capacitances(spef), loads or {}, VOLTAGE, limits)
+    return em.judge(parsed, fastest, em.read_capacitances(spef), loads or ({}, set()), VOLTAGE, limits)
 
 
 def _currents(nets=NETS, currents=None):
@@ -103,10 +103,62 @@ def test_two_cuts_carry_twice_the_current_of_one():
 def test_an_external_port_load_reaches_the_driver():
     port = NETS.replace("PIN\tI12\tb/I\t0\t5e-15", "PIN\tB12\tout[0]\t0\t0").replace("J5\tI12", "J5\tB12")
     spef = SPEF.replace("*12 b", "*12 out\\[0\\]").replace("*12:I", "*12")
-    loads = em.port_loads("set_load -pin_load 0.0729 [get_ports {out[0]}]\n")
-    assert loads == {"out[0]": pytest.approx(72.9e-15)}
+    loads = em.external_loads("set_load -pin_load 0.0729 [get_ports {out[0]}]\n")
+    assert loads == ({"out[0]": pytest.approx(72.9e-15)}, set())
     bare, loaded = _judge(port, spef)[0][0], _judge(port, spef, loads)[0][0]
     assert loaded["current_a"] - bare["current_a"] == pytest.approx(72.9e-15 * VOLTAGE / PERIOD)
+
+
+@pytest.mark.parametrize("lines,expected", [
+    (("-pin_load -min 1.0000", "-pin_load -max 50.0000"), 50e-12),
+    (("-pin_load -rise 3.0000", "-pin_load -fall 2.0000"), 3e-12),
+    (("-pin_load -rise -min 1.0000", "-pin_load -rise -max 2.0000", "-pin_load -fall -min 4.0000",
+      "-pin_load -fall -max 3.0000", "-wire_load 0.5000"), 4.5e-12),
+])
+def test_the_largest_external_load_counts_in_every_form_the_tool_writes(lines, expected):
+    loads, nets = em.external_loads("".join(f"set_load {line} [get_ports {{out}}]\n" for line in lines))
+    assert loads == {"out": pytest.approx(expected)} and nets == set()
+
+
+def test_a_load_on_a_net_leaves_that_net_unmeasured():
+    loads = em.external_loads("set_load  0.5000 [get_nets {n1}]\n")
+    assert loads == ({}, {"n1"})
+    rows, unmeasured = _judge(loads=loads)
+    assert rows == [] and "load on the net itself" in unmeasured[0]["reason"]
+
+
+@pytest.mark.parametrize("line", [
+    "set_load -pin_load 0.5 [get_ports [list a b]]", "set_load -pin_load [get_ports {a}]",
+    "set_load -subtract_pin_load 0.5 [get_nets {n1}]", "set_load -pin_load nan [get_ports {a}]",
+])
+def test_a_load_that_is_not_understood_is_refused(line):
+    with pytest.raises(StepException, match="NOT_MEASURED: external load not understood"):
+        em.external_loads(line + "\n")
+
+
+def test_a_load_on_an_unknown_port_is_refused():
+    with pytest.raises(StepException, match="NOT_MEASURED: external load on elsewhere"):
+        _judge(loads=({"elsewhere": 1e-12}, set()))
+
+
+def test_every_net_is_rated_at_the_fastest_clock_of_the_design():
+    slow = _judge()[0][0]
+    fast = _judge(NETS.replace("NET\t7", f"CLOCK\tfast\t{PERIOD / 100}\nNET\t7"))[0][0]
+    assert fast["current_a"] == pytest.approx(100 * slow["current_a"])
+
+
+def test_the_row_names_what_a_pass_does_not_cover(tmp_path):
+    import flow_engine as engine
+
+    row = next(row for row in json.loads(engine.TABLE.read_text())["steps"]
+               if row["name"] == "candidate_electromigration")
+    observations, checks = engine.report_observations(
+        row, tmp_path, engine.ToolResult(True, 0), {}, {"ic": False, "hard_ip": True}, tmp_path)
+    assert checks == []
+    assert {item["metric"]: item["status"] for item in observations} == dict.fromkeys(
+        ("signal_em_rms_and_peak_current", "em_contact_and_in_cell_metal_current", "signal_em_glitch_activity"),
+        "NOT_MEASURED")
+    assert all(item["reason"].startswith("Not ") for item in observations)
 
 
 def test_elements_inside_a_loop_carry_the_whole_net():
@@ -130,9 +182,13 @@ def test_the_worst_of_several_drivers_counts():
     (NETS.replace(DOWN, DOWN.replace("0.4", "0.0")), SPEF, LIMITS, "no average current limit"),
     (NETS.replace("\n".join((M1, VIA, UP, DOWN, *RC)) + "\n", ""), SPEF, LIMITS, "no routed metal"),
     (NETS.replace("NET\t7\tn1\t0", "NET\t7\tn1\t1"), SPEF, LIMITS, "special wires"),
-    (NETS.replace(f"CLOCK\tclk\t{PERIOD}\n", "").replace(str(PERIOD), ""), SPEF, LIMITS, "no clock"),
+    (NETS.replace(f"CLOCK\tclk\t{PERIOD}\n", ""), SPEF, LIMITS, "no clock"),
     (NETS, SPEF, {"metal1": LIMITS["metal1"]}, "no average current limit"),
     (NETS, SPEF.replace("0.010", "nan"), LIMITS, "finite"),
+    (NETS.replace("SIGNAL", "ANALOG"), SPEF, LIMITS, "the net is analog"),
+    (NETS.replace("drv/Z\t1\t0\t", "drv/Z\t1\t0\thas no digital function in Liberty"), SPEF, LIMITS,
+     "drv/Z has no digital function in Liberty, so the net may carry a DC current"),
+    (NETS.replace("a/I\t0\t3e-15\t", "a/I\t0\t3e-15\tis an analog or supply pin"), SPEF, LIMITS, "DC current"),
 ])
 def test_an_input_that_cannot_be_solved_leaves_the_net_unmeasured(nets, spef, limits, reason):
     rows, unmeasured = _judge(nets, spef, limits=limits)
@@ -141,8 +197,8 @@ def test_an_input_that_cannot_be_solved_leaves_the_net_unmeasured(nets, spef, li
 
 
 def test_a_pad_net_without_routed_metal_is_listed_and_not_judged():
-    pad = "\n".join((f"CLOCK\tclk\t{PERIOD}", "NET\t7\tn1\t0", f"PIN\tB1\tclk\t1\t0\t{PERIOD}",
-                     f"PIN\tI2\tpad/PAD\t0\t3e-12\t{PERIOD}", "END"))
+    pad = "\n".join((f"CLOCK\tclk\t{PERIOD}", "NET\t7\tn1\t0\tSIGNAL", "PIN\tB1\tclk\t1\t0\t",
+                     "PIN\tI2\tpad/PAD\t0\t3e-12\t", "END"))
     assert _judge(pad) == ([{"net": "n1", "segments": 0}], [])
 
 

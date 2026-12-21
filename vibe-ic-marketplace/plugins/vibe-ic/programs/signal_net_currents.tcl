@@ -1,4 +1,4 @@
-# Routed geometry, parasitics, pin loads and clock rates of every signal net, for flow_signal_em.py.
+# Clocks, routed geometry, parasitics and pin loads of every signal net, for flow_signal_em.py.
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 read_current_odb
 
@@ -38,6 +38,46 @@ proc via_cuts {via} {
     return $table($key)
 }
 
+# Why a cell pin may carry a DC current, "" when its Liberty and LEF describe a switching digital pin.
+# An output needs a logic function, a clock gate or an arc from a register clock; an input needs a
+# digital cell around it, or in a macro an arc of its own. LEF USE alone does not tell: analog pads say SIGNAL.
+proc dc_reason {iterm pin port} {
+    upvar #0 dc_table table
+    set master [[$iterm getInst] getMaster]
+    set key "[$master getName]/[[$iterm getMTerm] getName]"
+    if { [info exists table($key)] } { return $table($key) }
+    set table($key) "has no digital function in Liberty"
+    if { [$iterm getSigType] in {ANALOG POWER GROUND} } {
+        set table($key) "is an analog or supply pin"
+        return $table($key)
+    }
+    set cell [get_property [$pin instance] liberty_cell]
+    set name [$port name]
+    set own [$port function]
+    set gate [get_property [$pin instance] is_clock_gate]
+    set clocked 0
+    set timed 0
+    foreach arcs [$cell timing_arc_sets] {
+        set from [[$arcs from] name]
+        set to [[$arcs to] name]
+        if { $from eq $to || $name ni [list $from $to] } { continue }
+        set timed 1
+        if { $to eq $name && [get_property [$arcs from] is_register_clock] } { set clocked 1 }
+    }
+    if { [$pin is_driver] } {
+        if { $own ne "" || $gate || $clocked } { set table($key) "" }
+    } elseif { [$master getType] eq "CORE_ANTENNACELL" || $timed } {
+        set table($key) ""
+    } elseif { ![$master isBlock] } {
+        set ports [$cell liberty_port_iterator]
+        while { [$ports has_next] } {
+            if { [[$ports next] function] ne "" } { set table($key) "" }
+        }
+        $ports finish
+    }
+    return $table($key)
+}
+
 foreach clock [all_clocks] {
     puts $out "CLOCK\t[get_property $clock full_name]\t[$clock period]"
 }
@@ -45,7 +85,7 @@ set path [odb::dbWirePath]
 set step [odb::dbWirePathShape]
 foreach net [$block getNets] {
     if { [$net getSigType] in {POWER GROUND} } { continue }
-    puts $out "NET\t[$net getId]\t[$net getName]\t[llength [$net getSWires]]"
+    puts $out "NET\t[$net getId]\t[$net getName]\t[llength [$net getSWires]]\t[$net getSigType]"
     set wire [$net getWire]
     if { $wire ne "NULL" } {
         set walk [odb::dbWirePathItr]
@@ -74,21 +114,26 @@ foreach net [$block getNets] {
     while { [$pins has_next] } {
         set pin [$pins next]
         if { [$pin is_hierarchical] } { continue }
-        set periods {}
-        foreach clock [get_property $pin clock_domains] { lappend periods [$clock period] }
         set load 0
+        set reason ""
         if { [$pin is_top_level_port] } {
             set term [sta::sta_to_db_port [sta::sta_pin_to_port $pin]]
             set id "B[$term getId]"
             set name [$term getName]
+            if { [$term getSigType] in {ANALOG POWER GROUND} } { set reason "is an analog or supply pin" }
         } else {
             set term [sta::sta_to_db_pin $pin]
             set id "I[$term getId]"
             set name "[[$term getInst] getName]/[[$term getMTerm] getName]"
             set port [$pin liberty_port]
-            set load [expr {$port eq "NULL" ? "none" : [$port capacitance [sta::cmd_scene] max]}]
+            if { $port eq "NULL" } {
+                set load "none"
+            } else {
+                set load [$port capacitance [sta::cmd_scene] max]
+                set reason [dc_reason $term $pin $port]
+            }
         }
-        puts $out "PIN\t$id\t$name\t[$pin is_driver]\t$load\t[join $periods ,]"
+        puts $out "PIN\t$id\t$name\t[$pin is_driver]\t$load\t$reason"
     }
     $pins finish
 }
