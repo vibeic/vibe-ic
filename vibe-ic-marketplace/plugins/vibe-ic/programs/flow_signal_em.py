@@ -1,0 +1,324 @@
+"""Signal-net electromigration from the routed extraction, against the PDK's own current limits.
+
+Every signal, clock and IO net is judged, wire segment by wire segment and via by via. The charge that
+one transition moves through an element of the extracted RC network is fixed by charge conservation: the
+supply voltage times the capacitance on its far side from the driver, whatever the waveform. The current averaged over
+one direction, the quantity the foundry limits for a bi-directional current (GF180MCU DRM 14.2.1), is
+that charge times the number of full cycles per second.
+
+Every choice that is not known exactly is taken on the high side: a net completes one full cycle in
+every period of the fastest clock that reaches it (a data net does at most half of that without
+glitches), each neighbour adds its coupling charge at its own rate in the same direction, an element
+also carries the whole capacitance of its near node, a net with several drivers takes the worst one,
+and an element inside a loop carries the whole net. A routed shape carries the largest current of the
+elements that end inside it, and the whole net when none does.
+"""
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+import csv
+import json
+import math
+import re
+from pathlib import Path
+
+from librelane.state import DesignFormat
+from librelane.steps import Step, StepError, StepException
+from librelane.steps.openroad import RCX, OpenROADStep
+
+from em_current_density_check import current_limits_by_kind, judge_em_corners
+
+RCX_RULESETS = [variable for variable in RCX.config_vars if variable.name == "RCX_RULESETS"]
+
+
+def read_nets(text: str) -> tuple[list[dict], float | None]:
+    """The routed nets written by signal_net_currents.tcl and the fastest clock rate in Hz."""
+    lines = text.splitlines()
+    if not lines or lines[-1] != "END":
+        raise StepException("NOT_MEASURED: the signal-net report is truncated")
+    nets, clocks = [], []
+    for line in lines[:-1]:
+        kind, *fields = line.split("\t")
+        if kind == "CLOCK":
+            clocks.append(float(fields[1]))
+        elif kind == "NET":
+            nets.append({"id": fields[0], "name": fields[1].replace("\\", ""), "special_wires": int(fields[2]),
+                         "shapes": [], "elements": [], "pins": []})
+        elif kind in ("WIRE", "VIA"):
+            nets[-1]["shapes"].append({"layer": fields[0], "cuts": int(fields[1]), "size": float(fields[2]),
+                                       "box": tuple(map(int, fields[3:7]))})
+        elif kind == "RC":
+            nets[-1]["elements"].append((fields[0], fields[1], int(fields[2]), int(fields[3])))
+        elif kind == "PIN":
+            periods = [float(value) for value in fields[4].split(",") if value]
+            nets[-1]["pins"].append({"node": fields[0], "name": fields[1].replace("\\", ""), "driver": fields[2] == "1",
+                                     "load": None if fields[3] == "none" else float(fields[3]),
+                                     "periods": [value for value in periods if value > 0]})
+        else:
+            raise StepException(f"NOT_MEASURED: unknown signal-net record {kind}")
+    clocks = [period for period in clocks if math.isfinite(period) and period > 0]
+    return nets, 1 / min(clocks) if clocks else None
+
+
+def read_capacitances(text: str) -> dict[str, tuple[dict, list]]:
+    """{net name: ({node: ground F}, [(node, neighbour node, F)])} with nodes named as SPEF names them."""
+    scale = re.search(r"^\*C_UNIT\s+(\S+)\s+([PF])F\s*$", text, re.M)
+    if not scale:
+        raise StepException("NOT_MEASURED: the extraction states no capacitance unit")
+    farad = float(scale[1]) * (1e-12 if scale[2] == "P" else 1e-15)
+    names = {number: name.replace("\\", "") for number, name in re.findall(r"^(\*\d+) (\S+)$", text, re.M)}
+
+    def node(token):
+        base, colon, tail = token.partition(":")
+        return names.get(base, base).replace("\\", "") + colon + tail
+
+    result, section, current = {}, None, None
+    for line in text.splitlines():
+        if line.startswith("*D_NET "):
+            current = result[node(line.split()[1])] = ({}, [])
+        elif line.startswith("*") and line.split()[0] in ("*CONN", "*CAP", "*RES", "*END"):
+            section = line.split()[0]
+        elif section == "*CAP" and line.strip():
+            _, first, *rest = line.split()
+            if len(rest) == 1:
+                current[0][node(first)] = current[0].get(node(first), 0.0) + float(rest[0]) * farad
+            else:
+                current[1].append((node(first), node(rest[0]), float(rest[1]) * farad))
+    return result
+
+
+def port_loads(sdc: str) -> dict[str, float]:
+    """External load in F of each port, from the constraints the tool wrote back in pF."""
+    loads: dict[str, dict[str, float]] = {}
+    for kind, value, port in re.findall(
+            r"^set_load\b.*?-(pin_load|wire_load)\s+(\S+)\s+\[get_ports \{(.+?)\}\]\s*$", sdc, re.M):
+        kinds = loads.setdefault(port.replace("\\", ""), {})
+        kinds[kind] = max(kinds.get(kind, 0.0), float(value) * 1e-12)
+    return {port: sum(kinds.values()) for port, kinds in loads.items()}
+
+
+def element_currents(net: dict, node_current: dict[str, float]) -> list[float]:
+    """One-direction average current in A of each RC element of one net."""
+    neighbours: dict[str, list[tuple[str, int]]] = {}
+    for index, (first, second, _, _) in enumerate(net["elements"]):
+        neighbours.setdefault(first, []).append((second, index))
+        neighbours.setdefault(second, []).append((first, index))
+    for node in node_current:
+        if node not in neighbours:
+            raise ValueError(f"node {node} is not in the extracted network")
+    total = sum(node_current.values())
+    drivers = [pin["node"] for pin in net["pins"] if pin["driver"]] or [pin["node"] for pin in net["pins"]]
+    if not drivers:
+        raise ValueError("the net has routed metal and no pin")
+    worst = [0.0] * len(net["elements"])
+    for root in dict.fromkeys(drivers):
+        if root not in neighbours:
+            raise ValueError("a driver is not in the extracted network")
+        # Depth first: an edge below which nothing reaches back above it is a bridge.
+        order, low, down, stack = {root: 0}, {root: 0}, {root: node_current.get(root, 0.0)}, [(root, -1, 0)]
+        while stack:
+            node, via, position = stack.pop()
+            if position < len(neighbours[node]):
+                stack.append((node, via, position + 1))
+                other, index = neighbours[node][position]
+                if index == via:
+                    continue
+                if other not in order:
+                    order[other] = low[other] = len(order)
+                    down[other] = node_current.get(other, 0.0)
+                    stack.append((other, index, 0))
+                elif order[other] <= order[node]:
+                    low[node] = min(low[node], order[other])
+                    worst[index] = total
+            elif stack:
+                above = stack[-1][0]
+                low[above] = min(low[above], low[node])
+                down[above] += down[node]
+                bridge = low[node] > order[above]
+                worst[via] = max(worst[via],
+                                 down[node] + node_current.get(above, 0.0) if bridge else total)
+        if len(order) != len(neighbours):
+            raise ValueError("the extracted network is not connected to its driver")
+    return worst
+
+
+def shape_currents(net: dict, node_current: dict[str, float]) -> list[tuple[dict, float]]:
+    """[(routed shape, one-direction average A)]; raises ValueError when the net cannot be solved."""
+    ends = sorted((x, y, current) for (_, _, x, y), current
+                  in zip(net["elements"], element_currents(net, node_current)))
+    columns, total, placed, result = [end[0] for end in ends], sum(node_current.values()), set(), []
+    for shape in net["shapes"]:
+        left, bottom, right, top = shape["box"]
+        inside = [index for index in range(bisect_left(columns, left), bisect_right(columns, right))
+                  if bottom <= ends[index][1] <= top]
+        placed.update(inside)
+        result.append((shape, max((ends[index][2] for index in inside), default=total)))
+    if len(placed) != len(ends):
+        raise ValueError("an extracted element ends outside the routed metal")
+    return result
+
+
+def judge(nets: list[dict], fastest: float | None, capacitances: dict, loads: dict[str, float],
+          voltage: float, limits: dict) -> tuple[list[dict], list[dict]]:
+    """(one row per judged net with its worst segment, the nets left unmeasured with the reason)."""
+    rate = {}
+    for net in nets:
+        periods = [period for pin in net["pins"] for period in pin["periods"]]
+        rate[net["name"]] = 1 / min(periods) if periods else fastest
+    owner = {pin["name"]: net["name"] for net in nets for pin in net["pins"]}
+    rows, unmeasured = [], []
+    for net in nets:
+        name = net["name"]
+        try:
+            if net["special_wires"]:
+                raise ValueError("the net is routed with special wires, which are not in the extraction")
+            if not net["shapes"]:
+                if sum(pin["node"].startswith("I") for pin in net["pins"]) > 1:
+                    raise ValueError("the net connects cell pins and has no routed metal")
+                rows.append({"net": name, "segments": 0})
+                continue
+            if rate[name] is None:
+                raise ValueError("no clock is defined, so the net has no switching rate")
+            if name not in capacitances:
+                raise ValueError("the net has routed metal and no extraction")
+            pins = {pin["name"]: pin["node"] for pin in net["pins"]}
+
+            def key(node):
+                slash = node.rpartition(":")
+                if node in pins:
+                    return pins[node]
+                if f"{slash[0]}/{slash[2]}" in pins:
+                    return pins[f"{slash[0]}/{slash[2]}"]
+                return "J" + slash[2] if slash[0] == name else None
+
+            def neighbour(node):
+                base, _, tail = node.rpartition(":")
+                return owner.get(node) or owner.get(f"{base}/{tail}") or (base if base in rate else None)
+
+            ground, coupling = capacitances[name]
+            current: dict[str, float] = {}
+
+            def add(node, amount):
+                current[node] = current.get(node, 0.0) + amount * voltage
+
+            for node, farad in ground.items():
+                if key(node) is None:
+                    raise ValueError(f"extraction node {node} is not on the net")
+                add(key(node), farad * rate[name])
+            for first, second, farad in coupling:
+                near, far = (first, second) if key(first) is not None else (second, first)
+                if key(near) is None:
+                    raise ValueError(f"extraction node {first} is not on the net")
+                other = rate.get(neighbour(far)) or max(fastest or 0.0, rate[name])
+                add(key(near), farad * (rate[name] + other))
+            for pin in net["pins"]:
+                if pin["load"] is None:
+                    raise ValueError(f"pin {pin['name']} has no Liberty capacitance")
+                add(pin["node"], (pin["load"] + loads.get(pin["name"], 0.0)) * rate[name])
+            if not all(map(math.isfinite, current.values())) or not sum(current.values()) > 0:
+                raise ValueError("the net has no finite extracted capacitance")
+            worst = None
+            for shape, amount in shape_currents(net, current):
+                layer, size, cuts = shape["layer"], shape["size"], shape["cuts"]
+                limit = limits.get(layer.lower())
+                if limit is None or not size > 0:
+                    raise ValueError(f"the PDK states no average current limit for {layer}")
+                allowed = limit["A_per_cut"] * cuts if "A_per_cut" in limit else limit["A_per_unit"] * size
+                percent = amount / allowed * 100
+                if worst is None or percent > worst["utilization_pct"]:
+                    worst = {"net": name, "segments": len(net["shapes"]), "rate_hz": rate[name],
+                             "layer": layer, "width_um_or_cut_area_um2": size, "cuts": cuts,
+                             "current_a": amount, "limit_a": allowed, "limit": limit["basis"],
+                             "utilization_pct": percent}
+            rows.append(worst)
+        except ValueError as exc:
+            unmeasured.append({"net": name, "reason": str(exc)})
+    return rows, unmeasured
+
+
+class SignalCurrentReport(OpenROADStep):
+    id = "VibeIC.SignalCurrentReport"
+    name = "Signal-net current density"
+    long_name = name
+    inputs = [DesignFormat.ODB]
+    outputs = []
+    config_vars = OpenROADStep.config_vars + RCX_RULESETS
+
+    def get_script_path(self):
+        return str(Path(__file__).with_name("signal_net_currents.tcl"))
+
+    def run(self, state_in, **kwargs):
+        root, corner = Path(self.step_dir).resolve(), self.config["DEFAULT_CORNER"]
+        rules = self.toolbox.filter_views(self.config, self.config["RCX_RULESETS"])
+        lefs = self.toolbox.filter_views(self.config, self.config["TECH_LEFS"], timing_corner="nom_")
+        if len(rules) != 1 or len(lefs) != 1:
+            raise StepException(f"NOT_MEASURED: signal-net EM needs one extraction rule file for {corner} "
+                                "and the nominal PDK technology LEF")
+        limits, unjudged = current_limits_by_kind(Path(lefs[0]).read_text(), self.config["PDK"])
+        from flow_power_basis import corner_libraries
+        voltages = [float(value) for path in corner_libraries(self.config, corner)
+                    if (value := self.toolbox.get_lib_voltage(str(path))) is not None]
+        if not voltages or not all(math.isfinite(value) and value > 0 for value in voltages):
+            raise StepException(f"NOT_MEASURED: supply voltage is missing for {corner}")
+        kwargs, env = self.extract_env(kwargs)
+        files = {name: root / name for name in ("signal_nets.tsv", "signal_nets.spef", "signal_nets.sdc")}
+        for path in files.values():
+            path.unlink(missing_ok=True)
+        env.update(RCX_RULESET=str(rules[0]), SIGNAL_EM_NETS=str(files["signal_nets.tsv"]),
+                   SIGNAL_EM_SPEF=str(files["signal_nets.spef"]), SIGNAL_EM_SDC=str(files["signal_nets.sdc"]))
+        views, metrics = super().run(state_in, env=env, corners=[corner], **kwargs)
+        nets, fastest = read_nets(files["signal_nets.tsv"].read_text())
+        rows, unmeasured = judge(nets, fastest, read_capacitances(files["signal_nets.spef"].read_text()),
+                                 port_loads(files["signal_nets.sdc"].read_text()), max(voltages), limits)
+        routed = [row for row in rows if row["segments"]]
+        routed.sort(key=lambda row: -row["utilization_pct"])
+        fields = ["net", "segments", "rate_hz", "layer", "width_um_or_cut_area_um2", "cuts",
+                  "current_a", "limit_a", "limit", "utilization_pct"]
+        with (root / "signal_em.csv").open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fields)
+            writer.writeheader()
+            writer.writerows(routed)
+        over = [row for row in routed if row["utilization_pct"] > 100]
+        summary = {"corner": corner, "voltage_v": max(voltages), "fastest_clock_hz": fastest,
+                   "signal_nets": len(nets), "judged_nets": len(routed),
+                   "judged_segments": sum(row["segments"] for row in routed),
+                   "nets_without_routed_metal": [row["net"] for row in rows if not row["segments"]],
+                   "unmeasured_nets": unmeasured, "limits": limits, "published_limits_not_judged": unjudged,
+                   "limits_not_published": [kind for kind in ("RMS", "PEAK")
+                                            if not any(item.endswith(kind) for item in unjudged)],
+                   "violations": over, "worst": routed[:20]}
+        (root / "signal_em.json").write_text(json.dumps(summary, indent=2) + "\n")
+        result = {"signal_em_judged_nets": len(routed), "signal_em_judged_segments": summary["judged_segments"],
+                  "signal_em_unmeasured_nets": len(unmeasured)}
+        complete = bool(routed) and not unmeasured and not unjudged
+        if complete or over:
+            result.update(em_violations=len(over), em_worst_utilization_pct=routed[0]["utilization_pct"])
+        elif routed:
+            result["signal_em_partial_worst_utilization_pct"] = routed[0]["utilization_pct"]
+        return views, {**metrics, **result}
+
+
+def measure_corners(step: Step, state_in, corners, temperatures, basis, derating, design_temperature) -> dict:
+    """``signal_em_*`` metrics over the supply-analysis corners, judged as the supply nets are."""
+    from flow_ir_corners import _run_native
+    measured, metrics = {}, {}
+    for corner in corners:
+        directory = Path(step.step_dir).resolve() / corner / "signal_nets"
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            emitted = _run_native(step, SignalCurrentReport, step.config.copy(DEFAULT_CORNER=corner),
+                                  state_in, {}, directory)[0]
+        except (StepException, StepError) as exc:
+            step.warn(f"Signal-net EM is not measured at {corner}: {exc}")
+            continue
+        for name, value in emitted.items():
+            if name.startswith("em_"):
+                measured[f"{name}__corner:{corner}"] = value
+                metrics[f"signal_{name}__corner:{corner}"] = value
+            elif name.startswith("signal_em_"):
+                metrics[f"{name}__corner:{corner}"] = value
+    judged = judge_em_corners(measured, corners, temperatures, basis, derating, design_temperature)
+    for name in ("em_violations", "em_worst_utilization_pct", "em_derated_worst_utilization_pct"):
+        if name in judged:
+            metrics[f"signal_{name}"] = judged[name]
+    return metrics

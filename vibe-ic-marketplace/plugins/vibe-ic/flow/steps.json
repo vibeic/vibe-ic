@@ -4579,10 +4579,23 @@
           "unit": "count",
           "when": "ic or hard_ip",
           "source": {
-            "file": "programs/flow_em_corners.py",
-            "note": "Signal, clock and IO nets over the PDK's own published current limit. The other checks of this row cover the power and ground nets only: check_current_density solves the supply grid."
+            "file": "programs/flow_signal_em.py",
+            "note": "Signal, clock and IO nets with a routed segment or via above the PDK's own average current limit (the bi-directional value where the PDK publishes one), from the extracted capacitances, the Liberty pin loads and the clock rate (flow_signal_em.py). Per corner: signal_nets/signal_em.json and signal_em.csv."
           },
-          "missing": "Signal-net electromigration is not measured: only the power and ground nets were solved. The routed signal, clock and IO nets have no current-density result against the PDK limits."
+          "missing": "Signal-net electromigration is not measured on every routed signal, clock and IO net at every corner; signal_nets/signal_em.json of each corner names the unmeasured nets and any published RMS or peak limit that is not judged."
+        },
+        {
+          "metric": "signal_em_derated_worst_utilization_pct",
+          "operator": "<=",
+          "limit": 100,
+          "unit": "%",
+          "when": "ic or hard_ip",
+          "source": {
+            "file": "programs/flow_signal_em.py",
+            "note": "Worst utilization of any routed signal segment or via against its limit at the corner's own temperature, derated above the PDK's temperature basis as for the supply nets (em_derated_worst_utilization_pct)."
+          },
+          "limit_note": "100% of the PDK limit, without an added margin.",
+          "missing": "No signal-net result at every corner, or a corner above the PDK's temperature basis has no derating law or no temperature."
         }
       ],
       "legacy_id": {

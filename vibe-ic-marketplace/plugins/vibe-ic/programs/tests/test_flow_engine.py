@@ -1119,7 +1119,8 @@ def test_real_structured_routes_keep_bounded_closure_and_full_physical_windows(
               "glitch__margin_violation__count": 0}),
             ("candidate_electromigration", ["VibeIC.EMCorners"],
              {"em_violations": 0, "em_worst_utilization_pct": 100, "em_corners_above_pdk_basis": 0,
-              "em_derated_worst_utilization_pct": 100, "signal_em_violations": 0}),
+              "em_derated_worst_utilization_pct": 100, "signal_em_violations": 0,
+              "signal_em_derated_worst_utilization_pct": 100}),
         ):
             row = next(row for row in selected if row["name"] == name)
             assert engine.choose_tool(row["tool"], features)["steps"] == native_steps
@@ -1278,9 +1279,10 @@ def test_unconditional_native_limits_need_no_materialized_feature(materialized_a
         features['always'] = True
     observed = engine.measure(row['checks'],
         {'em_violations': 1, 'em_worst_utilization_pct': 101, 'em_corners_above_pdk_basis': 0,
-         'em_derated_worst_utilization_pct': 101, 'signal_em_violations': 1}, {}, features)
-    assert [item['status'] for item in observed] == ['FAIL', 'FAIL', 'PASS', 'FAIL', 'FAIL']
-    assert [item['limit'] for item in observed] == [0, 100, 0, 100, 0]
+         'em_derated_worst_utilization_pct': 101, 'signal_em_violations': 1,
+         'signal_em_derated_worst_utilization_pct': 101}, {}, features)
+    assert [item['status'] for item in observed] == ['FAIL', 'FAIL', 'PASS', 'FAIL', 'FAIL', 'FAIL']
+    assert [item['limit'] for item in observed] == [0, 100, 0, 100, 0, 100]
 
 
 @pytest.mark.parametrize('features', [{'ic': True, 'hard_ip': False}, {'ic': False, 'hard_ip': True}])
@@ -1290,12 +1292,13 @@ def test_power_net_em_alone_leaves_the_row_not_measured(features):
     supplies = {'em_violations': 0, 'em_worst_utilization_pct': 59.18, 'em_corners_above_pdk_basis': 0,
                 'em_derated_worst_utilization_pct': 59.18}
     for signal, status in ((None, 'NOT_MEASURED'), (0, 'PASS'), (1, 'FAIL')):
-        metrics = supplies if signal is None else {**supplies, 'signal_em_violations': signal}
+        metrics = supplies if signal is None else {**supplies, 'signal_em_violations': signal,
+            'signal_em_derated_worst_utilization_pct': 100 + signal}
         observed = engine.measure(row['checks'], metrics, {}, features)
-        assert [item['status'] for item in observed] == ['PASS'] * 4 + [status]
+        assert [item['status'] for item in observed] == ['PASS'] * 4 + [status] * 2
         assert engine.evaluate(engine.ToolResult(True, 0), observed) == status
     observed = engine.measure(row['checks'], supplies, {}, features)
-    assert 'Signal-net electromigration is not measured' in observed[-1]['missing']
+    assert 'Signal-net electromigration is not measured' in observed[-2]['missing']
 
 
 def test_em_corners_above_the_pdk_basis_leave_the_row_not_measured_with_the_reason():
@@ -1304,7 +1307,7 @@ def test_em_corners_above_the_pdk_basis_leave_the_row_not_measured_with_the_reas
     observed = engine.measure(row['checks'], {'em_violations': 0, 'em_worst_utilization_pct': 25.35},
                               {}, {'ic': True, 'hard_ip': False})
     # No derating law for the hot corner: neither the basis check nor the derated result is measured.
-    assert [item['status'] for item in observed] == ['PASS', 'PASS'] + ['NOT_MEASURED'] * 3
+    assert [item['status'] for item in observed] == ['PASS', 'PASS'] + ['NOT_MEASURED'] * 4
     assert 'temperature basis' in observed[2]['missing']
     assert engine.evaluate(engine.ToolResult(True, 0), observed) == 'NOT_MEASURED'
 

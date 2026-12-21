@@ -1084,6 +1084,51 @@ def native_limits(text: str, margin: float = _DEFAULT_MARGIN,
     return "".join(result)
 
 
+_ACDENS_RE = re.compile(
+    r"^\s*ACCURRENTDENSITY\s+(AVERAGE|RMS|PEAK)\s+(?:([0-9.eE+\-]+)\s*;)?",
+    re.MULTILINE | re.IGNORECASE)
+
+
+def current_limits_by_kind(text: str, pdk_name: Optional[str] = None
+                           ) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """({layer: limit for the average of one direction of a signal current}, published limits not judged).
+
+    The PDK's own AC AVERAGE limit applies where it publishes one. A layer with only the DC limit is
+    held to that: a one-directional current is the harder case, so this is never the looser reading.
+    A per-cut layer (see native_jmax_table) takes its bi-directional value from the same cited table;
+    the LEF scalar must agree with it. RMS, PEAK and frequency-table limits are returned by name."""
+    table, _ = native_jmax_table(text, pdk_name)
+    registry = json.loads(_PDK_REGISTRY.read_text())
+    selected = next((row for row in registry.get("pdks", []) if row.get("name") == pdk_name), {})
+    cited = {name.lower(): row for name, row in
+             ((selected.get("em_current_limits") or {}).get("layers") or {}).items()}
+    limits: Dict[str, Dict[str, Any]] = {}
+    unjudged: List[str] = []
+    for block in _LAYER_BLOCK_RE.finditer(text):
+        name, average = block.group(1).lower(), None
+        for kind, value in _ACDENS_RE.findall(block.group(2)):
+            if kind.upper() == "AVERAGE" and _positive(value) is not None:
+                average = float(value)
+            else:
+                unjudged.append(f"{block.group(1)} ACCURRENTDENSITY {kind.upper()}")
+        row = table.get(name)
+        if row is None:
+            if average is not None and "ROUTING" in (_TYPE_RE.findall(block.group(2)) or [""])[0].upper():
+                limits[name] = {"A_per_unit": average * 1e-3, "basis": "LEF ACCURRENTDENSITY AVERAGE"}
+        elif row.get("jmax_per_cut_A") is not None:
+            both_ways = _positive(cited.get(name, {}).get("bidirectional_mA_per_cut"))
+            if both_ways is not None and average is not None and not math.isclose(both_ways, average):
+                raise ValueError(f"the cited bi-directional limit of {block.group(1)} differs from the LEF")
+            limits[name] = ({"A_per_cut": both_ways * 1e-3, "basis": "bi-directional, per cut"} if both_ways
+                            else {"A_per_cut": row["jmax_per_cut_A"], "basis": "unidirectional, per cut"})
+        elif average is not None:
+            limits[name] = {"A_per_unit": average * 1e-3, "basis": "LEF ACCURRENTDENSITY AVERAGE"}
+        else:
+            per_unit = row.get("jmax_per_width_A_per_um") if row["kind"] == "routing" else row["jmax_areal_A_per_um2"]
+            limits[name] = {"A_per_unit": per_unit, "basis": "LEF DCCURRENTDENSITY AVERAGE"}
+    return limits, unjudged
+
+
 def pdk_em_basis_temperature_c(lef_text: str, pdk_name: Optional[str]) -> Optional[float]:
     """Junction temperature at which the selected PDK publishes its current-density limits."""
     authority = native_jmax_table(lef_text, pdk_name)[1]
