@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from contextlib import suppress
+import functools
 import gzip
 import hashlib
 import heapq
@@ -1612,11 +1613,23 @@ def _victim_inputs(cell, drv, target_low, plan, pins):
 
 
 def victim_kept_inputs(case, spef, libs, ports):
-    """The victim driver's in-deck inputs that the distributed deck (deck()) keeps wired: [] for a case without
-    a full-load deck, a declared-drive victim, or a driver whose inputs are all split."""
+    """Only the pins wired in this scenario contribute to its screen capacitance."""
+    if "hold_scenario" in case:
+        return case["hold_scenario"]["kept"]
+    scenarios = victim_hold_scenarios(case, spef, libs, ports)
+    return scenarios[0][1] if scenarios else []
+
+
+def victim_hold_scenarios(case, spef, libs, ports):
+    """[(plan, kept)] of the victim driver (hold_scenarios) for a case with a full-load deck whose driver has inputs
+    on the deck's wired nets; [] otherwise (a declared-drive victim, no such input)."""
+    if not case.get("endpoint_gaps"):
+        return []
     nets = spef["nets"]
-    drv = nets[case["net"]]["driver"]
-    if not case.get("endpoint_gaps") or drv.get("declared_ohm"):
+    drv = (nets.get(case["net"]) or {}).get("driver")
+    if not drv:
+        return []  # deck_gap diagnoses a missing driver
+    if drv.get("declared_ohm"):
         return []
     stepped = stepped_aggressors(case, spef, libs, ports)
     wired = [net for net in [case["net"]] + [a["net"] for a in case["aggressors"]] if net not in stepped]
@@ -1625,8 +1638,80 @@ def victim_kept_inputs(case, spef, libs, ports):
     if not pins:
         return []
     _, cell = _cell(libs, drv["cell"])
-    plan, _ = _victim_plan(cell, drv, case["state"] == "low", netlist_ties(spef, libs, drv), case.get("holding_vectors"))
-    return _victim_inputs(cell, drv, case["state"] == "low", plan, pins)[1]
+    return hold_scenarios(cell, drv, case["state"] == "low", netlist_ties(spef, libs, drv), case.get("holding_vectors"),
+                          pins)
+
+
+def hold_scenarios(cell, drv, target_low, ties, vectors, pins):
+    """Every logically consistent way the victim driver holds its output while the deck's aggressors switch, as
+    [(plan, kept)]: first the plan of _victim_plan with its kept inputs (the deck's default), then one scenario per
+    prime implicant of "output = held level" over the untied inputs (_held_implicants) that leaves at least one
+    in-deck input (`pins`) free: those inputs stay on their nets and switch with them (the gate path into the held
+    output), the implicant's inputs are pinned, and every other input takes the levels of the weakest measured
+    holding vector that agrees with the implicant (all 0 without measured vectors). An implicant that leaves no
+    in-deck input free is a static hold, held at least as weakly by the weakest vector; of the scenarios with the
+    same free inputs only the weakest hold is kept, and a scenario equal to an earlier one is not repeated.
+    A sequential driver, a tie conflict, or a driver with no in-deck input has only the first scenario."""
+    plan, conflict = _victim_plan(cell, drv, target_low, ties, vectors)
+    free, kept = _victim_inputs(cell, drv, target_low, plan, pins)
+    scenarios = [(plan, kept)]
+    if conflict or not free or not plan or plan.get("sequential") or "static" not in plan:
+        return scenarios
+    known = [] if not vectors or any(ohm is None for _, ohm in vectors) else [
+        (ohm, values) for values, ohm in vectors if all(values.get(p, v) == v for p, v in (ties or {}).items())]
+    weakest = {}
+    for implicant in _held_implicants(cell, drv["pin"], 0 if target_low else 1, ties):
+        toggling = tuple(p for p in free if p not in implicant)
+        if not toggling:
+            continue
+        matching = [(ohm, values) for ohm, values in known if all(values.get(p) == v for p, v in implicant.items())]
+        ohm, values = max(matching, key=lambda item: item[0]) if matching else (None, {})
+        static = {p: values.get(p, 0) for p in plan["static"]}
+        static.update(ties or {})
+        static.update(implicant)
+        if toggling not in weakest or (ohm is not None and (weakest[toggling][0] is None or ohm > weakest[toggling][0])):
+            weakest[toggling] = (ohm, static)
+    for toggling, (_, static) in weakest.items():
+        if not any(set(k) == set(toggling) and all(other["static"].get(p) == v for p, v in static.items()
+                                                    if p not in toggling) for other, k in scenarios):
+            scenarios.append(({"static": static, "clock": None}, list(toggling)))
+    return scenarios
+
+
+def _held_implicants(cell, pin_name, target, ties):
+    """The prime implicants of "`pin_name` = `target`" (and the output enabled, for a three-state pin) over the
+    cell's untied inputs, each as {pin: level}; [] for a sequential cell, more than 8 untied inputs, or a function
+    that cannot be evaluated."""
+    pin = cell["pins"].get(pin_name) or {}
+    inputs = sorted(p for p, a in cell["pins"].items() if a["direction"] in ("input", "inout") and p != pin_name)
+    fixed = tuple(sorted((p, v) for p, v in (ties or {}).items() if p in inputs))
+    free = tuple(p for p in inputs if p not in dict(fixed))
+    if (not pin.get("function") or len(free) > 8
+            or any(isinstance(s, dict) for k, s in cell["state"].items() if k != "_names")):
+        return []
+    return [{p: v for p, v in zip(free, cube) if v is not None}
+            for cube in _prime_cubes(pin["function"], pin.get("three_state"), free, fixed, target)]
+
+
+@functools.lru_cache(maxsize=None)
+def _prime_cubes(function, three_state, free, fixed, target):
+    """Prime implicant cubes (one level or None per `free` input) of the held condition (see _held_implicants)."""
+    try:
+        holds = []
+        for vector in itertools.product((0, 1), repeat=len(free)):
+            values = {**dict(fixed), **dict(zip(free, vector))}
+            holds.append(evaluate(function, values) == target
+                         and (not three_state or evaluate(three_state, values) == 0))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return ()
+    n = len(free)
+
+    def covered(cube):
+        return all(holds[sum(bit << (n - 1 - i) for i, bit in enumerate(vector))]
+                   for vector in itertools.product(*[(0, 1) if v is None else (v,) for v in cube]))
+    implicants = {cube for cube in itertools.product((None, 0, 1), repeat=n) if covered(cube)}
+    return tuple(cube for cube in itertools.product((None, 0, 1), repeat=n) if cube in implicants and not any(
+        cube[:i] + (None,) + cube[i + 1:] in implicants for i in range(n) if cube[i] is not None))
 
 
 def netlist_ties(spef, libs, driver):
@@ -1907,6 +1992,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         # the output at the held value whatever they do, under the plan's static inputs (checked jointly).
         free, kept = _victim_inputs(cell, drv, target_low, plan,
                                     (loads.get(drv.get("inst"), (None, {}))[1] if full_loads else {}))
+        scenario = case.get("hold_scenario")  # another hold scenario of the driver (hold_scenarios, settle)
+        if scenario is not None and full_loads:
+            plan, kept = {"static": dict(scenario["static"]), "clock": None}, list(scenario["kept"])
+            lines.append(f"* hold_scenario {drv.get('inst')}: "
+                         f"{','.join(f'{p}={v}' for p, v in sorted(plan['static'].items()) if p not in kept)}")
         if free:
             split = [p for p in free if p not in kept]
             notes = ([f"real {','.join(kept)}: cannot change the held output (Liberty function)"] if kept else []) + (
@@ -2553,8 +2643,38 @@ def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate, risin
 
 
 
-def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd, *args,
-                  **options):
+def worst_hold_scenario(case, scenarios, simulate):
+    """Run the complete screen and decision path per hold. Keep a definite failure even after a missing result."""
+    records, passes, times = [], [], {}
+    selected = None
+    for index, (plan, kept) in enumerate(scenarios):
+        hold = {"static": plan["static"], "kept": kept}
+        result = simulate(index, {**case, "hold_scenario": hold} if index else case)
+        probe = dict(case)
+        _decide(probe, result)
+        verdict = probe["verdict"]
+        standard = result.get("standard_b") or {}
+        levels = result.get("receivers_level_v") or {}
+        records.append({**hold, "verdict": verdict, "tier": standard.get("tier"),
+                        "levels_v": levels, "decks": standard.get("decks")})
+        passes.extend(result.get("passes", []))
+        for name, elapsed in result.get("stage_seconds", {}).items():
+            times[name] = times.get(name, 0) + elapsed
+        ratio = max((levels.get(f"{r['inst']}/{r['pin']}", 0) / r["margin_v"] for r in case["receivers"]
+                     if r["margin_v"] > 0), default=0)
+        rank = (verdict == "FAIL", verdict == "NOT_MEASURED", bool(probe.get("bound_exceeded")),
+                standard.get("tier") != "screen", ratio)
+        if selected is None or rank > selected[0]:
+            selected = rank, index, result
+        if verdict == "FAIL":
+            break
+    _, chosen, result = selected
+    return {**result, "passes": passes, "stage_seconds": times, "hold_scenarios": records,
+            "hold_scenario_decided": chosen}
+
+
+def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
+                  *args, **options):
     """`_simulate_case`, and when its transistor deck of an IO-cell aggressor never completes (ngspice's own
     convergence aids are used first, inside it), the same case once more with each such aggressor modelled at its
     output pin by the cell's Liberty: a PWL edge at the library's output slew through its drive resistance, the
@@ -5084,7 +5204,22 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         gap = deck_gap(case, spef, libs, ports)
         if gap:
             return {"error": gap, "reason": "no_deck"}
-        execute = bounded(unbounded_run, None if seconds is None else time.monotonic() + seconds)
+        scenarios = victim_hold_scenarios(case, spef, libs, ports)
+        deadline = None if seconds is None else time.monotonic() + seconds
+
+        def simulate_scenario(index, variant):
+            directory = deck_dir / f"hold_scenario_{index}" if index else deck_dir
+            return run_scenario(variant, context, number, directory, submit_idle, deadline,
+                                found, view_seconds if index == 0 else 0.0, index == 0)
+
+        if len(scenarios) < 2:
+            return simulate_scenario(0, case)
+        return worst_hold_scenario(case, scenarios, simulate_scenario)
+
+    def run_scenario(case, context, number, deck_dir, submit_idle, deadline, found, view_seconds, shadow_enabled):
+        key, spef, libs, slews = context
+        place, cells_path, models_path, ports = found
+        execute = bounded(unbounded_run, deadline)
         timing = {"spice_views": view_seconds, "deck_generation": 0.0, "ngspice": 0.0, "waveform_read": 0.0}
 
         def run(argv, cwd, account=timing):
@@ -5108,6 +5243,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                  start_delay=start_delay, numerics=numerics)
 
         def record_shadow(*args, **options):
+            if not shadow_enabled:
+                return
             # A shadow diagnostic never changes the row: any failure inside it is the shadow's NOT_MEASURED.
             try:
                 shadow_diagnostics(*args, **options)
