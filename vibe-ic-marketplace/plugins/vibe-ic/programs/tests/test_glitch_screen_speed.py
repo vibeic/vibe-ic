@@ -203,7 +203,7 @@ def test_the_split_screen_is_the_screen_only_where_it_clears_with_the_band(monke
         calls.append(options.get("split", False))
         return _screen_of(value if options.get("split") else 0.9)
     monkeypatch.setattr(glitch, "full_network_screen", screen)
-    got, cleared = glitch.screen_tier(_policy_case(copies), {}, [], {}, {}, tmp_path, None, {}, None, GUARDS, 3.0)
+    got, cleared = glitch._liberty_screen(_policy_case(copies), {}, [], {}, {}, tmp_path, None, {}, None, GUARDS, 3.0)
     assert calls == ([True] if quick_decides else ([True, False] if copies >= glitch.SCREEN_SPLIT_COPIES else [False]))
     assert cleared == quick_decides and (got.get("screen_decks") is not None) == quick_decides
 
@@ -233,7 +233,7 @@ def test_a_split_screen_error_takes_the_one_deck_screen(monkeypatch, tmp_path):
         calls.append(options.get("split", False))
         return {"error": "screen: x"} if options.get("split") else _screen_of(0.3)
     monkeypatch.setattr(glitch, "full_network_screen", screen)
-    got, cleared = glitch.screen_tier(_policy_case(12), {}, [], {}, {}, tmp_path, None, {}, None, GUARDS, 3.0)
+    got, cleared = glitch._liberty_screen(_policy_case(12), {}, [], {}, {}, tmp_path, None, {}, None, GUARDS, 3.0)
     assert calls == [True, False] and cleared and "screen_decks" not in got
 
 

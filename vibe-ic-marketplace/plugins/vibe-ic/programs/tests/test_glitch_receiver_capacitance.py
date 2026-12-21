@@ -1,6 +1,6 @@
 """IO-cell receiver capacitance for Step 70: measured with ngspice, least value taken, and used only where it makes the
 step stricter (the tier-1 and tier-1.5 bounds at the steeper edges, extra legal decision samples). The pad exclusion,
-the screen and every decision sample stay exactly as without it."""
+the Liberty screen and every decision sample stay exactly as without it."""
 import copy
 import re
 from pathlib import Path
@@ -76,7 +76,7 @@ def test_the_receiver_capacitance_is_the_least_incremental_capacitance_over_vect
         return (1 + k) * (7e-15 if 3.0 <= v < 3.1 else 10e-15 + 5e-15 * v / VDD)
     run, calls = _fake_ngspice(cap)
     found = _measure(tmp_path, run)[("PADIN", "A")]
-    assert len(calls) == 4 and found["vectors"] == 2  # a fast and a quasi-static ramp, OE in both states
+    assert len(calls) == 8 and found["vectors"] == 2  # a fast and a quasi-static ramp, OE in both states
     assert abs(found["min_f"] - 7e-15) < 0.01e-15 and found["min_f"] == found["step_min_f"]  # per native step
     assert abs(found["max_f"] - 2 * 15e-15) < 0.05e-15
     assert found["liberty_f"] == 38e-15
@@ -120,7 +120,7 @@ def test_only_the_vectors_that_hold_the_three_state_outputs_off_are_measured(tmp
     models.write_text("* models\n")
     found = glitch.receiver_capacitance(libs, cells, models, glitch.cell_devices(CELL, "VDD", "VSS"),
                                         {("PADIN", "A")}, "VDD", "VSS", tmp_path / "work", run)[("PADIN", "A")]
-    assert found["vectors"] == 1 and len(calls) == 2
+    assert found["vectors"] == 1 and len(calls) == 4
     assert all(re.search(r"^X1 p 0 x_Y vdd 0 PADIN$", text, re.M) for text in calls)  # OE = 0: PAD output off
 
 
@@ -265,13 +265,15 @@ def test_without_a_measured_run_tiers_one_and_one_and_a_half_are_mains(tmp_path)
     assert result["measured_edges"]["cases"] == 0
 
 
-def _decision(levels, legal, measured=None):
+def _decision(levels, legal, measured=None, io=None):
     """Main's window tier, then the decision tier, with native levels per sample (all-aligned, window centres,
     linear worst all, linear worst window); `measured` adds the measured-capacitance run's windows."""
     from test_glitch_standard_b import ILLEGAL, LEGAL, SCREEN, TEST_ONLY, _case, _level, _windows
     spef, slews = _windows()
     if measured is not None:
         slews = {**slews, "_measured": {**slews, "_windows": measured}}
+    if io is not None:
+        slews = {**slews, "_io_measured": {**slews, "_windows": io}}
     case = _case()
     aligned = _level(levels[0], LEGAL if legal[0] else ILLEGAL)
     seen = []
@@ -321,6 +323,43 @@ def test_main_decision_samples_stay_and_the_measured_windows_only_add_legal_ones
     stock, _ = _decision([0.80, 0.85, 0.90, 0.94], (True,) * 4)
     head, _ = _decision([0.80, 0.85, 0.90, 0.94], (True,) * 4, WIDER)
     assert head["verdict"] == stock["verdict"] == "PASS"
+
+
+def test_mixed_sta_preserves_the_io_only_edge_at_the_bound(tmp_path):
+    from test_glitch_noise import engine, library, pdk_holding, spef
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    stock = {"u_agg/Y": (2e-10, 2e-10), "_unannotated": set()}
+    io = {"u_agg/Y": (132.710e-12, 132.710e-12)}
+    full = {"u_agg/Y": (132.734e-12, 132.734e-12)}
+
+    def check(name, **runs):
+        # A failed linear deck cannot rescue an unresolved early bound.
+        _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / name, pdk_holding(5774),
+                                            {**stock, **runs}, deck_run=lambda *_: None)
+        return next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+
+    old = check("old", _measured=io)
+    all_pins = check("full", _measured=full)
+    mixed = check("mixed", _measured=full, _io_measured=io)
+    assert old["measured_edge_bound"]["nodes"]["u_rcv:A"] > 1.5
+    assert all_pins["verdict"] == "PASS" and all_pins["reason"] == "bound"
+    assert mixed["verdict"] == old["verdict"] == "NOT_MEASURED"
+    assert mixed["measured_edge_bound"] == old["measured_edge_bound"]
+    assert glitch._measured_edges(mixed, screen=True)["aggressors"][0]["ramp_s"] == (
+        glitch._measured_edges(all_pins)["aggressors"][0]["ramp_s"])
+    assert check("reversed", _measured=io, _io_measured=full)["measured_edge_bound"] == old["measured_edge_bound"]
+    assert check("fallback", _io_measured=io)["measured_edge_bound"] == old["measured_edge_bound"]
+
+
+def test_either_measured_union_preserves_a_legal_failure():
+    args = [0.80, 0.85, 1.20, 0.90], (True, True, False, True)
+    incomplete = {"a": {"rise": None}, "b": {"rise": (3e-9, 4e-9)}}
+    only, offsets = _decision(*args, incomplete)
+    assert only["verdict"] == "NOT_MEASURED"
+    for full, io in ((incomplete, WIDER), (WIDER, incomplete), (None, WIDER)):
+        case, seen = _decision(*args, full, io)
+        assert seen == offsets and case["verdict"] == "FAIL"
+        assert case["standard_b"]["decided_by"] == "linear_worst_all"
 
 
 def test_the_sta_liberty_copy_is_all_or_nothing_and_names_what_it_could_not_write(tmp_path):
@@ -390,7 +429,7 @@ def _flow_owner(tmp_path):
     return owner, netlist
 
 
-@pytest.mark.parametrize("mode", ["measured", "run_failed", "not_written", "nothing_measured"])
+@pytest.mark.parametrize("mode", ["measured", "run_failed", "not_written", "nothing_measured", "mixed", "mixed_failed"])
 def test_the_step_falls_back_to_the_liberty_run_alone_and_says_why(tmp_path, monkeypatch, mode):
     pytest.importorskip("librelane")
     from flow_ic_checks import DesignFormat, GlitchNoise
@@ -404,7 +443,9 @@ def test_the_step_falls_back_to_the_liberty_run_alone_and_says_why(tmp_path, mon
         runs.append(list(paths))
         if list(paths) == ["cells.lib"]:
             return dict(liberty_run)
-        return {} if mode == "run_failed" else {"u1/Y": (5e-11, 5e-11), "_windows": {}}
+        if list(paths) == ["io.lib"]:
+            return {"u1/Y": (4e-11, 4e-11), "_windows": {}}
+        return {} if mode in ("run_failed", "mixed_failed") else {"u1/Y": (5e-11, 5e-11), "_windows": {}}
 
     def analyze(path, libraries, run, directory, characterization, slews, **kwargs):
         seen["slews"] = slews
@@ -414,13 +455,19 @@ def test_the_step_falls_back_to_the_liberty_run_alone_and_says_why(tmp_path, mon
                                                                "voltage": 5.0, "time_s": 1e-9, "cap_f": 1e-12})
     monkeypatch.setattr(glitch, "characterizer", lambda *args: (lambda receivers, drivers: ({}, {}, {})))
     monkeypatch.setattr(glitch, "read_spef", lambda path: {"nets": {}})
-    monkeypatch.setattr(glitch, "switching_pad_pins", lambda *args: {("PADIN", "A")})
+    monkeypatch.setattr(glitch, "switching_receiver_pins", lambda *args: {("PADIN", "A")})
     monkeypatch.setattr(glitch, "spice_views", lambda *args: (str(views), str(views), {}))
     monkeypatch.setattr(glitch, "receiver_capacitance", lambda *args: (
         {} if mode == "nothing_measured" else {("PADIN", "A"): {"min_f": 6e-15}}))
     monkeypatch.setattr(glitch, "receiver_libraries", lambda libs, key, caps, directory: (
         (None, "the Liberty copy could not state PADIN/A in cells.lib") if mode == "not_written"
         else (["measured.lib"], None)))
+    if mode.startswith("mixed"):
+        caps = {("PADIN", "A"): {"min_f": 6e-15}, ("INV", "A"): {"min_f": 2e-15}}
+        monkeypatch.setattr(glitch, "switching_receiver_pins", lambda *args: set(caps))
+        monkeypatch.setattr(glitch, "receiver_capacitance", lambda *args: caps)
+        monkeypatch.setattr(glitch, "receiver_libraries", lambda libs, key, values, directory: (
+            ["io.lib" if set(values) == {("PADIN", "A")} else "measured.lib"], None))
     monkeypatch.setattr(glitch, "sta_slews", sta_slews)
     monkeypatch.setattr(glitch, "analyze_corner", analyze)
     import sdc_environment
@@ -429,6 +476,12 @@ def test_the_step_falls_back_to_the_liberty_run_alone_and_says_why(tmp_path, mon
                                    tmp_path / "root", 1, lambda argv, cwd: None)
     report = prepared["report"]
     assert runs[0] == ["cells.lib"]  # main's OpenSTA run, first and unchanged
+    if mode.startswith("mixed"):
+        assert runs == [["cells.lib"], ["io.lib"], ["measured.lib"]]
+        assert seen["slews"]["_io_measured"]["u1/Y"] == (4e-11, 4e-11)
+        assert ("_measured" in seen["slews"]) == (mode == "mixed")
+        assert seen["slews"]["u1/Y"] == liberty_run["u1/Y"]
+        return
     assert {k: v for k, v in seen["slews"].items() if k != "_measured"} == liberty_run
     if mode == "measured":
         assert runs == [["cells.lib"], ["measured.lib"]] and seen["slews"]["_measured"]["u1/Y"] == (5e-11, 5e-11)
@@ -439,3 +492,26 @@ def test_the_step_falls_back_to_the_liberty_run_alone_and_says_why(tmp_path, mon
     assert {"run_failed": "did not complete", "not_written": "PADIN/A in cells.lib",
             "nothing_measured": "no IO-cell input pin was measured"}[mode] in reason
     assert runs == ([["cells.lib"], ["measured.lib"]] if mode == "run_failed" else [["cells.lib"]])
+
+
+def test_rail_measurements_ignore_settling_and_keep_the_two_ramp_sta_minimum(tmp_path):
+    fake, calls = _fake_ngspice(lambda k, v: 8e-15 if v < 2 else 12e-15)
+
+    def settling(argv, cwd):
+        result = fake(argv, cwd)
+        wave = cwd / "cap.txt"
+        rows = wave.read_text().splitlines()
+        # A tail after the ramp is not the pin's DC current at either rail.
+        for i in range(len(rows) - 50, len(rows)):
+            fields = rows[i].split()
+            fields[2] = "1e-4"
+            rows[i] = " ".join(fields)
+        wave.write_text("\n".join(rows) + "\n")
+        return result
+
+    record = _measure(tmp_path, settling)["PADIN", "A"]
+    assert len(calls) == 8 and sum("PWL(0 5" in deck for deck in calls) == 4
+    assert record["min_f"] == pytest.approx(8e-15, abs=1e-18)
+    assert record["excursion_f"]["low"][0] == pytest.approx(8e-15, abs=1e-18)
+    assert record["excursion_f"]["high"][0] == pytest.approx(12e-15, abs=1e-18)
+    assert record["excursion_f"]["high"][-1] == pytest.approx(8e-15, abs=1e-18)
