@@ -256,9 +256,11 @@ class SignalCurrentReport(OpenROADStep):
                                 "and the nominal PDK technology LEF")
         limits, unjudged = current_limits_by_kind(Path(lefs[0]).read_text(), self.config["PDK"])
         from flow_power_basis import corner_libraries
-        voltages = [float(value) for path in corner_libraries(self.config, corner)
-                    if (value := self.toolbox.get_lib_voltage(str(path))) is not None]
-        if not voltages or not all(math.isfinite(value) and value > 0 for value in voltages):
+        from timing_corner_coverage import liberty_pvt
+        points = [liberty_pvt(Path(path)) for path in corner_libraries(self.config, corner)]
+        voltages = [point[0] for point in points if point]
+        if not voltages or len(voltages) != len(points) or not all(
+                math.isfinite(value) and value > 0 for value in voltages):
             raise StepException(f"NOT_MEASURED: supply voltage is missing for {corner}")
         kwargs, env = self.extract_env(kwargs)
         files = {name: root / name for name in ("signal_nets.tsv", "signal_nets.spef", "signal_nets.sdc")}
