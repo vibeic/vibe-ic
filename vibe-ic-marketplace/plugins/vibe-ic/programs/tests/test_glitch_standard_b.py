@@ -334,12 +334,18 @@ def test_a_netlist_tie_on_the_victim_driver_reaches_the_screen_kept_set(tmp_path
     case = next(c for c in cases if c["net"] == "victim" and c["state"] == "high")
     ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"],
              "or2": ["A", "B", "Y", "VDD", "VSS"]}
-    assert glitch.victim_kept_inputs(case, spef, libs, ports) == []  # no tie: A = 0, B = 1 holds it; B can change it
+    # No tie: the default plan holds A = 0, B = 1 (B split, it can change the output); the scenario A = 1 holds it
+    # whatever B does, so B also switches with its net there (hold_scenarios).
+    assert [kept for _, kept in glitch.victim_hold_scenarios(case, spef, libs, ports)] == [[], ["B"]]
+    assert glitch.victim_kept_inputs(case, spef, libs, ports) == []
+    variant = {**case, "hold_scenario": {"static": {"A": 1}, "kept": ["B"]}}
+    assert glitch.victim_kept_inputs(variant, spef, libs, ports) == ["B"]
     spef["nets"]["one"] = {"driver": {"cell": "TIEH", "pin": "Y", "inst": "u_tie"}, "sinks": [], "res": [], "caps": [],
                            "pairs": [], "ports": []}
     spef["node_net"][f"u_drv{spef.get('divider', ':')}A"] = "one"
     assert glitch.netlist_ties(spef, libs, spef["nets"]["victim"]["driver"]) == {"A": 1}
     assert glitch.victim_kept_inputs(case, spef, libs, ports) == ["B"]
+    assert [kept for _, kept in glitch.victim_hold_scenarios(case, spef, libs, ports)] == [["B"]]  # the tie: one way
     deck, _, _ = glitch.deck(case, spef, libs, "cells.sp", "models.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
     assert "real B" in next(r for r in deck.splitlines() if r.startswith("* driver_inputs u_drv"))
 
@@ -446,3 +452,133 @@ def test_full_pad_windows_preserve_the_deciding_retry(tmp_path, monkeypatch, mod
         assert [p["rows"] for p in result["passes"]] == [12, 12, None, 12] + [12] * (mode != "duplicate")
         assert stats["passes"]["retries"] == 1
         assert stats["decided_by_numerics"] == {"reference_retry": 1}
+
+
+CANDIDATE = {**glitch.TWO_STAGE["gf180mcuD"], "decision_tier": True}
+
+
+def _standard_b_pass(level, retry=False):
+    return {"standard_b": {"tier": "decision", "verdict": "PASS", "max_level_v": {"u_r/A": level}},
+            "passes": [{"attempt": "window", "retry": retry, "reused_probe": False}]}
+
+
+def test_the_candidate_decides_only_a_standard_b_pass_clear_of_guard_and_band():
+    band = max(2 * CANDIDATE["candidate_error_v"], 0.01)  # margin 1.0
+    edge = 1.0 - TEST_ONLY["g_align_v"] - band
+    assert glitch.candidate_standard_b_decides(_case(), _standard_b_pass(edge - 1e-6), CANDIDATE, TEST_ONLY)
+    assert not glitch.candidate_standard_b_decides(_case(), _standard_b_pass(edge + 1e-6), CANDIDATE, TEST_ONLY)
+    assert not glitch.candidate_standard_b_decides(_case(), _standard_b_pass(0.1, retry=True), CANDIDATE, TEST_ONLY)
+    for verdict in ("FAIL", "NOT_MEASURED"):
+        result = _standard_b_pass(0.1)
+        result["standard_b"]["verdict"] = verdict
+        assert not glitch.candidate_standard_b_decides(_case(), result, CANDIDATE, TEST_ONLY)
+    screen_pass = _standard_b_pass(0.1)
+    screen_pass["standard_b"]["tier"] = "screen"
+    assert not glitch.candidate_standard_b_decides(_case(), screen_pass, CANDIDATE, TEST_ONLY)
+
+
+@pytest.mark.parametrize("mode", ["clear", "close", "fail", "inside_guard", "unfinished", "off"])
+def test_the_decision_tier_runs_the_candidate_first_and_ref_b_decides_the_rest(tmp_path, monkeypatch, mode):
+    spef, slews = _windows()
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: True)
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (dict(SCREEN), False))
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    reference = {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS}
+    two_stage = CANDIDATE if mode != "off" else {k: v for k, v in CANDIDATE.items() if k != "decision_tier"}
+    calls = []
+
+    def sample(*args, offsets=None, shifts=None, timing, numerics, **kwargs):
+        candidate = bool(numerics.get("no_retry"))  # the candidate decks run without retries
+        assert ({k: v for k, v in numerics.items() if k != "no_retry"} == two_stage) if candidate \
+            else numerics == reference
+        assert (args[8].name == "candidate" or args[8].parent.name == "candidate") == candidate
+        b = round(offsets["b"], 15) if offsets else None
+        calls.append(("candidate" if candidate else "ref_b", b))
+        peak = 0.2
+        if candidate and b == 1e-10:
+            if mode == "unfinished":
+                return {"passes": [{"attempt": "aligned", "retry": False, "reused_probe": False}],
+                        "error": "ngspice aligned did not complete: test", "reason": "deck_incomplete"}
+            peak = {"close": 0.94, "fail": 1.2, "inside_guard": 0.97}.get(mode, 0.3)
+        return _level(peak, LEGAL)
+
+    monkeypatch.setattr(glitch, "simulate_case", sample)
+    case = {**_case(), "bound_v": 1, "margin_v": 1}
+    pending = [(case, ("key", spef, [{"voltage": 1.8}], slews))]
+    (_, result, _, _), = glitch.settle(pending, cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                                       folder=tmp_path, run=None, seconds=None, workers=2, two_stage=two_stage,
+                                       prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list)
+    tried = [b for arm, b in calls if arm == "candidate"]
+    measured = [b for arm, b in calls if arm == "ref_b"]
+    record = result["standard_b"]
+    assert record["verdict"] == "PASS"
+    assert [s["sample"] for s in record["samples"]] == [
+        "all_aligned", "window_centres", "linear_worst_all", "linear_worst_window"]
+    if mode == "clear":
+        assert result["numerics"] == "C2" and not measured and sorted(tried, key=str) == sorted(
+            [None, 2e-9, 1e-10, 2.5e-9], key=str)
+        assert all(p["attempt"].startswith("candidate_") for p in result["passes"])
+        assert record["max_level_v"] == {"u_r/A": 0.3}
+        # disclosure: the candidate is named as the decider, with the level, band and clearance of every receiver
+        assert record["decided_by"] == "C2"
+        band = max(2 * CANDIDATE["candidate_error_v"], 0.01)
+        assert record["candidate"] == {"u_r/A": {"level_v": 0.3, "guard_v": pytest.approx(TEST_ONLY["g_align_v"]),
+                                                 "band_v": pytest.approx(band),
+                                                 "clearance_v": pytest.approx(1 - 0.3 - TEST_ONLY["g_align_v"])}}
+        glitch._decide(case, result)
+        assert case["verdict"] == "PASS" and "decided by the C2 candidate numerics" in case["verdict_basis"]
+    else:
+        assert result["numerics"] == "REF-B" and len(measured) == 4
+        assert len(tried) == (0 if mode == "off" else 4)
+        assert record["max_level_v"] == {"u_r/A": 0.2}  # REF-B's own levels decide
+        assert all(p["attempt"].startswith("reference_") for p in result["passes"])
+        assert ("candidate_passes" in result) == (mode != "off")
+        assert "candidate" not in record and record.get("decided_by") != "C2"
+        if mode == "unfinished":  # the unfinished candidate deck ran once, then REF-B decided
+            assert all(not p["retry"] for p in result["candidate_passes"])
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("clears", [None, 0, 1, "both", "capacitor"])
+def test_hold_scenarios_screen_and_place_samples_independently(tmp_path, monkeypatch, clears):
+    spef, slews = _windows()
+    scenarios = [({"static": {"A": 0, "B": 1}}, []), ({"static": {"A": 1, "B": 0}}, ["B"])]
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "victim_hold_scenarios", lambda *args: scenarios)
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    screened, samples = [], [[], []]
+
+    def screen(case, spef, libs, ports, *args):
+        kept = glitch.victim_kept_inputs(case, spef, libs, ports)
+        screened.append(kept)
+        k = int(bool(kept))
+        if clears == "capacitor":
+            # Adding a gate capacitor can lower the summed peaks across aggressor copies.
+            values = {"U_all_v": {"d": 0.0, "r": 0.52356 if kept else 0.52425}}
+            cleared = glitch.screen_clears(_case(0.6164), values,
+                                            {"g_screen": 0, "a_screen_margin_fraction": 0.15}, 1.0)
+            assert cleared == bool(kept)
+            return {**SCREEN, **values, "U_win_v": {}}, cleared
+        return {**SCREEN, "offsets_all_s": {"a": 0., "b": (1+k)*1e-10}}, clears in (k, "both")
+
+    def sample(case, *args, offsets=None, **kwargs):
+        if offsets is not None:
+            samples[int("hold_scenario" in case)].append(offsets["b"])
+        return _level(0.1, LEGAL)
+
+    monkeypatch.setattr(glitch, "screen_tier", screen)
+    monkeypatch.setattr(glitch, "simulate_case", sample)
+    pending = [({**_case(), "bound_v": 1, "margin_v": 1}, ("key", spef, [{"voltage": 1.8}], slews))]
+    (_, result, _, _), = glitch.settle(pending, cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                                       folder=tmp_path, run=None, seconds=None, workers=1,
+                                       prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list)
+    assert screened == [[], ["B"]]
+    assert (result["standard_b"]["tier"] == "screen") == (clears == "both")
+    for k in range(2):
+        if clears in (k, "both") or (clears == "capacitor" and k):
+            assert not samples[k]
+        else:
+            assert (1+k)*1e-10 in samples[k] and (2-k)*1e-10 not in samples[k]

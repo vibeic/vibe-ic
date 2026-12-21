@@ -107,6 +107,7 @@ import vibeic_temp as _vtmp
 import shlex
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -1668,6 +1669,46 @@ def _single_target_batches(project, flat_rel, miter_rel, top, faults, inputs, mo
     return results, example, complete, real_ec, diagnostics, models, real_elapsed
 
 
+def ordered_cover(project, models, simulator, targets, fault_count):
+    """Select original SAT vectors only when every directional target agrees."""
+    masks = []
+    expected = sum(1 << i for i in targets)
+    for model, target in zip(models, targets, strict=True):
+        hits = simulator.hits(project / model["path"], range(fault_count))
+        mask = sum(1 << i for i in hits)
+        if not mask & (1 << target) or mask & ~expected:
+            raise ValueError("LOC simulation disagrees with the SAT targets")
+        masks.append(mask)
+
+    # Greedy cover, then discard redundant choices in reverse selection order.
+    # Ties go to the first model. Export in original tester order.
+    remaining = expected
+    chosen = []
+    while remaining:
+        index = max(range(len(masks)), key=lambda i: (masks[i] & remaining).bit_count())
+        chosen.append(index)
+        remaining &= ~masks[index]
+    covered = 0
+    keep = []
+    for index in reversed(chosen):
+        if masks[index] & ~covered:
+            keep.append(index)
+            covered |= masks[index]
+    return [models[i] for i in sorted(keep)]
+
+
+def loc_compaction(project, models, simulation, results, fault_count):
+    """(models to export, record). Any failure keeps the original models and says why."""
+    from librelane.steps import StepException
+
+    try:
+        targets = [i for i, (_, _, verdict) in enumerate(results) if verdict == "DET"]
+        selected = ordered_cover(project, models, simulation(), targets, fault_count)
+    except (OSError, ValueError, KeyError, TypeError, StepException) as exc:
+        return models, f"Original models retained: {exc}"
+    return selected, {"original": len(models), "selected": len(selected)}
+
+
 def _fault_dropping_batches(project, flat_rel, miter_rel, top, faults, inputs, simulator, model_ports,
                             model_directory, capture_controls, sat_seconds, timeout, pdk_dir, tdf_dir):
     """Target the first fault not yet detected with the same single-target LOC query,
@@ -1728,7 +1769,7 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
                  floor: float | None, max_faults: int, pdk_dir: Path | None,
                  timeout: int = 1800,
                  capture_controls: dict[str, int] | None = None,
-                 *, fault_dropping: bool = False, target_order_seed: int | None = None,
+                 *, fault_dropping: bool = False, compact_loc: bool = False, target_order_seed: int | None = None,
                  ) -> tuple[int, dict]:
     """Full producer. Returns (exit_code, report_dict)."""
     dft_dir = (_pl.dft_dir(project) if _pl is not None
@@ -1991,6 +2032,19 @@ def run_tdf_atpg(project: Path, netlist_rel: str, cut_rel: str, liberty: Liberty
                      "reasons": ["ATPG produced no gradeable verdicts."]})
         return 1, base
 
+    if compact_loc and not fault_dropping and len(models) > 1 and not model_ports["missing_models"]:
+        from tdf_logic_sim import LocFaultSimulation
+
+        simulation = lambda: LocFaultSimulation(
+            _native_fault_module(project, flat_rel, _top, timeout, pdk_dir, scalarize=True), model_ports, faults)
+        selected, base["loc_compaction"] = loc_compaction(project, models, simulation, results, len(faults))
+        if isinstance(base["loc_compaction"], dict):
+            models = model_ports["models"] = selected
+    for model in model_ports["models"]:
+        # The exported set's identity travels with this report (Step 98 compares it with Step 73's)
+        # where the model files do not, as in a sharded Step 73 merge.
+        model["sha256"] = hashlib.sha256((project / model["path"]).read_bytes()).hexdigest()
+
     cov = coverage_math(det, red, abort)
     base.update(cov)
     base["tdf_faults_sampled"] = cov["sampled_faults"]     # = graded count
@@ -2106,6 +2160,8 @@ def main(argv: list[str] | None = None) -> int:
                         "unioned when omitted)")
     p.add_argument("--capture-control", action="append", type=_capture_control, default=[],
                    help="Fix a documented capture-mode input as NAME=0 or NAME=1; may be repeated.")
+    p.add_argument("--compact-loc", action="store_true",
+                   help="Keep an ordered cover of the SAT targets for tester export.")
     p.add_argument("--fault-dropping", action="store_true",
                    help="Generate one pattern at a time and drop the targets its logic simulation detects.")
     p.add_argument("--target-order-seed", type=int,
@@ -2203,6 +2259,7 @@ def main(argv: list[str] | None = None) -> int:
         dff_cells=args.dff_cells, floor=None if args.observe_only else args.floor, max_faults=args.max_faults,
         pdk_dir=pdk_dir, timeout=args.timeout,
         capture_controls=dict(args.capture_control),
+        **({"compact_loc": True} if args.compact_loc else {}),
         **({"fault_dropping": True} if args.fault_dropping else {}),
         **({"target_order_seed": args.target_order_seed} if args.target_order_seed is not None else {}))
 

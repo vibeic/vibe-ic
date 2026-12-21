@@ -38,6 +38,34 @@ def test_the_plan_states_pdk_limits_in_stil_user_text():
     assert {item["kind"]: item.get("level", item.get("drive")) for item in plan if item["pin"] == "a"} == {"IIL": 0, "IIH": 1}
 
 
+@pytest.mark.parametrize("inactive, kept, omitted", [(1, "IIH", "IIL"), (0, "IIL", "IIH")])
+def test_scan_pad_measurements_do_not_pulse_reset(inactive, kept, omitted):
+    from atpg_pattern_replay import Frame, NativeChain, Port, ReplayContext
+    from serial_scan_stil import build_data
+
+    pads = [pad for pad in subject.chip_pads(NETLIST, CONFIG) if pad["port"] == "a"]
+    plan = subject.measurement_plan(pads)
+    statements = {item["kind"]: item["statement"] for item in plan}
+    ports = tuple(Port(name, "output" if name == "so" else "input", 0, 0)
+                  for name in ("clk", "se", "si", "a", "so"))
+    context = ReplayContext("chip", ports, NativeChain(("q0", "q1"), {}),
+                            {"clock": "clk", "scan_enable": "se", "scan_in": "si", "scan_out": "so"},
+                            {"signal": "a", "shift_value": inactive}, 40.0, (), sdc_text="""
+create_clock -name core -period 40 [get_ports {clk}]
+set_input_delay 8 -clock [get_clocks {core}] [get_ports {se si a}]
+set_output_delay 8 -clock [get_clocks {core}] [get_ports {so}]
+""")
+    data, facts = build_data(context, [], (Frame((), ()),), 0, 0, parametric=plan)
+    assert facts["parametric_statements"] == [statements[kept]]
+    assert facts["parametric_unproduced"] == [statements[omitted]]
+    assert [line for line in data.splitlines() if line.startswith(("F\t", "M\t"))] == [
+        f"F\t010{inactive}X", "M\t" + statements[kept]]
+    measured = subject.measured_statements({"cycles": [{"user": "ParametricMeasure", "text": text}
+                                                       for text in facts["parametric_statements"]]})
+    credit = subject.classify(pads, _results(pads), measured)
+    assert set(credit["detected"]) == ({"u_in.PU sa1", "t2.ZN sa1"} if kept == "IIL" else set())
+
+
 def _results(pads, pull_up_current=40e-6, free_current=1e-10, supply_fault=None):
     corners = list(subject.cell_data("gf180mcu_fd_io__in_c")["corners"])
     out = {}

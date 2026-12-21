@@ -424,8 +424,68 @@ def _atpg_libraries(config, netlist) -> tuple[str, ...]:
     return selected
 
 
+SDD_GRADED_SELECTION = "reports/phase2/dft/sdd_graded_selection.json"
+
+
+def _loc_selection(report):
+    """The LOC set a transition report exports: the kind of compaction and each model's SHA-256 in order, as
+    the report records them (the model files need not be present). A model without a digest makes no set."""
+    compaction = report.get("loc_compaction")
+    digests = [model.get("sha256") for model in (report.get("native_two_pattern_models") or {}).get("models") or []]
+    return {"loc_compaction": compaction if isinstance(compaction, dict) else
+                              "original models retained" if isinstance(compaction, str) else None,
+            "models": digests if all(isinstance(digest, str) for digest in digests) else None}
+
+
+def _loc_note(report):
+    record, count = report.get("loc_compaction"), report.get("launch_capture_pattern_count")
+    if isinstance(record, dict):
+        return (f"LOC patterns: {record.get('original')} generated, {record.get('selected')} kept as an ordered "
+                "cover of the SAT-detected targets. ")
+    if isinstance(record, str):
+        return f"LOC patterns: all {count} generated kept ({record}). "
+    return f"LOC patterns: {count} generated, no compaction attempted. "
+
+
+def _small_delay_claim(project, shipped):
+    """Step 98's small-delay claim: Step 73's native grade status, and (when Step 98 exported a transition
+    set) that set equals the one Step 73 exported and graded (a witness selection grades a subset of it)."""
+    try:
+        graded = json.loads((Path(project) / SDD_GRADED_SELECTION).read_text())
+        status = graded["status"]
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return [{"name": "small_delay native grading", "ran": False, "exit_code": None, "status": "NOT_MEASURED",
+                 "detail": f"No readable record of Step 73's native small-delay grade ({type(exc).__name__})."}]
+    steps = []
+    if status != "PASS":
+        failed = status in {"ERROR", "FAIL"}
+        steps.append({"name": "small_delay native grading", "ran": failed, "exit_code": 1 if failed else None,
+                      "status": "FAIL" if failed else "NOT_MEASURED",
+                      "detail": f"Step 73 native small-delay grade status {status}."})
+    selection = {key: graded.get(key) for key in ("loc_compaction", "models")}
+    if shipped is not None and (shipped["models"] is None or selection != shipped):
+        size = lambda record: (f"{len(record['models'])} models, compaction {record['loc_compaction']}"
+                               if isinstance(record["models"], list) else "no model digests")
+        steps.append({"name": "small_delay graded pattern set", "ran": False, "exit_code": None,
+                      "status": "NOT_MEASURED",
+                      "detail": "Small-delay coverage is not measured for the shipped set: the shipped transition "
+                                f"patterns differ from the set Step 73 graded (graded: {size(selection)}; "
+                                f"shipped: {size(shipped)})."})
+    return steps
+
+
+def _record_small_delay_grade(project, report, metrics, steps):
+    """Step 73's native grade status and the transition set it graded, for Step 98 (_small_delay_claim)."""
+    status = ("FAIL" if any(item["status"] == "FAIL" for item in steps) else
+              "PASS" if steps and all(item["status"] == "PASS" for item in steps)
+              and "sdd_graded_fault_coverage" in metrics else "NOT_MEASURED")
+    record = Path(project) / SDD_GRADED_SELECTION
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"status": status, **_loc_selection(report)}, indent=1) + "\n")
+
+
 def transition(project, directory, *, state, config, canonical_report=True, fault_dropping=False,
-               require_full_population=False):
+               require_full_population=False, compact_loc=False):
     from flow_native_adapters import Commands
 
     state, config = state or {}, config or {}
@@ -450,6 +510,13 @@ def transition(project, directory, *, state, config, canonical_report=True, faul
         # Only Step 73's pattern generation passes this (_native_small_delay, metrics discarded);
         # rows judged on this logic coverage (Step 40) never do: dropped faults are simulated, not proven.
         argv.append("--fault-dropping")
+    elif compact_loc:
+        # Both SDD and final replay generate the tester program. Explicit
+        # witness spans address the original model ordinals.
+        from sdd_report import read
+        observations = read(project / "input/sdd_observations.json")
+        if not observations.get("loc_witnesses"):
+            argv.append("--compact-loc")
     for library in libraries:
         argv += ["--liberty", library]
     try:
@@ -616,6 +683,11 @@ def stuck_at(project, directory, *, state, config):
         "judged on the production test set by the final test-pattern replay row.")
     if unreadable:
         result["detail"] += " The current fault coverage report is unreadable."
+    if "cell_model_zero_delay" in data:
+        import cell_model_zero_delay
+        disclosed = cell_model_zero_delay.disclosure(data["cell_model_zero_delay"])
+        if disclosed:
+            result["detail"] += " " + disclosed
     status, code = _stuck_at_status(process.returncode if process else None, data, valid)
     if process is not None and code != process.returncode:
         result["exit_code"] = code
@@ -805,11 +877,13 @@ def path_delay(project, directory, *, state, config):
                       + "; ".join(data.get("reasons", []))}
 
 
-def small_delay(project, directory, *, config, state=None, sta_screen=False, fault_dropping=False,
+def small_delay(project, directory, *, config, state=None, sta_screen=True, fault_dropping=False,
                 serial_supplement=False):
     import sdd_atpg_run as producer
     from flow_engine import document_value
 
+    # Written again only by a native grade below: no return may leave an earlier run's record behind.
+    (Path(project) / SDD_GRADED_SELECTION).unlink(missing_ok=True)
     source = project / "reports/phase2/dft/path_delay_coverage.json"
     clock = (config or {}).get("CLOCK_PORT")
     clocks = [clock] if isinstance(clock, str) else clock or []
@@ -848,7 +922,7 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
               f"plugin default {producer.SDD_MARGIN_FRACTION_DEFAULT} x clock period (no declared margin)")
     native, native_steps, native_detail = _native_small_delay(project, directory, state=state or {}, config=config,
                                                               margin_ns=float(data.get("margin_ns") or 0),
-                                                              **({"sta_screen": True} if sta_screen else {}),
+                                                              **({} if sta_screen else {"sta_screen": False}),
                                                               **({"fault_dropping": True} if fault_dropping else {}),
                                                               **({"serial_supplement": True} if serial_supplement else {}))
     if serial_supplement:
@@ -864,7 +938,16 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
         native_steps = [{**item, "status": "NOT_MEASURED"} if item["status"] == "PASS" else item
                         for item in native_steps]
     failed = status == "FAIL" or any(item["status"] == "FAIL" for item in native_steps)
-    reports = [source, report, *Path(directory).rglob("production_test_grade.json")]
+    grades = list(Path(directory).rglob("production_test_grade.json"))
+    linked = Path(directory) / "transition"
+    if linked.is_symlink():  # a sharded grade's prepared directory (sdd_shards): its seal, plan and shards too
+        from sdd_shards import SddShards
+
+        grades += [linked / path.relative_to(linked.resolve())
+                   for path in linked.resolve().rglob("production_test_grade.json")]
+        grades += [linked / path.relative_to(linked.resolve())
+                   for path in SddShards(linked.resolve()).disclosed() if path.is_file()]
+    reports = [source, report, *dict.fromkeys(grades)]
     primary_grade = directory / "transition/serial/sdd_fault_grade"
     if primary_grade.is_symlink():
         serial = primary_grade.resolve().parent
@@ -877,11 +960,17 @@ def small_delay(project, directory, *, config, state=None, sta_screen=False, fau
             "detail": native_detail + " " + estimate}
 
 
-def _native_small_delay(project, directory, *, state, config, margin_ns, sta_screen=False,
+def _native_small_delay(project, directory, *, state, config, margin_ns, sta_screen=True,
                         fault_dropping=False, serial_supplement=False):
     """Native SDD fault coverage: transition patterns generated on this implementation, written as
     the serial tester STIL, fault-simulated in Icarus with the default corner's SDF and a small
-    delay of the disclosed margin at every transition fault site of the chip pins."""
+    delay of the disclosed margin at every transition fault site of the chip pins.
+
+    `sta_screen` (default): a fault whose OpenSTA slack in every tester timing mode clears the
+    delay plus a reserve is not simulated and stays undetected in the population
+    (production_test_fault_grade.small_delay_screen; faults the program never excites are
+    not_excited_faults'). If a declared floor is then missed, every slack-screened and held fault is
+    simulated before the row can fail; the monitored not-excited rule still applies."""
     corner = config.get("DEFAULT_CORNER")
     sdfs = state.get("sdf") if isinstance(state.get("sdf"), dict) else {}
     mtm = {"min": "MINIMUM", "nom": "TYPICAL", "max": "MAXIMUM"}.get(str(corner).split("_")[0])
@@ -892,8 +981,22 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
                           f"SDF corners {sorted(sdfs)}.")
         return {}, [step], step["detail"]
     from librelane.steps import StepException
+    from sdd_shards import SCREEN_INPUT, SddShards
 
     folder = Path(directory) / "transition"
+    delay_ps = round(margin_ns * 1000)
+    try:
+        # VIBEIC_SDD_SHARDS: prepare the grade there, or merge the spans graded from it.
+        shards = SddShards.from_environment()
+        if shards is not None:
+            sealed = (state["nl"], sdfs[corner], delay_ps, _atpg_libraries(config, state["nl"]))
+            shards.attach(folder)
+            if shards.prepared():
+                shards.check(*sealed)
+            sta_screen = sta_screen and shards.screen
+    except (OSError, ValueError) as exc:
+        step["detail"] = f"Sharded small-delay grade refused: {exc}"
+        return {}, [step], step["detail"]
     try:
         # Resolve the same scan inputs as export before the expensive SAT run.
         from atpg_pattern_replay import _context
@@ -904,15 +1007,20 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
         if native_sdf.gf180_timing_families(cells):
             deck = Path(sdfs[corner])
             native_sdf._check_sdf_state_owner(project, deck, state["nl"], corner, deck.read_text())
-        (folder / "atpg").mkdir(parents=True)
-        generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False,
-                                **({"fault_dropping": True} if fault_dropping else {}))
-        failed = [item for item in generation.get("native_steps", []) if item["status"] != "PASS"]
-        report = json.loads((folder / "atpg/transition_fault_atpg_run.json").read_text())
-        if failed or report.get("verdict") != "PASS":
-            raise StepException(f"transition ATPG on this implementation: verdict {report.get('verdict')}")
-        serial_detail, serial_steps = _serial_stil(project, folder, state=state, config=config,
-                                                   model="transition", report=report)
+        if shards is not None and shards.prepared():
+            # Generated and exported by the preparation this directory holds (checked above).
+            report = json.loads((folder / "atpg/transition_fault_atpg_run.json").read_text())
+            serial_detail, serial_steps = "", []
+        else:
+            (folder / "atpg").mkdir(parents=True)
+            generation = transition(project, folder / "atpg", state=state, config=config, canonical_report=False,
+                                    compact_loc=True, **({"fault_dropping": True} if fault_dropping else {}))
+            failed = [item for item in generation.get("native_steps", []) if item["status"] != "PASS"]
+            report = json.loads((folder / "atpg/transition_fault_atpg_run.json").read_text())
+            if failed or report.get("verdict") != "PASS":
+                raise StepException(f"transition ATPG on this implementation: verdict {report.get('verdict')}")
+            serial_detail, serial_steps = _serial_stil(project, folder, state=state, config=config,
+                                                       model="transition", report=report)
         expanded = [path for path in sorted(folder.rglob("native_stil_expanded.json"))
                     if json.loads((path.parent / "stil_roundtrip.json").read_text()).get("form") == "serial_scan_protocol"]
         if serial_steps or len(expanded) != 1:
@@ -929,26 +1037,93 @@ def _native_small_delay(project, directory, *, state, config, margin_ns, sta_scr
     except _CaptureLevelUndeclared as exc:
         step["detail"] = f"Native SDD fault simulation has no scan-enable shift level: {exc}"
         return {}, [step], step["detail"]
-    delay_ps = round(margin_ns * 1000)
     sdf = {"path": sdfs[corner], "mtm": mtm, "corner": corner, "project": project, "netlist": state["nl"]}
     grade_options = {"state": state, "config": config, "chain": chain, "model": "transition",
-                     "delay_ps": delay_ps, "sdf": sdf, "parallel_scan": parallel_scan,
-                     **({"sta_screen": True} if sta_screen else {}),
+                     "delay_ps": delay_ps, "sdf": sdf, "parallel_scan": parallel_scan, "sta_screen": sta_screen,
                      **({"sdd_serial_supplement": True} if serial_supplement else {})}
     original_grade = expanded[0].parent.parent / "sdd_fault_grade"
-    selected, selection_detail = _compact_small_delay(project, folder, expanded[0], report, grade_options)
-    if selected is None:
+    selected, selection_detail = (None, "") if shards is not None else _compact_small_delay(
+        project, folder, expanded[0], report, grade_options)
+    if shards is not None:
+        graded, steps, detail = _sharded_small_delay(project, shards, expanded[0], original_grade, grade_options,
+                                                     inputs=sealed)
+    elif selected is None:
         graded, steps, detail = _grade_production_set(expanded[0], original_grade, **grade_options)
     else:
         selected_grade, (graded, steps, detail) = selected
         original_grade.symlink_to(os.path.relpath(selected_grade, original_grade.parent), target_is_directory=True)
+    if sta_screen and _screen_misses_floor(project, graded, original_grade):
+        graded, steps, detail = _unscreened_small_delay(original_grade, shards, grade_options)
     detail = selection_detail + detail
     steps = [{**item, "name": "Icarus.SmallDelayFaultGrade", "corner": corner} for item in steps]
     metrics = {key.replace("production_test_transition_", "sdd_native_"): value for key, value in graded.items()}
     if _coverage_number(metrics.get("sdd_native_coverage_lower")):
         metrics["sdd_graded_fault_coverage"] = metrics["sdd_native_coverage_lower"]
-    return metrics, steps, ("Native small-delay-defect fault simulation at " + str(corner) + ": "
+    _record_small_delay_grade(project, report, metrics, steps)
+    return metrics, steps, ("Native small-delay-defect fault simulation at " + str(corner) + ": " + _loc_note(report)
                             + detail.replace("Production transition set", "transition set"))
+
+
+def _screen_misses_floor(project, graded, grade_dir):
+    """Whether faults the static screen kept from simulation (slack-screened, or held by the program)
+    left the native lower bound under a declared floor. The monitored not-excited faults do not
+    count: that control runs with or without the screen, so a grade without the screen books them too."""
+    from production_test_fault_grade import screen_kept
+    from sdd_report import read
+
+    if not screen_kept(read(Path(grade_dir) / "production_test_grade.json")):
+        return False
+    try:
+        target = coverage_target(project, "sdd_graded_fault_coverage")
+    except ValueError:
+        return False   # an unresolved declaration is the row's own NOT_MEASURED, never a FAIL
+    lower = graded.get("production_test_transition_coverage_lower")
+    return target is not None and _coverage_number(lower) and lower < target
+
+
+def _unscreened_small_delay(grade_dir, shards, options):
+    """The screen may not decide a FAIL: grade the same pattern set again without it, so every
+    slack-screened and held fault is simulated (the monitored not-excited rule still applies). The
+    screened grade is kept beside it as `<grade directory>_screened`."""
+    from sdd_shards import SCREEN_INPUT
+
+    step = {"name": "Icarus.SmallDelayFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    if shards is not None:
+        step["detail"] = (f"The static screen left the native lower bound under the declared floor; prepare a new, "
+                          f"empty VIBEIC_SDD_SHARDS directory with {SCREEN_INPUT}=off so every slack-screened and "
+                          "held fault is simulated (the monitored not-excited rule still applies).")
+        return {}, [step], step["detail"]
+    grade_dir = Path(grade_dir).resolve()
+    expanded = Path(json.loads((grade_dir / "production_test_grade.json").read_text())["pattern_set"])
+    grade_dir.rename(grade_dir.with_name(grade_dir.name + "_screened"))
+    graded, steps, detail = _grade_production_set(expanded, grade_dir, **{**options, "sta_screen": False})
+    return graded, steps, ("The static screen left the native lower bound under the declared floor; every "
+                           "slack-screened and held fault simulated; the monitored not-excited rule still applies. "
+                           + detail)
+
+
+def _sharded_small_delay(project, shards, expanded, work, options, *, inputs):
+    """The same grade, prepared here and merged from spans graded elsewhere (sdd_shards).
+    `inputs`: what the preparation is sealed with (SddShards.seal). A merged grade's detail names
+    the plan and the shard count."""
+    from sdd_report import read, _referenced_report
+
+    step = {"name": "Icarus.SmallDelayFaultGrade", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
+    if options["parallel_scan"] and _referenced_report(project, read(project / "input/sdd_observations.json"),
+                                                       "loc_witnesses"):
+        # The witness selection grades every candidate set in turn; it cannot wait for shards.
+        step["detail"] = "Sharded small-delay grade refused: the LOC witness selection grades in this process."
+        return {}, [step], step["detail"]
+    if shards.prepared():
+        graded, steps, detail = _grade_production_set(expanded, work, **options, fault_shards=shards.outputs())
+        route = shards.merged_detail()
+        return graded, [{**item, "detail": route + item.get("detail", "")} for item in steps], route + detail
+    graded, steps, detail = _grade_production_set(expanded, work, **options, shard_spans=shards.spans)
+    if not shards.prepared():  # the controls did not pass: the grade's own result stands
+        return graded, steps, detail
+    shards.seal(*inputs)
+    detail = shards.prepared_detail()
+    return {}, [{**item, "status": "NOT_MEASURED", "detail": detail} for item in steps], detail
 
 
 def _compact_small_delay(project, folder, expanded, report, options):
@@ -977,7 +1152,9 @@ def _compact_small_delay(project, folder, expanded, report, options):
             if steps or not decoded.is_file():
                 raise ValueError(detail)
             work = serial / "sdd_fault_grade"
-            current = work, _grade_production_set(decoded, work, **options)
+            # Replay unscreened witness pools without dropping sites by default.
+            replay_options = options if witnesses["screened"] else {**options, "sta_screen": False}
+            current = work, _grade_production_set(decoded, work, **replay_options)
             if any(step["status"] != "PASS" for step in current[1][1]):
                 raise ValueError(current[1][2])
             return read(work / "production_test_grade.json")
@@ -1730,6 +1907,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
     if "small_delay" in required:
         required.add("path_delay")
     cases, models, missing, details = [], [], [], []
+    shipped = None
     for model, report_name in plans:
         if model not in required:
             continue
@@ -1743,12 +1921,16 @@ def _native_pattern_manifest(project, directory, *, state, config):
                 details.append("Transition patterns generated on the final implementation; early coverage retained.")
                 native_folder.mkdir()
                 generation = transition(project, native_folder, state=state, config=config,
-                                        canonical_report=False)
+                                        canonical_report=False, compact_loc="small_delay" in required)
                 missing.extend(step for step in generation.get("native_steps", []) if step["status"] != "PASS")
                 source = native_folder / "transition_fault_atpg_run.json"
             else:
                 source = project / "reports/phase2/dft" / report_name
             report = json.loads(source.read_text())
+            if model == "transition":
+                details.append(_loc_note(report))
+                if "small_delay" in required and report.get("verdict") == "PASS":
+                    shipped = _loc_selection(report)
             if model == "stuck_at":
                 verdict = ("ERROR" if report.get("atpg_exit") not in (None, 0) else
                            "PASS" if report.get("atpg_exit") == 0 and report.get("coverage_measured") is True
@@ -1781,19 +1963,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
             missing.append({"name": model + " native patterns", "ran": False, "exit_code": None,
                             "status": "NOT_MEASURED", "detail": str(exc)})
     if "small_delay" in required:
-        try:
-            grade = json.loads((project / "reports/phase2/dft/sdd_coverage.json").read_text())
-            verdict = grade.get("verdict")
-            if verdict != "PASS":
-                failed = verdict in {"ERROR", "FAIL"}
-                missing.append({"name": "small_delay native grading", "ran": failed,
-                    "exit_code": 1 if failed else None, "status": "FAIL" if failed else "NOT_MEASURED",
-                    "detail": "Native small-delay grading verdict " + str(verdict)})
-            if not grade.get("sdd_records"):
-                raise StepException("Native small-delay grading has no path population")
-        except (StepException, OSError, ValueError) as exc:
-            missing.append({"name": "small_delay native patterns", "ran": False, "exit_code": None,
-                            "status": "NOT_MEASURED", "detail": str(exc)})
+        missing.extend(_small_delay_claim(project, shipped))
     for model in sorted(required - {"stuck_at", "transition", "path_delay", "small_delay"}):
         missing.append({"name": str(model) + " native patterns", "ran": False, "exit_code": None,
                         "status": "NOT_MEASURED", "detail": "No native pattern importer for this fault model."})
@@ -1991,11 +2161,15 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
     left = report["classes"]["undetected"] + report["classes"]["possibly_detected"]
     everything = [fault for name in ("detected", "possibly_detected", "undetected") for fault in report["classes"][name]]
     every_class = grader.structural_classes(simulated.read_text(), config["DESIGN_NAME"], everything, logic, chain)
+    if chain and model == "stuck_at":
+        # Scan: a fault the netlist rule leaves unclassified, detected ones included (the control below),
+        # is asked of a SAT miter with every input and cell state free. Only UNSAT excludes it.
+        every_class.update(_proven_redundant(report, simulated, config, libraries, every_class, work))
     report["structural_cross_table"] = grader.cross_table(every_class, report["classes"])
     covered, ignored, parametric_contradictions = grader.pad_parametric_detections(
         parametric_file or work / grader.PAD_PARAMETRIC_FILE, report["classes"]["detected"], every_class)
     contradictions = [fault for fault in report["classes"]["detected"]
-                      if every_class[fault] in ("tied", "unobservable")] + parametric_contradictions
+                      if every_class[fault] in ("tied", "unobservable", "redundant")] + parametric_contradictions
     if contradictions:
         # Built-in control: the netlist rule and a detection disagree; neither number can be trusted.
         report["contradictions"] = contradictions
@@ -2022,7 +2196,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
         if proof["status"] == "PASS":
             for fault in proof["untestable"]:
                 classes[fault] = "sequentially_untestable"
-    design = sum(1 for verdict in classes.values() if verdict in ("tied", "unobservable", "sequentially_untestable"))
+    design = sum(1 for verdict in classes.values()
+                 if verdict in ("tied", "unobservable", "redundant", "sequentially_untestable"))
     parametric = [fault for fault, verdict in classes.items() if verdict == "needs_pad_parametric_test"]
     not_proven = sum(1 for fault, verdict in classes.items() if verdict is None and fault not in covered)
     lower, upper = grader.coverage_bounds(report["faults"], report["detected"] + len(covered), design, not_proven)
@@ -2055,6 +2230,8 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
                "production_test_possibly_detected": report["possibly_detected"],
                "production_test_fault_coverage": report["fault_coverage_pct"],
                "production_test_undetectable_in_design": design,
+               **({"production_test_proven_redundant": sum(1 for verdict in classes.values() if verdict == "redundant")}
+                  if "redundancy_proof" in report else {}),
                "production_test_not_classified": not_proven,
                **({"production_test_proven_untestable": len(proof.get("untestable") or ()),
                    "production_test_proof_undecided": len(proof.get("undecided") or ())}
@@ -2083,6 +2260,7 @@ def _grade_production_set(expanded, work, *, state, config, chain, fresh=False, 
               f"pad parametric vectors detect {len(covered)} faults the scan set does not "
               f"({len(ignored)} reported detections already detected by the scan set); "
               f"not classified {not_proven}; test coverage {lower} to {upper} %."
+              + _redundancy_detail(report.get("redundancy_proof"), classes)
               + (f" Of the undetectable in the design, {len(proof['untestable'])} are proven untestable by a "
                  f"sequential proof ({proof['engine']}: fault-free and faulty netlist from the test set's first "
                  f"reset {proof['held_first_cycle']}, inputs free, every observed output compared; "
@@ -2267,6 +2445,39 @@ def _serial_prefix_note(report, prefix, metrics):
     return text
 
 
+def _proven_redundant(report, simulated, config, libraries, every_class, work):
+    """{fault: "redundant"} for the structurally unclassified faults a complete SAT proof shows no test
+    exists for (stuck_at_topup.redundancy_proof); the proof record goes into the report."""
+    import production_test_fault_grade as grader
+    import stuck_at_topup
+
+    todo = [fault for fault, verdict in every_class.items() if verdict is None]
+    text = simulated.read_text()
+    try:
+        input_ports = None
+        project = _pad_binding_project(simulated, config)
+        if project is not None:
+            from sdf_gate_sim import declared_dut_binding
+            input_ports = declared_dut_binding(project, None, text).get("input_ports") or {}
+        proof = stuck_at_topup.redundancy_proof(text, config["DESIGN_NAME"], libraries, todo, work=work,
+                                                input_ports=input_ports)
+    except Exception as exc:   # an unfinished proof excludes nothing
+        proof = {"status": "NOT_MEASURED", "detail": f"{type(exc).__name__}: {exc}", "redundant": {}}
+    report["redundancy_proof"] = {**proof, "candidates": len(todo)}
+    return {fault: "redundant" for fault in (proof.get("redundant") or {}) if proof.get("status") == "PASS"}
+
+
+def _redundancy_detail(proof, classes):
+    if not proof:
+        return ""
+    if proof.get("status") != "PASS":
+        return f" Redundancy proof not used: {proof.get('detail')}"
+    left = sum(1 for verdict in classes.values() if verdict == "redundant")
+    return (f" Of the undetectable in the design, {left} are proven redundant ({proof.get('solver')}: no test with every "
+            f"input and scan state free; {len(proof['redundant'])} of {proof['candidates']} unclassified faults proven, "
+            f"{proof['testable']} testable, {len(proof['refused'])} outside the model stay in).")
+
+
 def _shift_upper(report, verdicts, covered, design, not_proven):
     """Upper coverage bound when faults were not graded on the whole serial program: each counts
     as detected unless the netlist rule already makes it undetectable in the design."""
@@ -2274,7 +2485,7 @@ def _shift_upper(report, verdicts, covered, design, not_proven):
 
     covered = set(covered)
     open_faults = [fault for fault in report["not_graded_faults"]
-                   if verdicts.get(fault) not in ("tied", "unobservable", "sequentially_untestable")
+                   if verdicts.get(fault) not in ("tied", "unobservable", "redundant", "sequentially_untestable")
                    and fault not in covered]
     unclassified = sum(1 for fault in open_faults if verdicts.get(fault) is None)
     return grader.coverage_bounds(report["faults"], report["detected"] + len(covered) + len(open_faults),

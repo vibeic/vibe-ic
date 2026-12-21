@@ -159,6 +159,12 @@ def read_observations(reports, *, project):
             and ("fault_subset" not in grade or fault_ids(requested) and set(screened) <= set(requested))
             and (screened or grade.get("sta_screen_applied") is True)):
         sta["screened_faults"] = len(screened)
+        quiet = grade.get("not_excited_fault_ids", [])
+        if (fault_ids(quiet) and len(set(quiet)) == len(quiet) and all(fault < universe for fault in quiet)
+                and not set(quiet) & set(screened)
+                and ("fault_subset" not in grade or set(quiet) <= set(requested))):
+            sta["not_excited_faults"] = len(quiet)
+            sta["simulated_faults"] = (len(requested) if fault_ids(requested) else universe) - len(screened) - len(quiet)
         screened = set(screened)
         for mode in ("parallel_scan_load", "serial"):
             sample = _referenced_report(project, sources.get("sta_samples"), mode)
@@ -178,7 +184,11 @@ def read_observations(reports, *, project):
         sta["detail"] = screen_error
     patterns = {}
     if generation.get("verdict") == "PASS":
-        patterns["generated"] = generation.get("launch_capture_pattern_count")
+        compaction = generation.get("loc_compaction")
+        if isinstance(compaction, dict):
+            patterns["generated"], patterns["loc_cover"] = compaction.get("original"), compaction.get("selected")
+        else:
+            patterns["generated"] = generation.get("launch_capture_pattern_count")
     if grade.get("status") == "PASS" and fault_ids(grade.get("loc_pattern_ids")) and grade["loc_pattern_ids"]:
         patterns["serial_readback"] = len(grade["loc_pattern_ids"])
     elif readback.get("measured") is True and readback.get("errors") == 0:
@@ -188,7 +198,7 @@ def read_observations(reports, *, project):
                if isinstance(structural, dict) else {},
                "sdd_native_sta_screen": sta,
                "sdd_native_pattern_counts": {
-                   **counts(patterns, "generated", "serial_readback"),
+                   **counts(patterns, "generated", "loc_cover", "serial_readback"),
                    **_selection_counts(project, sources, scope, sites)}}
     return {key: value for key, value in metrics.items() if value}
 
@@ -209,9 +219,12 @@ def descriptions(metrics):
         + (f", requested subset={faults['requested_faults']}" if "requested_faults" in faults else ""),
         "Fault classes (full universe): " + fields(classes, (
             ("clock", "clock"), ("control", "control"), ("scan_path", "scan path"), ("data", "data"))),
-        "STA screen: " + fields(sta, (("screened_faults", "screened"),))
+        "STA screen: " + fields(sta, (("screened_faults", "screened"), ("not_excited_faults", "not excited"),
+                                      ("simulated_faults", "simulated")))
         + (f" ({sta['detail']})" if "detail" in sta else ""),
-        "Patterns: " + fields(patterns, (("generated", "generated"), ("serial_readback", "serial read back"),
+        "Patterns: " + fields(patterns, (("generated", "generated"),
+                                       *((("loc_cover", "kept as LOC cover"),) if "loc_cover" in patterns else ()),
+                                       ("serial_readback", "serial read back"),
                                        ("selection_pool", "before selection"), ("selected", "selected")))
         + ", selector optimality=" + {True: "PROVED", False: "NOT_PROVED"}.get(
             patterns.get("selection_optimal"), "NOT_MEASURED"),
