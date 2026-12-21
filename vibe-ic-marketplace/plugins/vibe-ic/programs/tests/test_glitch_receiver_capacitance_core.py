@@ -51,3 +51,55 @@ def test_old_prepared_round_cannot_clear_on_liberty_alone(tmp_path, monkeypatch)
         result, cleared = glitch.screen_tier(case, spef, libs, ports, {}, tmp_path, None, slews, {}, guards, 1.0)
         assert not cleared and result["unmeasured_receivers"]
         assert result["offsets_all_s"] == stock["offsets_all_s"]
+
+
+@pytest.mark.parametrize("fault", [None, "other_corner", "other_tech", "other_pad", "victim_pad", "no_io_sta",
+                                   "no_full_sta", "missing_pin", "missing_table", "bad_cap",
+                                   "stock_high", "full_high", "stock_root", "full_root"])
+def test_io_screen_needs_the_measured_group_and_both_all_alignment_bounds(tmp_path, monkeypatch, fault):
+    case, spef, libs, ports, _, _ = _setup(tmp_path)
+    root = spef["nets"]["victim"]["driver"]["node"]
+    case["pad_sink_nets"] = ["aggr"]
+    pad = "gf180mcu_fd_io__bi_24t"
+    path = tmp_path / ("other" if fault == "other_tech" else "gf180mcuD")
+    suffix = "__ss_125C_4v50.lib"
+    libs[0].update(path=str(path / ("gf180mcu_fd_sc_mcu7t5v0" + suffix)), voltage=4.5, temperature=125)
+    libs.append({"path": str(path / ("gf180mcu_fd_io" + suffix)), "voltage": 4.5, "temperature": 125,
+                 "cells": {pad: libs[0]["cells"]["INV"]}})
+    if fault == "other_corner":
+        libs[1]["path"] = str(path / "gf180mcu_fd_io__ff_125C_5v50.lib")
+    if fault == "victim_pad":
+        case["pad_sink_nets"].append(case["net"])
+    pin = "OE" if fault == "other_pad" else "A"
+    spef["nets"]["aggr"]["sinks"].append({"cell": pad, "pin": pin, "inst": "io", "node": "aggr:2"})
+    record = {"vdd": 4.5, "min_f": 0.5e-15, "liberty_f": 2e-15,
+              "excursion_f": {"low": [1e-15] * 20, "high": [0.8e-15] * 20}}
+    io = dict(record)
+    if fault == "missing_table":
+        del io["excursion_f"]
+    if fault == "bad_cap":
+        io["min_f"] = -1e-15
+    libs[0]["receiver_capacitance"] = {("INV", "A"): record, (pad, pin): io}
+    driver = glitch._window_driver_pin("aggr", spef)
+    sta = {driver: (1e-10, 1e-10)}
+    slews = {**sta, "_io_measured": sta, "_measured": sta}
+    if fault == "no_io_sta":
+        del slews["_io_measured"]
+    if fault == "no_full_sta":
+        del slews["_measured"]
+    if fault == "missing_pin":
+        slews["_io_measured"] = {"other": (1e-10, 1e-10)}
+
+    def screen(c, *args, **kwargs):
+        mode = "full" if "_screen_caps" in c else "stock"
+        level = 0.8 if fault == mode + "_high" else (0.6 if mode == "full" else 0.4)
+        return {"io_sink_nets": case["pad_sink_nets"], "stepped": ["padnet"],
+                "U_all_v": {root: 1.1 if fault == mode + "_root" else 0.1, "u_rcv:A": level},
+                "U_win_v": {root: 0.1, "u_rcv:A": 0.2}, "offsets_win_s": {"aggr": 3e-9}}
+
+    monkeypatch.setattr(glitch, "full_network_screen", screen)
+    guards = {"g_screen": 0.0, "a_screen_margin_fraction": 0.15}
+    result, cleared = glitch.screen_tier(case, spef, libs, ports, {}, tmp_path, None, slews, {}, guards, 1.0)
+    assert cleared is (fault is None)
+    assert result["offsets_win_s"] == {"aggr": 3e-9}
+    assert glitch.screen_value(result, "u_rcv:A") == (0.6 if cleared else 0.2)
