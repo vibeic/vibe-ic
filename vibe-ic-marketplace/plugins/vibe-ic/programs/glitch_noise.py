@@ -4125,6 +4125,8 @@ SCREEN_STEPS = 3000
 #: 1.3x to 9x. Below SCREEN_SPLIT_COPIES copies the process start costs as much as it saves.
 SCREEN_DECK_COPIES = 1
 SCREEN_SPLIT_COPIES = 10
+#: On measured receiver loads the process overhead still dominates at ten copies.
+MEASURED_SPLIT_COPIES = 15
 #: A split screen stands in for the one-deck screen only where it clears every receiver with this relative distance to
 #: spare (every U raised by it still clears the declared guards): the two integrate the same circuit, and ngspice
 #: chooses its steps per deck, so their values differ in the last digits to a few parts per thousand (parity
@@ -4618,7 +4620,7 @@ def _qualified_io_aggressors(case, spef, libs, slews, screen):
     return True
 
 
-def _io_all_within_limits(case, screen, spef, guards, reach):
+def _all_within_limits(case, screen, spef, guards, reach):
     values = screen.get("U_all_v")
     root = spef["nets"][case["net"]]["driver"]["node"]
     return bool(values and next(iter(values)) == root
@@ -4633,7 +4635,7 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     io = screen.get("io_sink_nets")
     if io:
         if (not _qualified_io_aggressors(case, spef, libs, slews or {}, screen)
-                or not _io_all_within_limits(case, screen, spef, guards, reach)):
+                or not _all_within_limits(case, screen, spef, guards, reach)):
             return screen, False
     elif not cleared:
         return screen, False
@@ -4643,11 +4645,25 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     caps = _receiver_screen_caps(case, spef, libs, ports, guards)
     if caps is None or not (slews or {}).get("_measured"):
         return {**screen, "unmeasured_receivers": True}, False
-    measured = full_network_screen({**_measured_edges(case, screen=True), "_screen_caps": caps}, spef, libs, ports, chords,
-                                   Path(folder) / "measured", run, slews, timing)
+    measured_case = {**_measured_edges(case, screen=True), "_screen_caps": caps}
+    measured_dir = Path(folder) / "measured"
+    # The measured pass has independent copies too. Only core loads can use the split
+    # screen. Always test U_all, even when U_win would be cheaper to clear. A close
+    # result or a failed split must still run the original one-deck measurement.
+    if not io and len(case["aggressors"]) >= MEASURED_SPLIT_COPIES:
+        quick = full_network_screen(measured_case, spef, libs, ports, chords, measured_dir / "split",
+                                    run, slews, timing, split=True)
+        values = quick.get("U_all_v")
+        if (values and not quick.get("error") and not quick.get("io_sink_nets")
+                and all(v is not None and math.isfinite(v) and v >= 0 for v in values.values())):
+            raised = {n: v * (1 + SCREEN_SPLIT_BAND) for n, v in values.items()}
+            if _all_within_limits(case, {**quick, "U_all_v": raised}, spef, guards, reach):
+                measured = {**quick, "screen_decks": "one per aggressor", "split_band": SCREEN_SPLIT_BAND}
+                return {**screen, "measured_screen": measured}, True
+    measured = full_network_screen(measured_case, spef, libs, ports, chords, measured_dir, run, slews, timing)
     # Changing RC also moves peaks, so window alignment is diagnostic only for this second test.
     if io:
-        if (measured.get("io_sink_nets") != io or not _io_all_within_limits(case, measured, spef, guards, reach)
+        if (measured.get("io_sink_nets") != io or not _all_within_limits(case, measured, spef, guards, reach)
                 or measured["U_all_v"].keys() != screen["U_all_v"].keys()):
             return {**screen, "measured_screen": measured}, False
         # Report the governing all-alignment value. A refusal always keeps the Liberty offsets intact.

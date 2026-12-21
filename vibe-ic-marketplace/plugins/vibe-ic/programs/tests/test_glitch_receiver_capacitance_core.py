@@ -103,3 +103,49 @@ def test_io_screen_needs_the_measured_group_and_both_all_alignment_bounds(tmp_pa
     assert cleared is (fault is None)
     assert result["offsets_win_s"] == {"aggr": 3e-9}
     assert glitch.screen_value(result, "u_rcv:A") == (0.6 if cleared else 0.2)
+
+
+@pytest.mark.parametrize("scenario", ["far", "close", "window_only", "root", "error", "missing", "bad", "small", "io"])
+def test_measured_split_uses_all_alignments_or_the_original_deck(tmp_path, monkeypatch, scenario):
+    case, spef, libs, ports, _, _ = _setup(tmp_path)
+    count = glitch.MEASURED_SPLIT_COPIES - (scenario == "small")
+    for i in range(2, count):
+        name = f"aggr{i}"
+        spef["nets"][name] = spef["nets"]["aggr"]
+        case["aggressors"].append({**case["aggressors"][0], "net": name})
+    case["aggressors"][0]["measured_ramp_s"] = 3e-11
+    libs[0]["receiver_capacitance"] = {("INV", "A"): {"vdd": 1.8, "min_f": 0.5e-15, "liberty_f": 2e-15,
+                                                        "excursion_f": {"low": [1e-15] * 20}}}
+    root = spef["nets"]["victim"]["driver"]["node"]
+    stock = {"U_all_v": {root: 0.1, "u_rcv:A": 0.4}, "offsets_all_s": {"aggr": 1e-9}}
+    if scenario == "io":
+        stock["io_sink_nets"] = ["aggr"]
+        monkeypatch.setattr(glitch, "_qualified_io_aggressors", lambda *args: True)
+    monkeypatch.setattr(glitch, "_liberty_screen", lambda *args: (stock, True))
+    calls = []
+
+    def measure(c, *args, split=False):
+        calls.append(split)
+        assert c["aggressors"][0]["ramp_s"] == 3e-11
+        assert c["_screen_caps"]["victim", 0] == 1e-15
+        if not split:
+            return {**stock, "U_all_v": {root: 0.1, "u_rcv:A": 0.9}}
+        if scenario == "error":
+            return {"error": "ngspice did not finish"}
+        # The low window value must never be a basis for measured clearance.
+        values = {root: 0.97 if scenario == "root" else 0.1,
+                  "u_rcv:A": {"window_only": 0.9, "close": 0.75}.get(scenario, 0.4)}
+        if scenario == "bad":
+            values["u_rcv:A"] = None
+        if scenario == "missing":
+            del values["u_rcv:A"]
+        return {"U_all_v": values, "U_win_v": {root: 0.1, "u_rcv:A": 0.1},
+                "offsets_all_s": {"aggr": 5e-9}}
+
+    monkeypatch.setattr(glitch, "full_network_screen", measure)
+    result, cleared = glitch.screen_tier(case, spef, libs, ports, {}, tmp_path, None, {"_measured": {"Y": (1, 1)}},
+                                         None, {"g_screen": 0, "a_screen_margin_fraction": 0.15}, 1.0)
+    assert cleared is (scenario == "far")
+    assert calls == ([True] if cleared else [False] if scenario in ("small", "io") else [True, False])
+    assert result["offsets_all_s"] == stock["offsets_all_s"]
+    assert result["measured_screen"]["U_all_v"]["u_rcv:A"] == (0.4 if cleared else 0.9)
