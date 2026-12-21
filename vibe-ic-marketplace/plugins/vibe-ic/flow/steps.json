@@ -4571,6 +4571,18 @@
           },
           "limit_note": "100% of the temperature-derated limit, without an added margin. The PDK-basis result stays in em_violations and em_worst_utilization_pct.",
           "missing": "No derated result: a corner above the PDK's temperature basis has no derating law or no temperature, or a corner has no native utilization."
+        },
+        {
+          "metric": "signal_em_violations",
+          "operator": "==",
+          "limit": 0,
+          "unit": "count",
+          "when": "ic or hard_ip",
+          "source": {
+            "file": "programs/flow_em_corners.py",
+            "note": "Signal, clock and IO nets over the PDK's own published current limit. The other checks of this row cover the power and ground nets only: check_current_density solves the supply grid."
+          },
+          "missing": "Signal-net electromigration is not measured: only the power and ground nets were solved. The routed signal, clock and IO nets have no current-density result against the PDK limits."
         }
       ],
       "legacy_id": {
