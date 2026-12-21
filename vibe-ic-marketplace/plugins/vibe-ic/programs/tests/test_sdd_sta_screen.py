@@ -145,21 +145,33 @@ def test_slack_rule_per_class(monkeypatch, tmp_path):
     ids, slack = screen.screened_faults(tmp_path, "net.v", "top", [], {}, SITES, classes, {"held.Z"}, sdf, 4000,
                                         SCAN, "rst")
     index = {site: i for i, site in enumerate(SITES)}
-    # d1, si1 and se1 clear 4.5 ns in every required mode.
+    # d1, si1 and se1 clear 4.692 ns in every required mode.
     assert sorted(ids) == sorted(f for s in ("d1.D", "si1.SI", "se1.SE") for f in (2 * index[s], 2 * index[s] + 1))
     assert slack == {"d1.D": {"capture": 10.0, "shift": 30.0}, "si1.SI": {"capture": 60.0, "shift": 70.0},
                      "se1.SE": {"capture": 50.0, "shift": 50.0, "scan_enable": 19.5}}
-    # d2 (4.4 ns < 4 ns + 0.5 ns reserve), d3 (unresolved in one mode) and d4 (no path) are simulated.
+    # d2 (4.4 ns < 4 ns + 0.692 ns reserve), d3 (unresolved in one mode) and d4 (no path) are simulated.
     # Clock, asynchronous-reaching and excluded sites are never timed; scan enable times only scan-enable sites.
     assert asked["scan_enable"] == ["se1/SE"]
     assert not {"ck1/CLK", "rn1/RN", "held/Z"} & {pin for pins in asked.values() for pin in pins}
+
+
+@pytest.mark.parametrize("slack, clears", [("4.600", False), ("4.692", False), ("4.693", True)])
+def test_observed_reserve_keeps_the_boundary_in_simulation(tmp_path, monkeypatch, slack, clears):
+    assert screen._RESERVE_NS == 0.692
+    assert "Observed" in screen._RESERVE_BASIS
+    slacks = {mode: dict(pins) for mode, pins in SLACKS.items()}
+    slacks["capture"]["d1/D"] = slack
+    _, sdf = _fake_sta(monkeypatch, tmp_path, slacks)
+    ids, measured = screen.screened_faults(tmp_path, "net.v", "top", [], {}, SITES, _classes(), set(), sdf,
+                                           4000, SCAN, "rst")
+    assert (0 in ids, 1 in ids, "d1.D" in measured) == (clears,) * 3
 
 
 def test_a_defect_larger_than_the_slack_is_never_screened(monkeypatch, tmp_path):
     _, sdf = _fake_sta(monkeypatch, tmp_path)
     ids, slack = screen.screened_faults(tmp_path, "net.v", "top", [], {}, SITES, _classes(), set(), sdf, 30000,
                                         SCAN, "rst")
-    # Only slacks above 30.5 ns in every mode survive: si1 (70 ns). d1 has 10 ns at capture.
+    # Only slacks above 30.692 ns in every mode survive: si1 (70 ns). d1 has 10 ns at capture.
     assert slack == {"si1.SI": {"capture": 60.0, "shift": 70.0}}
     ids, slack = screen.screened_faults(tmp_path, "net.v", "top", [], {}, SITES, _classes(), set(), sdf, 70000,
                                         SCAN, "rst")

@@ -15,7 +15,16 @@ from native_stil_readback import _name
 from serial_scan_stil import _cycle_events
 from sdf_gate_sim import fill_sdf_triples
 
-_RESERVE_NS = 0.5
+# Empirical screening reserve, not a tester limit. On the same nominal SDF shift path,
+# the last 1 ps step before each hard mismatch gave X only. Use the larger absolute
+# difference, rounded out to the simulator grid, for both polarities. Never credit
+# a possible detection as a hard one. See the paired sweep in the change record.
+_OBSERVED_SHIFT_PS = ((32725.002, 33313), (32707.008, 33399))
+_RESERVE_NS = max(math.ceil(abs(hard - slack)) for slack, hard in _OBSERVED_SHIFT_PS) / 1000
+_RESERVE_BASIS = ("Observed shift-path calibration only (nominal SDF, 1 ps resolution). "
+                  "Maximum absolute OpenSTA slack vs Icarus hard mismatch, rounded up to ps. "
+                  f"Pairs (slack ps, hard mismatch ps) in rise, fall order: {_OBSERVED_SHIFT_PS}. "
+                  "No tester guarantee for other paths, modes or corners.")
 _NUMBER = r"\s*(?:-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)?\s*"
 _TRIPLES = re.compile(rf"\(({_NUMBER}):({_NUMBER}):({_NUMBER})\)")
 

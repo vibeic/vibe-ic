@@ -2257,14 +2257,16 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         report["transition_fault_class_counts"] = {
             kind: 2 * class_counts[kind] for kind in ("clock", "control", "scan_path", "data")}
     if sta_screen is not None:
+        from sdd_sta_screen import _RESERVE_BASIS, _RESERVE_NS
+
         report["sta_screened_fault_ids"] = screened
         report["sta_screen_slack_ns"] = {site: slack_ns[site] for site in
                                          dict.fromkeys(transition_fault_name(sites, f).rsplit(" ", 1)[0]
                                                        for f in screened)}
         report["sta_screen_applied"] = screen_applied
         report["small_delay_screen"] = {
-            "delay_ps": delay_ps, "reserve_ns": SCREEN_RESERVE_NS,
-            "reserve_basis": "fixed screen reserve; tester specification and measured bound not established",
+            "delay_ps": delay_ps, "reserve_ns": _RESERVE_NS,
+            "reserve_basis": _RESERVE_BASIS,
             **_screen_counts(sites, classes, screened, held, report["sta_screen_slack_ns"]),
             "slack_rule": "worst OpenSTA setup slack through the site above the delay plus the reserve in every "
                           "tester timing mode that times its class (capture, shift; scan_enable for scan-enable "
@@ -3572,9 +3574,6 @@ def held_sites(netlist_text, top, logic, ports):
     return found
 
 
-SCREEN_RESERVE_NS = 0.5
-
-
 def _screen_counts(sites, classes, screened, held, slack_ns):
     """Count the selected fault polarities, including a one-polarity subset only once."""
     def counts(ids):
@@ -3591,9 +3590,8 @@ def small_delay_screen(directory, netlist_text, sta_netlist, top, logic, librari
     of `delay_ps` on the tester program `native`. Neither set is simulated; both stay in the population
     as undetected. Held faults sit on sites the program holds constant (`held_sites`) and are booked as
     not excited (`book_not_excited`); they are not slack-screened. Unmodeled sites are left to the grade."""
-    from sdd_sta_screen import _RESERVE_NS, screened_faults
+    from sdd_sta_screen import screened_faults
 
-    assert _RESERVE_NS == SCREEN_RESERVE_NS
     unmodeled = set(unmodeled)
     # A detected structural exclusion contradicts the coverage denominator.
     # Leave both polarities for the same native checks as an unscreened run.
