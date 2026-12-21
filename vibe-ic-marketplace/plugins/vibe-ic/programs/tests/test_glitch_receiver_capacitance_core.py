@@ -71,7 +71,7 @@ def test_screen_on_complete_pad_loads(tmp_path, monkeypatch, fault, suffix, volt
     _check_io_case(tmp_path, monkeypatch, fault, suffix, voltage, temperature)
 
 
-def _check_io_case(tmp_path, monkeypatch, fault, suffix, voltage, temperature):
+def _io_fixture(tmp_path, fault, suffix, voltage, temperature):
     case, spef, libs, ports, _, _ = _setup(tmp_path)
     root = spef["nets"]["victim"]["driver"]["node"]
     case["pad_sink_nets"] = ["aggr"]
@@ -105,6 +105,12 @@ def _check_io_case(tmp_path, monkeypatch, fault, suffix, voltage, temperature):
         del slews["_measured"]
     if fault == "missing_pin":
         slews["_io_measured"] = {"other": (1e-10, 1e-10)}
+
+    return case, spef, libs, ports, root, slews
+
+
+def _check_io_case(tmp_path, monkeypatch, fault, suffix, voltage, temperature):
+    case, spef, libs, ports, root, slews = _io_fixture(tmp_path, fault, suffix, voltage, temperature)
 
     def screen(c, *args, **kwargs):
         mode = "full" if "_screen_caps" in c else "stock"
@@ -199,3 +205,72 @@ def test_new_pad_groups_require_the_whole_load_curve_before_using_a_positive_bin
     else:
         table[1] = -1e-15
     assert not glitch._complete_io_loads(case, spef, libs, screen)
+
+
+@pytest.mark.parametrize("stage", ["liberty", "measured"])
+@pytest.mark.parametrize("problem", ["error", "root", "margin", "missing", "extra", "bad", "negative",
+                                     "pad_changed", "stepped_changed", "wrong_root"])
+def test_split_io_refusal_retries_original_offsets(tmp_path, monkeypatch, stage, problem):
+    _run_split_io(tmp_path, monkeypatch, stage, problem)
+
+
+@pytest.mark.parametrize("problem", [None, "small", "bad_cap", "no_io_sta", "other_pad", "victim_pad"])
+def test_split_io_keeps_both_passes_and_the_pad_scope(tmp_path, monkeypatch, problem):
+    _run_split_io(tmp_path, monkeypatch, None, problem)
+
+
+def _run_split_io(tmp_path, monkeypatch, stage, problem):
+    case, spef, libs, ports, root, slews = _io_fixture(tmp_path, problem, "tt_025C_5v00", 5.0, 25.0)
+    for i in range(2, glitch.IO_SPLIT_COPIES - (problem == "small")):
+        name = f"aggr{i}"
+        spef["nets"][name] = {**spef["nets"]["aggr"], "sinks": []}
+        case["aggressors"].append({**case["aggressors"][0], "net": name})
+    case["aggressors"][0]["measured_ramp_s"] = 3e-11
+    watch = [root] + [s["node"] for s in spef["nets"]["victim"]["sinks"]]
+    calls = []
+
+    def run(c, *args, split=False):
+        model = "measured" if "_screen_caps" in c else "liberty"
+        calls.append((model, split))
+        levels = dict.fromkeys(watch, 0.1)
+        if model == "measured":
+            assert c["aggressors"][0]["ramp_s"] == 3e-11
+            assert c["_screen_caps"]["aggr", 0] == 0.5e-15
+        levels["u_rcv:A"] = (0.6 if model == "measured" else 0.4) if split else 0.8
+        result = {"io_sink_nets": ["aggr"], "stepped": ["padnet"], "U_all_v": levels,
+                  "U_win_v": dict.fromkeys(watch, 0.1), "offsets_win_s": {"aggr": 1e-9 if split else 3e-9}}
+        if split and stage == model:
+            if problem == "error":
+                result["error"] = "incomplete transient"
+            elif problem == "root":
+                levels[root] = 0.97
+            elif problem == "margin":
+                levels["u_rcv:A"] = 0.75
+            elif problem == "missing":
+                del levels["u_rcv:A"]
+            elif problem == "extra":
+                levels["unexpected"] = 0.0
+            elif problem == "bad":
+                levels[root] = float("nan")
+            elif problem == "negative":
+                levels[root] = -1.0
+            elif problem == "pad_changed":
+                result["io_sink_nets"] = []
+            elif problem == "stepped_changed":
+                result["stepped"] = []
+            elif problem == "wrong_root":
+                result["U_all_v"] = dict(reversed(list(levels.items())))
+        return result
+
+    monkeypatch.setattr(glitch, "full_network_screen", run)
+    guards = {"g_screen": 0.0, "a_screen_margin_fraction": 0.15}
+    screen, cleared = glitch.screen_tier(case, spef, libs, ports, {}, tmp_path, None, slews, {}, guards, 1.0)
+    pair = [("liberty", True), ("measured", True)]
+    if problem is None:
+        assert calls == pair and cleared and screen["io_all_only"] and screen["U_win_v"] is None
+        assert glitch.screen_value(screen, "u_rcv:A") == 0.6
+        assert screen["split_band"] == screen["measured_screen"]["split_band"] == glitch.SCREEN_SPLIT_BAND
+    else:
+        prefix = [] if stage is None else pair[:1] if stage == "liberty" else pair
+        assert calls == prefix + [("liberty", False)]
+        assert not cleared and screen["offsets_win_s"] == {"aggr": 3e-9}
