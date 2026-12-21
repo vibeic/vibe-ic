@@ -4546,8 +4546,11 @@ def screen_value(screen, node):
 def screen_clears(case, screen, guards, reach):
     """True when U x (1 + g_screen) + a_screen is within every receiver's margin, on a valid holding model
     (PDK chord or declared resistance; the chord also needs the driver node within reach)."""
-    if (screen.get("error") or screen.get("io_sink_nets")
-            or case.get("holding_basis") not in (HOLDING_LABEL, DECLARED_LABEL)):
+    return not screen.get("io_sink_nets") and _screen_within_limits(case, screen, guards, reach)
+
+
+def _screen_within_limits(case, screen, guards, reach):
+    if screen.get("error") or case.get("holding_basis") not in (HOLDING_LABEL, DECLARED_LABEL):
         return False
     scale = 1 + guards["g_screen"]
     root = next(iter(screen["U_all_v"]))
@@ -4578,17 +4581,61 @@ def _receiver_screen_caps(case, spef, libs, ports, guards):
                     return None
                 cap = min(table[i - 1], record["liberty_f"])
             else:
-                cap = record["min_f"]  # the same least-step load used by OpenSTA on this switching net
-            if not math.isfinite(cap) or cap <= 0:
+                cap = record.get("min_f")  # the same least-step load used by OpenSTA on this switching net
+            if cap is None or not math.isfinite(cap) or cap <= 0:
                 return None
             caps[net, j] = cap
     return caps
 
 
+def _qualified_io_aggressors(case, spef, libs, slews, screen):
+    """Only the measured IO input on a wired aggressor in the validated Liberty group.
+    For 586 cases (3230 receivers), the worst recorded level minus U_all among the 3104
+    receivers inside the guarded limit was -1.837% of margin, below the 8% limit.
+    The other groups have missing or nonpositive pin measurements and remain excluded.
+    """
+    names = {"gf180mcu_fd_sc_mcu7t5v0__ss_125C_4v50.lib", "gf180mcu_fd_io__ss_125C_4v50.lib"}
+    if not libs or len(libs) != 2 or {Path(lib.get("path") or "").name for lib in libs} != names:
+        return False
+    if any("gf180mcuD" not in Path(lib["path"]).parts or lib.get("voltage") != 4.5
+           or lib.get("temperature") != 125 for lib in libs):
+        return False
+    io_cells = next(lib["cells"] for lib in libs if Path(lib["path"]).name.startswith("gf180mcu_fd_io__"))
+    nets = screen["io_sink_nets"]
+    if case["net"] in nets or any(s.get("cell") in io_cells for s in spef["nets"][case["net"]]["sinks"]):
+        return False
+    if not set(nets) <= {a["net"] for a in case["aggressors"]} - set(screen.get("stepped", ())):
+        return False
+    for net in nets:
+        pins = {(s["cell"], s["pin"]) for s in spef["nets"][net]["sinks"] if s.get("cell") in io_cells}
+        if pins != {("gf180mcu_fd_io__bi_24t", "A")}:
+            return False
+        driver = _window_driver_pin(net, spef)
+        for sta in (slews, slews.get("_io_measured"), slews.get("_measured")):
+            edge = (sta or {}).get(driver)
+            if not edge or len(edge) != 2 or not all(v and math.isfinite(v) and v > 0 for v in edge):
+                return False
+    return True
+
+
+def _io_all_within_limits(case, screen, spef, guards, reach):
+    values = screen.get("U_all_v")
+    root = spef["nets"][case["net"]]["driver"]["node"]
+    return bool(values and next(iter(values)) == root
+                and all(v is not None and math.isfinite(v) for v in values.values())
+                and all(r["node"] in values for r in case["receivers"])
+                and _screen_within_limits(case, {**screen, "U_win_v": None}, guards, reach))
+
+
 def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach):
     """Keep the Liberty screen and its decision offsets. Measured receivers add a second necessary test."""
     screen, cleared = _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach)
-    if not cleared:
+    io = screen.get("io_sink_nets")
+    if io:
+        if (not _qualified_io_aggressors(case, spef, libs, slews or {}, screen)
+                or not _io_all_within_limits(case, screen, spef, guards, reach)):
+            return screen, False
+    elif not cleared:
         return screen, False
     # Older prepared rounds carry only Liberty loads. Keep their offsets but require a native decision.
     if not libs or not libs[0].get("receiver_capacitance"):
@@ -4599,6 +4646,14 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     measured = full_network_screen({**_measured_edges(case, screen=True), "_screen_caps": caps}, spef, libs, ports, chords,
                                    Path(folder) / "measured", run, slews, timing)
     # Changing RC also moves peaks, so window alignment is diagnostic only for this second test.
+    if io:
+        if (measured.get("io_sink_nets") != io or not _io_all_within_limits(case, measured, spef, guards, reach)
+                or measured["U_all_v"].keys() != screen["U_all_v"].keys()):
+            return {**screen, "measured_screen": measured}, False
+        # Report the governing all-alignment value. A refusal always keeps the Liberty offsets intact.
+        effective = {node: max(v, measured["U_all_v"][node]) for node, v in screen["U_all_v"].items()}
+        return {**screen, "U_all_v": effective, "U_win_v": None, "io_all_only": True,
+                "measured_screen": measured}, True
     cleared = bool(measured.get("U_all_v")) and screen_clears(case, {**measured, "U_win_v": None}, guards, reach)
     return {**screen, "measured_screen": measured}, cleared
 
