@@ -53,26 +53,42 @@ def test_old_prepared_round_cannot_clear_on_liberty_alone(tmp_path, monkeypatch)
         assert result["offsets_all_s"] == stock["offsets_all_s"]
 
 
-@pytest.mark.parametrize("fault", [None, "other_corner", "other_tech", "other_pad", "victim_pad", "no_io_sta",
-                                   "no_full_sta", "missing_pin", "missing_table", "bad_cap",
-                                   "stock_high", "full_high", "stock_root", "full_root"])
+IO_SCREEN_FAULTS = (None, "other_corner", "other_tech", "other_pad", "victim_pad", "no_io_sta",
+                    "no_full_sta", "missing_pin", "missing_table", "bad_cap",
+                    "stock_high", "full_high", "stock_root", "full_root")
+
+
+@pytest.mark.parametrize("fault", IO_SCREEN_FAULTS)
 def test_io_screen_needs_the_measured_group_and_both_all_alignment_bounds(tmp_path, monkeypatch, fault):
+    _check_io_case(tmp_path, monkeypatch, fault, "ss_125C_4v50", 4.5, 125)
+
+
+@pytest.mark.parametrize("suffix,voltage,temperature", [
+    ("tt_025C_5v00", 5.0, 25), ("ff_n40C_5v50", 5.5, -40), ("ff_125C_5v50", 5.5, 125),
+])
+@pytest.mark.parametrize("fault", IO_SCREEN_FAULTS)
+def test_screen_on_complete_pad_loads(tmp_path, monkeypatch, fault, suffix, voltage, temperature):
+    _check_io_case(tmp_path, monkeypatch, fault, suffix, voltage, temperature)
+
+
+def _check_io_case(tmp_path, monkeypatch, fault, suffix, voltage, temperature):
     case, spef, libs, ports, _, _ = _setup(tmp_path)
     root = spef["nets"]["victim"]["driver"]["node"]
     case["pad_sink_nets"] = ["aggr"]
     pad = "gf180mcu_fd_io__bi_24t"
     path = tmp_path / ("other" if fault == "other_tech" else "gf180mcuD")
-    suffix = "__ss_125C_4v50.lib"
-    libs[0].update(path=str(path / ("gf180mcu_fd_sc_mcu7t5v0" + suffix)), voltage=4.5, temperature=125)
-    libs.append({"path": str(path / ("gf180mcu_fd_io" + suffix)), "voltage": 4.5, "temperature": 125,
+    suffix = f"__{suffix}.lib"
+    libs[0].update(path=str(path / ("gf180mcu_fd_sc_mcu7t5v0" + suffix)), voltage=voltage, temperature=temperature)
+    libs.append({"path": str(path / ("gf180mcu_fd_io" + suffix)), "voltage": voltage, "temperature": temperature,
                  "cells": {pad: libs[0]["cells"]["INV"]}})
     if fault == "other_corner":
-        libs[1]["path"] = str(path / "gf180mcu_fd_io__ff_125C_5v50.lib")
+        other = "ff_125C_5v50" if voltage == 4.5 else "ss_125C_4v50"
+        libs[1]["path"] = str(path / f"gf180mcu_fd_io__{other}.lib")
     if fault == "victim_pad":
         case["pad_sink_nets"].append(case["net"])
     pin = "OE" if fault == "other_pad" else "A"
     spef["nets"]["aggr"]["sinks"].append({"cell": pad, "pin": pin, "inst": "io", "node": "aggr:2"})
-    record = {"vdd": 4.5, "min_f": 0.5e-15, "liberty_f": 2e-15,
+    record = {"vdd": voltage, "min_f": 0.5e-15, "liberty_f": 2e-15,
               "excursion_f": {"low": [1e-15] * 20, "high": [0.8e-15] * 20}}
     io = dict(record)
     if fault == "missing_table":
@@ -149,3 +165,37 @@ def test_measured_split_uses_all_alignments_or_the_original_deck(tmp_path, monke
     assert calls == ([True] if cleared else [False] if scenario in ("small", "io") else [True, False])
     assert result["offsets_all_s"] == stock["offsets_all_s"]
     assert result["measured_screen"]["U_all_v"]["u_rcv:A"] == (0.4 if cleared else 0.9)
+
+
+@pytest.mark.parametrize("fault", ["unselected_bin", "missing_rail", "wrong_voltage", "incomplete",
+                                   "aggressor_no_curves", "infinite", "empty", "negative_victim"])
+def test_new_pad_groups_require_the_whole_load_curve_before_using_a_positive_bin(tmp_path, fault):
+    case, spef, libs, _, _, _ = _setup(tmp_path)
+    pad = "gf180mcu_fd_io__bi_24t"
+    spef["nets"]["aggr"]["sinks"].append({"cell": pad, "pin": "A", "inst": "io", "node": "aggr:2"})
+
+    def load():
+        return {"vdd": 5.0, "excursion_f": {"low": [1e-15] * 20, "high": [1e-15] * 20}}
+
+    record, io = load(), load()
+    libs[0].update(voltage=5.0, receiver_capacitance={("INV", "A"): record, (pad, "A"): io})
+    screen = {"stepped": ["padnet"]}
+    assert glitch._complete_io_loads(case, spef, libs, screen)
+    table = record["excursion_f"]["high"]
+    if fault == "unselected_bin":
+        table[-1] = 0.0
+    elif fault == "missing_rail":
+        del record["excursion_f"]["low"]
+    elif fault == "wrong_voltage":
+        record["vdd"] = 5.5
+    elif fault == "incomplete":
+        table.pop()
+    elif fault == "aggressor_no_curves":
+        del io["excursion_f"]
+    elif fault == "infinite":
+        table[0] = float("inf")
+    elif fault == "empty":
+        table.clear()
+    else:
+        table[1] = -1e-15
+    assert not glitch._complete_io_loads(case, spef, libs, screen)
