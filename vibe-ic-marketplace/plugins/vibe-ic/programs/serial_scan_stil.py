@@ -146,7 +146,15 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
         lines.append("U\t" + "".join(pattern["unload"]))
     quiet = "".join(held.get(name, "0") for name in inputs)
     produced, unproduced = [], []
-    measured_inputs = [item for item in parametric if "level" in item]
+    measured_inputs = []
+    for item in parametric:
+        if "level" not in item:
+            continue
+        # A single quiet DC frame cannot guarantee a reset pulse and its release timing.
+        if item["pin"] == context.reset["signal"] and str(item["level"]) != held[item["pin"]]:
+            unproduced.append(item["statement"])
+        else:
+            measured_inputs.append(item)
     if measured_inputs:
         lines.append("L\t" + "0" * cells)
         for item in measured_inputs:
