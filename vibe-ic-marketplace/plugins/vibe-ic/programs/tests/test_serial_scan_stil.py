@@ -290,6 +290,99 @@ def test_native_writer_and_reader_round_trip_through_the_plugin_comparison(tmp_p
     assert (result["errors"], result["chain_test_mismatches"]) == (1, 1)
 
 
+def _chain_context(cells):
+    from atpg_pattern_replay import NativeChain, Port, ReplayContext
+
+    ports = tuple(Port(name, direction, 0, 0) for name, direction in (
+        ("clk", "input"), ("se", "input"), ("si", "input"), ("a", "input"), ("rst", "input"),
+        ("z", "output"), ("so", "output")))
+    return ReplayContext("chip", ports, NativeChain(tuple(cells), {}), CONTROLS,
+                         {"signal": "rst", "shift_value": 0}, 24.0, (),
+                         sdc_text=SDC.replace("{a}]", "{a se si rst}]")
+                         + "set_output_delay 4.8 -clock [get_clocks {core}] [get_ports {z so}]\n")
+
+
+def _strobed_chain(data, count, late=None):
+    """(strobes, mismatches) of the chain test lines on a behavioural chain, one entry per tester
+    cycle: load_unload as the native writer expands it (scan-in set and scan-out strobed in a cycle
+    without a clock edge, then the edge) and F lines as written. `late` = (cell, value): that
+    cell's scan-in pin takes `value` one and a half periods late."""
+    lines = [line.split("\t") for line in data.splitlines() if line[:2] in ("L\t", "U\t", "F\t")]
+    cycles, unload = [], None      # (clock edge, scan-in or None to hold, scan-out strobe)
+    for line in lines + [["L", "0" * count]]:
+        if line[0] == "U":
+            unload = line[1]
+        elif line[0] == "L":
+            for index in range(count):
+                cycles += [(False, line[1][count - 1 - index], unload[count - 1 - index] if unload else "X"),
+                           (True, None, "X")]
+            unload = None
+        else:
+            flag, enable, drive, _, _, other, strobe = line[1]
+            assert enable == "1" and other == "X"      # scan enable held, only scan-out strobed
+            cycles.append((flag == "P", drive, strobe))
+    state, scan_in, history, strobes, wrong = [None] * count, None, [], 0, 0
+    for edge, drive, strobe in cycles:
+        if edge:
+            taken = list(history[-1])
+            if late and len(history) > 1 and taken[late[0]] == late[1]:
+                # A change made one cycle before the edge has not arrived; one made two cycles before has.
+                taken[late[0]] = history[-2][late[0]]
+            state = taken
+        scan_in = drive if drive is not None else scan_in
+        history.append([scan_in, *state[:-1]])
+        if strobe != "X":
+            strobes += 1
+            wrong += state[-1] != {"L": "0", "H": "1"}[strobe]
+    return strobes, wrong
+
+
+def test_only_the_at_speed_chain_test_sees_a_scan_path_one_and_a_half_periods_late():
+    count = 7
+    context = _chain_context(f"q{index}" for index in range(count))
+    frames = (SimpleNamespace(drive=(), observe=()),)
+    slow, facts = subject.build_data(context, (), frames, 0, 0)
+    assert facts["chain_patterns"] == 2 and "\nF\t" not in slow
+    assert _strobed_chain(slow, count) == (2 * count, 0)
+    fast, facts = subject.build_data(context, (), frames, 0, 0, chain_at_speed=True)
+    assert facts["chain_patterns"] == 4
+    assert _strobed_chain(fast, count) == (4 * count, 0)
+    for late in ((cell, value) for cell in range(count) for value in "01"):
+        # Only the first cell, whose scan-in the tester changes one cycle before the edge, shows it there.
+        assert (_strobed_chain(slow, count, late)[1] > 0) == (late[0] == 0), late
+        assert _strobed_chain(fast, count, late)[1] > 0, late
+
+
+@pytest.mark.skipif(_scan_cli() is None, reason="OpenSTIL scan writer/expanding reader not on PATH")
+def test_native_tools_carry_the_at_speed_chain_test_at_one_bit_per_period(tmp_path):
+    cells = [f"q{index}" for index in range(5)]
+    context = _chain_context(cells)
+    data, facts = subject.build_data(context, (), (SimpleNamespace(drive=(), observe=()),), 0, 0,
+                                     chain_at_speed=True)
+    (tmp_path / "scan.data").write_text(data)
+    writer, reader = _scan_cli()
+
+    def rebuilt(source, name):
+        subprocess.run([writer, "--scan", "--input", source, "--output", tmp_path / f"{name}.stil"],
+                       check=True, capture_output=True)
+        subprocess.run([reader, "--expand", "--input", tmp_path / f"{name}.stil", "--output", tmp_path / f"{name}.json"],
+                       check=True, capture_output=True)
+        native = json.loads((tmp_path / f"{name}.json").read_text())
+        edges = [any(pin["name"] == '"clk"' and pin["wfc"] == "P" for pin in cycle["pins"])
+                 for cycle in native["cycles"]]
+        return subject.rebuild(native, CONTROLS), max(len(run) for run in "".join("P" if e else " " for e in edges).split())
+
+    clean, consecutive = rebuilt(tmp_path / "scan.data", "s")
+    assert consecutive >= len(cells)
+    assert (clean["chain_checks"], clean["chain_mismatches"], clean["extra_strobes"]) == (
+        facts["chain_patterns"] * len(cells), 0, [])
+    lines = data.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("F\tP") and line[-1] in "LH")
+    lines[at] = lines[at][:-1] + {"L": "H", "H": "L"}[lines[at][-1]]
+    (tmp_path / "bad.data").write_text("\n".join(lines) + "\n")
+    assert rebuilt(tmp_path / "bad.data", "bad")[0]["chain_mismatches"] == 1
+
+
 def _tools(tmp_path, monkeypatch, capable):
     folder = tmp_path / "bin"
     folder.mkdir()

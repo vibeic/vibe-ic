@@ -54,12 +54,33 @@ def chain_patterns(cells):
     return [value[::-1] for value in (stream, complement)]
 
 
-def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=1, iddq=False, parametric=()):
+def at_speed_chain_test(cells, inputs, outputs, held, controls):
+    """Writer lines that shift the chain once through at one bit per clock period.
+
+    ``load_unload`` spends two tester cycles on each shifted bit, so a scan path one and a half
+    periods late still shifts correctly there. Here the first chain pattern is loaded, then every
+    cycle carries a shift edge while the complement enters: scan-out is strobed once per bit, and
+    the ordinary unload that follows observes what arrived in every cell.
+    """
+    first, second = chain_patterns(cells)
+    entering, leaving = second[::-1], first[::-1].translate(str.maketrans("01", "LH"))
+    lines = ["L\t" + first]
+    for index in range(cells + 1):
+        levels = {**held, controls["scan_in"]: entering[min(index, cells - 1)]}
+        strobe = leaving[index] if index < cells else "X"
+        lines.append("F\t" + ("P" if index else "0") + "".join(levels.get(name, "0") for name in inputs)
+                     + "".join(strobe if name == controls["scan_out"] else "X" for name in outputs))
+    return lines + ["U\t" + second.translate(str.maketrans("01", "LH"))]
+
+
+def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=1, iddq=False, parametric=(),
+               chain_at_speed=False):
     """The writer's input: encoded native rows in the native scan-list order.
 
     Every frame drives the primary inputs and strobes its outputs in one cycle
     without a clock edge or after the previous frame's edge; a final cycle gives
     the last capture edge. Consecutive edges are one clock period apart.
+    ``chain_at_speed`` also shifts the chain once at that rate (at_speed_chain_test).
 
     ``parametric`` items (pad_parametric.measurement_plan) become a DC section
     after the chain test: each measurement follows a vector that holds the
@@ -105,6 +126,10 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
     for load in chain_patterns(cells):
         # No capture: the next load_unload observes exactly what was shifted in.
         lines += ["L\t" + load, "U\t" + load.translate(str.maketrans("01", "LH"))]
+    chain_tests = 2
+    if chain_at_speed:
+        lines += at_speed_chain_test(cells, inputs, outputs, held, controls)
+        chain_tests += 2   # one pattern observed shifting out and one shifted in, both at speed
     quiet = "".join(held.get(name, "0") for name in inputs)
     produced, unproduced = [], []
     measured_inputs = []
@@ -153,7 +178,7 @@ def build_data(context, rows, frames, state_offset, width, *, scan_enable_level=
         lines.append("F\t" + "P" + stimulus + "X" * len(outputs))
         lines.append("U\t" + "".join("H" if bit(state_offset + index) == "1" else "L"
                                      for index in range(cells)))
-    return "\n".join(lines) + "\n", {"patterns": len(rows), "chain_patterns": 2, "cells": cells, "frames": len(frames),
+    return "\n".join(lines) + "\n", {"patterns": len(rows), "chain_patterns": chain_tests, "cells": cells, "frames": len(frames),
                                       "parametric_measurements": len(produced), "parametric_statements": produced,
                                       "parametric_unproduced": unproduced,
                                       "inputs": len(inputs), "outputs": len(outputs),
@@ -525,7 +550,7 @@ def _write(directory, name, data):
 
 
 def export(project, directory, *, state, config, model="stuck_at", report=None, parametric=(),
-           pattern_ids=None):
+           pattern_ids=None, chain_at_speed=False):
     """Write and read back serial STIL, optionally for ordered 1-based LOC IDs."""
     from atpg_pattern_replay import Frame, _context, _two_pattern_vectors, _vectors
     from transition_fault_atpg_run import parse_cut_ports
@@ -561,7 +586,8 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
         plans = [(model + "_serial", False)]
     for name, iddq in plans:
         data, facts = build_data(context, rows, frames, state_offset, width, scan_enable_level=level, iddq=iddq,
-                                 parametric=parametric if name == "stuck_at_serial" else ())
+                                 parametric=parametric if name == "stuck_at_serial" else (),
+                                 chain_at_speed=chain_at_speed)
         output = _write(directory, name, data)
         readback = measure(expected, output, context.controls, directory / ("native_" + name + "_readback"),
                            model=model if not iddq else "iddq", scan_enable_level=level,

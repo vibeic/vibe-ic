@@ -150,6 +150,17 @@ def test_non_fault_models_do_not_acquire_an_export_or_roundtrip_claim(tmp_path, 
     assert "Serial scan-protocol transition STIL not produced" in detail
 
 
+def test_only_the_transition_program_shifts_its_chain_test_at_speed(tmp_path, monkeypatch):
+    _, state, config = _subject(tmp_path, monkeypatch, required=("stuck_at", "transition"))
+    asked = {}
+    monkeypatch.setattr(flow_atpg, "_serial_stil", lambda *args, model="stuck_at", chain_at_speed=False, **kwargs: (
+        asked.update({model: chain_at_speed}) or ("", [])))
+    directory = tmp_path / "prepared"
+    directory.mkdir()
+    flow_atpg._native_pattern_manifest(tmp_path, directory, state=state, config=config)
+    assert asked == {"stuck_at": False, "transition": True}
+
+
 def test_small_delay_preparation_does_not_claim_a_replay_that_did_not_happen(tmp_path, monkeypatch):
     _, state, config = _subject(tmp_path, monkeypatch, required=("transition", "small_delay"))
     # Step 73's native grade passed on the same (empty) LOC set this stub transition report ships.

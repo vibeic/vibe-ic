@@ -1198,7 +1198,8 @@ def _stuck_at_stil_export(project, directory, *, state, config):
     return "STIL export not produced for stuck_at: " + reason + "."
 
 
-def _serial_stil(project, directory, *, state, config, model="stuck_at", report=None, pattern_ids=None):
+def _serial_stil(project, directory, *, state, config, model="stuck_at", report=None, pattern_ids=None,
+                 chain_at_speed=False):
     """Serial scan-protocol STIL of one model: (detail, native steps that decide the row).
 
     Only an image STIL writer/reader without the scan-protocol modes leaves the
@@ -1228,7 +1229,7 @@ def _serial_stil(project, directory, *, state, config, model="stuck_at", report=
         plan = pad_parametric.measurement_plan(pads)
     try:
         results = serial_scan_stil.export(project, directory / "serial", state=state, config=config,
-                                          model=model, report=report, parametric=plan,
+                                          model=model, report=report, parametric=plan, chain_at_speed=chain_at_speed,
                                           **({"pattern_ids": pattern_ids} if pattern_ids is not None else {}))
     except (StepException, OSError, ValueError) as exc:
         detail = f"Serial scan-protocol {model} STIL not produced: {exc}."
@@ -1953,7 +1954,7 @@ def _native_pattern_manifest(project, directory, *, state, config):
                                                           report=report, model_name=model)
                 if model == "transition":
                     serial_detail, serial_steps = _serial_stil(project, folder, state=state, config=config,
-                                                               model=model, report=report)
+                                                               model=model, report=report, chain_at_speed=True)
                     details.append(serial_detail)
                     missing.extend(serial_steps)
             manifest = json.loads(path.read_text())
