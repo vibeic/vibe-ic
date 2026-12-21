@@ -394,6 +394,32 @@ def test_the_prefix_regrade_lets_the_engine_grade_only_the_parallel_grades_gross
     assert stages == [engine]
 
 
+@pytest.mark.parametrize("key, delay, engine", [("gross_delay_ps", None, True), ("gross_delay_ps", 15000, True),
+                                               ("gross_delay_ps", 16000, False), ("small_delay_ps", 15000, False)])
+def test_the_whole_program_replay_gets_the_same_engine_flag_as_the_prefix(tmp_path, monkeypatch, key, delay, engine):
+    # the shift faults the prefix leaves are replayed on the whole program, one process per fault from time
+    # zero like the prefix: the engine (with its per-run native guard) may grade them under the same delay rule
+    (tmp_path / "chip.v").write_text(PAR_NETLIST)
+    (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
+    _, sites = grader.fault_sites(PAR_NETLIST, "chip")
+    names = [f"{site} {end}" for site in sites for end in ("str", "stf")]
+    report = {"model": "transition", "faults": len(names), "fault_coverage_pct": 0.0, "detected": 0,
+              key: 15000, "classes": {"detected": [], "possibly_detected": [], "undetected": list(names)}}
+    stages = []
+
+    def grade(netlist, top, models, program, folder, **kwargs):
+        stages.append((Path(folder).name, kwargs.get("lane_serial_prefix")))
+        return {"status": "PASS", "classes": {"detected": [], "possibly_detected": [], "undetected": []}}
+    monkeypatch.setattr(grader, "grade", grade)
+    monkeypatch.setattr(grader, "shift_cone", lambda *args: (lambda site: True))
+    graded = grader.serial_prefix_regrade(report, tmp_path / "chip.v", "chip", [], tmp_path / "chip.json",
+                                          tmp_path / "w", {"controls": PAR_CONTROLS, "shift_value": 1},
+                                          whole_directory=tmp_path / "whole", logic={}, model="transition",
+                                          delay_ps=delay)
+    assert stages == [("w", engine), ("whole", engine)], stages
+    assert graded["serial_whole_regrade"]["faults"] == len(names) and graded["not_graded_on_serial_program"] == 0
+
+
 @pytest.mark.parametrize("delay, engine", [(15000, True), (14000, False)])
 def test_grade_drops_the_prefix_flag_below_its_programs_gross_delay(tmp_path, delay, engine):
     # grade() itself: the flag certifies a gross delay, so a number below this program's gross delay is a

@@ -15,13 +15,13 @@
     },
     "programs_tree_all_py": {
       "definition": "Every *.py at ANY depth under plugins/vibe-ic/programs/, including programs/tests/ and the sub-packages. Roughly programs_top_level + test_files + sub-package modules.",
-      "count": 4311,
-      "sha256_of_sorted_paths": "2855cb9c7266739dfdf478c78ab2656de2857ff3c48131a2e497ac1ef366c8bb"
+      "count": 4312,
+      "sha256_of_sorted_paths": "2f14820c48d2e52c5b93e90042eeba5530219930db3caf838d2fd1e3b9874a0a"
     },
     "test_files": {
       "definition": "Every test_*.py at any depth under plugins/vibe-ic/programs/tests/.",
-      "count": 3285,
-      "sha256_of_sorted_paths": "5ac6c6b087996f9996c634501df8f9583f2f0e7bcf53f6307439d227c7f96318"
+      "count": 3286,
+      "sha256_of_sorted_paths": "19d7df24f5840db60377c5337004d4717f184d0516811260d6483ba14065c539"
     },
     "mcp_eda_test_files": {
       "definition": "Every test_*.py directly under plugins/vibe-ic/mcp-eda/test/.",

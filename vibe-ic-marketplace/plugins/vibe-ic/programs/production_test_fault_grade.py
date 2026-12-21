@@ -2099,8 +2099,9 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
     after the first full scan load and the opening rows replayed after each scan preload). A class's
     verdict is copied to every member; a fault never excited is undetected. Both stay in the
     population, so coverage is on the full fault list.
-    `lane_serial_prefix`: the serial program is an opening part of the tester program (the prefix
-    re-grade) and, for a transition grade, `delay_ps` is the parallel grade's own gross delay; only
+    `lane_serial_prefix`: the serial program is replayed by the prefix re-grade (its opening part, or
+    the whole tester program for the shift faults still left) and, for a transition grade, `delay_ps`
+    is the parallel grade's own gross delay; only
     then may the exact lane engine grade a serial bench or a transition grade with an explicit delay.
     An explicit delay below this program's own gross delay (one and a half of its longest period)
     cancels the flag.
@@ -2613,8 +2614,8 @@ def grade(netlist, top, models, expanded, directory, *, jobs=1, iverilog="iveril
         validate=(lambda records: _scan_walk(records, None, bench_run, facts))
         if facts.get("row_checks") is not None else None,
         refuse="SDF delays" if sdf else "all-hits matrix" if all_hits else "fresh time-zero replay" if fresh
-        # A caller-chosen transition delay is refused; the one exception is the prefix re-grade, which
-        # passes the parallel grade's own gross delay (lane_serial_prefix certifies that).
+        # A caller-chosen transition delay is refused; the one exception is the prefix re-grade (opening part
+        # or whole program), which passes the parallel grade's own gross delay (lane_serial_prefix certifies that).
         else "small delay defect" if model == "transition" and not gross and not lane_serial_prefix
         else "whole serial program: no native agreement check of the engine there yet"
         if serial and not lane_serial_prefix else None,
@@ -2832,6 +2833,9 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
     left = sorted(ids[name] for name in remaining)
     record = {"faults": len(left), "detected": 0}
     gained, whole, cone, why = set(), False, None, "nothing left"
+    # The engine may grade a serial replay when it is a gross-delay grade: no delay, or the parallel
+    # grade's own gross delay passed on.
+    gross = report["model"] != "transition" or options.get("delay_ps") in (None, report.get("gross_delay_ps"))
 
     def replay(program, folder, targets, result, **stage):
         try:
@@ -2882,11 +2886,7 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
                 fault for fault in left if cone(names[fault].rsplit(" ", 1)[0])]
             record["regraded"] = len(targets)
             if targets:
-                # The engine may grade the prefix when it is a gross-delay grade: no delay, or the
-                # parallel grade's own gross delay passed on.
-                gross_prefix = report["model"] != "transition" or options.get("delay_ps") in (
-                    None, report.get("gross_delay_ps"))
-                replay(prefix, directory, targets, record, lane_serial_prefix=not whole and gross_prefix)
+                replay(prefix, directory, targets, record, lane_serial_prefix=not whole and gross)
             else:
                 record["status"] = "PASS"
         except (OSError, ValueError, KeyError) as exc:
@@ -2912,7 +2912,10 @@ def serial_prefix_regrade(report, netlist, top, models, expanded, directory, par
             if skipped:
                 full.update(skipped=len(skipped), skipped_why=decided)
             if replayed:
-                replay(expanded, whole_directory, sorted(ids[name] for name in replayed), full)
+                # One process per fault from time zero, as the prefix: the engine's per-run guard replays
+                # its native sample on this whole program too, and any difference sends every fault to Icarus.
+                replay(expanded, whole_directory, sorted(ids[name] for name in replayed), full,
+                       lane_serial_prefix=gross)
             else:
                 full["status"] = "PASS"
             if full["status"] == "PASS":
