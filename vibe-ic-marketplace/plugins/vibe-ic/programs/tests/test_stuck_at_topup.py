@@ -446,3 +446,200 @@ def test_step_hook_exception_leaves_step_74_unchanged(tmp_path, hook, where):
         monkeypatch.setattr(flow_atpg.os, "replace", boom)
     report = _assert_untouched(tmp_path, source, coverage, original, cov, _hook(tmp_path, MISSED))
     assert "injected" in report["detail"]
+
+
+# --- redundancy proof (AEC-Q100-007 TYPE 1) on the unconstrained frame
+# r = a | (a & b): the AND2's b pin is redundant. Each other block has a fault that a one-capture frame with
+# every input free misses or mis-models, and that must stay in the denominator:
+#   fr: reset-only. Its clear, data and scan data all come from rn = rst_n & y, and its output is seen only at
+#       unload, so a capture edge cannot tell RN sa1 or y sa1 apart; a reset pulse with no clock edge (load 1,
+#       clear, unload) can.
+#   fs: scan-enable-only. fs.SI is seen only when se moves to 1.
+#   p0: pad-only. pa reaches nothing but the pad output; the pad's OE and its tie are read by no function.
+#   fg: gated clock. en decides when fg captures.
+REDUNDANCY_NETLIST = '''module top(clk, rst_n, se, si, a, b, x, y, en, r, p);
+input clk;
+input rst_n;
+input se;
+input si;
+input a;
+input b;
+input x;
+input y;
+input en;
+output r;
+output p;
+wire ab, rn, dr, qr, qs, pa, on, gclk, qg;
+AND2 g3 (.A(a), .B(b), .Z(ab));
+OR2 g4 (.A(a), .B(ab), .Z(r));
+AND2 ga (.A(rst_n), .B(y), .Z(rn));
+AND2 gd (.A(rn), .B(x), .Z(dr));
+SDFFRN fr (.CLK(clk), .RN(rn), .SE(se), .SI(dr), .D(dr), .Q(qr));
+SDFFRN fs (.CLK(clk), .RN(rst_n), .SE(se), .SI(si), .D(x), .Q(qs));
+AND2 gp (.A(a), .B(x), .Z(pa));
+TIEH h0 (.Z(on));
+BIPAD p0 (.A(pa), .OE(on), .IE(on), .PAD(p));
+AND2 gg (.A(clk), .B(en), .Z(gclk));
+SDFFRN fg (.CLK(gclk), .RN(rst_n), .SE(se), .SI(qs), .D(b), .Q(qg));
+endmodule
+'''
+REFUSED = {"fr.RN sa1": "asynchronous", "ga.B sa1": "asynchronous", "rst_n sa1": "asynchronous",
+           "p0.OE sa0": "no Liberty function", "h0.Z sa0": "no Liberty function",
+           "gg.B sa0": "clock pin", "clk sa0": "clock pin", "fg.CLK sa1": "clock pin"}
+
+
+def _prove(liberty, tmp_path, faults, netlist=REDUNDANCY_NETLIST):
+    return topup.redundancy_proof(netlist, "top", liberty, faults, work=tmp_path)
+
+
+def test_faults_outside_the_frame_model_stay_in(liberty, tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(topup, "sat_solver", lambda: "/nowhere/kissat")
+    monkeypatch.setattr(topup, "solver_version", lambda solver: "stub")
+    monkeypatch.setattr(topup, "solve", lambda *args: asked.append(args) or ("UNSAT", None))
+    report = _prove(liberty, tmp_path, sorted(REFUSED))
+    assert report["status"] == "PASS" and report["redundant"] == {} and not asked
+    assert {fault: next(word for word in REFUSED.values() if word in why)
+            for fault, why in report["refused"].items()} == REFUSED
+
+
+def _satisfiable(clauses, count):
+    """Exhaustive check of a toy CNF (independent of the image's solver)."""
+    assert count <= 20
+    return any(all(any(((row >> (abs(lit) - 1)) & 1) == (lit > 0) for lit in clause) for clause in clauses)
+               for row in range(1 << count) if row & 1)
+
+
+def test_reset_only_fault_would_pass_a_clocked_frame_alone(liberty):
+    """Why the asynchronous refusal is needed: the clocked miter of fr.RN sa1 has no solution, yet a reset
+    pulse with no clock edge detects it."""
+    model = topup.Model(REDUNDANCY_NETLIST, "top", topup.liberty_cells(liberty), None, fixed={})
+    index = {site: position for position, site in enumerate(model.sites)}
+    clauses, count, _, _ = topup.miter(model, 2 * index["fr.RN"] + 1, {})
+    assert not _satisfiable(clauses, count)
+    clauses, count, _, _ = topup.miter(model, 2 * index["g3.A"] + 1, {})     # the check itself can say SAT
+    assert _satisfiable(clauses, count)
+
+
+@pytest.mark.parametrize("answer", ["UNKNOWN", "missing"])
+def test_no_solver_answer_excludes_nothing(liberty, tmp_path, monkeypatch, answer):
+    if answer == "missing":
+        monkeypatch.setattr(topup, "sat_solver", lambda: None)
+    else:
+        monkeypatch.setattr(topup, "sat_solver", lambda: "/nowhere/kissat")
+        monkeypatch.setattr(topup, "solver_version", lambda solver: "stub")
+        monkeypatch.setattr(topup, "solve", lambda *args: ("UNKNOWN", "kissat exited -9"))
+    report = _prove(liberty, tmp_path, ["g3.B sa0", "g3.B sa1"])
+    assert report["redundant"] == {}
+    assert report["status"] == ("NOT_MEASURED" if answer == "missing" else "PASS")
+    if answer == "UNKNOWN":
+        assert set(report["refused"]) == {"g3.B sa0", "g3.B sa1"}
+
+
+def test_unknown_source_excludes_nothing(liberty, tmp_path, monkeypatch):
+    monkeypatch.setattr(topup, "sat_solver", lambda: "/nowhere/kissat")
+    monkeypatch.setattr(topup, "solver_version", lambda solver: "stub")
+    monkeypatch.setattr(topup, "solve", lambda *args: ("UNSAT", None))
+    netlist = REDUNDANCY_NETLIST.replace(".A(a), .B(ab), .Z(r)", ".A(open), .B(ab), .Z(r)")
+    report = _prove(liberty, tmp_path, ["g3.B sa0", "g4.B sa0"], netlist)
+    assert report["redundant"] == {} and all("unknown source" in why for why in report["refused"].values())
+
+
+def test_unsupported_design_excludes_nothing(liberty, tmp_path, monkeypatch):
+    monkeypatch.setattr(topup, "sat_solver", lambda: "/nowhere/kissat")
+    monkeypatch.setattr(topup, "solver_version", lambda solver: "stub")
+    netlist = REDUNDANCY_NETLIST.replace("endmodule", "LATCH l0 (.E(a), .D(b), .Q());\nendmodule")
+    report = _prove(liberty, tmp_path, ["g3.B sa0"], netlist)
+    assert report["status"] == "NOT_MEASURED" and report["redundant"] == {} and "latch" in report["detail"]
+
+
+def _solver(monkeypatch, which):
+    """The image's solver, or the exhaustive toy check standing in for it (runs anywhere)."""
+    if which == "image":
+        if not (shutil.which("kissat") or shutil.which("cadical")):
+            pytest.skip("no image SAT solver")
+        return
+    monkeypatch.setattr(topup, "sat_solver", lambda: "kissat")
+    monkeypatch.setattr(topup, "solver_version", lambda solver: "exhaustive")
+    monkeypatch.setattr(topup, "solve", lambda solver, clauses, count, work:
+                        ("SAT", {}) if _satisfiable(clauses, count) else ("UNSAT", None))
+
+
+@pytest.mark.parametrize("which", ["image", "exhaustive"])
+def test_redundant_faults_are_proven_and_testable_ones_are_not(liberty, tmp_path, monkeypatch, which):
+    _solver(monkeypatch, which)
+    testable = ["g3.A sa1", "g3.Z sa1", "fs.SI sa0", "fs.SI sa1", "gp.A sa0", "gp.Z sa1", "p sa0", "fs.SE sa1"]
+    redundant = ["g3.B sa0", "g3.B sa1", "g3.A sa0", "g3.Z sa0", "g4.B sa0"]
+    report = _prove(liberty, tmp_path, redundant + testable)
+    assert report["status"] == "PASS" and report["solver"] in ("kissat", "cadical") and report["solver_version"]
+    assert sorted(report["redundant"]) == sorted(redundant), report
+    assert report["testable"] == len(testable) and report["refused"] == {}
+
+
+@pytest.mark.parametrize("which", ["image", "exhaustive"])
+def test_a_constant_pad_output_is_proven_tied(liberty, tmp_path, monkeypatch, which):
+    _solver(monkeypatch, which)
+    netlist = REDUNDANCY_NETLIST.replace(".A(pa), .OE(on)", ".A(1'b0), .OE(on)")
+    report = _prove(liberty, tmp_path, ["p sa0", "p sa1", "p0.PAD sa0"], netlist)
+    assert sorted(report["redundant"]) == ["p sa0", "p0.PAD sa0"] and report["testable"] == 1
+
+
+# --- the proof reads only a netlist the Model reads in full. Each statement below gives ab a second reader,
+# output yo, that the Model would skip: g3's faults, seen at yo (a = b = 1 -> yo = 1), would come out redundant.
+def _with_reader(statement):
+    netlist = REDUNDANCY_NETLIST.replace("module top(clk,", "module top(yo, clk,")
+    return netlist.replace("output p;", "output p;\noutput yo;").replace("endmodule", statement + "\nendmodule")
+
+
+READER_FAULTS = ["g3.Z sa0", "g3.Z sa1", "g3.B sa0", "g3.B sa1"]
+
+
+@pytest.mark.parametrize("statement", ["assign yo = ab & a;", "assign yo = ~ab;", "assign yo = {ab};",
+                                       "wire yw = ab & a;\nassign yo = yw;",
+                                       "AND2 #() gx (.A(ab), .B(a), .Z(yo));"])
+def test_a_statement_the_model_does_not_read_excludes_nothing(liberty, tmp_path, monkeypatch, statement):
+    _solver(monkeypatch, "exhaustive")
+    report = _prove(liberty, tmp_path, READER_FAULTS, _with_reader(statement))
+    assert report["status"] == "NOT_MEASURED" and report["redundant"] == {}
+    assert "netlist statement not modelled" in report["detail"]
+
+
+def test_a_plain_assign_reader_is_read(liberty, tmp_path, monkeypatch):
+    _solver(monkeypatch, "exhaustive")
+    report = _prove(liberty, tmp_path, READER_FAULTS, _with_reader("// yo follows ab\nassign yo = ab; /* kept */"))
+    assert report["status"] == "PASS" and report["redundant"] == {} and report["testable"] == 4
+
+
+def test_cells_inside_a_block_comment_are_not_modelled(liberty, tmp_path, monkeypatch):
+    """gy reads ab and the undriven net n, so g3's faults read an unknown source and stay in. Modelled, the
+    commented cells would tie n to 0, block gy and make the faults redundant."""
+    _solver(monkeypatch, "exhaustive")
+    netlist = _with_reader("AND2 gy (.A(ab), .B(n), .Z(yo));\n/*\nTIEH t9 (.Z(m));\nINV i9 (.I(m), .ZN(n));\n*/")
+    report = _prove(liberty, tmp_path, READER_FAULTS, netlist)
+    assert report["status"] == "PASS" and report["redundant"] == {}
+    assert "g3.B sa1" in report["refused"] and all("unknown source" in why for why in report["refused"].values())
+
+
+@pytest.mark.parametrize("expr", ["~ab", "ab & a", "ab"])
+def test_named_pin_reader_must_be_a_model_bit(liberty, tmp_path, monkeypatch, expr):
+    _solver(monkeypatch, "exhaustive")
+    report = _prove(liberty, tmp_path, READER_FAULTS, _with_reader(f"AND2 gx (.A({expr}), .B(a), .Z(yo));"))
+    assert report["redundant"] == {}
+    if expr == "ab":
+        assert report["status"] == "PASS" and report["testable"] == 4
+    else:
+        assert report["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("expr", ["ab", "ab[00]", "ab[1]", "ab[0]"])
+@pytest.mark.parametrize("reader", ["assign yo = {};", "AND2 gx (.A({}), .B(a), .Z(yo));"])
+def test_vector_reader_requires_an_exact_bit(liberty, tmp_path, monkeypatch, reader, expr):
+    _solver(monkeypatch, "exhaustive")
+    text = _with_reader(reader.format(expr)).replace("wire ab,", "wire [0:0] ab;\nwire")
+    text = text.replace(".Z(ab)", ".Z(ab[0])").replace(".B(ab)", ".B(ab[0])")
+    report = _prove(liberty, tmp_path, READER_FAULTS, text)
+    assert report["redundant"] == {}
+    if expr == "ab[0]":
+        assert report["status"] == "PASS" and report["testable"] == 4
+    else:
+        assert report["status"] == "NOT_MEASURED"
