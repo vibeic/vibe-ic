@@ -142,6 +142,41 @@ def test_only_finished_victims_lend_their_slot(monkeypatch):
     assert [(i, result) for i, result, *_ in records] == [(1, True)]
 
 
+def test_idle_workers_lend_their_threads_to_decks_that_run_alone(monkeypatch):
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: True)
+
+    def simulate(case, i, submit_idle):
+        seen = []
+        for decks in (1, 2, 3, 4, 7, 8, 9):
+            with submit_idle.threads(decks) as threads:
+                futures = [submit_idle(lambda: None) for _ in range(min(decks, 8) - 1)]
+                assert None not in futures  # threads never keep a deck of the same batch waiting
+                seen.append((decks, threads))
+                [future.result() for future in futures]
+        with submit_idle.threads() as first, submit_idle.threads() as second, submit_idle.threads() as third:
+            return seen, (first, second, third)  # 7 idle workers: 3, 3 and 1 more
+
+    pending = [({"bound_v": 1, "margin_v": 1}, 0)]
+    lent = [r[1] for r in glitch.simulation_records(pending, simulate, 8, share_pool=True)]
+    assert lent == [([(1, 4), (2, 4), (3, 2), (4, 2), (7, 1), (8, 1), (9, 1)], (4, 4, 2))]
+
+    def busy(case, i, submit_idle):
+        with submit_idle.threads() as threads:
+            return threads
+    lent = [r[1] for r in glitch.simulation_records(pending, busy, 1, share_pool=True)]
+    assert lent == [1]  # one worker has nothing to lend
+
+
+def test_a_deck_is_only_given_more_threads(tmp_path):
+    deck, seen = tmp_path / "aligned.sp", []
+    text = "* c\n.control\nset num_threads=1\nset numdgt=7\n.endc\n"
+    for threads in (1, 4):
+        deck.write_text(text)
+        run = glitch._threaded_run(lambda argv, cwd: seen.append(deck.read_text()), threads)
+        run(["ngspice", "-b", deck], tmp_path)
+    assert seen == [text, text.replace("num_threads=1", "num_threads=4")]
+
+
 @pytest.mark.parametrize("mode", ["parallel", "one_worker", "low_memory", "same", "incomplete", "illegal", "error"])
 def test_shard_final_offsets_keep_native_order_and_failures(tmp_path, monkeypatch, mode):
     spef, slews = _windows()
