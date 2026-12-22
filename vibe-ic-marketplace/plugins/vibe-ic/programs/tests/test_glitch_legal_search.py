@@ -678,6 +678,16 @@ def test_no_early_end_when_a_neighbour_did_not_land():
     assert not any(_rules(_two_moved(level, slip=6e-12)))
 
 
+def test_a_farther_peak_never_makes_the_allowance_smaller():
+    """Just beyond REACH_STEPS the peak of one aggressor used to stop bounding how far the others may still move."""
+    def allowance(peak):
+        found = _two_moved(lambda x, y: 0.70 - 2e-6 * x * (x - 2 * peak) - 4e-6 * (y - 12) ** 2)
+        assert _rules(found) == [True]
+        return found["residual_v"]["u/A"]
+    sizes = [allowance(peak) for peak in (56, 60, 63, 65, 68, 72, 80)]
+    assert sizes == sorted(sizes)
+
+
 def test_a_sweep_that_bends_too_little_points_to_no_near_peak():
     sweep, edges = {"a": {-1.0: 0.6989, 1.0: 0.7009}}, {"a": (-50.0, 50.0)}  # its peak is 5 steps away
     assert search.allowance(0.7, sweep, edges, True) is None
