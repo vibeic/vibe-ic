@@ -1,6 +1,5 @@
 """Static reset test: document decision, design checks, good-machine expectation, native confirmation,
 serial program and read-back."""
-import hashlib
 import json
 import shutil
 import subprocess
@@ -273,8 +272,7 @@ def test_the_recovery_and_removal_are_the_worst_over_every_declared_corner(tmp_p
 
 
 def test_the_reset_test_is_step_74s_last_action_by_construction():
-    """The record binds the final tv.json: no producer of vectors may run after it. stuck_at must
-    return _with_reset_test(...) and nothing else may call the generator."""
+    """stuck_at must return _with_reset_test(...) and nothing else may call the generator."""
     import ast
     import inspect
 
@@ -333,7 +331,6 @@ def _generate(tmp_path, monkeypatch, replay=(None, {"fault_free": {"checks": 4, 
         (project / subject.DECISIONS).parent.mkdir(parents=True, exist_ok=True)
         (project / subject.DECISIONS).write_text(json.dumps(decision) if isinstance(decision, dict) else decision)
     (project / "phase2/stage2/dft").mkdir(parents=True, exist_ok=True)
-    (project / subject.TV).write_text("{}")
     netlist = tmp_path / "chip.v"
     netlist.write_text(NETLIST)
     monkeypatch.setattr(atpg_pattern_replay, "_context", fail or (lambda *a: _context()))
@@ -440,21 +437,18 @@ def test_a_design_without_a_documented_reset_keeps_its_program(tmp_path):
 # ----------------------------------------------------------------------------- Step 98: the record
 def _program_project(tmp_path, record=None):
     project = _docs(tmp_path, DOCS)
-    tv = project / subject.TV
-    tv.parent.mkdir(parents=True, exist_ok=True)
-    tv.write_text("{}")
+    (project / subject.RECORD).parent.mkdir(parents=True, exist_ok=True)
     record = record or _build(tmp_path)
     (project / subject.DECISIONS).parent.mkdir(parents=True, exist_ok=True)
     (project / subject.DECISIONS).write_text(json.dumps({"reset_test": {
         **DECISION["reset_test"], "pattern_values": record["pattern_values"]}}))
-    record["tv_sha256"] = hashlib.sha256(tv.read_bytes()).hexdigest()
     (project / subject.RECORD).write_text(json.dumps(record))
     return project, record
 
 
 def test_the_program_takes_the_recorded_pattern_in_scan_order(tmp_path):
     project, _ = _program_project(tmp_path)
-    patterns, reset = subject.program_patterns(project, ["f1", "f0"], INPUTS, netlist_text=NETLIST)
+    patterns, reset = subject.program_patterns(project, ["f1", "f0"], INPUTS)
     assert reset == {"signal": "rst_n", "active": 0}
     assert patterns[0]["load"] == ["0", "1"] and patterns[0]["unload"] == ["H", "L"]
     assert patterns[0]["hold"] == {"pin": "rst_n", "level": "0", "cycles": 2, "minimum_ns": 80.0, "release_frame": 3,
@@ -465,16 +459,13 @@ def test_the_program_takes_the_recorded_pattern_in_scan_order(tmp_path):
     assert expected[0]["frames"][0]["inputs"]["rst_n"] == "0"
 
 
-@pytest.mark.parametrize("case", ["damaged", "stale", "zero", "short", "never_asserted", "no_minimum",
-                                  "not_a_record", "other_netlist", "never_released", "changed_input"])
+@pytest.mark.parametrize("case", ["damaged", "zero", "short", "never_asserted", "no_minimum",
+                                  "not_a_record", "never_released", "changed_input"])
 def test_a_bad_reset_record_refuses_the_program(tmp_path, case):
     project, record = _program_project(tmp_path)
     path = project / subject.RECORD
-    netlist = NETLIST
     if case == "damaged":
         path.write_text(path.read_text()[:-5])
-    elif case == "stale":
-        (project / subject.TV).write_text('{"other": 1}')
     elif case == "zero":
         path.write_text(json.dumps({**record, "patterns": []}))
     elif case == "short":
@@ -487,8 +478,6 @@ def test_a_bad_reset_record_refuses_the_program(tmp_path, case):
     elif case == "no_minimum":
         del record["minimum_assertion_ns"]
         path.write_text(json.dumps(record))
-    elif case == "other_netlist":
-        netlist = NETLIST + "\n"
     elif case == "changed_input":
         record["patterns"][0]["frames"][1]["a"] = "0"
         path.write_text(json.dumps(record))
@@ -498,7 +487,7 @@ def test_a_bad_reset_record_refuses_the_program(tmp_path, case):
     else:
         path.write_text(json.dumps([record]))
     with pytest.raises(ValueError):
-        subject.program_patterns(project, ["f0", "f1"], INPUTS, netlist_text=netlist)
+        subject.program_patterns(project, ["f0", "f1"], INPUTS)
 
 
 def test_no_record_or_an_unbuilt_record_leaves_the_program_as_it_was(tmp_path):

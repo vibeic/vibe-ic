@@ -622,7 +622,7 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
         # Step 74's reset test opens the stuck-at program after the chain test.
         cells = [_plain(cell).strip() for cell in context.chain.cells]
         leading, reset_pulse = scan_reset_test.program_patterns(
-            project, cells, program_inputs(context), netlist_text=Path(str(state["nl"])).read_text())
+            project, cells, program_inputs(context))
         leading_expected = scan_reset_test.expected(leading, cells, reset_pulse) if leading else []
     else:
         metadata = report.get("native_two_pattern_models") if isinstance(report, dict) else None

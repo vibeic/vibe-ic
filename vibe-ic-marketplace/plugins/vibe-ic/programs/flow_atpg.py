@@ -719,9 +719,8 @@ def stuck_at(project, directory, *, state, config):
 
 
 def _with_reset_test(result, project, directory, *, state, config, reset, capture, libraries, valid):
-    """Step 74's last action, by construction: the reset-test record binds the Fault test vectors by
-    their sha256, so it is made after every producer of tv.json (Fault, any top-up) has run. Nothing
-    may follow it in stuck_at (test_scan_reset_test checks that it is stuck_at's return)."""
+    """Step 74's last action, by construction: it runs after Fault and any top-up and is stuck_at's
+    return (test_scan_reset_test checks that)."""
     if not valid:
         return result
     import scan_reset_test

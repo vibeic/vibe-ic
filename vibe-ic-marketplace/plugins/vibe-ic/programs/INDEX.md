@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 764
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 764)
+- **Total programs (excluding helpers / shims):** 765
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 765)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 763 |
+| `any` | 764 |
 
 ## Alphabetical listing
 
@@ -318,6 +318,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `flow_ppa_variants` | any | — | Bounded native candidates for public exploration, reusing the PPA kernels. |
 | `flow_safety` | any | — | Invoke the existing diagnostic injection producer and read its measurements. |
 | `flow_security` | any | — | Run supplied security property decks through the existing native formal adapter. |
+| `flow_signal_em` | any | — | Signal-net electromigration from the routed extraction, against the PDK's own current limits. |
 | `flow_spare_cells` | any | — | flow_spare_cells |
 | `flow_system_scenarios` | any | — | Run produced full-stack HDL scenarios through the existing Icarus helper. |
 | `flow_thermal` | any | — | Step-77 native leaf power on placed regions, then a declared native Elmer solve. |
@@ -816,7 +817,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (763 programs)
+### `any` (764 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1110,6 +1111,7 @@ _(no programs in this group)_
 - `flow_ppa_variants` — Bounded native candidates for public exploration, reusing the PPA kernels.
 - `flow_safety` — Invoke the existing diagnostic injection producer and read its measurements.
 - `flow_security` — Run supplied security property decks through the existing native formal adapter.
+- `flow_signal_em` — Signal-net electromigration from the routed extraction, against the PDK's own current limits.
 - `flow_spare_cells` — flow_spare_cells
 - `flow_system_scenarios` — Run produced full-stack HDL scenarios through the existing Icarus helper.
 - `flow_thermal` — Step-77 native leaf power on placed regions, then a declared native Elmer solve.

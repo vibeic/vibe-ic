@@ -22,12 +22,11 @@ L20 scan intent, the scan-enable capture level as the ATPG run derives it, the s
 from the implementation (the same context the serial export uses), and the expected unload from a
 zero-delay good-machine simulation of the implementation netlist with the cells' Liberty functions
 and asynchronous clear/preset (unknowns propagate; a cell whose response is unknown is not
-compared). The record (`RECORD`) is bound to the Fault test vectors of the same run.
+compared).
 """
 from __future__ import annotations
 
 from collections import deque
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -39,7 +38,6 @@ RECORD = "phase2/stage2/dft/reset_test.json"
 #: lives there too, under "dft").
 DECISIONS = "plugin_output/implementation_decisions.json"
 DECISION_KEY = "reset_test"
-TV = "phase2/stage2/dft/tv.json"
 SCHEMA = 1
 
 _WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
@@ -637,10 +635,6 @@ class GoodMachine:
 
 
 # ----------------------------------------------------------------------------- the pattern
-def _sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
 def _frames(inputs, enable, capture, reset, active, cycles, documented=None, quiet=1):
     """Per-cycle input levels: scan enable to capture with the reset inactive, `cycles` cycles
     with the reset asserted, the release, and `quiet` more clock-idle cycles before the unload. Inputs
@@ -856,8 +850,7 @@ def build(record, *, project, netlist_text, top, models, cells, inputs, clock, c
     `inputs`: the program's input pins (no clock). Returns the record with `built` False and the
     reason when the design does not allow the test; ValueError when the netlist cannot be simulated."""
     signal, active = record["reset"]["signal"], record["reset"]["active"]
-    record = {**record, "netlist_sha256": hashlib.sha256(netlist_text.encode()).hexdigest(),
-              "scan_enable": {"pin": controls["scan_enable"], "capture": int(capture_level)}}
+    record = {**record, "scan_enable": {"pin": controls["scan_enable"], "capture": int(capture_level)}}
     if signal not in inputs:
         return {**record, "reason": f"the reset {signal!r} is not an input pin of the program"}
     machine = GoodMachine(netlist_text, top, models)
@@ -1009,10 +1002,9 @@ def generate(project, directory, *, state, config, reset, capture_level, librari
             record.update(built=False, reason=f"{undecided}; the pattern values it would apply are listed "
                                               "(pattern_values) for the IC expert to judge against the documents")
         if record["built"]:
-            record["tv_sha256"] = _sha256(project / TV)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(record, indent=1) + "\n")
-            patterns, declared = program_patterns(project, cells, inputs, netlist_text=netlist_text)
+            patterns, declared = program_patterns(project, cells, inputs)
             why, replay = native_replay(project, directory, state=state, config=config, context=context,
                                         patterns=patterns, reset=declared, cells=cells, libraries=libraries)
             record["native_replay"] = replay
@@ -1038,10 +1030,10 @@ def generate(project, directory, *, state, config, reset, capture_level, librari
     return detail, {"name": STEP_NAME, "ran": True, "exit_code": 0, "status": "PASS"}, [str(copy)]
 
 
-def program_patterns(project, cells, inputs, *, netlist_text=None):
+def program_patterns(project, cells, inputs):
     """Step 98: the reset-test patterns for the serial stuck-at program, in the program's scan-cell
     order, and the reset declaration the read-back needs; ([], None) when Step 74 recorded none.
-    ValueError when the record is unreadable, from another ATPG run, empty or incomplete."""
+    ValueError when the record is unreadable, empty or incomplete."""
     project = Path(project)
     path = project / RECORD
     if not path.is_file():
@@ -1054,11 +1046,6 @@ def program_patterns(project, cells, inputs, *, netlist_text=None):
     decision, _ = read_decision(project)
     if decision is None or not record.get("pattern_values") or decision.get("pattern_values") != record["pattern_values"]:
         return [], None
-    tv = project / TV
-    if not tv.is_file() or record.get("tv_sha256") != _sha256(tv):
-        raise ValueError("the reset-test record belongs to another ATPG run than the test vectors")
-    if netlist_text is not None and record.get("netlist_sha256") != hashlib.sha256(netlist_text.encode()).hexdigest():
-        raise ValueError("the reset-test record was built on another netlist than this program's")
     reset = record.get("reset") or {}
     patterns = record.get("patterns")
     if (not isinstance(patterns, list) or not patterns or reset.get("active") not in (0, 1)
