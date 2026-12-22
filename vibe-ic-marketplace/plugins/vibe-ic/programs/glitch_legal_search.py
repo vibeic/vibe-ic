@@ -161,6 +161,26 @@ def allowance(at, sweep, edges, highest):
             "moves": moves, "open": open_sides}
 
 
+def _reaches(start, targets, step):
+    """{aggressor: (lowest, highest move)} in steps: to its window's edges, and _relative() to the others, which adds
+    what the one with the most room can move the other way."""
+    edges = {a: ((low - targets[a]) / step, (high - targets[a]) / step) for a, (low, high) in
+             start["range"].items()}
+    return edges, {a: (low - max([0.0, *(e[1] for b, e in edges.items() if b != a)]),
+                       high + max([0.0, *(-e[0] for b, e in edges.items() if b != a)]))
+                   for a, (low, high) in edges.items()}
+
+
+def _relative(start, targets, aims):
+    """`targets` with the aggressors of `aims` there. What an aim lies beyond its window's edge, all the others move
+    the other way, each up to its own edge: only the distances between crossings count, so a peak an aggressor
+    cannot reach may be reached by the others together, which no single move of theirs shows."""
+    aims, ranges = {**targets, **aims}, start["range"]
+    back = (max([0.0, *(aims[a] - high for a, (_, high) in ranges.items())])
+            + min([0.0, *(aims[a] - low for a, (low, _) in ranges.items())]))
+    return {**aims, **{a: min(max(aims[a] - back, low), high) for a, (low, high) in ranges.items()}}
+
+
 def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
     """(start alignments, linear peaks left out). A start: {"targets": {aggressor: crossing relative to the instant},
     "range": {moved aggressor: (lowest, highest)}, "always": climb it whatever its own deck says, "unmoved_share": of
@@ -396,47 +416,57 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         None. The sweep's decks are compared with `base`, the alignment itself under the sweep's own crossing errors.
         Where only sides without a peak in sight keep the allowance too large, each is moved REACH_STEPS to show it.
         One more deck moves every aggressor at once to where its gain is expected (an open side: REACH_STEPS); it must
-        stay within the allowance."""
+        stay within the allowance. Where a window's edge cuts an aggressor's move, _relative() makes it; the
+        allowance is taken with and without such decks, and the larger one counts."""
         lead = max(margins, key=lambda k: base["levels"][k] / margins[k])
-        edges = {a: ((low - targets[a]) / step, (high - targets[a]) / step) for a, (low, high) in
-                 start["range"].items()}
-        near = {a: (max(low, -REACH_STEPS), min(high, REACH_STEPS)) for a, (low, high) in edges.items()}
+        edges, wide = _reaches(start, targets, step)
 
-        def allowed(limits):
-            sweep = {}
-            for (a, v), d in zip(moves, tried):
-                sweep.setdefault(a, {})[(v - targets[a]) / step] = d["levels"]
-            found = {k: allowance(base["levels"][k], {a: {move: levels[k] for move, levels in sides.items()}
-                                                      for a, sides in sweep.items()}, limits, k == lead)
-                     for k in margins}
-            return found if all(found.values()) else None
+        def allowed(reach):
+            views = []
+            for limits in (edges, wide):
+                sweep = {}
+                for (a, v), d in zip(moves, tried):
+                    move = (v - targets[a]) / step
+                    if limits[a][0] - 1e-3 <= move <= limits[a][1] + 1e-3:
+                        sweep.setdefault(a, {})[move] = d["levels"]
+                limits = {a: (max(low, -reach), min(high, reach)) for a, (low, high) in limits.items()}
+                views.append({k: allowance(base["levels"][k], {a: {move: levels[k] for move, levels in sides.items()}
+                                                               for a, sides in sweep.items()}, limits, k == lead)
+                              for k in margins})
+            if not all(all(view.values()) for view in views):
+                return None
+            return {k: {"volts": max(view[k]["volts"] for view in views), "moves": views[1][k]["moves"],
+                        "open": views[0][k]["open"] | views[1][k]["open"]} for k in margins}
 
         def fits(found):
             return found and room({k: v["volts"] for k, v in found.items()}) >= 0
         if not all(d["landed"] for d in [base, *tried]):
             return None
-        found = allowed(edges)
-        if found and not fits(found) and fits(allowed(near)):
-            more = [(a, targets[a] + near[a][side > 0] * step) for a, side in sorted(
+        found = allowed(math.inf)
+        if found and not fits(found) and fits(allowed(REACH_STEPS)):
+            more = [(a, targets[a] + min(max(side * REACH_STEPS, wide[a][0]), wide[a][1]) * step) for a, side in sorted(
                 set().union(*(v["open"] for v in found.values())))]
             moves = moves + more
-            tried = tried + each([lambda a=a, v=v: deck(start, {**targets, a: v}, at["error"]) for a, v in more])
+            tried = tried + each([lambda a=a, v=v: deck(start, _relative(start, targets, {a: v}), at["error"])
+                                  for a, v in more])
             if ended() or not all(d["landed"] for d in tried):
                 return None
-            found = allowed(edges)
+            found = allowed(math.inf)
         if not fits(found):
             return None
         change = {k: v["volts"] for k, v in found.items()}
-        joint = {a: min(max(targets[a] + move * step, start["range"][a][0]), start["range"][a][1])
-                 for a, move in found[lead]["moves"].items()}
-        check = deck(start, {**targets, **joint}, at["error"])
+        joint = _relative(start, targets, {a: targets[a] + move * step for a, move in found[lead]["moves"].items()})
+        check = deck(start, joint, at["error"])
         if ended() or not check["landed"] or room(change) < 0 or any(
                 check["levels"][k] > base["levels"][k] + change[k] for k in margins):
             return None
         return {"allowance_v": change, "end": max(d["ratio"] for d in [at, base, check, *tried]),
                 "top": max([base, check, *tried], key=lambda d: d["ratio"]), "level_v": base["levels"],
-                "joint": {"moves_s": {a: v - targets[a] for a, v in joint.items()}, "level_v": check["levels"]},
-                "sweep": [{"aggressor": a, "move_s": v - targets[a], "level_v": d["levels"]}
+                "joint": {"moves_s": {a: v - targets[a] for a, v in joint.items()
+                                      if a in start["range"]}, "level_v": check["levels"]},
+                # past_window_s: the part of the move that the others made, the other way (_relative()).
+                "sweep": [{"aggressor": a, "move_s": v - targets[a], "level_v": d["levels"],
+                           "past_window_s": v - min(max(v, start["range"][a][0]), start["range"][a][1])}
                           for (a, v), d in zip(moves, tried)]}
 
     def climb(start, at, early=True):
@@ -456,14 +486,21 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                             moves.append((a, value))
                 error = at["error"]
                 stops = early and step == STEPS_S[0] and room(dict.fromkeys(margins, 0.0)) >= 0
+                edges, wide = _reaches(start, targets, step)
+                aims = [(a, min(max(sign, wide[a][0]), wide[a][1])) for a in edges for sign in (1, -1)]
+                beyond = [(a, targets[a] + move * step) for a, move in aims
+                          if stops and not edges[a][0] - 1e-3 <= move <= edges[a][1] + 1e-3]
                 tried = each([*(lambda a=a, v=v: deck(start, {**targets, a: v}, error) for a, v in moves),
+                              *(lambda a=a, v=v: deck(start, _relative(start, targets, {a: v}), error)
+                                for a, v in beyond),
                               *([lambda: deck(start, targets, error)] if stops else [])])
                 sweeps += 1
                 if ended():
                     return finish(ended())
                 if stops:
                     base = tried.pop()
-                    facts = within_the_margin(start, at, targets, step, moves, tried, base)
+                    facts = within_the_margin(start, at, targets, step, moves + beyond, tried, base)
+                    tried = tried[:len(moves)]
                     if ended():
                         return finish(ended())
                     if facts:

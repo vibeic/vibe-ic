@@ -681,3 +681,50 @@ def test_a_sweep_that_bends_too_little_points_to_no_near_peak():
     assert search.allowance(0.7, sweep, edges, True) is None
     other = search.allowance(0.7, sweep, edges, False)
     assert other["open"] == {("a", 1)} and other["volts"] == pytest.approx(0.0025)
+
+
+def _ridge(late, band):
+    """Two equal narrow pulses a, b that peak together and a broad one, c, `late` V high, 160 ps before them, whose
+    window ends there. Only a and b together can go to c: either alone loses the other within a fraction of a step."""
+    def level(a, b, c):
+        return max(0.3 * math.exp(-((t - a) / 45) ** 2) + 0.3 * math.exp(-((t - b) / 45) ** 2)
+                   + late * math.exp(-((t - c + 160) / 200) ** 2) for t in range(-400, 200))
+    margin, count = level(0, 0, 0) / 0.85, []
+    spans = {"a": (3e-9, 7e-9), "b": (3e-9, 7e-9), "c": (3e-9, 5e-9), "r": (4.9e-9, 5.1e-9)}
+
+    def deck(offsets, shifts):
+        count.append(offsets)
+        return {"receivers_level_v": {"u/A": level(*(1e12 * offsets[net] for net in "abc"))}, "receivers_v": {},
+                "aggressor_crossings_s": {net: 5e-9 + value for net, value in offsets.items()}, "passes": []}
+    start = {"targets": dict.fromkeys(spans, 0.0), "always": True,
+             "range": {"a": (-2e-9, 2e-9), "b": (-2e-9, 2e-9), "c": (-2e-9, 0.0)}}
+    found = search.decide({"receivers": [{"inst": "u", "pin": "A", "margin_v": margin}]}, spans, PERIOD, [start], deck,
+                          {}, lambda result: glitch._windows_admit(spans, PERIOD, result["aggressor_crossings_s"]),
+                          GUARDS, band=band)
+    return found, max(level(x, x, 0) for x in range(-200, 1, 5)) / margin
+
+
+def test_aggressors_that_gain_only_together_towards_one_held_by_its_window():
+    found, top = _ridge(0.4, BAND)
+    assert top > 1.0 and found["verdict"] == "FAIL"
+    # The same with a held pulse too weak to matter still ends early, and nothing legal is above what it allows.
+    found, top = _ridge(0.02, BAND)
+    whole, _ = _ridge(0.02, None)
+    assert found["verdict"] == whole["verdict"] == "PASS" and _rules(found)[-1]
+    assert found["level_v"]["u/A"] + found["residual_v"]["u/A"] >= whole["level_v"]["u/A"]
+    held = [d for d in found["climb_ends"][-1]["sweep"] if d["past_window_s"]]
+    assert [(d["aggressor"], d["past_window_s"]) for d in held] == [("c", pytest.approx(16e-12))]
+
+
+def test_a_move_past_a_window_is_made_by_the_others_the_other_way():
+    start = {"range": {"a": (-5.0, 9.0), "b": (-3.0, 9.0), "c": (-9.0, 2.0)}}
+    at = {"a": 0.0, "b": 0.0, "c": 0.0, "still": 0.0}
+    assert search._relative(start, at, {"c": 4.0}) == {"a": -2.0, "b": -2.0, "c": 2.0, "still": 0.0}
+    assert search._relative(start, at, {"c": 9.0}) == {"a": -5.0, "b": -3.0, "c": 2.0, "still": 0.0}
+    assert search._relative(start, at, {"a": -7.0}) == {"a": -5.0, "b": 2.0, "c": 2.0, "still": 0.0}
+    assert search._relative(start, at, {"c": 1.0}) == {**at, "c": 1.0}
+    # Past two opposite edges by the same amount: nothing to share, and still nobody leaves its window.
+    assert search._relative(start, at, {"b": -4.0, "c": 3.0}) == {**at, "b": -3.0, "c": 2.0}
+    edges, wide = search._reaches(start, at, 1.0)
+    assert edges == start["range"]
+    assert wide == {"a": (-14.0, 18.0), "b": (-12.0, 18.0), "c": (-18.0, 7.0)}  # own room and the most of another's
