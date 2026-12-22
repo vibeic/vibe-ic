@@ -28,8 +28,12 @@ typedef uint64_t W;
 #define ALL (~(W)0)
 
 enum { K_AND, K_OR, K_NAND, K_NOR, K_NOT, K_BUF, K_BUFZ, K_WCONST, K_MUXZ, K_CMPEQ,
-       K_DELAY, K_UDP, K_CONCAT8, K_VAR1, K_VARW };
-enum { E_RUN, E_UDP, E_DELAY, E_SET, E_WSET, E_THREAD, E_INITL };
+       K_DELAY, K_UDP, K_CONCAT8, K_VAR1, K_VARW,
+       /* fixed delay; and the strength-carrying nodes of three-state pads */
+       K_FDELAY, K_SDELAY, K_BUFIF1, K_RNMOS, K_RESOLV, K_BUFT8,
+       /* a vector port on such pads (island_tran.cc): the pad nets, and the island with its wide port */
+       K_PADNET, K_ISLAND };
+enum { E_RUN, E_UDP, E_DELAY, E_SET, E_WSET, E_THREAD, E_INITL, E_SET8 };
 
 static void die(const char *m) { fprintf(stderr, "lane_fault_sim: %s\n", m); exit(2); }
 
@@ -67,6 +71,18 @@ static int64_t *dl_rise, *dl_fall;
 static int32_t *dl_head, *dl_tail;
 typedef struct { int64_t t; int32_t next; uint8_t v; } DEv;
 static DEv *pool; static int pool_n, pool_cap, pool_free = -1;
+/* strength-carrying nodes: one vvp_scalar_t (raw byte) per lane */
+static int nstr, *sx;               /* index of a strength-carrying node, else -1 */
+static uint8_t *st_net;             /* vvp_wire_vec8 bits8_ */
+static uint8_t *st_val;             /* RESOLV: driver values (port * 64); RNMOS: data at port 0 */
+static W *st_have;                  /* which of those have arrived (a vvp vector of width 0 until then) */
+static uint8_t *st_out;             /* RESOLV: last resolved value; SDELAY: current value */
+static W *st_outhave;
+static int island = -1;             /* its wide port is the vector net (ccnode) */
+static uint8_t isl_in[8][64];       /* value the drivers of pad k give it */
+static W isl_have[8];
+static int isl_pad[8];              /* pad net k */
+static void island_flag(W m);
 /* udps */
 static int nudp;
 static uint8_t *ud_state, *ud_out;
@@ -119,6 +135,25 @@ static inline int lane_code(W a, W b, int l) { return (int)(((a >> l) & 1) | (((
 static void send1(int n, W a, W b, W m);
 static void recv1(int d, int p, W a, W b, W m);
 
+static void send8(int n, const uint8_t *v, W m);
+/* vvp_scalar_t raw bytes: bits 0-2 strength0, 3 and 7 the value's ends, 4-6 strength1 */
+static inline uint8_t strong(int code) { static const uint8_t t[4] = { 0x66, 0xee, 0x00, 0xe6 }; return t[code]; }
+static inline int scalar_code(uint8_t v) {   /* vvp_scalar_t::value(): 0, 1, 2 = z, 3 = x */
+    if (!(v & 0x77)) return 2;
+    return (v & 0x88) == 0 ? 0 : (v & 0x88) == 0x88 ? 1 : 3;
+}
+static void reduce(const uint8_t *v, W m, W *a, W *b) {
+    *a = *b = 0;
+    for (W t = m; t; t &= t - 1) {
+        int l = __builtin_ctzll(t), c = scalar_code(v[l]);
+        if (c & 1) *a |= (W)1 << l;
+        if (c & 2) *b |= (W)1 << l;
+    }
+}
+static void expand(uint8_t *v, W a, W b, W m) {
+    for (W t = m; t; t &= t - 1) { int l = __builtin_ctzll(t); v[l] = strong(lane_code(a, b, l)); }
+}
+
 static void fanout1(int n, W a, W b, W m) {
     for (int k = fo_s[n]; k < fo_s[n + 1]; k++) recv1(fo_d[k], fo_p[k], a, b, m);
 }
@@ -127,6 +162,7 @@ static void fanout1(int n, W a, W b, W m) {
 static void send1(int n, W a, W b, W m) {
     if (!m) return;
     if (!fkind[n]) { fanout1(n, a, b, m); return; }
+    if (fkind[n] == 2 && sx[n] >= 0) { uint8_t v[64]; expand(v, a, b, m); send8(n, v, m); return; }   /* filter_vec4 of a vec8 net */
     W unchanged = ~((f_a[n] ^ a) | (f_b[n] ^ b));
     W p = m & ~(unchanged & ~f_ninit[n]);
     if (!p) return;
@@ -255,6 +291,7 @@ static void delay_upd_slow(int x, int l) {
     if (dl_rise[i] || dl_fall[i] || dl_head[i] >= 0) dl_slow[x] |= bit; else dl_slow[x] &= ~bit;
 }
 static void delay_setport(int d, int port, int l, uint32_t va, uint32_t vb) {
+    if (kind[d] != K_DELAY) die("delay value into a fixed delay");
     int x = sub[d];
     int64_t v = vb ? 0 : (int64_t)va;
     v *= aux[d];
@@ -342,6 +379,245 @@ static void delay_run(int n, W m) {
     dl_cur_b[x] = (dl_cur_b[x] & ~go) | vb;
     dl_init[x] &= ~go;
     send1(n, va, vb, go);
+}
+
+/* -------------------------------- three-state pads (vvp/bufif.cc, npmos.cc, resolv.cc, delay.cc recv_vec8) */
+static void recv8(int d, int p, const uint8_t *v, W m);
+static void fanout8(int n, const uint8_t *v, W m) {
+    for (int k = fo_s[n]; k < fo_s[n + 1]; k++) recv8(fo_d[k], fo_p[k], v, m);
+}
+/* vvp_net_t::send_vec8 through vvp_wire_vec4::filter_vec8 or vvp_wire_vec8::filter_vec8 */
+static void send8(int n, const uint8_t *v, W m) {
+    if (!m) return;
+    if (!fkind[n]) { fanout8(n, v, m); return; }
+    W a, b, p = m & f_ninit[n];
+    reduce(v, m, &a, &b);
+    if (fkind[n] == 2) {
+        uint8_t *net = &st_net[(size_t)sx[n] * 64];
+        for (W t = m; t; t &= t - 1) { int l = __builtin_ctzll(t); if (net[l] != v[l]) { p |= (W)1 << l; net[l] = v[l]; } }
+    } else p |= m & ((f_a[n] ^ a) | (f_b[n] ^ b));
+    if (!p) return;
+    f_a[n] = (f_a[n] & ~p) | (a & p);
+    f_b[n] = (f_b[n] & ~p) | (b & p);
+    f_ninit[n] &= ~p;
+    W fl = p & f_forced[n], u = p & ~fl;
+    if (fl) {
+        W q = fl & f_fprop[n];
+        f_fprop[n] &= ~fl;
+        if (q) { uint8_t w[64]; expand(w, f_force_a[n], f_force_b[n], q); fanout8(n, w, q); }
+    }
+    if (u) fanout8(n, v, u);
+}
+/* vvp_scalar_t resolve() and fully_featured_resolv_() */
+static uint8_t resolve(uint8_t a, uint8_t b) {
+#define UNAMBIG(v) (((v) & 0x0f) == (((v) >> 4) & 0x0f))
+    if (!(a & 0x77)) return b;
+    if (!(b & 0x77)) return a;
+    if (a == b) return a;
+    if (UNAMBIG(a) && UNAMBIG(b)) {
+        if ((b & 0x07) > (a & 0x07)) return b;
+        if ((b & 0x77) == (a & 0x77)) return (uint8_t)((a & 0x77) | 0x80);
+        return a;
+    }
+    if (UNAMBIG(a) || UNAMBIG(b)) {
+        uint8_t s = UNAMBIG(a) ? a : b, w = UNAMBIG(a) ? b : a;
+        return (uint8_t)((((s & 0x70) > (w & 0x70) ? s : w) & 0xf0) | (((s & 0x07) > (w & 0x07) ? s : w) & 0x0f));
+    }
+    int e[4] = { (a & 0x80) ? (a >> 4) & 7 : -((a >> 4) & 7), (a & 0x08) ? a & 7 : -(a & 7),
+                 (b & 0x80) ? (b >> 4) & 7 : -((b >> 4) & 7), (b & 0x08) ? b & 7 : -(b & 7) };
+    int hi = e[0], lo = e[1];
+    for (int i = 0; i < 4; i++) { if (e[i] > hi) hi = e[i]; if (e[i] < lo) lo = e[i]; }
+    int r = hi > 0 ? 0x80 | hi << 4 : ((a & b & 0x80) | -hi << 4);
+    r |= lo > 0 ? 0x08 | lo : -lo;
+    return (uint8_t)((r & 0x77) ? r : 0);
+#undef UNAMBIG
+}
+/* vvp_fun_bufif::recv_vec4: a new output is sent on every arrival, changed or not */
+static uint8_t bufif1_out(int bit, int en) {
+    if (en == 0) return 0;
+    if (en == 1) return (bit & 2) ? 0xe6 : strong(bit);
+    return bit == 0 ? 0x86 : bit == 1 ? 0xe0 : 0xe6;
+}
+static void bufif1_recv(int d, int p, W a, W b, W m) {
+    if (p > 1) return;
+    W *ia = &in_a[4 * d + p], *ib = &in_b[4 * d + p];
+    *ia = (*ia & ~m) | (a & m);
+    *ib = (*ib & ~m) | (b & m);
+    uint8_t v[64];
+    for (W t = m; t; t &= t - 1) {
+        int l = __builtin_ctzll(t);
+        v[l] = bufif1_out(lane_code(in_a[4 * d], in_b[4 * d], l), lane_code(in_a[4 * d + 1], in_b[4 * d + 1], l));
+    }
+    send8(d, v, m);
+}
+/* vvp_fun_rpmos with an inverted enable (rnmos) */
+static uint8_t rnmos_out(uint8_t data, int en) {
+    static const uint8_t map[8] = { 0, 1, 1, 2, 2, 3, 5, 5 };      /* vvp_switch_strength_map[1] */
+    if (en == 0) return 0;
+    int s0 = map[data & 7], s1 = map[(data >> 4) & 7], c = scalar_code(data);
+    if (c == 2 || !(s0 | s1)) return 0;
+    if (en == 1) return (uint8_t)(c == 0 ? s0 | s0 << 4 : c == 1 ? s1 | s1 << 4 | 0x88 : s0 | s1 << 4 | 0x80);
+    if (c == 0) s1 = 0; else if (c == 1) s0 = 0;
+    return (uint8_t)(s0 | s1 << 4 | 0x80);
+}
+static void rnmos_gen(int d, W m) {
+    int x = sx[d];
+    m &= st_have[(size_t)x * 4];        /* no data yet: an output vector of width 0, which is not sent */
+    uint8_t v[64];
+    for (W t = m; t; t &= t - 1) {
+        int l = __builtin_ctzll(t);
+        v[l] = rnmos_out(st_val[(size_t)x * 256 + l], lane_code(in_a[4 * d + 1], in_b[4 * d + 1], l));
+    }
+    send8(d, v, m);
+}
+static void resolv_recv(int d, int p, const uint8_t *v, W m) {
+    int x = sx[d];
+    uint8_t *val = &st_val[(size_t)x * 256], *out = &st_out[(size_t)x * 64], w[64];
+    W go = 0;
+    for (W t = m; t; t &= t - 1) {
+        int l = __builtin_ctzll(t); W bit = (W)1 << l;
+        if ((st_have[4 * x + p] & bit) && val[64 * p + l] == v[l]) continue;
+        val[64 * p + l] = v[l]; st_have[4 * x + p] |= bit;
+        int have = 0; uint8_t r = 0;
+        for (int q = 0; q < aux2[d]; q++) {
+            if (!(st_have[4 * x + q] & bit)) continue;
+            r = have ? resolve(r, val[64 * q + l]) : val[64 * q + l];
+            have = 1;
+        }
+        if ((st_outhave[x] & bit) && out[l] == r) continue;
+        out[l] = w[l] = r; st_outhave[x] |= bit; go |= bit;
+    }
+    send8(d, w, go);
+}
+/* vvp_fun_delay::recv_vec8 / run_run_vec8_ with constant rise and fall */
+static void sdelay_recv(int n, const uint8_t *v, W m) {
+    int x = sub[n];
+    uint8_t *cur = &st_out[(size_t)sx[n] * 64];
+    W imm = 0;
+    for (W t = m; t; t &= t - 1) {
+        int l = __builtin_ctzll(t);
+        size_t i = (size_t)x * 64 + l;
+        uint8_t ref = cur[l];
+        if (!((dl_init[x] >> l) & 1) && dl_head[i] >= 0 && pool[dl_head[i]].t == now) ref = pool[dl_head[i]].v;
+        int64_t use = get_delay(i, scalar_code(ref), scalar_code(v[l]));
+        if (dl_head[i] >= 0) {
+            if (pool[dl_head[i]].v == v[l]) continue;
+            while (dl_head[i] >= 0 && pool[dl_head[i]].t > now) {
+                int k = dl_head[i];
+                dl_head[i] = pool[k].next;
+                if (dl_head[i] < 0) dl_tail[i] = -1;
+                pool[k].next = pool_free; pool_free = k;
+            }
+        }
+        if (use == 0 && dl_head[i] < 0) { imm |= (W)1 << l; continue; }
+        int k = pool_new();
+        pool[k].t = now + use; pool[k].v = v[l]; pool[k].next = -1;
+        if (dl_tail[i] >= 0) pool[dl_tail[i]].next = k; else dl_head[i] = k;
+        dl_tail[i] = k;
+        Ev e = { (W)1 << l, n, E_DELAY, 0, 0 };
+        sched_at(now + use, e);
+    }
+    for (W t = imm; t; t &= t - 1) { int l = __builtin_ctzll(t); cur[l] = v[l]; }
+    dl_init[x] &= ~imm;
+    send8(n, v, imm);
+}
+static void sdelay_run(int n, W m) {
+    int x = sub[n];
+    uint8_t *cur = &st_out[(size_t)sx[n] * 64], v[64];
+    W go = 0;
+    for (W t = m; t; t &= t - 1) {
+        int l = __builtin_ctzll(t);
+        size_t i = (size_t)x * 64 + l;
+        int k = dl_head[i];
+        if (k < 0 || pool[k].t > now) continue;
+        dl_head[i] = pool[k].next;
+        if (dl_head[i] < 0) dl_tail[i] = -1;
+        cur[l] = v[l] = pool[k].v;
+        pool[k].next = pool_free; pool_free = k;
+        go |= (W)1 << l;
+    }
+    dl_init[x] &= ~go;
+    send8(n, v, go);
+}
+/* vvp_island::flag_island (before the simulation starts it waits in the time-0 active list, see main) */
+static void island_flag(W m) {
+    W nw = m & ~pend[island];
+    if (nw) { pend[island] |= nw; Ev e = { nw, island, E_RUN, 0, 0 }; sched_at(now, e); }
+}
+static void island_recv(int p, const uint8_t *v, W m) {
+    W go = 0;
+    for (W t = m; t; t &= t - 1) {
+        int l = __builtin_ctzll(t); W bit = (W)1 << l;
+        if ((isl_have[p] & bit) && isl_in[p][l] == v[l]) continue;
+        isl_in[p][l] = v[l]; isl_have[p] |= bit; go |= bit;
+    }
+    island_flag(go);
+}
+/* vvp_island_tran::run_island: each bit is one wire between the wide port and its pad, each side
+   giving its forced value where it is forced (island_get_value), else what drives it (the wide port: z) */
+static void island_run(int n, W m) {
+    static uint8_t out[8][64];
+    W has[8];
+    pend[n] &= ~m;
+    for (int k = 0; k < aux2[n]; k++) {
+        int d = isl_pad[k];
+        W a = 0, b = 0;
+        has[k] = 0;
+        for (W t = m; t; t &= t - 1) {
+            int l = __builtin_ctzll(t); W bit = (W)1 << l;
+            uint8_t wide = (cc_forced[k] & bit) ? strong(lane_code(cc_force_a[k], cc_force_b[k], l)) : 0;
+            if (isl_have[k] & bit) {
+                uint8_t pad = (f_forced[d] & bit) ? strong(lane_code(f_force_a[d], f_force_b[d], l)) : isl_in[k][l];
+                for (pad = resolve(pad, wide);;) {
+                    uint8_t w = resolve(wide, pad);
+                    if (w == wide) break;
+                    wide = w;
+                    uint8_t q = resolve(pad, wide);
+                    if (q == pad) break;
+                    pad = q;
+                }
+                out[k][l] = pad; has[k] |= bit;
+            }
+            int c = scalar_code(wide);
+            if (c & 1) a |= bit;
+            if (c & 2) b |= bit;
+        }
+        ccf_a[k] = (ccf_a[k] & ~m) | a;      /* the wide net drives nothing else */
+        ccf_b[k] = (ccf_b[k] & ~m) | b;
+    }
+    for (int j = fo_s[n]; j < fo_s[n + 1]; j++) {       /* newest branch first */
+        int d = fo_d[j], k = (int)aux[d], x = sx[d];
+        uint8_t *sent = &st_out[(size_t)x * 64];
+        W go = 0;
+        for (W t = has[k]; t; t &= t - 1) {
+            int l = __builtin_ctzll(t); W bit = (W)1 << l;
+            if ((st_outhave[x] & bit) && sent[l] == out[k][l]) continue;
+            sent[l] = out[k][l]; st_outhave[x] |= bit; go |= bit;
+        }
+        send8(d, out[k], go);
+    }
+}
+static void recv8(int d, int p, const uint8_t *v, W m) {
+    if (!m) return;
+    switch (kind[d]) {
+    case K_ISLAND: island_recv(p, v, m); return;
+    case K_RESOLV: resolv_recv(d, p, v, m); return;
+    case K_BUFT8: if (p == 0) send8(d, v, m); return;
+    case K_SDELAY: if (p == 0) sdelay_recv(d, v, m); return;
+    case K_RNMOS:
+        if (p == 0) {
+            int x = sx[d];
+            for (W t = m; t; t &= t - 1) { int l = __builtin_ctzll(t); st_val[(size_t)x * 256 + l] = v[l]; }
+            st_have[(size_t)x * 4] |= m;
+            rnmos_gen(d, m);
+            return;
+        }
+        break;
+    default: break;
+    }
+    W a, b;
+    reduce(v, m, &a, &b);
+    recv1(d, p, a, b, m);
 }
 
 /* -------------------------------- UDPs (vvp_udp_fun_core with vvp_udp_seq_s tables) */
@@ -485,7 +761,17 @@ static void recv1(int d, int p, W a, W b, W m) {
     case K_NOT: case K_BUF: if (p == 0) gate_recv(d, 0, a, b, m); break;
     case K_BUFZ: if (p == 0) send1(d, a, b, m); break;
     case K_MUXZ: if (p == 2) mux_sel(d, a, b, m); else die("1-bit value into mux data"); break;
-    case K_DELAY: if (p == 0) delay_recv(d, a, b, m); else die("1-bit value into delay port"); break;
+    case K_BUFIF1: bufif1_recv(d, p, a, b, m); break;
+    case K_RNMOS:
+        if (p == 1) {
+            in_a[4 * d + 1] = (in_a[4 * d + 1] & ~m) | (a & m);
+            in_b[4 * d + 1] = (in_b[4 * d + 1] & ~m) | (b & m);
+            rnmos_gen(d, m);
+        }
+        if (p != 0) break;
+        /* fall through */             /* its data arrives as a strong value */
+    case K_RESOLV: case K_BUFT8: case K_SDELAY: case K_ISLAND: { uint8_t v[64]; expand(v, a, b, m); recv8(d, p, v, m); break; }
+    case K_DELAY: case K_FDELAY: if (p == 0) delay_recv(d, a, b, m); else die("1-bit value into delay port"); break;
     case K_UDP: udp_recv(d, p, a, b, m); break;
     case K_CONCAT8: concat_recv(d, p, a, b, m); break;
     default: die("unsupported receiver");
@@ -502,17 +788,30 @@ static void force_node(int n, int bit, int v, W m) {
         if (bit < 0 || bit >= aux2[n]) die("force bit");
         cc_forced[bit] |= m;
         cc_force_a[bit] = (cc_force_a[bit] & ~m) | a; cc_force_b[bit] &= ~m;
+        if (kind[n] == K_ISLAND) island_flag(m);
         return;   /* the vector net drives nothing further (checked when compiled) */
     }
     if (!fkind[n] || bit >= 0) die("force on a node without a 1-bit net");
     f_forced[n] |= m; f_fprop[n] |= m;
     f_force_a[n] = (f_force_a[n] & ~m) | a; f_force_b[n] &= ~m;
+    if (kind[n] == K_PADNET) island_flag(m);             /* vvp_island_port::force_flag */
     fanout1(n, a, 0, m);  /* vvp_net_t::force_vec4 sends straight to the fan-out */
 }
 static void release_node(int n, int bit, W m) {
     if (!m) return;
-    if (n == ccnode) { if (bit < 0 || bit >= aux2[n]) die("release bit"); cc_forced[bit] &= ~m; return; }
+    if (n == ccnode) { if (bit < 0 || bit >= aux2[n]) die("release bit"); cc_forced[bit] &= ~m; if (kind[n] == K_ISLAND) island_flag(m); return; }
     f_forced[n] &= ~m;
+    if (fkind[n] == 2 && sx[n] >= 0) {          /* vvp_wire_vec8::release */
+        const uint8_t *net = &st_net[(size_t)sx[n] * 64];
+        for (W t = m; t; t &= t - 1) {
+            int l = __builtin_ctzll(t); W bit = (W)1 << l;
+            if (strong(lane_code(f_force_a[n], f_force_b[n], l)) != net[l]) f_ninit[n] |= bit; else f_ninit[n] &= ~bit;
+        }
+        uint8_t v[64]; memcpy(v, net, 64);
+        send8(n, v, m);
+        if (kind[n] == K_PADNET) island_flag(m);
+        return;
+    }
     f_ninit[n] = (f_ninit[n] & ~m) | (m & ((f_force_a[n] ^ f_a[n]) | (f_force_b[n] ^ f_b[n])));
     send1(n, f_a[n], f_b[n], m);
 }
@@ -568,6 +867,8 @@ static int chain_check;
 static W chain_done, chain_bad, snap_taken;
 static W *s_in_a, *s_in_b, *s_pend, *s_fa, *s_fb, *s_fni, *s_ffo, *s_ffa, *s_ffb, *s_ffp;
 static uint8_t *s_ud_state, *s_ud_out;
+static W *s_dl[3], *s_sthave; static uint8_t *s_stnet, *s_stval, *s_stout;
+static uint8_t s_isl[8]; static W s_islhave[8];
 static W s_cc[8][6], s_cc_fa[8], s_cc_fb[8];
 
 typedef struct { W mask; int live, step, state, phase, row, to, pk, quiet, verify; long checks; int64_t off; } Group;
@@ -587,6 +888,19 @@ static void take_snapshot(int l) {
     }
     s_ud_state = malloc(nudp + 1); s_ud_out = malloc(nudp + 1);
     for (int x = 0; x < nudp; x++) { s_ud_state[x] = ud_state[(size_t)x * 64 + l]; s_ud_out[x] = ud_out[(size_t)x * 64 + l]; }
+    W *dl[] = { dl_cur_a, dl_cur_b, dl_init };
+    for (int k = 0; k < 3; k++) {
+        s_dl[k] = malloc((size_t)(ndel + 1) * sizeof(W));
+        for (int x = 0; x < ndel; x++) s_dl[k][x] = bcast(dl[k][x], l);
+    }
+    s_sthave = malloc((size_t)(nstr + 1) * 5 * sizeof(W));
+    s_stnet = malloc(nstr + 1); s_stout = malloc(nstr + 1); s_stval = malloc((size_t)(nstr + 1) * 4);
+    for (int x = 0; x < nstr; x++) {
+        for (int q = 0; q < 4; q++) { s_sthave[5 * x + q] = bcast(st_have[4 * x + q], l); s_stval[4 * x + q] = st_val[(size_t)x * 256 + 64 * q + l]; }
+        s_sthave[5 * x + 4] = bcast(st_outhave[x], l);
+        s_stnet[x] = st_net[(size_t)x * 64 + l]; s_stout[x] = st_out[(size_t)x * 64 + l];
+    }
+    for (int k = 0; k < 8; k++) { s_isl[k] = isl_in[k][l]; s_islhave[k] = bcast(isl_have[k], l); }
     for (int k = 0; k < 8; k++) {
         W v[6] = { cc_a[k], cc_b[k], ccf_a[k], ccf_b[k], cc_forced[k], ccf_ninit };
         for (int j = 0; j < 6; j++) s_cc[k][j] = bcast(v[j], l);
@@ -599,6 +913,7 @@ static void take_snapshot(int l) {
    receiver ignores an unchanged value: gates (vvp_fun_boolean_ eeq test), UDPs (the table
    gives the current output for an unchanged input), a filtered net that already holds the
    value with needs_init clear, the vector concat holding it. */
+static int resend_noop8(int n, int l, uint8_t v, int depth);
 static int resend_noop(int n, int l, int a, int b, int depth) {
     if (depth > 64) return 0;
     for (int k = fo_s[n]; k < fo_s[n + 1]; k++) {
@@ -613,6 +928,17 @@ static int resend_noop(int n, int l, int a, int b, int depth) {
             if (!fkind[d]) { if (!resend_noop(d, l, a, b, depth + 1)) return 0; break; }
             if ((int)((f_a[d] >> l) & 1) != a || (int)((f_b[d] >> l) & 1) != b || ((f_ninit[d] >> l) & 1)) return 0;
             break;
+        case K_BUFIF1:
+            if (p > 1) break;
+            if ((int)((in_a[4 * d + p] >> l) & 1) != a || (int)((in_b[4 * d + p] >> l) & 1) != b) return 0;
+            if (!resend_noop8(d, l, bufif1_out(lane_code(in_a[4 * d], in_b[4 * d], l), lane_code(in_a[4 * d + 1], in_b[4 * d + 1], l)), depth + 1)) return 0;
+            break;
+        case K_FDELAY: {            /* an unchanged value with none on its way is passed on at once */
+            int x = sub[d];
+            if (dl_head[(size_t)x * 64 + l] >= 0 || ((dl_init[x] >> l) & 1) || lane_code(dl_cur_a[x], dl_cur_b[x], l) != (a | b << 1)) return 0;
+            if (fkind[d] ? ((f_ninit[d] >> l) & 1) || lane_code(f_a[d], f_b[d], l) != (a | b << 1) : !resend_noop(d, l, a, b, depth + 1)) return 0;
+            break;
+        }
         case K_UDP: {
             size_t i = (size_t)sub[d] * 64 + l;
             int nv = b ? 2 : a, st = ud_state[i], out = ud_out[i];
@@ -626,6 +952,26 @@ static int resend_noop(int n, int l, int a, int b, int depth) {
             break;
         default: return 0;
         }
+    }
+    return 1;
+}
+/* the same for a strength value sent from node n */
+static int resend_noop8(int n, int l, uint8_t v, int depth) {
+    if (depth > 64) return 0;
+    if (fkind[n] == 2) return !((f_ninit[n] >> l) & 1) && st_net[(size_t)sx[n] * 64 + l] == v;
+    if (fkind[n] == 1) return !((f_ninit[n] >> l) & 1) && lane_code(f_a[n], f_b[n], l) == scalar_code(v);
+    for (int k = fo_s[n]; k < fo_s[n + 1]; k++) {
+        int d = fo_d[k];
+        if (kind[d] == K_SDELAY) {
+            if (dl_head[(size_t)sub[d] * 64 + l] >= 0 || ((dl_init[sub[d]] >> l) & 1) || st_out[(size_t)sx[d] * 64 + l] != v
+                || !resend_noop8(d, l, v, depth + 1)) return 0;
+        } else if (kind[d] == K_BUFT8) { if (fo_p[k] == 0 && !resend_noop8(d, l, v, depth + 1)) return 0; }
+        else if (kind[d] == K_RESOLV) {
+            int x = sx[d], p = fo_p[k];
+            if (!((st_have[4 * x + p] >> l) & 1) || st_val[(size_t)x * 256 + 64 * p + l] != v) return 0;
+        } else if (kind[d] == K_ISLAND) {
+            if (!((isl_have[fo_p[k]] >> l) & 1) || isl_in[fo_p[k]][l] != v) return 0;
+        } else return 0;
     }
     return 1;
 }
@@ -652,6 +998,24 @@ static W state_diff(W m) {
             int l = __builtin_ctzll(t);
             if (ud_state[(size_t)x * 64 + l] != s_ud_state[x] || ud_out[(size_t)x * 64 + l] != s_ud_out[x]) d |= (W)1 << l;
         }
+    W *dl[] = { dl_cur_a, dl_cur_b, dl_init };
+    for (int x = 0; x < ndel; x++) {
+        for (int k = 0; k < 3; k++) d |= dl[k][x] ^ s_dl[k][x];
+        for (W t = m; t; t &= t - 1) { int l = __builtin_ctzll(t); if (dl_head[(size_t)x * 64 + l] >= 0) d |= (W)1 << l; }   /* a value still on its way */
+    }
+    for (int x = 0; x < nstr; x++) {
+        for (int q = 0; q < 4; q++) d |= st_have[4 * x + q] ^ s_sthave[5 * x + q];
+        d |= st_outhave[x] ^ s_sthave[5 * x + 4];
+        for (W t = m; t; t &= t - 1) {
+            int l = __builtin_ctzll(t), differ = st_net[(size_t)x * 64 + l] != s_stnet[x] || st_out[(size_t)x * 64 + l] != s_stout[x];
+            for (int q = 0; q < 4; q++) differ |= st_val[(size_t)x * 256 + 64 * q + l] != s_stval[4 * x + q];
+            if (differ) d |= (W)1 << l;
+        }
+    }
+    for (int k = 0; k < 8; k++) {
+        d |= isl_have[k] ^ s_islhave[k];
+        for (W t = m; t; t &= t - 1) { int l = __builtin_ctzll(t); if (isl_in[k][l] != s_isl[k]) d |= (W)1 << l; }
+    }
     for (int k = 0; k < 8; k++) {
         d |= (cc_a[k] ^ s_cc[k][0]) | (cc_b[k] ^ s_cc[k][1]) | (ccf_a[k] ^ s_cc[k][2]) | (ccf_b[k] ^ s_cc[k][3]);
         d |= cc_forced[k] ^ s_cc[k][4];
@@ -924,6 +1288,7 @@ static void load_net(const char *path) {
         char t[4]; if (fscanf(f, "%3s", t) != 1) die("t0");
         t0l[i].t = t[0];
         if (t[0] == 'S') { if (fscanf(f, "%d %d %d", &t0l[i].n, &t0l[i].p, &t0l[i].v) != 3) die("t0"); }
+        else if (t[0] == 'X') { if (fscanf(f, "%d %d %d", &t0l[i].n, &t0l[i].p, &t0l[i].v) != 3) die("t0"); }
         else if (t[0] == 'W') { if (fscanf(f, "%d", &t0l[i].n) != 1) die("t0"); }
         else if (t[0] != 'M') die("t0 kind");
     }
@@ -944,6 +1309,11 @@ static void setup_state(void) {
     f_fprop = calloc(N, sizeof(W)); f_force_a = calloc(N, sizeof(W)); f_force_b = calloc(N, sizeof(W));
     f_forced = calloc(N, sizeof(W));
     cmp_bdef = calloc(N, 1); cmp_bval = calloc(N, sizeof(uint32_t));
+    sx = calloc(N, sizeof(int));
+    for (int i = 0; i < N; i++) sx[i] = kind[i] >= K_SDELAY && kind[i] != K_ISLAND ? nstr++ : -1;
+    st_net = calloc((size_t)(nstr + 1) * 64, 1); st_out = calloc((size_t)(nstr + 1) * 64, 1);
+    st_val = calloc((size_t)(nstr + 1) * 256, 1);
+    st_have = calloc((size_t)(nstr + 1) * 4, sizeof(W)); st_outhave = calloc(nstr + 1, sizeof(W));
     for (int i = 0; i < N; i++) {
         /* functor inputs start at z; variables at x */
         for (int p = 0; p < 4; p++) { in_a[4 * i + p] = 0; in_b[4 * i + p] = ALL; }
@@ -953,11 +1323,15 @@ static void setup_state(void) {
         }
         switch (kind[i]) {
         case K_MUXZ: sub[i] = nmux++; break;
-        case K_DELAY: sub[i] = ndel++; break;
+        case K_DELAY: case K_FDELAY: case K_SDELAY: sub[i] = ndel++; break;
+        case K_BUFIF1: case K_RNMOS:       /* their inputs read x until something arrives */
+            for (int p = 0; p < 2; p++) { in_a[4 * i + p] = ALL; in_b[4 * i + p] = ALL; }
+            break;
         case K_UDP: sub[i] = nudp++; break;
         case K_CMPEQ: cmp_undef++; break;
         case K_VARW: if (varw >= 0) die("two fault selectors"); varw = i; break;
-        case K_CONCAT8: if (ccnode >= 0) die("two concat8"); ccnode = i; break;
+        case K_CONCAT8: case K_ISLAND: if (ccnode >= 0) die("two vector nets"); ccnode = i; if (kind[i] == K_ISLAND) island = i; break;
+        case K_PADNET: if (aux[i] < 0 || aux[i] > 7) die("pad bit"); isl_pad[aux[i]] = i; break;
         case K_VAR1: in_a[4 * i] = ALL; in_b[4 * i] = ALL; in_a[4 * i + 1] = ALL; break;
         default: break;
         }
@@ -976,6 +1350,11 @@ static void setup_state(void) {
     dl_rise = calloc((size_t)(ndel + 1) * 64, sizeof(int64_t)); dl_fall = calloc((size_t)(ndel + 1) * 64, sizeof(int64_t));
     dl_head = malloc(sizeof(int32_t) * (size_t)(ndel + 1) * 64); dl_tail = malloc(sizeof(int32_t) * (size_t)(ndel + 1) * 64);
     for (size_t i = 0; i < (size_t)(ndel + 1) * 64; i++) { dl_head[i] = -1; dl_tail[i] = -1; }
+    for (int i = 0; i < N; i++) if (kind[i] == K_FDELAY || kind[i] == K_SDELAY) {
+        dl_slow[sub[i]] = ALL;
+        for (int l = 0; l < 64; l++) { dl_rise[(size_t)sub[i] * 64 + l] = aux[i]; dl_fall[(size_t)sub[i] * 64 + l] = aux2[i]; }
+        if (kind[i] == K_SDELAY) memset(&st_out[(size_t)sx[i] * 64], strong(3), 64);
+    }
     ud_state = calloc((size_t)(nudp + 1) * 64, 1); ud_out = calloc((size_t)(nudp + 1) * 64, 1);
     ud_pow = calloc(8, sizeof(int)); ud_pow[0] = 1; for (int p = 1; p < 8; p++) ud_pow[p] = ud_pow[p - 1] * 3;
     for (int i = 0; i < N; i++) if (kind[i] == K_UDP) {
@@ -1115,11 +1494,12 @@ static void run_event(Ev e) {
         if (!m) { pend[e.n] &= ~e.m; return; }
         if (kind[e.n] == K_MUXZ) mux_run(e.n, m);
         else if (kind[e.n] == K_CONCAT8) concat_run(e.n, m);
+        else if (kind[e.n] == K_ISLAND) island_run(e.n, m);
         else gate_run(e.n, m);
         pend[e.n] &= ~e.m;
         break;
     case E_UDP: if (m) udp_run(e.n, m); break;
-    case E_DELAY: if (m) delay_run(e.n, m); break;
+    case E_DELAY: if (m) { if (kind[e.n] == K_SDELAY) sdelay_run(e.n, m); else delay_run(e.n, m); } break;
     case E_THREAD: if (grp[e.n].live) group_run(e.n); break;
     default: die("event type");
     }
@@ -1153,8 +1533,10 @@ int main(int argc, char **argv) {
     setup_state();
     if (varw >= 0) build_selector_index();
     else if (!nff) die("no fault selection in the bench");
-    if (chain_check && (ndel || nmux || varw >= 0)) die("start-state check covers nets without delays and selectors");
+    if (chain_check && (nmux || varw >= 0)) die("start-state check covers nets without selectable delays");
     W all = active;
+
+    if (island >= 0) pend[island] = all;    /* its undriven wide port flags it before time 0 */
 
     /* initialisation list (schedule_simulate runs it before sim_started): one FIFO holding
        the compile-time entries in statement order; functors scheduled meanwhile join its tail */
@@ -1188,11 +1570,13 @@ int main(int argc, char **argv) {
         for (int i = 0; i < nt0l; i++) {
             Ev ev = { all, t0l[i].n, 0, (uint8_t)t0l[i].p, (uint8_t)t0l[i].v };
             if (t0l[i].t == 'S') ev.type = E_SET;
+            else if (t0l[i].t == 'X') ev.type = E_SET8;
             else if (t0l[i].t == 'W') ev.type = E_WSET;
             else { ev.type = E_THREAD; ev.n = 0; grp[0].mask = all; grp[0].live = 1; grp[0].step = G_START; ngrp = 1; }
             s = slot_at(0);
             qpush(&s->q, &s->len, &s->cap, ev);
         }
+        if (island >= 0) { Ev ev = { all, island, E_RUN, 0, 0 }; sched_at(0, ev); }
     }
     while (nslots) {
         Slot *s = &slots[0];
@@ -1214,6 +1598,9 @@ int main(int argc, char **argv) {
         if (e.type == E_SET) {
             W m = e.m & active;
             if (m) recv1(e.n, e.port, (e.val & 1) ? m : 0, (e.val & 2) ? m : 0, m);
+        } else if (e.type == E_SET8) {
+            uint8_t v[64]; memset(v, e.val, 64);
+            recv8(e.n, e.port, v, e.m & active);
         } else if (e.type == E_WSET) {
             wset(e.n);
         } else run_event(e);

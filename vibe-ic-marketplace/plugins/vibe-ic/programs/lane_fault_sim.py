@@ -14,9 +14,10 @@ errors. The records then go through grade()'s unchanged validation and _fault_re
 Scope guard: anything the engine cannot replay exactly is refused with the reason and grade()
 runs its Icarus processes unchanged (report["lane_fault_sim"] says which ran and why):
 SDF or extra plusargs, all-hits matrices, fresh replays, a netlist construct outside the
-supported subset (strengths, tran islands, multi-bit logic, behavioural processes such as
-latches or edge-triggered always blocks, UDPs other than sequential ones starting at x, wide
-constants with x/z, specify delays), a bench whose text is not the generated template, or a
+supported subset (drive strengths and bidirectional switches other than three-state output pads
+and a vector port on them, multi-bit logic, behavioural processes such as latches or
+edge-triggered always blocks, UDPs other than sequential ones starting at x, wide constants
+with x/z, specify delays), a bench whose text is not the generated template, or a
 time precision other than 1 ps. Processes that grade several faults back to back (stuck-at
 spans) are checked lane by lane: each lane continues as its process would with the next fault
 and its whole state at the end of the next fault's first quiet walk must equal the time-0

@@ -14,6 +14,11 @@ order is reproduced:
   for C4<> inputs, schedule_vthread for plain .thread) in the order the statements appear;
 * a `.net` names the vvp_net_t of its source and gives it a filter (the first one wins).
 
+Three-state pads: a BUFIF1 or RNMOS, its fixed delay and the `tri` resolver of up to four drivers
+carry strengths (vvp_scalar_t), and so does a BUFT whose input does. A vector port whose bits are such
+pads is one `tran` island: a wide port nothing else drives and one `.tranvp` per bit to the pad's net.
+These become their own kinds; every other node sees the reduced four-state value, as vvp's recv_vec8 default does.
+
 Then the supported subset is checked, nodes whose output reaches nothing are pruned (their
 events cannot change any other event's order or value), and each UDP gets a transition table
 built by running vvp's own calculate_output rules (vvp/udp.cc) on every (inputs, output,
@@ -23,7 +28,7 @@ from __future__ import annotations
 
 import re
 
-SUPPORTED_FUNCTORS = {"AND", "OR", "NOT", "BUF", "BUFZ", "BUFT", "MUXZ", "NAND", "NOR"}
+SUPPORTED_FUNCTORS = {"AND", "OR", "NOT", "BUF", "BUFZ", "BUFT", "MUXZ", "NAND", "NOR", "BUFIF1", "RNMOS"}
 BENCH = "production_fault_grade_tb"     # the generated bench's top module (its text is template-checked)
 _VPI_MODULES = {"system", "vhdl_sys", "vhdl_textio", "v2005_math", "va_math", "v2009"}
 _HEADERS = {":ivl_version", ":ivl_delay_selection", ":vpi_module", ":vpi_time_precision", ":file_names"}
@@ -34,6 +39,19 @@ class Unsupported(ValueError):
 
 
 _CONST_RE = re.compile(r"^C4<([01xz]*)>$")
+_UNDRIVEN_RE = re.compile(r"^c4<([01xz]*)>$")            # an undriven net's value, set before time 0
+_STRENGTH_RE = re.compile(r"^C8<([0-7])([0-7])([01xz])>$")
+
+
+def scalar(value, strength0=6, strength1=6):
+    """vvp_scalar_t(value, strength0, strength1)."""
+    if value == "z" or not (strength0 or strength1):
+        return 0
+    if value == "0":
+        return strength0 | strength0 << 4
+    if value == "1":
+        return strength1 | strength1 << 4 | 0x88
+    return strength0 | strength1 << 4 | 0x80
 
 
 def _split_args(text):
@@ -56,6 +74,7 @@ class Model:
         self.thread_scope = {}   # T_n -> S_ label of the scope its .thread names
         self.first_line = ""     # "#! <path of the vvp that runs this file>"
         self.ivl_version = None  # the :ivl_version header
+        self.trans = []          # (wide port label, pad port label, width, part, offset) of each .tranvp
         self.current = None      # S_ label of the scope being read (where a refused line sits)
 
     def new(self, label, kind, **extra):
@@ -67,6 +86,15 @@ class Model:
         const = _CONST_RE.match(label)
         if const:
             self.t0_events.append(("set", dst, port, const[1]))
+            return
+        undriven = _UNDRIVEN_RE.match(label)
+        if undriven and self.nodes[dst]["kind"] == "F_BUFZ" and port == 0:
+            self.init_events.append(("cinit", dst, 0, undriven[1]))
+            return
+        strong = _STRENGTH_RE.match(label)
+        if strong and self.nodes[dst]["kind"] == "F_BUFT" and port == 0:
+            self.nodes[dst]["strong"] = True
+            self.t0_events.append(("set8", dst, port, scalar(strong[3], int(strong[1]), int(strong[2]))))
             return
         if label.startswith(("C8<", "Cr<", "c4<", "c8<", "cr<")):
             raise Unsupported(f"constant form {label}")
@@ -225,6 +253,11 @@ def _read_vvp(path, model):
                 model.scopes[current] = (name, parent, kind, int(m[1]), int(m[2]))
             elif stripped.startswith((".port_info", '"')) or (stripped.startswith(".timescale") and current not in model.scopes):
                 pass
+            elif stripped.startswith(".tranvp"):
+                m = re.match(r"\.tranvp\s+(\d+)\s+(\d+)\s+(\d+),\s*(\S+),\s*(\S+)\s+(\S+?);$", stripped)
+                if not m:
+                    raise Unsupported(f"compiled line {stripped[:60]}")
+                model.trans.append((m[5], m[6], int(m[1]), int(m[2]), int(m[3])))
             elif not stripped.startswith(".thread"):
                 raise Unsupported(f"compiled line {stripped[:60]}")
             elif stripped.startswith(".thread"):
@@ -246,6 +279,7 @@ def _read_vvp(path, model):
         while not rest.rstrip().endswith(";") and i < len(lines) and lines[i].startswith(" ,"):
             rest += lines[i].strip()
             i += 1
+        rest = re.sub(r"; HiZ drive$", "", rest.rstrip()) if directive == ".functor" else rest
         rest = rest.rstrip().rstrip(";")
         if directive == ".scope":
             m = re.match(r'(\w+), "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"(.*)$', rest)
@@ -274,6 +308,32 @@ def _read_vvp(path, model):
             node = model.new(label, "CMPEQ", width=int(m[1]), nports=2, scope=current)
             for port, arg in enumerate(_split_args(m[2])):
                 model.connect(node["id"], port, arg)
+            model.symbols[label] = node["id"]
+        elif directive == ".island":
+            if rest.strip() != "tran" or any(node["kind"] == "ISLAND" for node in model.nodes):
+                raise Unsupported(f"island {rest.strip()}" if rest.strip() != "tran" else "more than one switch island")
+            model.new(label, "ISLAND", width=0, scope=current)
+        elif directive == ".port":
+            args = _split_args(rest)
+            node = model.new(label, "PADNET", width=1, nports=1, scope=current)
+            model.connect(node["id"], 0, args[1])
+            model.symbols[label] = node["id"]
+        elif directive == ".resolv":
+            m = re.match(r"(\w+)\s*,\s*(.*)$", rest)
+            args = _split_args(m[2]) if m else []
+            if not m or m[1] != "tri" or not 2 <= len(args) <= 4:
+                raise Unsupported(f"resolver {rest.split(',')[0]} of {len(args)} drivers ({label})")
+            node = model.new(label, "RESOLV", width=1, nports=len(args), scope=current)
+            model.symbols[label] = node["id"]
+            for port, arg in enumerate(args):
+                model.connect(node["id"], port, arg)
+        elif directive == ".delay" and re.match(r"\d+\s+\(", rest):
+            m = re.match(r"(\d+)\s+\((\d+),(\d+),(\d+)\)\s+(\S+)$", rest)
+            if not m or int(m[4]) != min(int(m[2]), int(m[3])):
+                raise Unsupported(f"fixed delay with its own turn-off time ({label})" if m else f"delay form ({label}): {rest}")
+            node = model.new(label, "FDELAY", width=int(m[1]), nports=1, scope=current, rise=int(m[2]), fall=int(m[3]))
+            model.init_events.append(("delay", node["id"]))
+            model.connect(node["id"], 0, m[5])
             model.symbols[label] = node["id"]
         elif directive == ".delay":
             m = re.match(r"(\d+)\s+(.*)$", rest)
@@ -304,7 +364,7 @@ def _read_vvp(path, model):
                 model.connect(node["id"], port, arg)
         elif directive == ".concat8":
             m = re.match(r"\[([^\]]*)\]\s*,\s*(.*)$", rest)
-            widths = [int(x) for x in m[1].split()]
+            widths = [int(x) for x in m[1].split() if x != "0"]      # a node of up to four parts lists the unused as 0
             args = _split_args(m[2])
             if any(w != 1 for w in widths) or len(args) != len(widths):
                 raise Unsupported(f"concat8 part widths {widths}")
@@ -351,7 +411,62 @@ def _read_vvp(path, model):
         elif directive.startswith("."):
             raise Unsupported(f"directive {directive}")
     model.cleanup()
+    _view_vector_nets(model)
+    _join_island(model)
     return model
+
+
+def _join_island(model):
+    """The island's wide port takes the place of the island: port k receives pad k's drivers, and the
+    island sends pad k's resolved value on. Any other shape is refused."""
+    ports = {node["id"] for node in model.nodes if node["kind"] == "PADNET"}
+    if not ports and not model.trans:
+        return
+    refuse = Unsupported("a switch island that is not a vector port on three-state pads")
+    wide = {model.symbols.get(row[0]) for row in model.trans}
+    pads = {model.symbols.get(row[1]): row[4] for row in model.trans}
+    if len(wide) != 1 or len(pads) != len(model.trans) or wide | set(pads) != ports or wide & set(pads):
+        raise refuse
+    top = wide.pop()
+    width = model.trans[0][2]
+    if not 1 < width <= 8 or any(row[2:4] != (width, 1) for row in model.trans) or sorted(pads.values()) != list(range(width)):
+        raise refuse
+    undriven = {event[1] for event in model.init_events if event[0] == "cinit" and set(event[3]) == {"z"}}
+    links = []
+    for src, dst, port in model.links:
+        if dst == top:
+            if src not in undriven:         # the bench or the design drives the vector itself
+                raise refuse
+            model.nodes[src]["width"] = 1   # its z is the island's own rule for the wide port; it feeds nothing now
+            model.init_events = [event for event in model.init_events if event[:2] != ("cinit", src)]
+        else:
+            links.append((src, top, pads[dst]) if dst in pads else (src, dst, port))
+        if src == top:
+            raise refuse
+    if sorted(port for _src, dst, port in links if dst == top) != list(range(width)):
+        raise refuse
+    model.links = links + [(top, model.symbols[row[1]], 0) for row in model.trans]
+    model.nodes[top].update(kind="ISLAND", width=width, nports=width)
+    for pad, bit in pads.items():
+        model.nodes[pad]["bit"] = bit
+
+
+def _view_vector_nets(model):
+    """The bench's own net on a vector port of the design is a BUFT of the design's concat8 net: it
+    only repeats that net's (filtered) value, so its names read the concat8 node."""
+    source = {}
+    for src, dst, port in model.links:
+        source.setdefault(dst, {})[port] = src
+    drives = {src for src, _dst, _port in model.links}
+    for node in model.nodes:
+        src = source.get(node["id"], {}).get(0)
+        if (node["kind"] == "F_BUFT" and node["width"] > 1 and src is not None and node["id"] not in drives
+                and model.nodes[src]["kind"] == "CONCAT8" and model.nodes[src]["width"] == node["width"]
+                and node["filter"] == model.nodes[src]["filter"] == ("vec8", "z")):
+            model.links = [link for link in model.links if link[1] != node["id"]]
+            for name, nid in model.nets.items():
+                if nid == node["id"]:
+                    model.nets[name] = src
 
 
 def fanouts(model):
@@ -364,7 +479,9 @@ def fanouts(model):
 
 K = {"F_AND": 0, "F_OR": 1, "F_NAND": 2, "F_NOR": 3, "F_NOT": 4, "F_BUF": 5, "F_BUFZ": 6,
      "WCONST": 7, "F_MUXZ": 8, "CMPEQ": 9, "DELAY": 10, "UDP": 11, "CONCAT8": 12,
-     "VAR1": 13, "VARW": 14}
+     "VAR1": 13, "VARW": 14, "FDELAY": 15, "SDELAY": 16, "BUFIF1": 17, "RNMOS": 18, "RESOLV": 19, "BUFT8": 20,
+     "PADNET": 21, "ISLAND": 22}
+STRONG = {"SDELAY", "BUFIF1", "RNMOS", "RESOLV", "BUFT8", "PADNET"}       # nodes whose output carries strengths
 CODE = {"0": 0, "1": 1, "z": 2, "x": 3}
 FILT = {None: 0, "vec4": 1, "vec8": 2}
 
@@ -530,9 +647,20 @@ def _build(m, keep_labels, fault_var):
                     raise Unsupported("wide constant with x/z bits")
                 wide_set[ev[1]] = int(ev[3], 2)
 
+    # what carries strengths: the three-state primitives, a strength constant, and a BUFT or fixed delay after them
+    strong = {n["id"] for n in nodes if n["kind"] in ("F_BUFIF1", "F_RNMOS", "RESOLV", "PADNET") or n.get("strong")}
+    todo = list(strong)
+    while todo:
+        for dst, port in fo.get(todo.pop(), []):
+            if port == 0 and dst not in strong and nodes[dst]["kind"] in ("F_BUFT", "FDELAY") and nodes[dst]["width"] == 1:
+                strong.add(dst)
+                todo.append(dst)
+
     kind = []
     for n in nodes:
         k = n["kind"]
+        if n["id"] in strong:
+            k = {"F_BUFT": "BUFT8", "FDELAY": "SDELAY", "F_BUFIF1": "BUFIF1", "F_RNMOS": "RNMOS"}.get(k, k)
         if k == "F_BUFT":
             k = "F_BUFZ"
         if n["id"] in wide_set:
@@ -591,6 +719,18 @@ def _build(m, keep_labels, fault_var):
         elif k == "CONCAT8":
             if fo.get(i):
                 raise Unsupported("concat8 drives further logic")
+        elif k == "ISLAND":
+            # the empty record of the `.island` line has no ports: nothing reaches it, and it is pruned
+            if n["width"] and (n["filter"] != ("vec8", "z") or any(
+                    kind[src] not in STRONG for src in incoming.get(i, {}).values())):
+                raise Unsupported("a switch island that is not a vector port on three-state pads")
+        elif k in STRONG or k == "FDELAY":
+            if n["width"] != 1:
+                raise Unsupported(f"{k} width {n['width']} ({n['label']})")
+            if k == "PADNET" and n["filter"] != ("vec8", "z"):
+                raise Unsupported(f"pad net without strengths ({n['label']})")
+            if k == "FDELAY" and n["filter"] and n["filter"][0] == "vec8":
+                raise Unsupported(f"strength-aware net on {n['label']}")
         elif k in ("F_AND", "F_OR", "F_NAND", "F_NOR", "F_NOT", "F_BUF", "F_BUFZ", "UDP", "VAR1"):
             if k != "UDP" and n["width"] != 1:
                 raise Unsupported(f"{k} width {n['width']} ({n['label']})")
@@ -650,6 +790,14 @@ def _build(m, keep_labels, fault_var):
         elif k == "DELAY":
             name, parent, skind, units, precision = m.scopes[n["scope"]]
             aux = 10 ** (units - precision) * 10 ** (precision - prec)
+        elif k in ("FDELAY", "SDELAY"):
+            aux, aux2 = n["rise"], n["fall"]
+        elif k == "RESOLV":
+            aux2 = n["nports"]
+        elif k == "ISLAND":
+            aux2 = n["width"]
+        elif k == "PADNET":
+            aux = n["bit"]
         elif k == "UDP":
             aux = udp_index[n["udp"]]
             aux2 = nodes[i]["nports"]
@@ -711,10 +859,15 @@ def _build(m, keep_labels, fault_var):
             if any("$readmemh" in ins for ins in m.threads.get(ev[1], [])):
                 t0.append("M")
             continue
-        _, dst, port, bits = ev
+        what, dst, port, bits = ev
         if not alive[dst]:
             continue
+        if what == "set8":
+            t0.append(f"X {new_id[dst]} {port} {bits}")
+            continue
         k = kind[dst]
+        if (k in ("BUFIF1", "RNMOS") and port > 1) or (k in ("BUFT8", "FDELAY", "SDELAY") and port != 0):
+            continue
         if k == "WCONST":
             if port == 0:
                 t0.append(f"W {new_id[dst]}")

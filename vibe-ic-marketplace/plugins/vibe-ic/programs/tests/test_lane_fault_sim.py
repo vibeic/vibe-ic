@@ -63,7 +63,44 @@ endmodule
 """ + GATES
 GF180_NETLIST = PAR_NETLIST.replace(".CLK(clk), .Q(q0)", ".CLK(clk), .RN(1'b1), .SETN(1'b1), .Q(q0)").replace(
     ".CLK(clk), .Q(so)", ".CLK(clk), .RN(1'b1), .SETN(1'b1), .Q(so)")
-DESIGNS = {"udp": (UDP_MODELS, PAR_NETLIST), "gf180": (GF180_MODELS, GF180_NETLIST)}
+# A die with its pads: input receivers and three-state output pads with pull devices, each with its own
+# fixed delay, a power pin nothing drives, and constant pad controls whose faults float, pull or release the pad.
+PAD_MODELS = UDP_MODELS + """
+module PADIN (input PAD, output Y, inout VDD); buf #1 (Y, PAD); endmodule
+module PADIO (input A, input OE, input IE, input PU, input PD, inout PAD, output Y, inout VDD);
+  supply0 gnd; supply1 pwr;
+  and #1 (Y, PAD, IE);
+  bufif1 #1 (PAD, A, OE);
+  rnmos #1 (PAD, gnd, ~OE && ~PU && PD);
+  rnmos #1 (PAD, pwr, ~OE && PU && ~PD);
+endmodule
+"""
+_PAD = "PADIO %s (.A(%s), .OE(1'b1), .IE(1'b0), .PU(%s), .PD(%s), .PAD(%s));\n"
+PAD_NETLIST = """module chip (clk, se, si, a, so, y);
+  input clk;
+  input se;
+  input si;
+  input a;
+  output so;
+  output y;
+  PADIN p0 (.PAD(clk), .Y(clk_i));
+  PADIN p1 (.PAD(se), .Y(se_i));
+  PADIN p2 (.PAD(si), .Y(si_i));
+  PADIN p3 (.PAD(a), .Y(a_i));
+  SDFF s0 (.D(a_i), .SI(si_i), .SE(se_i), .CLK(clk_i), .Q(q0));
+  AND2 g0 (.A1(q0), .A2(a_i), .Z(d1));
+  SDFF s1 (.D(d1), .SI(q0), .SE(se_i), .CLK(clk_i), .Q(q1));
+  BUF b0 (.I(q1), .Z(y_i));
+""" + _PAD % ("p4", "q1", "1'b0", "1'b1", "so") + _PAD % ("p5", "y_i", "1'b1", "1'b0", "y") + "endmodule\n"
+# The same die with a two-bit port on such pads: one bidirectional-switch island in the compiled bench.
+VECTOR_NETLIST = PAD_NETLIST.replace("so, y);", "so, y, v);").replace("  output y;\n", "  output y;\n  output [1:0] v;\n").replace(
+    "endmodule", _PAD % ("p6", "q0", "1'b0", "1'b0", "v[1]") + _PAD % ("p7", "d1", "1'b1", "1'b0", "v[0]") + "endmodule")
+LOGIC = {**PAR_LOGIC,
+         "PADIN": {"outputs": {"Y"}, "constant_outputs": {}, "buffer_outputs": {"Y": "PAD"}},
+         "PADIO": {"outputs": {"PAD", "Y"}, "constant_outputs": {}, "buffer_outputs": {}, "inouts": {"PAD"},
+                   "reads": {"PAD": {"A", "OE", "PU", "PD"}, "Y": {"IE"}}}}
+DESIGNS = {"udp": (UDP_MODELS, PAR_NETLIST), "gf180": (GF180_MODELS, GF180_NETLIST), "pads": (PAD_MODELS, PAD_NETLIST),
+           "vector_pads": (PAD_MODELS, VECTOR_NETLIST)}
 
 
 def _tools():
@@ -77,7 +114,7 @@ def _grade(tmp_path, name, models, netlist, model, parallel):
     (tmp_path / "chip.json").write_text(json.dumps(_par_program()))
     # A serial bench is graded by the engine only as the opening part of a program (the prefix re-grade).
     return grader.grade(tmp_path / "chip.v", "chip", [tmp_path / "cells.v"], tmp_path / "chip.json",
-                        tmp_path / name, jobs=4, logic=PAR_LOGIC, model=model, lane_serial_prefix=not parallel,
+                        tmp_path / name, jobs=4, logic=LOGIC, model=model, lane_serial_prefix=not parallel,
                         parallel_scan={"controls": PAR_CONTROLS, "shift_value": 1} if parallel else None)
 
 
@@ -273,7 +310,13 @@ def test_reasons_carry_no_compile_specific_text(tmp_path):
 @pytest.mark.parametrize("text, reason", [
     (SHEBANG + HEAD + "L_0x2 .functor XOR 1, C4<0>, C4<1>, C4<0>, C4<0>;\n", "functor type XOR"),
     (SHEBANG + HEAD + "L_0x2 .functor AND 1 [6 2], C4<0>, C4<1>, C4<0>, C4<0>;\n", "drive strength"),
-    (SHEBANG + HEAD + "L_0x2 .resolv tri, L_0x3, L_0x4;\n", "directive .resolv"),
+    (SHEBANG + HEAD + "L_0x2 .resolv triand, L_0x3, L_0x4;\n", "resolver triand"),
+    (SHEBANG + HEAD + "L_0x2 .resolv tri, L_0x3, L_0x4, L_0x5, L_0x6, L_0x7;\n", "resolver tri of 5 drivers"),
+    (SHEBANG + HEAD + "L_0x5 .functor BUFT 1, C4<0>;\nL_0x6 .functor BUFT 1, C4<1>;\n"
+     "I0x2 .island tran;\np0x3 .port I0x2, L_0x5;\np0x4 .port I0x2, L_0x6;\n"
+     " .tranvp 1 1 0, I0x2, p0x3 p0x4;\n", "not a vector port on three-state pads"),
+    (SHEBANG + HEAD + "I0x2 .island tran;\n .tran I0x2, p0x3 p0x4;\n", "compiled line .tran"),
+    (SHEBANG + HEAD + "L_0x2 .delay 1 (1000,1000,3000) L_0x2/d;\n", "turn-off time"),
     (SHEBANG + HEAD + "    .something new;\n", "compiled line .something"),
     (SHEBANG + HEAD + "    %load/vec4 v0x9_0;\n", "compiled line %load"),
     (SHEBANG + HEAD + "something unknown\n", "compiled line something"),
