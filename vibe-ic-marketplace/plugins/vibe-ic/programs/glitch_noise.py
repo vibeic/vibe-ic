@@ -3194,7 +3194,7 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
     vectors = [f"v({p})" for p in probes]
     deck = directory / "dc.sp"
     step = vdd / points  # half a step past the end: the summed steps may round past it, and ngspice then drops that point
-    deck.write_text("\n".join(lines) + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n"
+    deck.write_text("\n".join(lines) + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=12\n"
                     f"dc VIN 0 {vdd + step / 2:.9g} {step:.9g}\n"
                     f"let vibeic_sample = vector(length({vectors[0]}))\n"
                     f"wrdata {waves['up']} " + " ".join(vectors) + " vibeic_sample\n"
