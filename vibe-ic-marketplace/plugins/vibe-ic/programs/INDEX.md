@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 765
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 765)
+- **Total programs (excluding helpers / shims):** 766
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 766)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 764 |
+| `any` | 765 |
 
 ## Alphabetical listing
 
@@ -360,6 +360,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `gf_synth` | any | — | Emit input-specified finite-field multiplication structures, or return None. |
 | `glitch_deck_cache` | any | — | Tier-2 deck reuse between the intermediate rounds of the glitch repair loop (step-70 plan D3). |
 | `glitch_judgement_shadow` | any | — | Step 70 diagnostics for the next baseline. These results cannot sign off a case. |
+| `glitch_legal_search` | any | — | The highest receiver level over the alignments OpenSTA's arrival windows allow, found by simulation. |
 | `glitch_noise` | any | — | Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty. |
 | `glitch_repair_loop` | any | — | Closed loop from the glitch check back into post-route repair. |
 | `glitch_shards` | any | — | Run a prepared Step 70 Tier 2 round in separate queue jobs. |
@@ -817,7 +818,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (764 programs)
+### `any` (765 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1153,6 +1154,7 @@ _(no programs in this group)_
 - `gf_synth` — Emit input-specified finite-field multiplication structures, or return None.
 - `glitch_deck_cache` — Tier-2 deck reuse between the intermediate rounds of the glitch repair loop (step-70 plan D3).
 - `glitch_judgement_shadow` — Step 70 diagnostics for the next baseline. These results cannot sign off a case.
+- `glitch_legal_search` — The highest receiver level over the alignments OpenSTA's arrival windows allow, found by simulation.
 - `glitch_noise` — Static glitch (functional) noise on quiet victim nets from the step's own SPEF and Liberty.
 - `glitch_repair_loop` — Closed loop from the glitch check back into post-route repair.
 - `glitch_shards` — Run a prepared Step 70 Tier 2 round in separate queue jobs.

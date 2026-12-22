@@ -1,0 +1,358 @@
+"""The highest receiver level over the alignments OpenSTA's arrival windows allow, found by simulation.
+
+glitch_noise.standard_b_decision samples four alignments of a victim's aggressors. Two of them ignore the arrival
+windows, so they can sit above a margin at an alignment that never happens while every legal sample is clear. For
+such a case decide() searches the legal alignments with the plugin's own transistor decks:
+
+  box      each aggressor's arrival window, joined with its windows from the measured-capacitance OpenSTA runs that the
+           decision also counts as legal, widened on both sides by the constraints' clock uncertainty. It contains every
+           alignment the decision calls legal, so a PASS over it holds over those;
+  starts   the linear screen's highest legal alignments, and the legal alignment with the most edges together;
+  ascent   from the highest starts: move one aggressor at a time by STEPS_S, take the best legal move (or all improving
+           moves together when that is higher), until a whole sweep of the finest step raises nothing. The residual is
+           the largest change of a receiver's level within that last sweep.
+
+PASS: every start worth searching converged, and highest legal level + declared alignment guard + residual is within
+every margin. FAIL: a deck the decision's own legality test accepts is above a margin. Otherwise NOT_MEASURED.
+A search, like the four samples, is a calibrated method and not a proof. No margin or guard is set here.
+
+Every finished deck is appended to a journal, and a deck whose plain inputs (case, holding vectors, numerics, aggressor
+offsets) equal a journal entry's is read from it instead of simulated, so an interrupted search resumes. The deck that
+decides is always simulated by the run that reports it, and must reproduce its journal entry."""
+import json
+import math
+import re
+import threading
+
+import glitch_noise as glitch
+
+#: Search steps: a coarse ascent, then the fine one whose last sweep gives the residual.
+STEPS_S = (16e-12, 4e-12)
+#: Aggressors moved: linear contribution within the window at the start's instant at least this share of the total.
+ACTIVE_SHARE = 0.01
+#: Linear local maxima within this share of the highest are starts; two are distinct when this far apart in time.
+START_SHARE, START_SEPARATION_S = 0.10, 0.5e-9
+#: Starts whose own deck is within this share of the highest start deck are searched (the edges-together one always).
+START_DECK_SHARE = 0.01
+#: A move counts only when it raises a level by more than this (deck-to-deck numerical noise).
+NOISE_V = 1e-5
+#: Planned crossings stay this far inside their windows.
+INSIDE_S = 1e-12
+#: A deck whose own crossings miss the box by less than this runs again with the measured crossing error removed.
+CORRECT_S, CORRECTIONS = 50e-12, 3
+
+
+def box(case, spef, slews):
+    """({aggressor: (earliest s, latest s)}, period) searched, or (None, why)."""
+    found, why = glitch._window_spans(case, spef, slews)
+    if found is None:
+        return None, why
+    spans, period = found
+    unions = [glitch.union_windows(slews[key], slews) for key in ("_measured", "_io_measured") if slews.get(key)]
+    others = [glitch._window_spans(case, spef, union)[0] for union in unions if union]
+    for other in [spans, *(other[0] for other in others if other)]:
+        for net, span in other.items():
+            if span is None or spans[net] is None:
+                return None, f"aggressor {net} has no bounded arrival window"
+            low, high = min(spans[net][0], span[0]), max(spans[net][1], span[1])
+            if not high - low < period:
+                return None, f"aggressor {net} has no bounded arrival window"
+            spans[net] = (low, high)
+    widen = slews.get("_clock_uncertainty_s") or 0.0
+    return ({net: (low - widen, high + widen) if high - low + 2 * widen < period else (low, high)
+             for net, (low, high) in spans.items()}, period), None
+
+
+def _miss(crossings, spans, period):
+    """The smallest over one common shift of the largest distance of a crossing outside its window."""
+    lows = {a: (low - crossings[a]) % period for a, (low, _) in spans.items()}
+    width = {a: high - low for a, (low, high) in spans.items()}
+
+    def outside(t, a):
+        x = (t - lows[a]) % period
+        return 0.0 if x <= width[a] else min(x - width[a], period - x)
+    return min(max(outside(t, a) for a in spans)
+               for t in [*lows.values(), *((lows[a] + width[a]) % period for a in spans)])
+
+
+def starts(case, spef, spans, period, responses):
+    """Start alignments: [{"targets": {aggressor: crossing relative to the instant}, "range": {moved aggressor:
+    (lowest, highest)}, "together": bool}]. responses = the screen's (h {aggressor: {node: linear response}},
+    dt, lag)."""
+    import numpy as np
+    h, dt, lag = responses
+    aggs = [a["net"] for a in case["aggressors"]]
+    receivers = [r for r in case["receivers"] if r.get("margin_v")]
+    n = int(round(period / dt))
+    first = {a: int(math.floor(((spans[a][0] - lag[a]) % period) / dt)) for a in aggs}
+    width = {a: int(math.ceil((spans[a][1] - spans[a][0]) / dt)) + 1 for a in aggs}
+    cut, length, totals, tails, highest = {}, {}, {}, {}, {}
+    for node in dict.fromkeys(r["node"] for r in receivers):
+        total, older = np.zeros(n), 0.0
+        for a in aggs:
+            series = np.asarray(h[a][node], dtype=float)
+            length[a, node] = min(len(series), n)
+            older += abs(float(series[length[a, node] - 1]))
+            c = np.maximum(series, 0.0)
+            cut[a, node] = c[:n] if len(c) >= n else np.concatenate([c, np.full(n - len(c), c[-1])])
+            total = total + np.roll(glitch._sliding_window_max(cut[a, node], min(width[a], n - 1)), first[a])
+        totals[node], tails[node], highest[node] = total, older, float(total.max()) + older
+
+    def allowed_range(a, instant, x):
+        low, high = spans[a]
+        k = round((instant + x - (low + high) / 2) / period)
+        return low + k * period - instant, high + k * period - instant
+
+    def into_window(a, instant, x):
+        low, high = allowed_range(a, instant, x)
+        pad = min(INSIDE_S, (high - low) / 2)
+        return min(max(x, low + pad), high - pad)
+
+    def start(instant, targets, moved, together):
+        ranges = {}
+        for a in moved:
+            low, high = allowed_range(a, instant, targets[a])
+            pad = min(INSIDE_S, (spans[a][1] - spans[a][0]) / 2)
+            ranges[a] = (low + pad, high - pad)
+        return {"targets": {a: min(max(v, ranges[a][0]), ranges[a][1]) if a in ranges else v
+                            for a, v in targets.items()}, "range": ranges, "together": together}
+
+    best = max(highest[r["node"]] / r["margin_v"] for r in receivers)
+    peaks = []
+    apart = max(1, int(START_SEPARATION_S / dt))
+    for r in receivers:
+        total = totals[r["node"]]
+        if highest[r["node"]] / r["margin_v"] < (1 - START_SHARE) * best:
+            continue
+        around = glitch._sliding_window_max(np.roll(total, -apart), 2 * apart)
+        for i in np.nonzero((total >= around) & (total >= float(total.max()) - START_SHARE * best * r["margin_v"]))[0]:
+            peaks.append((float((total[i] + tails[r["node"]]) / r["margin_v"]), r["node"], int(i)))
+    out, seen = [], []
+    for _, node, i in sorted(peaks, key=lambda p: -p[0]):
+        targets, within, contribution = {}, {}, {}
+        for a in aggs:
+            ages = (i - first[a] - np.arange(width[a] + 1)) % n
+            c = cut[a, node]
+            inside = ages[ages < length[a, node]]
+            if len(inside):
+                age = int(inside[int(np.argmax(c[inside]))])
+                contribution[a] = within[a] = float(c[age])
+            else:  # every allowed age is past the response: the one nearest the instant, before or after it
+                near = int(min(ages, key=lambda u: min(u, n - u)))
+                age = near if near <= n - near else near - n
+                contribution[a] = within[a] = 0.0
+            targets[a] = into_window(a, i * dt, lag[a] - age * dt)
+        share = ACTIVE_SHARE * sum(contribution.values())
+        moved = sorted((a for a in aggs if within[a] >= share), key=lambda a: -within[a])
+        near = {a: round(targets[a] / STEPS_S[-1]) for a in moved}
+        if near not in seen:
+            seen.append(near)
+            out.append(start(i * dt, targets, moved, False))
+    # The linear model cannot propose this one: the most edges within one edge time of each other.
+    ramps = sorted(a["ramp_s"] for a in case["aggressors"] if a.get("ramp_s"))
+    edge = (ramps[len(ramps) // 2] if ramps else 100e-12) * math.log(9)
+    coupled = {a: set((spef["nets"].get(a) or {}).get("coupling_f") or ()) for a in aggs}
+    chosen = None
+    for t in sorted({spans[a][0] % period for a in aggs} | {(spans[a][1] - edge) % period for a in aggs}):
+        members = [a for a in aggs if (spans[a][0] - t) % period <= edge
+                   or (t - spans[a][0]) % period <= spans[a][1] - spans[a][0]]
+        pairs = sum(1 for i, a in enumerate(members) for b in members[i + 1:] if b in coupled[a] or a in coupled[b])
+        if chosen is None or (len(members), pairs) > (len(chosen[1]), chosen[2]):
+            chosen = t, members, pairs
+    instant = chosen[0] + edge / 2
+    moved = list(dict.fromkeys([*chosen[1], *(out[0]["range"] if out else ())]))
+    out.append(start(instant, {a: into_window(a, instant, 0.0) for a in aggs}, moved, True))
+    return out
+
+
+#: The case fields a deck is built from, besides the prepared parasitics its capacitances and resistances come from.
+_CASE_INPUTS = ("net", "state", "driver", "driver_inst", "driver_pin", "holding_ohm", "wire_ohm", "ground_f", "total_f",
+                "holding_vectors", "hold_scenario", "aggressors", "receivers")
+
+
+class Journal:
+    """Finished decks of one case under one numerics, in `directory`/*.jsonl. A line {"inputs": ...} states what the
+    deck lines after it belong to; only decks under inputs equal to this case's are read."""
+
+    def __init__(self, directory, case, libs, numerics, name):
+        self.inputs = json.loads(json.dumps(
+            {"case": {key: case.get(key) for key in _CASE_INPUTS},
+             "corner": [[lib.get("voltage"), lib.get("temperature")] for lib in libs],
+             "numerics": {key: (numerics or {}).get(key) for key in ("tmax", "options", "no_retry")}},
+            default=float))
+        self.decks, self.lock = {}, threading.Lock()
+        self.path = directory / (re.sub(r"[^A-Za-z0-9]+", "_", f"{case['net']}_{case['state']}") + f"_{name}.jsonl")
+        directory.mkdir(parents=True, exist_ok=True)
+        for path in sorted(directory.glob("*.jsonl")):
+            ours = False
+            for line in path.read_text().splitlines():
+                try:
+                    entry = json.loads(line)
+                except ValueError:  # the line an interrupted run was writing
+                    continue
+                if "inputs" in entry:
+                    ours = entry["inputs"] == self.inputs
+                elif ours:
+                    self.decks[self.key(entry["offsets_s"])] = entry
+        self._append({"inputs": self.inputs})
+
+    @staticmethod
+    def key(offsets):
+        return tuple(sorted((net, round(value, 15)) for net, value in offsets.items()))
+
+    def _append(self, entry):
+        with self.lock, self.path.open("a") as stream:
+            stream.write("\n" + json.dumps(entry, default=float) if stream.tell() else json.dumps(entry, default=float))
+
+    def find(self, offsets, shifts):
+        entry = self.decks.get(self.key(offsets))
+        if entry is None or (entry.get("shifts") is not None and self.key(entry["shifts"]) != self.key(shifts or {})):
+            return None
+        return {"receivers_level_v": entry["levels_v"], "aggressor_crossings_s": entry["crossings_s"], "passes": []}
+
+    def add(self, offsets, shifts, result):
+        self._append({"offsets_s": offsets, "shifts": shifts, "levels_v": result["receivers_level_v"],
+                      "crossings_s": result["aggressor_crossings_s"]})
+
+
+def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=(), journal=None, each=None):
+    """Search from `begin` (starts()): {"verdict", "why", "level_v", "residual_v", "result": the deciding deck's full
+    native result, "decks", "journal_decks", ...}. simulate(offsets, shifts) runs one deck; legal(result) is the
+    decision's own legality test; `samples` are the decision's own (offsets, result), which count like any deck of the
+    search where they lie inside the box; `each` runs a list of independent calls and returns their results in order."""
+    margins = {f"{r['inst']}/{r['pin']}": r["margin_v"] for r in case["receivers"]}
+    each = each or (lambda calls: [call() for call in calls])
+    decks, passes, retried = [], [], []
+
+    def run(offsets):
+        result = simulate(offsets, shifts)
+        passes.extend(result.get("passes", ()))
+        retried.extend(p for p in result.get("passes", ()) if p.get("retry"))
+        return result
+
+    def deck(targets, error, tries=CORRECTIONS):
+        """One deck whose crossings aim at `targets`: the edges are moved by the crossing errors of a nearby deck
+        (switching neighbours move a crossing by picoseconds). The deck's own crossings decide whether it is legal."""
+        offsets = {a: v - error.get(a, 0.0) for a, v in targets.items()}
+        result = journal.find(offsets, shifts) if journal else None
+        read = result is not None
+        if not read:
+            result = run(offsets)
+        entry = graded(offsets, result, read, error)
+        if journal and not read and entry["ratio"] is not None:
+            journal.add(offsets, shifts, result)
+        if tries and entry["ratio"] is not None and not entry["inside"] and _miss(
+                result["aggressor_crossings_s"], spans, period) < CORRECT_S:
+            return deck(targets, entry["error"], tries - 1)
+        return entry
+
+    def graded(offsets, result, read=False, error=None):
+        levels, crossings = result.get("receivers_level_v"), result.get("aggressor_crossings_s") or {}
+        if (not levels or not all(math.isfinite(levels.get(key, math.nan)) for key in margins)
+                or not spans.keys() <= crossings.keys()):
+            entry = {"offsets": offsets, "ratio": None, "error": error, "inside": False, "legal": False}
+            decks.append(entry)
+            return entry
+        moved = {a: crossings[a] - offsets.get(a, 0.0) for a in spans}
+        middle = sorted(moved.values())[len(moved) // 2]
+        entry = {"offsets": offsets, "levels": levels, "read": read, "result": result,
+                 "ratio": max(levels[key] / margin for key, margin in margins.items()),
+                 "error": {a: v - middle for a, v in moved.items()},
+                 "inside": glitch._windows_admit(spans, period, crossings), "legal": legal(result) is True}
+        decks.append(entry)
+        return entry
+
+    def violation():
+        return next((d for d in decks if d["legal"] and any(d["levels"][k] > m for k, m in margins.items())), None)
+
+    def native(entry):
+        """The deck's own full result, simulated here when the journal supplied it; None if it does not reproduce."""
+        if not entry["read"]:
+            return entry["result"]
+        result = run(entry["offsets"])
+        levels = result.get("receivers_level_v") or {}
+        return result if all(abs(levels.get(k, math.inf) - entry["levels"][k]) <= NOISE_V for k in margins) else None
+
+    def climb(start, at):
+        """(converged, {receiver: largest level change in the last sweep}, sweeps) from the deck `at`."""
+        targets, sweeps = start["targets"], 0
+        for step in STEPS_S:
+            while True:
+                moves = []
+                for sign in (1, -1):
+                    for a, (low, high) in start["range"].items():
+                        value = min(max(targets[a] + sign * step, low), high)
+                        if abs(value - targets[a]) > 1e-15:
+                            moves.append((a, value))
+                error = at["error"]
+                tried = each([lambda a=a, v=v: deck({**targets, a: v}, error) for a, v in moves])
+                sweeps += 1
+                if violation():
+                    return False, {}, sweeps
+                better = [(a, v, d) for (a, v), d in zip(moves, tried) if d["ratio"] is not None and d["inside"]
+                          and d["ratio"] - at["ratio"] > NOISE_V / max(margins.values())]
+                if not better:
+                    break
+                per_net = {}
+                for a, v, d in better:
+                    if a not in per_net or d["ratio"] > per_net[a][1]["ratio"]:
+                        per_net[a] = v, d
+                a, v, best = max(better, key=lambda move: move[2]["ratio"])
+                step_to = {a: v}
+                if len(per_net) > 1:
+                    joint = {a: v for a, (v, _) in per_net.items()}
+                    both = deck({**targets, **joint}, error)
+                    if both["ratio"] is not None and both["inside"] and both["ratio"] > best["ratio"]:
+                        step_to, best = joint, both
+                targets, at = {**targets, **step_to}, best
+        complete = all(d["ratio"] is not None for d in tried)
+        return complete, {k: max([abs(d["levels"][k] - at["levels"][k]) for d in tried if d["ratio"] is not None],
+                                 default=0.0) for k in margins}, sweeps
+
+    def search():
+        firsts = each([lambda s=s: deck(s["targets"], {}) for s in begin])
+        if violation():
+            return None, "", {}
+        if any(d["ratio"] is None for d in firsts):
+            return None, "a start alignment's deck did not complete", {}
+        top = max(d["ratio"] for d in firsts)
+        residual, sweeps = dict.fromkeys(margins, 0.0), 0
+        for start, at in zip(begin, firsts):
+            if not (start["together"] or at["ratio"] >= top * (1 - START_DECK_SHARE)):
+                continue
+            if not at["inside"]:
+                return None, "a start alignment's own crossings stayed outside the arrival windows", {}
+            converged, change, count = climb(start, at)
+            sweeps += count
+            if violation():
+                return None, "", {}
+            if not converged:
+                return None, "a deck of a search's last sweep did not complete", {}
+            residual = {k: max(residual[k], change[k]) for k in margins}
+        return residual, "", {"sweeps": sweeps}
+
+    for offsets, result in samples:
+        graded(offsets, result)
+    residual, why, facts = search()
+    inside = [d for d in decks if d["inside"] or d["legal"]]
+    record = {"decks": len(decks) - len(samples), "journal_decks": sum(bool(d.get("read")) for d in decks),
+              "starts": len(begin), "inside_box": len(inside), "legal": sum(d["legal"] for d in decks), **facts}
+    level = {k: max((d["levels"][k] for d in inside), default=None) for k in margins} if inside else {}
+    found = violation()
+    if found:
+        verdict, chosen = "FAIL", found
+    elif residual is not None and all(level[k] + glitch._align_guard(guards, m) + residual[k] <= m
+                                      for k, m in margins.items()):
+        verdict, chosen = "PASS", max(inside, key=lambda d: d["ratio"])
+    else:
+        verdict, chosen = "NOT_MEASURED", None
+        why = why or "highest legal level + alignment guard + search residual is above a margin"
+    result = native(chosen) if chosen else None
+    if chosen and result is None:
+        verdict, why = "NOT_MEASURED", "the deciding deck simulated again does not reproduce its journal entry"
+    elif verdict == "FAIL" and not (legal(result) is True and any(
+            result["receivers_level_v"][k] > m for k, m in margins.items())):
+        verdict, why = "NOT_MEASURED", "the violating deck simulated again is not a legal violation"
+    return {**record, "verdict": verdict, "why": why, "level_v": level, "residual_v": residual,
+            "offsets_s": chosen["offsets"] if chosen else None, "retried": len(retried), "result": result,
+            "passes": passes}
