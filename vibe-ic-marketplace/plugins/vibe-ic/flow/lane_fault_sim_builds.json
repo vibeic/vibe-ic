@@ -17,6 +17,23 @@
     ]
    },
    "date": "2026-12-20"
+  },
+  {
+   "identity": {
+    "store_revision": "d7d5faca80"
+   },
+   "evidence": {
+    "records_compared": 255,
+    "mismatches": 0,
+    "fields": "fault, hard0, hard1, soft, first, checks, errors",
+    "benches": [
+     "stuck-at parallel scan-load bench, 72 single-fault native processes",
+     "stuck-at serial prefix bench, 56 single-fault native processes",
+     "gross transition parallel scan-load bench, 72 single-fault native processes",
+     "gross transition serial prefix bench, 55 single-fault native processes"
+    ]
+   },
+   "date": "2026-12-22"
   }
  ]
 }

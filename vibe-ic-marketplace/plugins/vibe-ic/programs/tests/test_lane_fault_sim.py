@@ -299,6 +299,10 @@ def test_only_declared_builds_are_used(tmp_path):
     identity = lane_fault_sim.simulator_identity(model, (store, "Icarus Verilog runtime version 14.0 (devel) ()"))
     assert identity["store_revision"] == "bff0879494a5" and identity["runs_with"] == "vvp"
     assert lane_fault_sim.validated_build(identity)["identity"] == {"store_revision": "bff0879494"}
+    released = store.replace("bff0879494a5", "d7d5faca80d6")     # image 0.5.43
+    current = type("M", (), {"first_line": "#! " + released, "ivl_version": '"14.0 (devel)"'})
+    assert lane_fault_sim.validated_build(lane_fault_sim.simulator_identity(current, (released, None)))["identity"] == {
+        "store_revision": "d7d5faca80"}
     # the vvp that runs the faults decides, and it must be the build that compiled the bench
     other = store.replace("bff0879494a5", "9a325283a2aa")
     with pytest.raises(Unsupported, match="not the build that compiled"):
