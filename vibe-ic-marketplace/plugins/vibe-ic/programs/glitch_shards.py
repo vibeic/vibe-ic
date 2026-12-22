@@ -241,7 +241,11 @@ class GlitchShards:
             if missing:
                 extra["spot_check_missing"] = missing
 
-    def run_range(self, name, corner, start, stop, output):
+    def run_range(self, name, corner, start, stop, output, *, journal=None, clock_uncertainty_s=None):
+        """`journal`: a directory of finished legal-search decks to continue from (glitch_legal_search); without one
+        the range starts its own in its output. `clock_uncertainty_s` is the constraints' set_clock_uncertainty for a
+        round prepared before Step 70 recorded it (without either, a legal search is NOT_MEASURED): it only widens the
+        searched windows, never the legal ones."""
         from flow_native_adapters import Commands, container_cpus
 
         if name != "tier2" and not (name.startswith("tier2_reopen_") and name[13:].isdecimal()):
@@ -253,6 +257,8 @@ class GlitchShards:
         if not 0 <= corner < len(selected) or not 0 <= start < stop <= len(selected[corner]):
             raise ValueError(f"Invalid corner {corner} case range [{start}, {stop})")
         _, spef, cases, libs, key, _, slews = analysed[corner]
+        if slews and clock_uncertainty_s is not None:
+            slews["_clock_uncertainty_s"] = max(clock_uncertainty_s, slews.get("_clock_uncertainty_s") or 0.0)
         # Only case selection changes on reopen: its simulation inputs are the
         # same prepared bound-pass case, even though its reason was reset.
         indexes = selected[corner][start:stop]
@@ -273,7 +279,8 @@ class GlitchShards:
         glitch.settle(pending, **prepared["settings"], folder=output / "decks", run=deck_run,
                       seconds=glitch.SIMULATION_SECONDS, workers=workers,
                       prepared_views=self._views(analysed, key), collect_records=collect,
-                      batch_candidates=True, holding_chords={id(spef): glitch.holding_chords(cases)})
+                      batch_candidates=True, holding_chords={id(spef): glitch.holding_chords(cases)},
+                      legal_journal=Path(journal).resolve() if journal else output / "legal_search")
 
 
 def main():
@@ -288,6 +295,9 @@ def main():
     for name in ("corner", "start", "stop"):
         worker.add_argument(name, type=int)
     worker.add_argument("output", type=Path)
+    worker.add_argument("--legal-journal", type=Path, help="Continue the legal-alignment search from these decks")
+    worker.add_argument("--clock-uncertainty-s", type=float,
+                        help="set_clock_uncertainty of a round prepared without it")
     pack = commands.add_parser("pack", help="Copy only the requested corners for range workers")
     pack.add_argument("directory", type=Path)
     pack.add_argument("output", type=Path)
@@ -298,7 +308,8 @@ def main():
     args = parser.parse_args()
     shards = GlitchShards(args.directory)
     if args.action == "run":
-        shards.run_range(args.round, args.corner, args.start, args.stop, args.output)
+        shards.run_range(args.round, args.corner, args.start, args.stop, args.output,
+                         journal=args.legal_journal, clock_uncertainty_s=args.clock_uncertainty_s)
         return
     if args.action == "pack":
         shards.pack(args.output, args.corners)
