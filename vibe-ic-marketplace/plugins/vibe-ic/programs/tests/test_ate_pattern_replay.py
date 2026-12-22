@@ -257,8 +257,28 @@ def test_shipped_replay_reports_missing_corner_under_the_pattern_name(tmp_path, 
     assert out["status"] == "NOT_MEASURED"
 
 
+def test_shipped_replay_runs_the_longest_pattern_at_every_corner_side_by_side_on_the_whole_grant(tmp_path, monkeypatch):
+    import threading
+    import flow_native_adapters
+
+    corners = ("nom_tt_025C_5v00", "max_ss_125C_4v50", "min_ff_n40C_5v50")
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda thread_budget=True: 1 if thread_budget else 3)
+    together, order = threading.Barrier(3, timeout=20), []
+
+    def on_vvp(cmd):
+        order.append(Path(cmd[1]).parent.name)
+        together.wait()  # breaks unless three replays run at once
+
+    rows, out = _run_shipped_replay(tmp_path, monkeypatch, ["1", "0"], "REPLAY_RESULT checks=2 mismatches=0",
+                                    short_case=True, corners=corners, on_vvp=on_vvp)
+    assert order == ["t"] * 3 + ["s"] * 3
+    assert [(row["case"], row["corner"]) for row in rows] == [(case, corner) for case in "st" for corner in corners]
+    assert out["status"] == "MEASURED" and out["metrics"]["shipped_pattern_replay_checks"] == 12
+
+
 def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=None,
-                        compile_stdout="", compile_stderr="", other=None):
+                        compile_stdout="", compile_stderr="", other=None, short_case=False,
+                        corners=("nom_tt_025C_5v00",), on_vvp=lambda cmd: None):
     import json as _json
     import types
     import flow_native_adapters
@@ -270,6 +290,7 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
         def run(self, cmd, cwd=None):
             if cmd[0] == "iverilog":
                 return types.SimpleNamespace(returncode=0, stdout=compile_stdout, stderr=compile_stderr)
+            on_vvp(cmd)
             out = f"SDF INFO: x.sdf:1: Putting delay: 1.000000 for index 0\n{transcript}\n"
             return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
 
@@ -278,7 +299,8 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
     (tmp_path / "chip.v").write_text("module chip (clk, y); input clk; output y;\n"
                                      "  REVBUF u1 (.A(clk), .Y(y));\nendmodule\n")
     (tmp_path / "chip.sdf").write_text("(DELAYFILE)\n")
-    vec = _vec(tmp_path, ["0 0 x -", f"1000 1 {wants[0]} -", "2000 0 x -", f"3000 1 {wants[1]} -"])
+    vectors = ["0 0 x -", f"1000 1 {wants[0]} -", "2000 0 x -", f"3000 1 {wants[1]} -"]
+    vec = _vec(tmp_path, vectors)
     header = {"case": "t", "timescale": "1ps", "dut_module": "chip",
               "vectors_file": {"path": str(vec)},
               "columns": {"drive": [{"name": "clk", "width": 1}], "expect": [{"name": "y", "width": 1}],
@@ -288,6 +310,14 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
     header_path.write_text(_json.dumps(header))
     ate = {"not_converted": [], "excluded": [], **(other or {}),
            "patterns": [{"case": "t", "path": str(header_path), "vector_count": 4}]}
+    if short_case:  # listed first; "t" then runs on for more events that compare nothing
+        (tmp_path / "short").mkdir()
+        short = tmp_path / "short" / "p.json"
+        short.write_text(_json.dumps({**header, "case": "s", "vectors_file": {
+            "path": str(vec.rename(tmp_path / "short" / vec.name))}}))
+        _vec(tmp_path, [*vectors, "4000 0 x -", "5000 1 x -"])
+        ate["patterns"] = [{"case": "s", "path": str(short), "vector_count": 4},
+                           {**ate["patterns"][0], "vector_count": 6}]
     if damaged == "missing-sdf":
         (tmp_path / "chip.sdf").rename(tmp_path / "absent.sdf")
     elif damaged == "missing-header":
@@ -312,7 +342,7 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
     project = tmp_path / "project"
     project.mkdir()
     out = R.run(project, tmp_path / "work", state={"nl": str(tmp_path / "chip.v"),
-                                                   "sdf": {"nom_tt_025C_5v00": str(tmp_path / "chip.sdf")}},
+                                                   "sdf": {corner: str(tmp_path / "chip.sdf") for corner in corners}},
                 config={"DESIGN_NAME": "chip", "CELL_VERILOG_MODELS": [str(tmp_path / "cells.v")]})
     return _json.loads(Path(out["reports"][0]).read_text())["rows"], out
 
