@@ -56,14 +56,15 @@ class Circuit:
                 "passes": [{"attempt": "aligned", "retry": False, "reused_probe": False}]}
 
 
-def _run(margin, circuit=None, legal=None, slews=None, journal=None, samples=()):
+def _run(margin, circuit=None, legal=None, slews=None, journal=None, samples=(), band=None):
     case, slews = _case(margin), slews or _slews()
     spans, why = search.box(case, SPEF, slews)
     assert spans, why
     h = {net: {"r": _response(k)} for k, net in enumerate(NETS)}
     begin, _ = search.starts(case, SPEF, *spans, (h, DT, LAG), GUARDS)
     legal = legal or glitch._legality(case, SPEF, slews)[0]
-    return search.decide(case, *spans, begin, circuit or Circuit(), {}, legal, GUARDS, samples, journal)
+    return search.decide(case, *spans, begin, circuit or Circuit(), {}, legal, GUARDS, samples, journal,
+                         band=band)
 
 
 def _exhaustive():
@@ -161,7 +162,7 @@ def test_a_crossing_error_is_removed_before_a_deck_counts():
 GRID = json.loads((Path(__file__).parent / "fixtures/legal_alignment_grid.json").read_text())
 
 
-def _on_the_grid(margin, begin=None):
+def _on_the_grid(margin, begin=None, band=None):
     """decide() over levels a transistor deck gave at every legal distance of two aggressors (d1 of the review)."""
     spans = {net: tuple(span) for net, span in GRID["windows_s"].items()}
 
@@ -174,7 +175,7 @@ def _on_the_grid(margin, begin=None):
     def legal(result):
         return glitch._windows_admit(spans, GRID["period_s"], result["aggressor_crossings_s"])
     return search.decide({"receivers": _case(margin)["receivers"]}, spans, GRID["period_s"], begin or GRID["starts"],
-                         circuit, {}, legal, GUARDS)
+                         circuit, {}, legal, GUARDS, band=band)
 
 
 def test_a_start_inside_the_box_is_climbed_from_where_it_was_aimed():
@@ -227,7 +228,7 @@ def test_a_start_is_left_out_only_when_its_deck_is_the_guard_below_a_climb_and_t
     assert skipped["start"] == 1 and skipped["ratio"] < 1 / 1.2 - 0.07
 
 
-def _on_a_line(level, error, begin, samples=()):
+def _on_a_line(level, error, begin, samples=(), band=None):
     """decide() on two aggressors where only x = crossing of a - crossing of b counts: level(x in ps), a's crossing
     error(offset of a, deck number), starts (x in ps, always), margin 1 V."""
     spans, count = {"a": (1e-9, 3e-9), "b": (1.9e-9, 2.1e-9)}, []
@@ -241,7 +242,7 @@ def _on_a_line(level, error, begin, samples=()):
     starts = [{"targets": {"a": x * 1e-12, "b": 0.0}, "range": {"a": (-900e-12, 900e-12)}, "always": always}
               for x, always in begin]
     return search.decide(case, spans, PERIOD, starts, deck, {}, lambda result: glitch._windows_admit(
-        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples)
+        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples, band=band)
 
 
 def _second_hill(x):
@@ -301,6 +302,125 @@ def test_the_box_holds_every_window_the_decision_counts_as_legal():
                   _slews({**SPANS, "c": (0.0, 39.7e-9)}, _clock_uncertainty_s=0.25e-9),  # widened, it is the period
                   _slews(_clock_uncertainty_s=None)):
         assert search.box(case, SPEF, slews)[0] is None
+
+
+def BAND(margin):
+    return 0.01 * margin
+
+
+EARLY = "within the margin after a coarse sweep"
+
+
+def _rules(found):
+    return [end["rule"] == EARLY for end in found.get("climb_ends", ())]
+
+
+def test_a_climb_with_a_near_peak_far_below_the_margin_ends_after_a_coarse_sweep():
+    top, whole, found = _exhaustive(), _run(10.0), _run(10.0, band=BAND)
+    assert found["verdict"] == "PASS" and all(_rules(found)) and not any(_rules(whole))
+    assert found["decks"] < whole["decks"] / 2
+    level, allowed = found["level_v"]["u1/A"], found["residual_v"]["u1/A"]
+    assert level + allowed >= max(top, whole["level_v"]["u1/A"])
+    end = found["climb_ends"][0]
+    assert allowed == max(e["allowance_v"]["u1/A"] for e in found["climb_ends"])
+    assert end["sweep"] and all(d["level_v"]["u1/A"] <= level for d in end["sweep"]) and end["joint"]["moves_s"]
+
+
+def test_an_early_end_never_passes_what_the_whole_search_does_not():
+    passed = 0
+    for run, reference in ((_run, _run(10.0)["level_v"]["u1/A"]),
+                           (_on_the_grid, max(GRID["level_1e-7_v"]) * 1e-7)):
+        for share in (0.7, 0.8, 0.85, 0.88, 0.9, 0.91, 0.92, 0.925, 0.93, 0.95, 0.99, 1.01, 1.05):
+            found, whole = run(reference / share, band=BAND), run(reference / share)
+            assert found["verdict"] == whole["verdict"]
+            if any(_rules(found)):
+                level, allowed = found["level_v"]["u1/A"], found["residual_v"]["u1/A"]
+                assert level + allowed >= reference and level + allowed <= 0.92 * reference / share + 1e-12
+                passed += 1
+    assert passed > 6
+
+
+@pytest.mark.parametrize("level", [
+    lambda x: 0.6 + 0.45 * math.exp(-((x - 60) / 30) ** 2),  # the start is in the foot of the higher peak
+    lambda x: 0.7 + 0.35 * math.exp(-((x - 100) / 30) ** 2) - 2e-7 * x * x,  # at another peak, one step gains 0.1 mV
+    lambda x: 0.5 + 0.001 * x if x < 850 else 0.0])  # it rises all the way to the window's edge
+def test_a_higher_peak_some_steps_away_is_still_found(level):
+    for band in (None, BAND):
+        found = _on_a_line(level, lambda offset, number: 0.0, [(0, True)], band=band)
+        assert found["verdict"] == "FAIL"
+
+
+def _two_moved(level, high=900e-12, band=BAND, slip=0.0):
+    """decide() on two moved aggressors: level(x of a, x of b in ps), margin 1 V, both windows up to `high`. A
+    moved b lands `slip` to one side or the other of its aim."""
+    spans, count = {"a": (1e-9, 3e-9), "b": (1e-9, 2e-9 + high), "c": (1.9e-9, 2.1e-9)}, []
+
+    def deck(offsets, shifts):
+        count.append(offsets)
+        crossings = {net: 5e-9 + value for net, value in offsets.items()}
+        crossings["b"] += slip * (-1) ** len(count) if abs(offsets["b"]) > 8e-12 else 0.0
+        x, y = (1e12 * (crossings[net] - crossings["c"]) for net in "ab")
+        return {"receivers_level_v": {"u/A": level(x, y)}, "receivers_v": {}, "aggressor_crossings_s": crossings,
+                "passes": []}
+    case = {"receivers": [{"inst": "u", "pin": "A", "margin_v": 1.0}]}
+    start = {"targets": {"a": 0.0, "b": 0.0, "c": 0.0}, "range": {"a": (-900e-12, 900e-12), "b": (-900e-12, high)},
+             "always": True}
+    return search.decide(case, spans, PERIOD, [start], deck, {}, lambda result: glitch._windows_admit(
+        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, band=band)
+
+
+@pytest.mark.parametrize("weak", [
+    lambda y: 0.35 * math.exp(-((y - 100) / 28) ** 2),  # one step gains 0.05 mV
+    lambda y: 4e-4 * (y + 900)  - 0.36,  # a steady rise up to the window's edge
+    lambda y: 4e-4 * min(abs(y), 880)])  # up on both sides
+def test_a_strong_aggressor_at_its_peak_does_not_hide_what_a_weak_one_gains_far_away(weak):
+    for band in (None, BAND):
+        assert _two_moved(lambda x, y: 0.70 - 1e-4 * x * x + weak(y), band=band)["verdict"] == "FAIL"
+
+
+def test_an_aggressor_at_its_windows_edge():
+    """What it gains only outside its window does not count; what it gains inwards counts over its whole window."""
+    outward = _two_moved(lambda x, y: 0.70 - 1e-4 * x * x + 1e-3 * y, high=0.0)
+    assert outward["verdict"] == "PASS" and _rules(outward) == [True]
+    assert outward["residual_v"]["u/A"] == pytest.approx(1e-4 * 16 ** 2)  # the sweep's largest change
+    inward = _two_moved(lambda x, y: 0.70 - 1e-4 * x * x - 1e-4 * y, high=0.0)
+    assert _rules(inward) == [True] and inward["residual_v"]["u/A"] == pytest.approx(0.09)
+    assert _two_moved(lambda x, y: 0.70 - 1e-4 * x * x - 4e-4 * y, high=0.0)["verdict"] == "FAIL"
+
+
+def test_a_side_without_a_peak_in_sight_is_moved_farther_when_it_alone_holds_the_climb():
+    def level(x, y):  # one step of b shows a rise bending upwards; its peak is 50 ps away and 13 mV high
+        return 0.88 - 2e-5 * x * x + 0.013 * math.exp(-((y - 50) / 30) ** 2)
+    found = _two_moved(level)
+    end = found["climb_ends"][0]
+    assert found["verdict"] == "PASS" and any(d["move_s"] == pytest.approx(64e-12) for d in end["sweep"])
+    assert found["level_v"]["u/A"] + found["residual_v"]["u/A"] >= 0.893
+    assert found["decks"] < _two_moved(level, band=None)["decks"]
+
+
+def test_an_early_end_goes_on_when_a_later_climb_went_higher():
+    def level(x):  # a peak at 0.80 and, from a lower start, one at 0.913
+        return 0.80 - 4e-5 * x * x if x < 200 else 0.913 - 2e-5 * (x - 560) ** 2
+    begin = [(0, True), (460, True)]
+    found = _on_a_line(level, lambda offset, number: 0.0, begin, band=BAND)
+    assert found["verdict"] == "PASS" and found["level_v"]["u/A"] == pytest.approx(0.913, abs=1e-3)
+    assert found["level_v"]["u/A"] + 0.07 + BAND(1.0) + found["residual_v"]["u/A"] <= 1.0
+    assert found["climbs"] > 2  # the first climb was taken up again
+
+
+def test_no_early_end_on_an_incomplete_sweep():
+    whole = _run(10.0, band=BAND)["decks"]
+    for broken in range(1, whole + 1):
+        found = _run(10.0, Circuit(fail=lambda n, broken=broken: n == broken), band=BAND)
+        assert found["verdict"] == "NOT_MEASURED" and "did not complete" in found["why"]
+    plain = Circuit()
+
+    def slips(offsets, shifts):  # aggressor b never lands where it is moved to
+        result = plain(offsets, shifts)
+        if len(plain.decks) > 2 and offsets["b"] != plain.decks[0]["b"]:
+            result["aggressor_crossings_s"]["b"] += 3e-9
+        return result
+    assert not any(_rules(found) if (found := _run(10.0, slips, band=BAND)).get("climb_ends") else [])
 
 
 def _journal(tmp_path, case=None, **numerics):
@@ -531,3 +651,33 @@ def test_the_reference_numerics_never_pass_a_violation_the_candidate_search_met(
     glitch.reduce_simulations([(case, None)], records, None, 1)
     assert max(legal["50p"]) > margin  # the candidate search met the violation
     assert case["verdict"] == ("NOT_MEASURED" if reference == "lower" else "FAIL")
+
+
+def test_the_screens_own_responses_serve_the_search(monkeypatch, tmp_path):
+    calls = []
+
+    def screen(*args, responses=None, split=False, **kw):
+        calls.append(split)
+        if responses is not None:
+            responses.append("linear")
+        return {"U_all_v": {"r": 2.0}}
+    monkeypatch.setattr(glitch, "full_network_screen", screen)
+    monkeypatch.setattr(glitch, "screen_clears", lambda *args: False)
+    kept, copies = [], glitch.SCREEN_SPLIT_COPIES
+    case = {**_case(1.0), "aggressors": [{"net": str(k)} for k in range(copies)]}
+    glitch.screen_tier(case, SPEF, [], {}, {}, tmp_path, None, {}, None, GUARD, 1.0, kept)
+    assert kept == ["linear"] and calls == [True, False]  # only the one-deck screen's
+
+
+def test_no_early_end_when_a_neighbour_did_not_land():
+    def level(x, y):
+        return 0.70 - 1e-5 * (x * x + y * y)
+    assert _rules(_two_moved(level)) == [True]
+    assert not any(_rules(_two_moved(level, slip=6e-12)))
+
+
+def test_a_sweep_that_bends_too_little_points_to_no_near_peak():
+    sweep, edges = {"a": {-1.0: 0.6989, 1.0: 0.7009}}, {"a": (-50.0, 50.0)}  # its peak is 5 steps away
+    assert search.allowance(0.7, sweep, edges, True) is None
+    other = search.allowance(0.7, sweep, edges, False)
+    assert other["open"] == {("a", 1)} and other["volts"] == pytest.approx(0.0025)

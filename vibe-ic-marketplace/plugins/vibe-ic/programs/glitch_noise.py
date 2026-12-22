@@ -4731,14 +4731,16 @@ def _split_io_screen(case, spef, libs, ports, chords, folder, run, slews, timing
             "measured_screen": measured_screen}
 
 
-def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach):
-    """Keep the Liberty screen and its decision offsets. Measured receivers add a second necessary test."""
+def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None):
+    """Keep the Liberty screen and its decision offsets. Measured receivers add a second necessary test. A `responses`
+    list receives the linear responses of the one-deck Liberty screen where that ran."""
     if case.get("pad_sink_nets") and len(case["aggressors"]) >= IO_SPLIT_COPIES:
         with suppress(KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
             quick = _split_io_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach)
             if quick is not None:
                 return quick, True
-    screen, cleared = _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach)
+    screen, cleared = _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach,
+                                      *([responses] if responses is not None else []))
     io = screen.get("io_sink_nets")
     if io:
         if (not _qualified_io_aggressors(case, spef, libs, slews or {}, screen)
@@ -4781,7 +4783,7 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     return {**screen, "measured_screen": measured}, cleared
 
 
-def _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach):
+def _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None):
     """(screen, cleared) of the screen tier: a case with many aggressors first runs its copies one per ngspice deck
     (SCREEN_DECK_COPIES), which costs a fraction of the one-deck screen; where that clears the guarded limit by
     SCREEN_SPLIT_BAND it is the screen. Otherwise the one-deck screen decides and feeds the decision tier, as before."""
@@ -4797,7 +4799,8 @@ def _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing,
                        for key in ("U_all_v", "U_win_v") if quick.get(key)}
             if screen_clears(case, {**quick, **widened}, guards, reach):
                 return {**quick, "screen_decks": "one per aggressor", "split_band": SCREEN_SPLIT_BAND}, True
-    screen = full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing)
+    screen = full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing,
+                                 **({"responses": responses} if responses is not None else {}))
     return screen, screen_clears(case, screen, guards, reach)
 
 
@@ -5600,10 +5603,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         distributed = bool(case.get("endpoint_gaps"))
         precision = {"tmax": "2p", "options": REFERENCE_OPTIONS} if distributed else None
         reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
-        screen = None
+        screen, screen_responses = None, []
         if guards is not None and distributed and len(case["aggressors"]) > 1:
             screen, cleared = screen_tier(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
-                                          deck_dir / "screen", run, slews, timing, guards, reach)
+                                          deck_dir / "screen", run, slews, timing, guards, reach, screen_responses)
             if cleared:
                 return {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": guards,
                                        "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(screen, r["node"])
@@ -5699,8 +5702,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 from concurrent.futures import wait
                 import glitch_legal_search as legal_search
                 spans, why = legal_search.box(case, spef, slews)
-                responses = []
-                if spans is not None:
+                responses, linear = screen_responses, screen
+                if spans is not None and not responses:  # the one-deck screen is this very deck: run it once
                     linear = full_network_screen(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
                                                  root / "legal_screen", run, slews, timing, responses=responses)
                     why = linear.get("error")
@@ -5741,8 +5744,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 begin += [start for found in earlier for start in found["best"]]
                 journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}")
                            if legal_journal is not None else None)
+                band = ((lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin)) if two_stage else None)
                 found = legal_search.decide(case, *spans, begin, legal_deck, shifts, legal, guards, samples, journal,
-                                            each)
+                                            each, band)
                 earlier.append({"best": found.pop("best"), "violation": found["violation"]})
                 return {**found, "clock_uncertainty_s": slews["_clock_uncertainty_s"], "peaks_left_out": left_out}
 
