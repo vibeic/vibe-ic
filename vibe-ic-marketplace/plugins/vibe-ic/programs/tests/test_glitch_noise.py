@@ -413,6 +413,25 @@ def test_unity_gain_points_of_a_transfer_curve():
     assert glitch.unity_gain_points(xs, [2.5 + 0.1 * x for x in xs], 5) is None
 
 
+@pytest.mark.parametrize("slope", (8, -8))
+@pytest.mark.parametrize("points", (100, 400, 4000))
+@pytest.mark.parametrize("step", (1, -1))
+def test_unity_gain_points_never_pass_the_true_crossing(slope, points, step):
+    """The margin is not rounded up to the next sweep point (up to 1.7 % too much on gf180mcuD)."""
+    share = (1 - math.sqrt(1 - 4 / (5 * abs(slope)))) / 2  # 5 V x slope x share x (1 - share) = 1
+    true_vil = 2.5 - math.log((1 - share) / share) / abs(slope)
+    xs = [i * 5 / points for i in range(points + 1)][::step]
+    ys = [5 / (1 + math.exp((x - 2.5) * slope)) for x in xs]
+    vil, vih = glitch.unity_gain_points(xs, ys, 5)
+    assert true_vil - 5 / points <= vil <= true_vil
+    assert 5 - true_vil <= vih <= 5 - true_vil + 5 / points
+
+
+def test_unity_gain_point_of_a_sweep_that_starts_steep_is_not_zero():
+    xs = [i * 0.5 for i in range(11)]
+    assert glitch.unity_gain_points(xs, [5, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0], 5) == (0.5, 2.0)
+
+
 def test_constant_drivers_hold_only_their_own_rail():
     assert glitch.held_states({"function": "0"}) == ("low",)
     assert glitch.held_states({"function": "1"}) == ("high",)
