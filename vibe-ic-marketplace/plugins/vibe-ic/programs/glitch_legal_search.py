@@ -13,10 +13,12 @@ such a case decide() searches the legal alignments with the plugin's own transis
   ascent   from each start whose deck is not more than the alignment guard below the highest level climbed to (what is
            left out is recorded): a sweep moves one aggressor at a time by a step both ways; then the best legal deck
            is taken among the single moves, all improving moves together, and every aggressor at the peak of the
-           parabola through its three levels (whole and half way). It ends when a whole sweep of the finest step raises
-           nothing; the residual is then the largest change of a receiver's level within that last sweep. It also ends
-           after a sweep of the coarse step whose own decks leave no room for a peak that matters (allowance(), which is
-           then the residual): highest level + alignment guard + numerics band + allowance is within every margin.
+           parabola through its three levels (whole and half way). A step past an aggressor's window's edge is made by
+           all the others the other way (_relative()): only the distances between crossings count. It ends when a whole
+           sweep of the finest step raises nothing; the residual is then the largest change of a receiver's level within
+           that last sweep. It also ends after a sweep of the coarse step whose own decks leave no room for a peak that
+           matters (allowance(), which is then the residual): highest level + alignment guard + numerics band +
+           allowance is within every margin.
 
 A deck stands for the alignment it aims at only when its own crossings land there within the finest step; otherwise it
 runs again with its measured crossing errors removed. An incomplete deck ends the search without a verdict.
@@ -175,10 +177,12 @@ def _relative(start, targets, aims):
     """`targets` with the aggressors of `aims` there. What an aim lies beyond its window's edge, all the others move
     the other way, each up to its own edge: only the distances between crossings count, so a peak an aggressor
     cannot reach may be reached by the others together, which no single move of theirs shows."""
-    aims, ranges = {**targets, **aims}, start["range"]
-    back = (max([0.0, *(aims[a] - high for a, (_, high) in ranges.items())])
-            + min([0.0, *(aims[a] - low for a, (low, _) in ranges.items())]))
-    return {**aims, **{a: min(max(aims[a] - back, low), high) for a, (low, high) in ranges.items()}}
+    ranges, asked = start["range"], {a: v for a, v in aims.items() if a in start["range"]}
+    back = (max([0.0, *(v - ranges[a][1] for a, v in asked.items())])
+            + min([0.0, *(v - ranges[a][0] for a, v in asked.items())]))
+    aims = {**targets, **aims}
+    return {**aims, **{a: min(max(aims[a] - back, low), high) for a, (low, high) in ranges.items()
+                       if back or a in asked}}
 
 
 def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
@@ -488,19 +492,17 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 stops = early and step == STEPS_S[0] and room(dict.fromkeys(margins, 0.0)) >= 0
                 edges, wide = _reaches(start, targets, step)
                 aims = [(a, min(max(sign, wide[a][0]), wide[a][1])) for a in edges for sign in (1, -1)]
-                beyond = [(a, targets[a] + move * step) for a, move in aims
-                          if stops and not edges[a][0] - 1e-3 <= move <= edges[a][1] + 1e-3]
-                tried = each([*(lambda a=a, v=v: deck(start, {**targets, a: v}, error) for a, v in moves),
-                              *(lambda a=a, v=v: deck(start, _relative(start, targets, {a: v}), error)
-                                for a, v in beyond),
+                moves += [(a, targets[a] + move * step) for a, move in aims
+                          if not edges[a][0] - 1e-3 <= move <= edges[a][1] + 1e-3]
+                tried = each([*(lambda a=a, v=v: deck(start, _relative(start, targets, {a: v}), error)
+                                for a, v in moves),
                               *([lambda: deck(start, targets, error)] if stops else [])])
                 sweeps += 1
                 if ended():
                     return finish(ended())
                 if stops:
                     base = tried.pop()
-                    facts = within_the_margin(start, at, targets, step, moves + beyond, tried, base)
-                    tried = tried[:len(moves)]
+                    facts = within_the_margin(start, at, targets, step, moves, tried, base)
                     if ended():
                         return finish(ended())
                     if facts:
@@ -524,18 +526,18 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                         (up, high), (down, low) = sides[True], sides[False]
                         bend = 2 * at["ratio"] - high - low
                         if bend > 0 and abs(up + down - 2 * targets[a]) < 1e-15:
-                            shift = step * max(-REACH_STEPS, min(REACH_STEPS, (high - low) / (2 * bend)))
-                            peak[a] = min(max(targets[a] + shift, start["range"][a][0]), start["range"][a][1])
+                            shift = max(-REACH_STEPS, min(REACH_STEPS, (high - low) / (2 * bend)))
+                            peak[a] = targets[a] + step * min(max(shift, wide[a][0]), wide[a][1])
                 together = [joint, peak, {a: (targets[a] + v) / 2 for a, v in peak.items()}]
                 steps = [move for k, move in enumerate(together) if len(move) > 1 and move not in together[:k]]
                 options = [({a: v}, d) for a, v, d in better]
                 options += [(move, d) for move, d in zip(steps, each(
-                    [lambda move=move: deck(start, {**targets, **move}, error) for move in steps]))
+                    [lambda move=move: deck(start, _relative(start, targets, move), error) for move in steps]))
                     if d["landed"]]
                 if ended():
                     return finish(ended())
                 move, best = max(options, key=lambda option: option[1]["ratio"])
-                targets, at = {**targets, **move}, best
+                targets, at = _relative(start, targets, move), best
         lost = "" if all(d["landed"] for d in tried) else "a neighbour in a search's last sweep did not land on its aim"
         change = {k: max([abs(d["levels"][k] - at["levels"][k]) for d in tried], default=0.0) for k in margins}
         return finish(lost, change)

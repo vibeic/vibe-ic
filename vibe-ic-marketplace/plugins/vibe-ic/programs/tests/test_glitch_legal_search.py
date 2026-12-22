@@ -318,7 +318,7 @@ def _rules(found):
 def test_a_climb_with_a_near_peak_far_below_the_margin_ends_after_a_coarse_sweep():
     top, whole, found = _exhaustive(), _run(10.0), _run(10.0, band=BAND)
     assert found["verdict"] == "PASS" and all(_rules(found)) and not any(_rules(whole))
-    assert found["decks"] < whole["decks"] / 2
+    assert found["decks"] < whole["decks"] * 2 / 3
     level, allowed = found["level_v"]["u1/A"], found["residual_v"]["u1/A"]
     assert level + allowed >= max(top, whole["level_v"]["u1/A"])
     end = found["climb_ends"][0]
@@ -683,21 +683,23 @@ def test_a_sweep_that_bends_too_little_points_to_no_near_peak():
     assert other["open"] == {("a", 1)} and other["volts"] == pytest.approx(0.0025)
 
 
-def _ridge(late, band):
-    """Two equal narrow pulses a, b that peak together and a broad one, c, `late` V high, 160 ps before them, whose
-    window ends there. Only a and b together can go to c: either alone loses the other within a fraction of a step."""
+def _ridge(late, band, narrow=45, broad=200, away=160, side=1):
+    """Two equal narrow pulses a, b that peak together and a broad one, c, `late` V high, `away` ps before them
+    (side -1: after them), whose window ends there. Only a and b together can go to c: either alone loses the other
+    within a fraction of a step."""
     def level(a, b, c):
-        return max(0.3 * math.exp(-((t - a) / 45) ** 2) + 0.3 * math.exp(-((t - b) / 45) ** 2)
-                   + late * math.exp(-((t - c + 160) / 200) ** 2) for t in range(-400, 200))
+        return max(0.3 * math.exp(-((t - a) / narrow) ** 2) + 0.3 * math.exp(-((t - b) / narrow) ** 2)
+                   + late * math.exp(-((t - c + away) / broad) ** 2) for t in range(-400, 200))
     margin, count = level(0, 0, 0) / 0.85, []
-    spans = {"a": (3e-9, 7e-9), "b": (3e-9, 7e-9), "c": (3e-9, 5e-9), "r": (4.9e-9, 5.1e-9)}
+    held = (-2e-9, 0.0) if side > 0 else (0.0, 2e-9)
+    spans = {"a": (3e-9, 7e-9), "b": (3e-9, 7e-9), "c": (5e-9 + held[0], 5e-9 + held[1]), "r": (4.9e-9, 5.1e-9)}
 
     def deck(offsets, shifts):
         count.append(offsets)
-        return {"receivers_level_v": {"u/A": level(*(1e12 * offsets[net] for net in "abc"))}, "receivers_v": {},
+        return {"receivers_level_v": {"u/A": level(*(side * 1e12 * offsets[net] for net in "abc"))}, "receivers_v": {},
                 "aggressor_crossings_s": {net: 5e-9 + value for net, value in offsets.items()}, "passes": []}
     start = {"targets": dict.fromkeys(spans, 0.0), "always": True,
-             "range": {"a": (-2e-9, 2e-9), "b": (-2e-9, 2e-9), "c": (-2e-9, 0.0)}}
+             "range": {"a": (-2e-9, 2e-9), "b": (-2e-9, 2e-9), "c": held}}
     found = search.decide({"receivers": [{"inst": "u", "pin": "A", "margin_v": margin}]}, spans, PERIOD, [start], deck,
                           {}, lambda result: glitch._windows_admit(spans, PERIOD, result["aggressor_crossings_s"]),
                           GUARDS, band=band)
@@ -713,7 +715,17 @@ def test_aggressors_that_gain_only_together_towards_one_held_by_its_window():
     assert found["verdict"] == whole["verdict"] == "PASS" and _rules(found)[-1]
     assert found["level_v"]["u/A"] + found["residual_v"]["u/A"] >= whole["level_v"]["u/A"]
     held = [d for d in found["climb_ends"][-1]["sweep"] if d["past_window_s"]]
-    assert [(d["aggressor"], d["past_window_s"]) for d in held] == [("c", pytest.approx(16e-12))]
+    assert [(d["aggressor"], d["past_window_s"]) for d in held][:1] == [("c", pytest.approx(16e-12))]
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("narrow, broad, away", [(15, 100, 100), (30, 100, 160), (15, 200, 160)])
+def test_a_climb_to_the_finest_step_makes_the_common_move_too(narrow, broad, away, side):
+    found, top = _ridge(0.4, None, narrow, broad, away, side)
+    assert top > 1.0 and found["verdict"] == "FAIL"
+    # Too weak a held pulse to reach the margin: the climb still converges and passes.
+    found, top = _ridge(0.02, None, narrow, broad, away, side)
+    assert found["verdict"] == "PASS" and not any(_rules(found)) and top < 1.0
 
 
 def test_a_move_past_a_window_is_made_by_the_others_the_other_way():
