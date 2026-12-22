@@ -10,6 +10,7 @@ from librelane.steps.openroad import IRDropReport
 from em_current_density_check import (em_temperature_derating, judge_em_corners, native_limits,
                                       pdk_em_basis_temperature_c)
 from flow_ir_corners import POWER_NET_VOLTAGES_TCL, IRDropCorners
+from flow_signal_em import RCX_RULESETS, measure_corners
 
 
 _SUMMARY_OPEN = "########## EM current-density signoff ##########"
@@ -211,6 +212,7 @@ class EMCorners(IRDropCorners):
     long_name = name
     report_class = CurrentDensityReport
     merge_nets = staticmethod(merge_em_nets)
+    config_vars = IRDropCorners.config_vars + RCX_RULESETS
 
     def run(self, state_in, **kwargs):
         views, metrics = super().run(state_in, **kwargs)
@@ -238,6 +240,7 @@ class EMCorners(IRDropCorners):
                 temperatures, design_temperature = {corner: None for corner in corners}, None
         derating = em_temperature_derating(self.config["PDK"], design)
         metrics.update(judge_em_corners(metrics, corners, temperatures, basis, derating, design_temperature))
+        metrics.update(measure_corners(self, state_in, corners, temperatures, basis, derating, design_temperature))
         return views, metrics
 
 
