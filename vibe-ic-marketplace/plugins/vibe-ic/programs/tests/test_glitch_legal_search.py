@@ -757,6 +757,8 @@ def test_a_droop_is_what_a_displaced_peak_can_cost_an_aggressor():
     assert found["a"]["u1/A"] > 0.3 * (1 - math.exp(-(100 / 120) ** 2))
     held = search.droops({"range": {"a": (late["a"], 1e-9), "b": wide}}, late, responses, receivers)
     assert held["a"]["u1/A"] <= found["a"]["u1/A"]
+    # An aggressor that drives an IO pad cell keeps its own decks: its linear response is no upper bound.
+    assert search.droops({"range": {"a": wide, "b": wide}}, late, responses, receivers, ["a"]) == {"b": found["b"]}
 
 
 def test_weak_aggressors_are_charged_their_droop_instead_of_being_moved():

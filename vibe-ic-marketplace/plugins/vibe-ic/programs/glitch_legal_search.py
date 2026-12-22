@@ -190,18 +190,19 @@ def _relative(start, targets, aims):
                        if back or a in asked}}
 
 
-def droops(start, targets, responses, receivers):
+def droops(start, targets, responses, receivers, unbounded=()):
     """{moved aggressor: {receiver: volts}}: the most of its linear response that a native peak displaced from the
     linear one by up to REACH_STEPS can cost it, thus the most moving it can win back. The linear peak is that of the
     responses summed at `targets`. The highest value counts over the aggressor's whole window, widened by the reach
-    because the others can move the other way.
+    because the others can move the other way. The aggressors of `unbounded` are left out: their linear response is no
+    upper bound (they drive an IO pad cell), so they keep their own decks.
 
     It holds in sum, not for each aggressor. On 112 saved coarse sweeps of 18 cases the native gains in sight of the
     aggressors with the smallest droops never summed to more than their droops or REACH_STEPS times their common
     change of one step, whichever is larger; a single one often gained more than its own droop."""
     import numpy as np
     h, dt, lag = responses
-    reach, found = REACH_STEPS * STEPS_S[0], {a: {} for a in start["range"]}
+    reach, found = REACH_STEPS * STEPS_S[0], {a: {} for a in start["range"] if a not in unbounded}
 
     def at(a, node, ages):
         series = np.asarray(h[a][node], dtype=float)
@@ -212,7 +213,8 @@ def droops(start, targets, responses, receivers):
     for r in receivers:
         node = r["node"]
         peak = times[int(np.argmax(sum(at(a, node, times - v + lag[a]) for a, v in targets.items())))]
-        for a, (low, high) in start["range"].items():
+        for a in found:
+            low, high = start["range"][a]
             age = peak - targets[a] + lag[a]
             near = at(a, node, np.linspace(age - reach, age + reach, 65))
             span = np.arange(peak - high + lag[a] - 2 * reach, peak - low + lag[a] + 2 * reach + dt, dt)

@@ -5803,7 +5803,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 band = ((lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin)) if two_stage else None)
                 found = legal_search.decide(case, *spans, begin, legal_deck, shifts, legal, guards, samples, journal,
                                             each, band, lambda start, targets: legal_search.droops(
-                                                start, targets, responses[0], case["receivers"]))
+                                                start, targets, responses[0], case["receivers"],
+                                                case.get("pad_sink_nets", ())))
                 earlier.append({"best": found.pop("best"), "violation": found["violation"]})
                 return {**found, "clock_uncertainty_s": slews["_clock_uncertainty_s"], "peaks_left_out": left_out}
 
