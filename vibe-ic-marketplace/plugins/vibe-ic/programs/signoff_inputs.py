@@ -178,8 +178,11 @@ def _stated(project: Path, name: str) -> tuple[object, list[dict]]:
         return (None, []) if not hits else ([hit["text"] for hit in hits], hits)
     if name == "package_pin_bond_map":
         hits = _scan(project, r"\bpackage\s+pins?\b", require=r"\bbonds?\b|\bbond\s+(?:map|pad)|\|")
-        # A bare die has no package pins: its bond map says which pad each signal bonds at.
-        hits = hits or _scan(project, r"\bbond\s+map\s*:", require=r"\bbonds?\s+(?:at|to)\b.*\bpads?\b")
+        # A bare die has no package pins: "each ... bonds at its own pad on the bare die" is its bond map.
+        hits = hits or _scan(
+            project, r"\bbond\s+map\s*:(?=.*\bbare\s+die\b).*\beach\b.*\bbonds\s+(?:at|to)\s+its\s+own\s+(?:\w+\s+)?pad\b",
+            exclude=r"\b(?:no|not|none|never|neither|nor|cannot|without|except|unless|if|may|might|could|should|"
+                    r"TB[DCA]|open|undecided|undefined|unassigned|unknown|pending|later|to\s+be)\b|n't\b|\?")
         return (None, []) if not hits else ({"rows": len(hits)}, hits)
     if name == "esd_targets":
         value, hits = {}, []

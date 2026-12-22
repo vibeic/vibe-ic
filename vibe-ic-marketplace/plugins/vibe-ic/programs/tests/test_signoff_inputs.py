@@ -64,10 +64,28 @@ def test_a_bare_dies_bond_map_is_a_stated_bond_declaration(tmp_path):
     stated = status("bare", "- Package: bare die.\n- Bond map: each listed signal and supply bonds at its own pad on the bare die.\n")
     assert stated["status"] == "STATED" and stated["citations"][0]["line"] == 4
     assert status("pins", "Each signal bonds to its own package pin.\n")["status"] == "STATED"
-    # a heading, an open item or a mention declares nothing
-    for name, text in (("heading", "## Delivery and bond map\n"), ("open", "- Bond map: to be decided.\n"),
-                       ("mention", "- Bond map: see the assembly house.\n"), ("pads", "The die has 15 bond pads.\n")):
-        assert status(name, text)["status"] == "QUESTION", name
+    # a heading, a mention, a negation, an open item, a question, or a die that is not said to be bare declares nothing
+    for number, text in enumerate((
+            "## Delivery and bond map\n",
+            "The die has 15 bond pads.\n",
+            "- Bond map: to be decided.\n",
+            "- Bond map: see the assembly house.\n",
+            "- Bond map: signals do not bond to pads.\n",
+            "- Bond map: no signal bonds to a pad.\n",
+            "- Bond map: it is not decided which signal bonds to which pad.\n",
+            "- Bond map: TBD; each signal bonds to a pad chosen later.\n",
+            "- Bond map: which signal bonds at which pad is to be decided by the assembly house.\n",
+            "- Bond map: open question, the assembly house bonds to the pads it prefers.\n",
+            "- Bond map: which signal bonds to which pad?\n",
+            "- Package: QFN-16.\n- Bond map: each signal bonds at its own pad.\n",
+            "- Package: chip-on-board.\n- Bond map: each signal bonds at its own pad; board fingers are to be decided.\n",
+            "- Bond map: each signal bonds at its own pad.\n",
+            "- Package: bare die.\n- Bond map: each signal bonds at its own pad.\n",
+            "- Bond map: TBD; each signal bonds at its own pad on the bare die.\n",
+            "- Bond map: each signal bonds at its own pad on the bare die, chosen later.\n",
+            "- Bond map: not each signal bonds at its own pad on the bare die.\n",
+            "- Bond map: each signal bonds at its own pad on the bare die?\n")):
+        assert status(f"open{number}", text)["status"] == "QUESTION", text
 
 
 def test_explicit_no_numeric_coverage_in_prose_still_asks(tmp_path):
