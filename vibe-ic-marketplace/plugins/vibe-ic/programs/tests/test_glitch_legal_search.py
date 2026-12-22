@@ -101,6 +101,26 @@ def test_a_violation_found_only_by_the_search_fails():
     assert found["result"]["receivers_level_v"]["u1/A"] > (level + start) / 2
 
 
+def test_starts_one_step_apart_are_climbed_once_unless_the_later_begins_higher(monkeypatch):
+    begin = search.starts(_case(10.0), SPEF, *search.box(_case(10.0), SPEF, _slews())[0],
+                          ({net: {"r": _response(k)} for k, net in enumerate(NETS)}, DT, LAG))[:1]
+    a, b = begin[0]["targets"]["a"], begin[0]["targets"]["b"]
+    results = []
+    for moved, height in ((12e-12, 0.0), (20e-12, 0.0), (12e-12, 9.0)):
+        twin = {**begin[0], "targets": {**begin[0]["targets"], "a": a - moved, "b": b}}
+        circuit = Circuit()
+
+        def deck(offsets, shifts, circuit=circuit, twin=twin, height=height):
+            result = circuit(offsets, shifts)
+            if offsets == twin["targets"]:
+                result["receivers_level_v"] = {"u1/A": result["receivers_level_v"]["u1/A"] + height}
+            return result
+        monkeypatch.setattr(search, "starts", lambda *args, twin=twin: [*begin, twin])
+        monkeypatch.setattr(search, "START_DECK_SHARE", 1.0)
+        results.append(_run(100.0, deck)["climbs"])
+    assert results == [1, 2, 2]
+
+
 def test_a_violation_only_in_the_widened_part_of_the_box_is_not_a_failure_and_never_a_pass():
     found = _run(0.4, legal=lambda result: False)
     assert found["verdict"] == "NOT_MEASURED" and found["legal"] == 0

@@ -274,7 +274,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         return result if all(abs(levels.get(k, math.inf) - entry["levels"][k]) <= NOISE_V for k in margins) else None
 
     def climb(start, at):
-        """(converged, {receiver: largest level change in the last sweep}, sweeps) from the deck `at`."""
+        """(converged, {receiver: largest level change in the last sweep}, sweeps, end ratio) from the deck `at`."""
         targets, sweeps = start["targets"], 0
         for step in STEPS_S:
             while True:
@@ -288,7 +288,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 tried = each([lambda a=a, v=v: deck({**targets, a: v}, error) for a, v in moves])
                 sweeps += 1
                 if violation():
-                    return False, {}, sweeps
+                    return False, {}, sweeps, at["ratio"]
                 better = [(a, v, d) for (a, v), d in zip(moves, tried) if d["ratio"] is not None and d["inside"]
                           and d["ratio"] - at["ratio"] > NOISE_V / max(margins.values())]
                 if not better:
@@ -307,7 +307,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 targets, at = {**targets, **step_to}, best
         complete = all(d["ratio"] is not None for d in tried)
         return complete, {k: max([abs(d["levels"][k] - at["levels"][k]) for d in tried if d["ratio"] is not None],
-                                 default=0.0) for k in margins}, sweeps
+                                 default=0.0) for k in margins}, sweeps, at["ratio"]
 
     def search():
         firsts = each([lambda s=s: deck(s["targets"], {}) for s in begin])
@@ -316,20 +316,26 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         if any(d["ratio"] is None for d in firsts):
             return None, "a start alignment's deck did not complete", {}
         top = max(d["ratio"] for d in firsts)
-        residual, sweeps = dict.fromkeys(margins, 0.0), 0
+        residual, sweeps, climbed = dict.fromkeys(margins, 0.0), 0, []
         for start, at in zip(begin, firsts):
             if not (start["together"] or at["ratio"] >= top * (1 - START_DECK_SHARE)):
                 continue
+            # The same linear peak seen from several receivers gives starts a few picoseconds apart, and every deck
+            # judges every receiver: one is enough unless another begins above where its climb ended.
+            if any(at["ratio"] <= end and all(abs(start["targets"][a] - other["targets"][a]) <= STEPS_S[0]
+                                              for a in {**start["range"], **other["range"]}) for other, end in climbed):
+                continue
             if not at["inside"]:
                 return None, "a start alignment's own crossings stayed outside the arrival windows", {}
-            converged, change, count = climb(start, at)
+            converged, change, count, end = climb(start, at)
             sweeps += count
+            climbed.append((start, end))
             if violation():
                 return None, "", {}
             if not converged:
                 return None, "a deck of a search's last sweep did not complete", {}
             residual = {k: max(residual[k], change[k]) for k in margins}
-        return residual, "", {"sweeps": sweeps}
+        return residual, "", {"sweeps": sweeps, "climbs": len(climbed)}
 
     for offsets, result in samples:
         graded(offsets, result)
