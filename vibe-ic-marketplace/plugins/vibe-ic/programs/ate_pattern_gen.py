@@ -69,6 +69,15 @@ and refused only when it falls on a capturing (rising) clock edge. The header
 records the class and its sources. An input whose class cannot be read keeps
 the synchronous rule above.
 
+Asynchronous resets: the SDC input arrival of a reset constrains its release
+(recovery and removal); an asynchronous reset asserts without a clock. For an
+input the design's documents declare as a reset (its L9 `timing_class`), as
+asynchronous and with its active level (its L9 reset record, explicit source
+lines only, never the port name), the asserting change is placed at the bench
+time without the arrival and the releasing change keeps it. An assertion the
+bench made exactly on a capturing clock edge was launched by that edge and
+keeps the arrival too. The header records the level and the source lines.
+
 Output strobe: given the same SDC, each output is compared at its declared
 deadline after every rising edge of the tester clock, the capturing edge
 minus its `set_output_delay` (`sdc_constraints.bench_output_deadline`, the
@@ -276,7 +285,8 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
                 timemap: Optional[Callable[[int], Fraction]] = None,
                 edges: Optional[List[int]] = None,
                 ties: Optional[Dict[str, Dict[str, Any]]] = None,
-                asynchronous: Optional[Dict[str, str]] = None
+                asynchronous: Optional[Dict[str, str]] = None,
+                resets: Optional[Dict[str, str]] = None
                 ) -> Iterator[Tuple[int, List[str], Optional[str]]]:
     """(time, [time, drive, expect, bidir], pin) per timestamp at which a PORT
     changed, each column the ports' bit strings joined by `_` (MSB first, `-`
@@ -292,6 +302,8 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     delayed change would reach the next of the mapped rising clock `edges`.
     A change of an `asynchronous` id {id: port} is applied at its mapped time
     with no delay; ValueError when that time is one of the rising `edges`.
+    A change of an asynchronous reset in `resets` {id: asserted level} to that
+    level is applied at its mapped time too, unless that is a rising edge.
 
     A 1-bit drive column whose value is 'z' (the bench does not drive it) ships
     its `ties` {port: {"level"}} level instead, counted in that entry's "rows";
@@ -300,7 +312,7 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     'z' on a chip input."""
     ids = {vid for v in cols.values() for _n, vid, _w in v}
     delays, undeclared = delays or {}, undeclared or {}
-    asynchronous = asynchronous or {}
+    asynchronous, resets = asynchronous or {}, resets or {}
     timemap = timemap or Fraction
     edges = edges or []
     state: Dict[str, str] = {}
@@ -370,6 +382,9 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
                 if t in edges:
                     raise ValueError(f"asynchronous input {asynchronous[vid]!r} changes at {t}, on a "
                                      f"capturing clock edge")
+                now[vid] = val
+                continue
+            if not first and val == resets.get(vid) and vid not in in_flight and t not in edges:
                 now[vid] = val
                 continue
             if not first and vid in undeclared:
@@ -534,12 +549,15 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
                   sdf_texts: List[str] = (),
                   launched_ns: Optional[Dict[str, Any]] = None,
                   undriven_levels: Optional[Dict[str, Dict[str, Any]]] = None,
-                  asynchronous_ports: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  asynchronous_ports: Optional[Dict[str, Any]] = None,
+                  asynchronous_resets: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Write the gzip vector file; return the header, or {"status": "REFUSED"}.
 
     `asynchronous_ports` {port: timing_class_sources} are the inputs the design
     declares asynchronous: with `sdc`, their changes are placed at the bench
     time without an arrival (see the module docstring).
+    `asynchronous_resets` {port: {"asserted_level", "sources"}}
+    (declared_asynchronous_resets) places only the asserting change that way.
 
     `launched_ns` {port: ns} is the arrival a bench already applied to an input
     (its Step-5 observation's input_delays_ns): that much of the declared
@@ -565,6 +583,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
     delays: Dict[str, int] = {}
     undeclared: Dict[str, str] = {}
     asynchronous: Dict[str, str] = {}
+    resets: Dict[str, str] = {}
     arrival = clock = strobe = None
     timemap, edges = None, []
     if sdc is not None:
@@ -592,9 +611,14 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
             return {"status": "REFUSED", "reason": f"no declared output strobe: {exc}"}
         arrival = {k: declared[k] for k in ("sdc", "unit_source", "clocks")}
         arrival["ports"] = {}
-        for name, vid, _w in cols["drive"]:
+        for name, vid, width in cols["drive"]:
             if name in declared["clocks"]:
                 continue
+            reset = (asynchronous_resets or {}).get(name) if width == 1 else None
+            if reset:
+                resets[vid] = reset["asserted_level"]
+                arrival["ports"][name] = {"asynchronous_reset": {
+                    **reset, "assertion": "bench time, no arrival", "release": "declared arrival"}}
             if name in (asynchronous_ports or {}):
                 asynchronous[vid] = name
                 arrival["ports"][name] = {"timing_class": "asynchronous", "placed": "bench time, no arrival",
@@ -624,7 +648,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
                 units = int(units) - int(scaled)
                 entry.update(bench_applied_ns=applied, added_trace_units=int(units))
             delays[vid] = int(units)
-            arrival["ports"][name] = entry
+            arrival["ports"][name] = {**entry, **arrival["ports"].get(name, {})}
         read = [vid for v in cols.values() for _n, vid, _w in v]
         if any(read.count(vid) > 1 for vid in [*delays, *undeclared, *asynchronous]):
             return {"status": "REFUSED", "reason": "an input's trace signal is read by more than one column"}
@@ -640,7 +664,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         with _aa.writing(vec_path, "wb") as raw:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw,
                                mtime=0) as gz:
-                rows = vector_rows(vcd, cols, delays, undeclared, timemap, edges, ties, asynchronous)
+                rows = vector_rows(vcd, cols, delays, undeclared, timemap, edges, ties, asynchronous, resets)
                 for row in strobed_rows(rows, edges, strobes, responses):
                     gz.write(row.encode())
                     n += 1
@@ -691,18 +715,17 @@ def load_step5(project: Path) -> Optional[dict]:
     return record if isinstance(record, dict) else None
 
 
-def declared_asynchronous_inputs(project: Path, rec: dict, vcd: Path, scope: str) -> Dict[str, Any]:
-    """{port: timing_class_sources} of the DUT inputs the design declares
-    asynchronous, by the reader Step 67 uses (the chip publication of L9 for a
-    pad-ring DUT, Phase-1 L9 otherwise). {} when it cannot be read: such inputs
-    keep the synchronous arrival rule."""
+def _declared_inputs(project: Path, rec: dict, vcd: Path, scope: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """(`declared_async_input_ports` record, the L9 it read) of the DUT, by the
+    reader Step 67 uses (the chip publication of L9 for a pad-ring DUT, Phase-1
+    L9 otherwise). ({}, {}) when it cannot be read or reports a problem."""
     from types import SimpleNamespace
     from flow_native_adapters import declared_async_input_ports
     from l_doc_consumer_contract import L9_INTERFACE, read_l9_interface
     top = rec.get("full_stack_top") or {}
     ports = rec.get("dut_ports")
     if not isinstance(top.get("module"), str) or not isinstance(ports, list):
-        return {}
+        return {}, {}
     try:
         _ts, names = vcd_header(vcd, scope)
         chip_l9 = (read_l9_interface(Path(project) / "work/flow/chip" / L9_INTERFACE)
@@ -715,9 +738,57 @@ def declared_asynchronous_inputs(project: Path, rec: dict, vcd: Path, scope: str
             for p in ports if isinstance(p, dict) and p.get("name") in names
             and p.get("direction") in ("input", "output")})
         declared = declared_async_input_ports(Path(project), netlist, chip_l9=chip_l9)
+        if declared.get("problem"):
+            return {}, {}
+        return declared, chip_l9 or (read_l9_interface(Path(declared["file"])) if declared.get("file") else {})
     except (OSError, ValueError, KeyError, TypeError):
+        return {}, {}
+
+
+def declared_asynchronous_inputs(project: Path, rec: dict, vcd: Path, scope: str) -> Dict[str, Any]:
+    """{port: timing_class_sources} of the DUT inputs the design declares
+    asynchronous. {} when it cannot be read: such inputs keep the synchronous
+    arrival rule."""
+    return dict(_declared_inputs(project, rec, vcd, scope)[0].get("ports") or {})
+
+
+def declared_asynchronous_resets(project: Path, rec: dict, vcd: Path, scope: str) -> Dict[str, Dict[str, Any]]:
+    """{port: {"asserted_level", "sources"}} of the DUT inputs the design's
+    documents declare as an asynchronous reset with an active level.
+
+    The port's L9 `timing_class` is `reset`; Phase-1 L9's reset record (the
+    pad-ring publication carries the ports only) gives `sync` and `polarity`.
+    Both must be explicit there (a name convention or a conflict declares
+    nothing), and `sync` must cite a line the port's own class cites. Anything
+    else is left out and keeps the arrival on both edges."""
+    from l_doc_consumer_contract import L9_INTERFACE, generated_docs_dir, read_l9_interface
+    _declared, l9 = _declared_inputs(project, rec, vcd, scope)
+    out: Dict[str, Dict[str, Any]] = {}
+    try:
+        rows = [p for p in l9.get("top_ports") or l9.get("ports") or []
+                if p.get("timing_class") == "reset" and p.get("direction") == "input" and p.get("width") == 1]
+        phase1 = read_l9_interface(generated_docs_dir(Path(project)) / L9_INTERFACE) if rows else {}
+        for port in rows:
+            cited = {(s["file"], s["line"]) for s in port.get("timing_class_sources") or []}
+            facts = set()
+            for record in [*(phase1.get("reset_domains") or []), *(phase1.get("resets") or [])]:
+                if record.get("name") != port["name"]:
+                    continue
+                origin = record.get("semantic_provenance") or {}
+                lines = {field: tuple((s["file"], s["line"]) for s in (origin.get(field) or {}).get("basis") or [])
+                         for field in ("sync", "polarity")}
+                explicit = all((origin.get(field) or {}).get("kind") == "explicit" and lines[field] for field in lines)
+                level = {"active_low": "0", "active_high": "1"}.get(record.get("polarity"))
+                own = tuple(line for line in lines["sync"] if line in cited)
+                facts.add((level, tuple(dict.fromkeys(own + lines["polarity"])))
+                          if explicit and level and own and record.get("sync") == "asynchronous" else None)
+            if facts and None not in facts and len({level for level, _lines in facts}) == 1:
+                level, lines = sorted(facts)[0]
+                out[port["name"]] = {"asserted_level": level,
+                                     "sources": [{"file": file, "line": line} for file, line in lines]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
-    return {} if declared.get("problem") else dict(declared.get("ports") or {})
+    return out
 
 
 def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] = None,
@@ -794,7 +865,9 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
                             launched_ns=launched if isinstance(launched, dict) else {},
                             undriven_levels=levels,
                             asynchronous_ports=(declared_asynchronous_inputs(project, rec, vcd, str(tr.get("scope")))
-                                                if sdc is not None else None))
+                                                if sdc is not None else None),
+                            asynchronous_resets=(declared_asynchronous_resets(project, rec, vcd, str(tr.get("scope")))
+                                                 if sdc is not None else None))
         if doc.get("status") != "WROTE":
             res["not_converted"].append({"case": seed, "reason": doc.get("reason"),
                                          **({"undriven_input": doc["undriven_input"]}
