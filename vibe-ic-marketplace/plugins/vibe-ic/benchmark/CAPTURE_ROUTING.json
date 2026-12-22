@@ -919,7 +919,7 @@
       "agents/ic-expert-agent.md",
       "skills/phase3-backend-verify/SKILL.md"
     ],
-    "final_test_patterns_and_test_activity": [],
+    "final_test_patterns_and_test_activity": ["agents/ic-expert-agent.md"],
     "candidate_gate_level_simulation": [
       "skills/phase3-backend-verify/SKILL.md",
       "skills/testbench-gen/SKILL.md",

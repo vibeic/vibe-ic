@@ -714,6 +714,22 @@ def stuck_at(project, directory, *, state, config):
     result["native_steps"].append(protocol)
     result["metrics"] = metrics
     result["reports"] += [str(path) for path in directory.glob("scan_*") if path.is_file()]
+    return _with_reset_test(result, project, directory, state=state, config=config, reset=reset, capture=capture,
+                            libraries=capture_libraries, valid=valid)
+
+
+def _with_reset_test(result, project, directory, *, state, config, reset, capture, libraries, valid):
+    """Step 74's last action, by construction: it runs after Fault and any top-up and is stuck_at's
+    return (test_scan_reset_test checks that)."""
+    if not valid:
+        return result
+    import scan_reset_test
+
+    detail, step, reports = scan_reset_test.generate(project, directory, state=state, config=config, reset=reset,
+                                                     capture_level=capture, libraries=libraries)
+    result["detail"] += (" " + detail) if detail else ""
+    result["native_steps"] += [step] if step else []
+    result["reports"] += reports
     return result
 
 
@@ -1246,7 +1262,10 @@ def _serial_stil(project, directory, *, state, config, model="stuck_at", report=
                           "status": "FAIL", "detail": f"{readback['errors']} mismatches against the native ATPG data."})
         details.append(f"{output.name} at the chip pins: a chain (flush) test of {facts['chain_patterns']} patterns "
                        f"({readback['chain_test_strobes']} scan-out strobes, {readback['chain_test_mismatches']} mismatches) "
-                       f"then {facts['patterns']} patterns, {facts['cells']} scan cells, "
+                       + (f"then {facts['leading_patterns']} reset-test pattern(s) "
+                          f"({readback.get('reset_test_patterns', 0)} read back as reset captures), "
+                          if facts.get("leading_patterns") else "")
+                       + f"then {facts['patterns']} patterns, {facts['cells']} scan cells, "
                        f"{facts['frames']} capture frame(s), {readback['iddq_points']} IDDQ strobe points, "
                        f"{readback['tester_cycles']} tester cycles of {facts['period_ns']} ns "
                        f"({readback['test_time_ns']} ns); native read-back rebuilt every flop's load/unload "

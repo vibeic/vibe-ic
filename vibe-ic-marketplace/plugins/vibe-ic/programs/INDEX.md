@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 764
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 764)
+- **Total programs (excluding helpers / shims):** 765
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 765)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 763 |
+| `any` | 764 |
 
 ## Alphabetical listing
 
@@ -638,6 +638,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `saturate_synth` | any | — | deterministic SOLVER for the CVDP SATURATE / CLAMP / THRESHOLD + SIGN-DATAPATH family the existing solvers miss. |
 | `scan_mode_constraint` | any | — | Emit and validate the source-bound scan-shift timing constraint. |
 | `scan_mode_power` | any | — | Test-mode power and dynamic IR from the production test patterns' own replay. |
+| `scan_reset_test` | any | — | Static reset test of a full-scan design's asynchronous set/reset network. |
 | `scope_periodic_pulse_check` | any | v0.64 | Layer-3 hardware attestation gate. |
 | `sd_cmd_extractor` | any | — | for #36 Bug 8: SD-spec CMD table picker. |
 | `sdc_constraints` | any | v0.1.49 | ORGANIC #554 (a) — shared staged-SDC ground-truth helpers. |
@@ -816,7 +817,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (763 programs)
+### `any` (764 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1430,6 +1431,7 @@ _(no programs in this group)_
 - `saturate_synth` — deterministic SOLVER for the CVDP SATURATE / CLAMP / THRESHOLD + SIGN-DATAPATH family the existing solvers miss.
 - `scan_mode_constraint` — Emit and validate the source-bound scan-shift timing constraint.
 - `scan_mode_power` — Test-mode power and dynamic IR from the production test patterns' own replay.
+- `scan_reset_test` — Static reset test of a full-scan design's asynchronous set/reset network.
 - `scope_periodic_pulse_check` — Layer-3 hardware attestation gate.  _[v0.64]_
 - `sd_cmd_extractor` — for #36 Bug 8: SD-spec CMD table picker.
 - `sdc_constraints` — ORGANIC #554 (a) — shared staged-SDC ground-truth helpers.  _[v0.1.49]_

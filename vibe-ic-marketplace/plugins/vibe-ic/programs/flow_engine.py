@@ -238,7 +238,7 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     observe("requires_boundary_scan", "L20", "jtag_tap")
     if layers.get("L20", ({}, ""))[0].get("dft_intent_status") == "PLANNED_UNMEASURED":
         observe("requires_dft", "L20", "dft_intent_status")
-    from l20_dft_scan_topology_extract import DECISIONS_REL
+    from l20_dft_scan_topology_extract import DECISIONS_REL, has_scan_decision
     l20_fields = layers.get("L20", ({}, ""))[0]
     decision = l20_fields.get("scan_decision")
     if isinstance(decision, dict) and features.get("requires_scan"):
@@ -248,7 +248,7 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
             if decisions is not None:
                 decisions[name] = {"status": "applied", "source": decision.get("source"),
                                    "reason": decision.get("reason")}
-    elif (project / DECISIONS_REL).is_file() or l20_fields.get("scan_decision_refused"):
+    elif has_scan_decision(project) or l20_fields.get("scan_decision_refused"):
         refused = l20_fields.get("scan_decision_refused") or (
             f"{DECISIONS_REL}#/dft: not applied; the documents' scan declaration is unreadable or ambiguous")
         for name in ("requires_scan", "requires_dft"):

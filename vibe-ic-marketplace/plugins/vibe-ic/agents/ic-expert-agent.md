@@ -3701,6 +3701,62 @@ it is disclosed on the row. A document that forbids scan, or that declares its
 own chain or test access port, wins over the record. The target and the native
 grade against it are unchanged by the decision.
 
+### Skill: the static reset test is an IC-expert decision written after reading everything
+
+The stuck-at program holds the reset inactive, so a stuck-inactive clear or preset
+pin, reset branch or reset-tree stem is never tested. Step 74 adds one reset
+pattern (`scan_reset_test.py`) only when the IC expert records the decision
+`{"reset_test": {"reason": ..., "pattern_values": ...}}` in `plugin_output/implementation_decisions.json`
+(its own key; the scan-insertion decision keeps "dft"). Without it Step 74 builds
+no reset test and `phase2/stage2/dft/reset_test.json` lists the pattern's plain
+values: the reset and its active level, assertion time, clock idle cycles, the
+scan enable's level and cycles with no capture pulse, every other input's level,
+and the load and unload with no capture between them. Judge exactly those values
+against the documents. Check the minimum assertion against every documented limit.
+Copy the complete `pattern_values` from the report into the decision and rerun
+Step 74. If a larger minimum changes the values, review and copy the revised
+values before rerunning. Both generation and grading require matching values.
+The program reads prose only to refuse: a hold of the
+reset outside shifting, or an explicit prohibition in test, refuses whatever the
+decision says. It does not read the rest, so you must. Write the decision when
+the design has full scan and an asynchronous reset to the scan cells, and only
+after reading every document file in every format and language.
+Read first, and name in the reason what you read:
+- Sentences about the pins the pattern changes, even without the word reset:
+  "The clock is free-running on the board; the tester cannot stop it.", "Every
+  capture cycle has exactly one clk pulse with scan_enable low for one cycle.",
+  "spi_cs_n must be low whenever scan_enable is low.", "The production program is
+  the chain test followed by the ATPG patterns."
+- Every sentence of the documents that define the test interface (the L20 source
+  and any file naming a scan pin), such as "Scan shift and capture use the
+  functional clock period."
+- A sentence with its neighbours: "The rst_n pin is a 5 V input. It must stay high
+  during test." (a pronoun); a table row with its header ("| Pin | Test-mode level |"
+  over "| rst_n | 1 |"); a heading with its paragraph ("## Reset" over "The reset
+  must stay high during production test.").
+- Other names for the reset: resets, resetting, reset_n, RESET_N, nRESET, RESETB on
+  the pad, clear, CLR, RN, init, POR, power-on, "the asynchronous clear input", and
+  other languages (復位, 重置).
+- Every document file: pdf, docx, csv and html in the document folder, the Phase-1
+  layer files (L7 test intent, L20), and any test bench the documents point at.
+- A sentence that moved keeps its words and can change its meaning: read it under
+  its heading.
+- Sentences of these shapes need a reading, never a skim: "Hold rst_n high for the
+  whole production test; expect scan_out to toggle.", "Upon reset release, the clock
+  must run for 8 cycles before scan_enable is raised.", "During reset, scan_enable
+  must be held high.", "During reset, spi_cs_n must stay high.", "After reset
+  release, it must not be asserted again until 1 ms has passed.", "After reset,
+  wait 1 ms before asserting it again.", "The reset clears the counters only when
+  clk is running.", "Reset values are not guaranteed while scan_enable is low.",
+  "With scan_enable at 0, reset behaviour is undefined.", "| reset | input | 1 | Tied
+  high during production test. |", "The rise time of rst_n is 2 us, set by an
+  external RC filter.", "The tester drives rst_n high.", "The tester drives rst_n
+  once, at power-up.", "Hold rst_n at 1 during shifting and between patterns."
+If any sentence forbids a listed value, do not write the decision. A documented
+minimum assertion time is honoured; the decision may state one as
+`minimum_assertion_ns` with `minimum_source`, and the largest is used. The
+decision is reviewed independently against the documents and the listed values.
+
 ### Skill: supply sequencing is judged per intermediate state
 
 Silence in a PDK or library about off-power tolerance is not tolerance; only a
