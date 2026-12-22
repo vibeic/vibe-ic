@@ -2242,8 +2242,8 @@ def choose_samples(cases, spef, libs, count, ports=None):
     return [(case, reasons[id(case)]) for case in picks]
 
 
-def _offset_headroom(workers):
-    """Allow for a simultaneous deck per worker at the measured high water mark."""
+def _offset_headroom(workers, peaks):
+    """Is there room for decks of these peak sizes at once (None: as large as the largest child so far)?"""
     group = Path("/sys/fs/cgroup")
     try:
         import resource
@@ -2253,7 +2253,7 @@ def _offset_headroom(workers):
         child = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
         peak = max(child, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
         return (int(quota) >= workers * int(period) > 0 and child > 0 and used > 0
-                and limit - used >= workers * peak * 1024)
+                and limit - used >= sum(peak * 1024 if size is None else size for size in peaks))
     except (ImportError, OSError, ValueError):
         return False
 
@@ -2286,15 +2286,26 @@ def simulation_records(pending, simulate, workers, *, share_pool=False):
     # Only a finished victim at the tail can free another slot for an offset.
     remaining = len(pending)
     idle = threading.Semaphore(max(0, workers - remaining))
+    lent, lending = [], threading.Lock()  # the peak size of each deck now on an idle worker
 
-    def submit_idle(fn):
+    def submit_idle(fn, peak=None):
+        """Start one more deck on an idle worker, or None. `peak`: the largest deck of this kind so far, in bytes."""
         if not idle.acquire(blocking=False):
             return None
-        if not _offset_headroom(workers):
+        with lending:
+            # Room for every other victim's deck, the lent decks, the caller's own next deck and this one.
+            others = min(remaining, workers) - 1
+            if not _offset_headroom(workers, [None] * others + lent + [peak, peak]):
+                idle.release()
+                return None
+            lent.append(peak)
+
+        def returned(_):
+            with lending:
+                lent.remove(peak)
             idle.release()
-            return None
         future = pool.submit(fn)
-        future.add_done_callback(lambda _: idle.release())
+        future.add_done_callback(returned)
         return future
 
     @contextmanager
@@ -5754,14 +5765,21 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     return {"verdict": "NOT_MEASURED", "why": why, "retried": 0, "violation": False}
                 numbers, added = itertools.count(), threading.Lock()
                 batch = []  # ngspice threads per deck of the calls each() is running
+                largest = [None]  # peak memory of this search's own decks: a screen can take twenty times as much
                 root.mkdir(parents=True, exist_ok=True)
 
                 def legal_deck(offsets, shifts):
                     extra = dict(deck_generation=0.0, ngspice=0.0, waveform_read=0.0)
+
+                    def measured(argv, cwd):
+                        process = run(argv, cwd, account=extra)
+                        if peak := getattr(process, "peak_rss_bytes", None):
+                            with added:
+                                largest[0] = max(peak, largest[0] or 0)
+                        return process
                     with (TemporaryDirectory(prefix=f"legal_{next(numbers):04d}_", dir=root) as place,
                           nullcontext(batch[0]) if batch else side_by_side() as threads):
-                        result = replay(Path(place), _threaded_run(
-                            lambda argv, cwd: run(argv, cwd, account=extra), threads), offsets, shifts,
+                        result = replay(Path(place), _threaded_run(measured, threads), offsets, shifts,
                                         extra, numerics=numerics, model_path=models)
                     with added:
                         for key, elapsed in extra.items():
@@ -5784,7 +5802,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     try:
                         while waiting:
                             while submit_idle and len(waiting) > 1:
-                                future = submit_idle(waiting[-1][1])
+                                future = submit_idle(waiting[-1][1], largest[0])
                                 if future is None:
                                     break
                                 futures[waiting.pop()[0]] = future

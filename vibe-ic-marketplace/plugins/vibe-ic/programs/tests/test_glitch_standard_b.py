@@ -122,7 +122,7 @@ def test_main_failures_are_untouched():
 
 
 def test_only_finished_victims_lend_their_slot(monkeypatch):
-    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: True)
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: True)
     busy = threading.Barrier(2)
     tail = threading.Event()
 
@@ -142,8 +142,34 @@ def test_only_finished_victims_lend_their_slot(monkeypatch):
     assert [(i, result) for i, result, *_ in records] == [(1, True)]
 
 
+@pytest.mark.parametrize("limit_gib, peak_mib, lent", [
+    (24, None, 3),   # five decks of the largest child fit: all four workers run one
+    (14, None, 2),   # three fit: two beside the caller's own, not none
+    (8, None, 0),    # one fits
+    (8, 230, 3)])    # the largest child was a screen; these decks are small
+def test_memory_admits_the_decks_that_fit(tmp_path, monkeypatch, limit_gib, peak_mib, lent):
+    import resource
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    (tmp_path / "cpu.max").write_text("400000 100000\n")
+    (tmp_path / "memory.max").write_text(f"{limit_gib << 30}\n")
+    (tmp_path / "memory.current").write_text(f"{1 << 30}\n")
+    monkeypatch.setattr(glitch, "Path", lambda path: tmp_path if path == "/sys/fs/cgroup" else Path(path))
+    monkeypatch.setattr(resource, "getrusage", lambda who: SimpleNamespace(ru_maxrss=int(4.3 * (1 << 20))))
+    release = threading.Event()
+
+    def simulate(case, i, submit_idle):
+        futures = [submit_idle(release.wait, peak_mib and peak_mib << 20) for _ in range(4)]
+        release.set()
+        return sum(future is not None for future in futures)
+
+    pending = [({"bound_v": 1, "margin_v": 1}, 0)]
+    assert [r[1] for r in glitch.simulation_records(pending, simulate, 4, share_pool=True)] == [lent]
+
+
 def test_idle_workers_lend_their_threads_to_decks_that_run_alone(monkeypatch):
-    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: True)
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: True)
 
     def simulate(case, i, submit_idle):
         seen = []
@@ -183,7 +209,7 @@ def test_shard_final_offsets_keep_native_order_and_failures(tmp_path, monkeypatc
     screen = dict(SCREEN)
     if mode == "same":
         screen["offsets_win_s"] = {"a": 0., "b": 1e-10 + 1e-17}
-    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: mode != "low_memory")
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: mode != "low_memory")
     monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
     monkeypatch.setattr(glitch, "screen_tier", lambda *args: (screen, False))
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
@@ -424,7 +450,7 @@ def test_full_pad_windows_preserve_the_deciding_retry(tmp_path, monkeypatch, mod
     screen = dict(SCREEN, io_sink_nets=["a"])
     if mode == "duplicate":
         screen["offsets_win_s"] = {"a": 0., "b": 2e-9}
-    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: mode != "low_memory")
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: mode != "low_memory")
     monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
     monkeypatch.setattr(glitch, "screen_tier", lambda *args: (screen, False))
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
@@ -515,7 +541,7 @@ def test_the_candidate_decides_only_a_standard_b_pass_clear_of_guard_and_band():
 @pytest.mark.parametrize("mode", ["clear", "close", "fail", "inside_guard", "unfinished", "off"])
 def test_the_decision_tier_runs_the_candidate_first_and_ref_b_decides_the_rest(tmp_path, monkeypatch, mode):
     spef, slews = _windows()
-    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: True)
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: True)
     monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
     monkeypatch.setattr(glitch, "screen_tier", lambda *args: (dict(SCREEN), False))
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)

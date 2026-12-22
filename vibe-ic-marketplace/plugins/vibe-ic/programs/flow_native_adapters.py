@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import selectors
 import shlex
 import shutil
@@ -60,7 +61,41 @@ def _without_yosys_define(arguments):
     return re.sub(r"(?<!\S)-D[ \t]*YOSYS(?:=\S*)?(?:[ \t]+|$)", "", arguments).rstrip()
 
 
+class MeasuredProcess(subprocess.Popen):
+    """A process that also reports its peak memory: `peak_rss_bytes` once it has exited. The kernel counts the
+    parent's memory at the fork in it, so it is never below the process's own peak."""
+
+    peak_rss_bytes = None
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            try:
+                if timeout is not None:
+                    exited = os.pidfd_open(self.pid)
+                    try:
+                        waiting = select.poll()
+                        waiting.register(exited, select.POLLIN)
+                        if not waiting.poll(max(0, timeout) * 1000):
+                            raise subprocess.TimeoutExpired(self.args, timeout)
+                    finally:
+                        os.close(exited)
+                _, status, usage = os.wait4(self.pid, 0)
+            except OSError:  # no pidfd here: wait without the measurement
+                return super().wait(timeout)
+            self.peak_rss_bytes = usage.ru_maxrss * 1024
+            self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+    def poll(self):
+        try:
+            return self.wait(0)
+        except subprocess.TimeoutExpired:
+            return None
+
+
 class Commands:
+    process = None  # the class that starts a tool; subprocess.Popen when None
+
     def __init__(self, directory, *, sby_jobs=None):
         self.sby_jobs = sby_jobs
         self.directory = directory
@@ -106,9 +141,9 @@ class Commands:
                 input_stream.write(input_text.encode())
                 input_stream.seek(0)
             with log.open("wb") as output:
-                with subprocess.Popen(argv, cwd=cwd or self.directory, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, stdin=input_stream,
-                                      text=True, start_new_session=True) as process:
+                with (self.process or subprocess.Popen)(argv, cwd=cwd or self.directory, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, stdin=input_stream,
+                                  text=True, start_new_session=True) as process:
                     captured = {process.stdout: bytearray(), process.stderr: bytearray()}
 
                     def copy():
@@ -154,6 +189,7 @@ class Commands:
                                              "log": str(log), "seconds": seconds})
                         raise failure
                     completed = subprocess.CompletedProcess(argv, process.wait(), *streams)
+                    completed.peak_rss_bytes = getattr(process, "peak_rss_bytes", None)
         except FileNotFoundError:
             log.unlink(missing_ok=True)
             return None

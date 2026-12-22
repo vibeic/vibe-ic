@@ -4,6 +4,8 @@ import math
 from pathlib import Path
 
 import numpy as np
+from types import SimpleNamespace
+
 import pytest
 
 import glitch_legal_search as search
@@ -558,11 +560,13 @@ def test_the_candidate_numerics_count_the_search_residual_in_their_band():
 @pytest.mark.parametrize("bounded,pads", [(True, None), (False, None), (True, ["a"])])
 def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, monkeypatch, bounded, pads):
     spans = SPANS if bounded else {**SPANS, "c": None}
-    circuit, numerics_seen = Circuit(), set()
+    circuit, numerics_seen, admitted = Circuit(), set(), []
+    (tmp_path / "deck.sp").write_text("* deck\n")
     h = {net: {"r": _response(k)} for k, net in enumerate(NETS)}
 
     def simulate(case, *args, offsets=None, shifts=None, numerics=None, **kw):
         numerics_seen.add(numerics["tmax"])
+        args[8](["ngspice", "-b", tmp_path / "deck.sp"], tmp_path)
         together = {net: 0.0 for net in NETS}
         result = circuit(offsets or together, shifts)
         result["shifts"] = {}
@@ -582,11 +586,12 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
     monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
     monkeypatch.setattr(glitch, "simulate_case", simulate)
-    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers: True)
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: admitted.append(peaks) or True)
 
     def run():
         records = glitch.settle([(case, ("key", SPEF, [{"voltage": 5.5}], _slews(spans)))], cell_sources=[],
-                                tech_dir=tmp_path, power="VDD", ground="VSS", folder=tmp_path / "work", run=None,
+                                tech_dir=tmp_path, power="VDD", ground="VSS", folder=tmp_path / "work",
+                                run=lambda argv, cwd: SimpleNamespace(peak_rss_bytes=230 << 20),
                                 seconds=None, workers=3, two_stage=glitch.TWO_STAGE["gf180mcuD"],
                                 prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list,
                                 legal_journal=tmp_path / "journal")
@@ -598,6 +603,8 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
         assert case["verdict"] == "NOT_MEASURED" and not (tmp_path / "journal").exists()
         return
     assert case["verdict"] == "PASS" and result["numerics"] == "C2" and numerics_seen == {"50p"}
+    # The search's decks are sized by their own peak once one has run, never by the largest child of the process.
+    assert set(admitted[-1]) == {230 << 20}
     found = result["standard_b"]["legal_search"]  # with a pad cell the peaks of c and d are searched, not cleared
     assert (found["starts"], bool(found["peaks_left_out"])) == ((4, False) if pads else (1, True))
     assert "C2 candidate band" in case["verdict_basis"]
