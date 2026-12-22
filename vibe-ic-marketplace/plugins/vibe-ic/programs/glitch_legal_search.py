@@ -7,13 +7,18 @@ such a case decide() searches the legal alignments with the plugin's own transis
   box      each aggressor's arrival window, joined with its windows from the measured-capacitance OpenSTA runs that the
            decision also counts as legal, widened on both sides by the constraints' clock uncertainty. It contains every
            alignment the decision calls legal, so a PASS over it holds over those;
-  starts   the linear screen's highest legal alignments, and the legal alignment with the most edges together;
-  ascent   from the highest starts: a sweep moves one aggressor at a time by a step both ways; then the best legal deck
+  starts   every peak of the linear screen's legal alignments that the screen's own limit does not clear, the legal
+           alignment with the most edges together, and what a search under the candidate numerics found highest;
+  ascent   from each start whose deck is not more than the alignment guard below the highest level climbed to (what is
+           left out is recorded): a sweep moves one aggressor at a time by a step both ways; then the best legal deck
            is taken among the single moves, all improving moves together, and every aggressor at the peak of the
            parabola through its three levels (whole and half way). It ends when a whole sweep of the finest step raises
            nothing. The residual is the largest change of a receiver's level within that last sweep.
 
-PASS: every start worth searching converged, and highest legal level + declared alignment guard + residual is within
+A deck stands for the alignment it aims at only when its own crossings land there within the finest step; otherwise it
+runs again with its measured crossing errors removed. An incomplete deck ends the search without a verdict.
+
+PASS: every climb converged, and highest legal level + declared alignment guard + residual is within
 every margin. FAIL: a deck the decision's own legality test accepts is above a margin. Otherwise NOT_MEASURED.
 A search, like the four samples, is a calibrated method and not a proof. No margin or guard is set here.
 
@@ -34,15 +39,14 @@ STEPS_S = (16e-12, 4e-12)
 ACTIVE_SHARE = 0.01
 #: A parabola's peak is trusted this many steps away.
 REACH_STEPS = 4
-#: Linear local maxima within this share of the highest are starts; two are distinct when this far apart in time.
-START_SHARE, START_SEPARATION_S = 0.10, 0.5e-9
-#: Starts whose own deck is within this share of the highest start deck are searched (the edges-together one always).
-START_DECK_SHARE = 0.01
+#: Two linear peaks of one receiver closer in time than this are one start, the higher one.
+START_SEPARATION_S = 0.5e-9
 #: A move counts only when it raises a level by more than this (deck-to-deck numerical noise).
 NOISE_V = 1e-5
 #: Planned crossings stay this far inside their windows.
 INSIDE_S = 1e-12
-#: A deck whose own crossings miss the box by less than this runs again with the measured crossing error removed.
+#: A deck off its aim runs again with the measured crossing errors removed, at most this often, and not when it misses
+#: the box by more than CORRECT_S.
 CORRECT_S, CORRECTIONS = 50e-12, 3
 
 
@@ -62,9 +66,13 @@ def box(case, spef, slews):
             if not high - low < period:
                 return None, f"aggressor {net} has no bounded arrival window"
             spans[net] = (low, high)
-    widen = slews.get("_clock_uncertainty_s") or 0.0
-    return ({net: (low - widen, high + widen) if high - low + 2 * widen < period else (low, high)
-             for net, (low, high) in spans.items()}, period), None
+    widen = slews.get("_clock_uncertainty_s")
+    if widen is None:
+        return None, "the constraints' clock uncertainty is not recorded"
+    wide = [net for net, (low, high) in spans.items() if not high - low + 2 * widen < period]
+    if wide:
+        return None, f"aggressor {wide[0]} has no bounded arrival window with the clock uncertainty"
+    return ({net: (low - widen, high + widen) for net, (low, high) in spans.items()}, period), None
 
 
 def _miss(crossings, spans, period):
@@ -79,10 +87,10 @@ def _miss(crossings, spans, period):
                for t in [*lows.values(), *((lows[a] + width[a]) % period for a in spans)])
 
 
-def starts(case, spef, spans, period, responses):
-    """Start alignments: [{"targets": {aggressor: crossing relative to the instant}, "range": {moved aggressor:
-    (lowest, highest)}, "together": bool}]. responses = the screen's (h {aggressor: {node: linear response}},
-    dt, lag)."""
+def starts(case, spef, spans, period, responses, guards):
+    """(start alignments, linear peaks left out). A start: {"targets": {aggressor: crossing relative to the instant},
+    "range": {moved aggressor: (lowest, highest)}, "always": climb it whatever its own deck says, "unmoved_share": of
+    the linear total}. responses = the screen's (h {aggressor: {node: linear response}}, dt, lag)."""
     import numpy as np
     h, dt, lag = responses
     aggs = [a["net"] for a in case["aggressors"]]
@@ -112,25 +120,32 @@ def starts(case, spef, spans, period, responses):
         pad = min(INSIDE_S, (high - low) / 2)
         return min(max(x, low + pad), high - pad)
 
-    def start(instant, targets, moved, together):
+    def start(instant, targets, moved, **facts):
         ranges = {}
         for a in moved:
             low, high = allowed_range(a, instant, targets[a])
             pad = min(INSIDE_S, (spans[a][1] - spans[a][0]) / 2)
             ranges[a] = (low + pad, high - pad)
         return {"targets": {a: min(max(v, ranges[a][0]), ranges[a][1]) if a in ranges else v
-                            for a, v in targets.items()}, "range": ranges, "together": together}
+                            for a, v in targets.items()}, "range": ranges, **facts}
 
-    best = max(highest[r["node"]] / r["margin_v"] for r in receivers)
-    peaks = []
+    peaks, left_out = [], []
     apart = max(1, int(START_SEPARATION_S / dt))
     for r in receivers:
         total = totals[r["node"]]
-        if highest[r["node"]] / r["margin_v"] < (1 - START_SHARE) * best:
-            continue
         around = glitch._sliding_window_max(np.roll(total, -apart), 2 * apart)
-        for i in np.nonzero((total >= around) & (total >= float(total.max()) - START_SHARE * best * r["margin_v"]))[0]:
-            peaks.append((float((total[i] + tails[r["node"]]) / r["margin_v"]), r["node"], int(i)))
+        linear = (total + tails[r["node"]]) / r["margin_v"]
+        clear = linear * (1 + guards["g_screen"]) + glitch._screen_offset(guards, r["margin_v"]) / r["margin_v"] <= 1.0
+        peaks += [(float(linear[i]), r["node"], int(i)) for i in np.nonzero((total >= around) & ~clear)[0]]
+        turns = np.nonzero(total != np.roll(total, 1))[0]  # one index per run of equal values
+        tops = turns[(total[turns] > total[np.roll(turns, 1)]) & (total[turns] > total[np.roll(turns, -1)])]
+        name = f"{r['inst']}/{r['pin']}"
+        left_out += [{"receiver": name, "instant_s": int(i) * dt, "linear": float(linear[i]),
+                      "why": "within 0.5 ns of a higher peak"} for i in tops if not clear[i] and total[i] < around[i]]
+        low = [i for i in tops if clear[i]]
+        if low:
+            left_out.append({"receiver": name, "peaks": len(low), "linear": float(max(linear[i] for i in low)),
+                             "why": "cleared by the screen's own limit"})
     out, seen = [], []
     for _, node, i in sorted(peaks, key=lambda p: -p[0]):
         targets, within, contribution = {}, {}, {}
@@ -151,7 +166,9 @@ def starts(case, spef, spans, period, responses):
         near = {a: round(targets[a] / STEPS_S[-1]) for a in moved}
         if near not in seen:
             seen.append(near)
-            out.append(start(i * dt, targets, moved, False))
+            still = sum(contribution.values()) - sum(contribution[a] for a in moved)
+            out.append(start(i * dt, targets, moved, always=False,
+                             unmoved_share=still / (sum(contribution.values()) or 1.0)))
     # The linear model cannot propose this one: the most edges within one edge time of each other.
     ramps = sorted(a["ramp_s"] for a in case["aggressors"] if a.get("ramp_s"))
     edge = (ramps[len(ramps) // 2] if ramps else 100e-12) * math.log(9)
@@ -166,8 +183,8 @@ def starts(case, spef, spans, period, responses):
     instant = chosen[0] + edge / 2
     strong = {a for a in aggs for node in totals if cut[a, node].max() >= ACTIVE_SHARE * highest[node]}
     moved = list(dict.fromkeys([*(a for a in chosen[1] if a in strong), *(out[0]["range"] if out else ())]))
-    out.append(start(instant, {a: into_window(a, instant, 0.0) for a in aggs}, moved, True))
-    return out
+    out.append(start(instant, {a: into_window(a, instant, 0.0) for a in aggs}, moved, always=True))
+    return out, left_out
 
 
 #: The case fields a deck is built from, besides the prepared parasitics its capacitances and resistances come from.
@@ -222,10 +239,12 @@ class Journal:
 
 def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=(), journal=None, each=None):
     """Search from `begin` (starts()): {"verdict", "why", "level_v", "residual_v", "result": the deciding deck's full
-    native result, "decks", "journal_decks", ...}. simulate(offsets, shifts) runs one deck; legal(result) is the
-    decision's own legality test; `samples` are the decision's own (offsets, result), which count like any deck of the
-    search where they lie inside the box; `each` runs a list of independent calls and returns their results in order."""
+    native result, "best": its highest alignments as starts, "decks", "journal_decks", ...}.
+    simulate(offsets, shifts) runs one deck; legal(result) is the decision's own legality test; `samples` are the
+    decision's own (offsets, result), which count like any deck of the search where they lie inside the box; `each`
+    runs a list of independent calls and returns their results in order."""
     margins = {f"{r['inst']}/{r['pin']}": r["margin_v"] for r in case["receivers"]}
+    guard = max(glitch._align_guard(guards, m) / m for m in margins.values())
     each = each or (lambda calls: [call() for call in calls])
     decks, passes, retried = [], [], []
 
@@ -235,9 +254,10 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         retried.extend(p for p in result.get("passes", ()) if p.get("retry"))
         return result
 
-    def deck(targets, error, tries=CORRECTIONS):
+    def deck(start, targets, error, tries=CORRECTIONS):
         """One deck whose crossings aim at `targets`: the edges are moved by the crossing errors of a nearby deck
-        (switching neighbours move a crossing by picoseconds). The deck's own crossings decide whether it is legal."""
+        (switching neighbours move a crossing by picoseconds). The deck's own crossings decide whether it is legal and
+        whether it landed: inside the box, every crossing within the finest step of its aim."""
         offsets = {a: v - error.get(a, 0.0) for a, v in targets.items()}
         result = journal.find(offsets, shifts) if journal else None
         read = result is not None
@@ -246,16 +266,22 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         entry = graded(offsets, result, read, error)
         if journal and not read and entry["ratio"] is not None:
             journal.add(offsets, shifts, result)
-        if tries and entry["ratio"] is not None and not entry["inside"] and _miss(
-                result["aggressor_crossings_s"], spans, period) < CORRECT_S:
-            return deck(targets, entry["error"], tries - 1)
+        if entry["ratio"] is None:
+            return entry
+        off_aim = max(abs(entry["error"][a] - error.get(a, 0.0)) for a in spans)
+        entry["landed"] = entry["inside"] and off_aim <= STEPS_S[-1]
+        entry["start"] = {"targets": {a: offsets[a] + entry["error"][a] for a in offsets}, "range": start["range"],
+                          "always": True}
+        if tries and not entry["landed"] and _miss(result["aggressor_crossings_s"], spans, period) < CORRECT_S:
+            return deck(start, targets, entry["error"], tries - 1)
         return entry
 
     def graded(offsets, result, read=False, error=None):
         levels, crossings = result.get("receivers_level_v"), result.get("aggressor_crossings_s") or {}
         if (not levels or not all(math.isfinite(levels.get(key, math.nan)) for key in margins)
                 or not spans.keys() <= crossings.keys()):
-            entry = {"offsets": offsets, "ratio": None, "error": error, "inside": False, "legal": False}
+            entry = {"offsets": offsets, "ratio": None, "error": error, "inside": False, "legal": False,
+                     "landed": False}
             decks.append(entry)
             return entry
         moved = {a: crossings[a] - offsets.get(a, 0.0) for a in spans}
@@ -279,7 +305,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         return result if all(abs(levels.get(k, math.inf) - entry["levels"][k]) <= NOISE_V for k in margins) else None
 
     def climb(start, at):
-        """(converged, {receiver: largest level change in the last sweep}, sweeps, end ratio) from the deck `at`."""
+        """(why it did not converge or "", {receiver: largest level change in the last sweep}, sweeps, end ratio)."""
         targets, sweeps = start["targets"], 0
         for step in STEPS_S:
             while True:
@@ -290,17 +316,17 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                         if abs(value - targets[a]) > 1e-15:
                             moves.append((a, value))
                 error = at["error"]
-                tried = each([lambda a=a, v=v: deck({**targets, a: v}, error) for a, v in moves])
+                tried = each([lambda a=a, v=v: deck(start, {**targets, a: v}, error) for a, v in moves])
                 sweeps += 1
-                if violation():
-                    return False, {}, sweeps, at["ratio"]
-                better = [(a, v, d) for (a, v), d in zip(moves, tried) if d["ratio"] is not None and d["inside"]
+                if ended():
+                    return ended(), {}, sweeps, at["ratio"]
+                better = [(a, v, d) for (a, v), d in zip(moves, tried) if d["landed"]
                           and d["ratio"] - at["ratio"] > NOISE_V / max(margins.values())]
                 if not better:
                     break
                 level = {}
                 for (a, v), d in zip(moves, tried):
-                    if d["ratio"] is not None and d["inside"]:
+                    if d["landed"]:
                         level.setdefault(a, {})[v > targets[a]] = v, d["ratio"]
                 joint, peak = {}, {}
                 for a, sides in level.items():
@@ -317,41 +343,47 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 steps = [move for k, move in enumerate(together) if len(move) > 1 and move not in together[:k]]
                 options = [({a: v}, d) for a, v, d in better]
                 options += [(move, d) for move, d in zip(steps, each(
-                    [lambda move=move: deck({**targets, **move}, error) for move in steps]))
-                    if d["ratio"] is not None and d["inside"]]
-                if violation():
-                    return False, {}, sweeps, at["ratio"]
+                    [lambda move=move: deck(start, {**targets, **move}, error) for move in steps]))
+                    if d["landed"]]
+                if ended():
+                    return ended(), {}, sweeps, at["ratio"]
                 move, best = max(options, key=lambda option: option[1]["ratio"])
                 targets, at = {**targets, **move}, best
-        complete = all(d["ratio"] is not None for d in tried)
-        return complete, {k: max([abs(d["levels"][k] - at["levels"][k]) for d in tried if d["ratio"] is not None],
-                                 default=0.0) for k in margins}, sweeps, at["ratio"]
+        lost = "" if all(d["landed"] for d in tried) else "a neighbour in a search's last sweep did not land on its aim"
+        change = {k: max([abs(d["levels"][k] - at["levels"][k]) for d in tried], default=0.0) for k in margins}
+        return lost, change, sweeps, at["ratio"]
+
+    def ended():
+        """Why the search stops at once: a violation decides, an incomplete deck leaves it undecided."""
+        if violation():
+            return "a legal deck is above a margin"
+        return "a deck did not complete" if any(d["ratio"] is None for d in decks) else ""
+
+    skipped = []
 
     def search():
-        firsts = each([lambda s=s: deck(s["targets"], {}) for s in begin])
-        if violation():
-            return None, "", {}
-        if any(d["ratio"] is None for d in firsts):
-            return None, "a start alignment's deck did not complete", {}
-        top = max(d["ratio"] for d in firsts)
+        firsts = each([lambda s=s: deck(s, s["targets"], {}) for s in begin])
+        if ended():
+            return None, ended(), {}
         residual, sweeps, climbed = dict.fromkeys(margins, 0.0), 0, []
-        for start, at in zip(begin, firsts):
-            if not (start["together"] or at["ratio"] >= top * (1 - START_DECK_SHARE)):
-                continue
+        for start, at in sorted(zip(begin, firsts), key=lambda pair: -pair[1]["ratio"]):
             # The same linear peak seen from several receivers gives starts a few picoseconds apart, and every deck
-            # judges every receiver: one is enough unless another begins above where its climb ended.
-            if any(at["ratio"] <= end and all(abs(start["targets"][a] - other["targets"][a]) <= STEPS_S[0]
-                                              for a in {**start["range"], **other["range"]}) for other, end in climbed):
+            # judges every receiver: the one whose deck is highest is climbed.
+            twin = any(all(abs(start["targets"][a] - other["targets"][a]) <= STEPS_S[0]
+                           for a in {**start["range"], **other["range"]}) for other, _ in climbed)
+            low = not start["always"] and climbed and at["ratio"] < max(end for _, end in climbed) - guard
+            if twin or low:
+                skipped.append({"start": begin.index(start), "ratio": at["ratio"], "why":
+                                "one step from a climbed start" if twin else
+                                "more than the alignment guard below a climbed level"})
                 continue
-            if not at["inside"]:
-                return None, "a start alignment's own crossings stayed outside the arrival windows", {}
-            converged, change, count, end = climb(start, at)
+            if not at["landed"]:
+                return None, "a start alignment's own crossings stayed off their aim", {}
+            why, change, count, end = climb(start, at)
             sweeps += count
             climbed.append((start, end))
-            if violation():
-                return None, "", {}
-            if not converged:
-                return None, "a deck of a search's last sweep did not complete", {}
+            if why:
+                return None, why, {}
             residual = {k: max(residual[k], change[k]) for k in margins}
         return residual, "", {"sweeps": sweeps, "climbs": len(climbed)}
 
@@ -360,7 +392,9 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
     residual, why, facts = search()
     inside = [d for d in decks if d["inside"] or d["legal"]]
     record = {"decks": len(decks) - len(samples), "journal_decks": sum(bool(d.get("read")) for d in decks),
-              "starts": len(begin), "inside_box": len(inside), "legal": sum(d["legal"] for d in decks), **facts}
+              "starts": len(begin), "inside_box": len(inside), "legal": sum(d["legal"] for d in decks),
+              "skipped_starts": skipped,
+              "unmoved_share": max((s.get("unmoved_share", 0.0) for s in begin), default=0.0), **facts}
     level = {k: max((d["levels"][k] for d in inside), default=None) for k in margins} if inside else {}
     found = violation()
     if found:
@@ -377,6 +411,10 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
     elif verdict == "FAIL" and not (legal(result) is True and any(
             result["receivers_level_v"][k] > m for k, m in margins.items())):
         verdict, why = "NOT_MEASURED", "the violating deck simulated again is not a legal violation"
-    return {**record, "verdict": verdict, "why": why, "level_v": level, "residual_v": residual,
-            "offsets_s": chosen["offsets"] if chosen else None, "retried": len(retried), "result": result,
-            "passes": passes}
+    # A search under other numerics must start here too: the highest alignment in the box and the highest legal one.
+    aimed = [d for d in decks if d.get("start") and d["inside"]]
+    best = [max(group, key=lambda d: d["ratio"])["start"]
+            for group in (aimed, [d for d in aimed if d["legal"]]) if group]
+    return {**record, "verdict": verdict, "violation": found is not None, "best": best, "why": why,
+            "level_v": level, "residual_v": residual, "offsets_s": chosen["offsets"] if chosen else None,
+            "retried": len(retried), "result": result, "passes": passes}

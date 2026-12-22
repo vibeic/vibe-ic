@@ -241,10 +241,11 @@ class GlitchShards:
             if missing:
                 extra["spot_check_missing"] = missing
 
-    def run_range(self, name, corner, start, stop, output, *, journal=None, clock_uncertainty_s=0.0):
+    def run_range(self, name, corner, start, stop, output, *, journal=None, clock_uncertainty_s=None):
         """`journal`: a directory of finished legal-search decks to continue from (glitch_legal_search); without one
         the range starts its own in its output. `clock_uncertainty_s` is the constraints' set_clock_uncertainty for a
-        round prepared before Step 70 recorded it: it only widens the searched windows, never the legal ones."""
+        round prepared before Step 70 recorded it (without either, a legal search is NOT_MEASURED): it only widens the
+        searched windows, never the legal ones."""
         from flow_native_adapters import Commands, container_cpus
 
         if name != "tier2" and not (name.startswith("tier2_reopen_") and name[13:].isdecimal()):
@@ -256,8 +257,8 @@ class GlitchShards:
         if not 0 <= corner < len(selected) or not 0 <= start < stop <= len(selected[corner]):
             raise ValueError(f"Invalid corner {corner} case range [{start}, {stop})")
         _, spef, cases, libs, key, _, slews = analysed[corner]
-        if slews and clock_uncertainty_s > (slews.get("_clock_uncertainty_s") or 0.0):
-            slews["_clock_uncertainty_s"] = clock_uncertainty_s
+        if slews and clock_uncertainty_s is not None:
+            slews["_clock_uncertainty_s"] = max(clock_uncertainty_s, slews.get("_clock_uncertainty_s") or 0.0)
         # Only case selection changes on reopen: its simulation inputs are the
         # same prepared bound-pass case, even though its reason was reset.
         indexes = selected[corner][start:stop]
@@ -295,7 +296,7 @@ def main():
         worker.add_argument(name, type=int)
     worker.add_argument("output", type=Path)
     worker.add_argument("--legal-journal", type=Path, help="Continue the legal-alignment search from these decks")
-    worker.add_argument("--clock-uncertainty-s", type=float, default=0.0,
+    worker.add_argument("--clock-uncertainty-s", type=float,
                         help="set_clock_uncertainty of a round prepared without it")
     pack = commands.add_parser("pack", help="Copy only the requested corners for range workers")
     pack.add_argument("directory", type=Path)

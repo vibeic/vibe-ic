@@ -3719,7 +3719,7 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
     slews["_clocks"] = {name: float(period) * time_s
                         for name, period in re.findall(r"^CLK (\S+) ([-+\d.eE]+)$", process.stdout, re.M)}
     slews["_propagated"] = propagated_clocks(readback, slews["_clocks"]) if readback else None
-    slews["_clock_uncertainty_s"] = resolved_sdc_uncertainty(readback) * time_s
+    slews["_clock_uncertainty_s"] = resolved_sdc_uncertainty(readback) * time_s if readback else None
     slews["_windows"], slews["_unbounded_arrival_pins"] = _sta_arrivals(process.stdout, time_s)
     for name, rise, fall in re.findall(r"^SLEW (\S+) (\S+) (\S+)$", process.stdout, re.M):
         try:
@@ -4885,9 +4885,10 @@ def _linear_offsets(screen, centres):
 
 
 def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards, *, simulate_pair=None,
-                        search=None):
+                        search=None, must_search=False):
     """Decision tier for a case _distributed_window() left unresolved (see the block comment). search(legal, shifts,
-    samples) runs glitch_legal_search for a case that only samples outside the arrival windows keep from passing."""
+    samples) runs glitch_legal_search for a case that only samples outside the arrival windows keep from passing, and
+    (`must_search`) for one the candidate numerics searched without deciding: their highest alignments count here."""
     legal, legality = _legality(case, spef, slews)
     wider = _measured_legality(case, spef, slews)
     if wider is not None:
@@ -4931,7 +4932,8 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
         level = {key: max(s[2]["receivers_level_v"][key] for s in samples) for key in keys}
         bump = {key: max(s[2]["receivers_v"][key] for s in samples) for key in keys}
         record["max_level_v"] = level
-        if all(level[key] + _align_guard(guards, r["margin_v"]) <= r["margin_v"] for key, r in keys.items()):
+        if not must_search and all(
+                level[key] + _align_guard(guards, r["margin_v"]) <= r["margin_v"] for key, r in keys.items()):
             worst = max(samples, key=lambda s: max(s[2]["receivers_level_v"][k] / keys[k]["margin_v"] for k in keys))
             return {**worst[2], "receivers_level_v": level, "receivers_v": bump,
                     "receiver_level_max_v": max(level.values()), "receiver_max_v": max(bump.values()),
@@ -5594,7 +5596,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
 
                 judgement_shadow[id(case)] = replay_shadow
 
-        spent = []
+        spent, earlier = [], []  # earlier: this scenario's finished legal searches, candidate numerics first
         distributed = bool(case.get("endpoint_gaps"))
         precision = {"tmax": "2p", "options": REFERENCE_OPTIONS} if distributed else None
         reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
@@ -5703,7 +5705,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                                  root / "legal_screen", run, slews, timing, responses=responses)
                     why = linear.get("error")
                 if why:
-                    return {"verdict": "NOT_MEASURED", "why": why, "retried": 0}
+                    return {"verdict": "NOT_MEASURED", "why": why, "retried": 0, "violation": False}
                 numbers, added = itertools.count(), threading.Lock()
                 root.mkdir(parents=True, exist_ok=True)
 
@@ -5734,11 +5736,14 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     results.update((index, future.result()) for index, future in futures.items())
                     return [results[index] for index in range(len(calls))]
 
-                begin = legal_search.starts(case, spef, *spans, responses[0])
+                begin, left_out = legal_search.starts(case, spef, *spans, responses[0], guards)
+                begin += [start for found in earlier for start in found["best"]]
                 journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}")
                            if legal_journal is not None else None)
-                return legal_search.decide(case, *spans, begin, legal_deck, shifts, legal, guards, samples, journal,
-                                           each)
+                found = legal_search.decide(case, *spans, begin, legal_deck, shifts, legal, guards, samples, journal,
+                                            each)
+                earlier.append({"best": found.pop("best"), "violation": found["violation"]})
+                return {**found, "clock_uncertainty_s": slews["_clock_uncertainty_s"], "peaks_left_out": left_out}
 
             try:
                 result = window_resolve(case, aligned, window, spef, slews, waveforms=lambda period: linear_waveforms(
@@ -5748,7 +5753,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
                     result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
                                                  simulate_pair=pair if submit_idle and not scheduled else None,
-                                                 search=search)
+                                                 search=search, must_search=bool(earlier))
             finally:
                 if scheduled:
                     # A legal centre violation decides immediately. Drain unused work before
@@ -5776,6 +5781,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 return {**trial, "standard_b": disclosed, "passes": spent, "numerics": two_stage["candidate"],
                         "stage_seconds": timing}
         aligned, result, stepped, deck_models = aligned_and_decision(precision, deck_dir)
+        if any(found["violation"] for found in earlier) and (result.get("standard_b") or {}).get("verdict") == "PASS":
+            result = {**result, "reason": "distributed_guard_band",
+                      "error": "a legal alignment above a margin under one numerics is not above it under the other",
+                      "standard_b": {**result["standard_b"], "verdict": "NOT_MEASURED"}}
         if distributed or not two_stage:
             if judgement_shadow is not None:
                 record_shadow(aligned, result, stepped)
