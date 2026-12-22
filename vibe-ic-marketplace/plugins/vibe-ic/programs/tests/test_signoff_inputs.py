@@ -57,6 +57,19 @@ def test_stated_values_are_cited_and_win_over_conventions(tmp_path):
     assert inputs["operating_temperature_range"]["citations"][0]["line"] == 4
 
 
+def test_a_bare_dies_bond_map_is_a_stated_bond_declaration(tmp_path):
+    def status(name, text):
+        return signoff_inputs.resolve(_project(tmp_path / name, "# Chip\n\n" + text), "ic")["inputs"]["package_pin_bond_map"]
+
+    stated = status("bare", "- Package: bare die.\n- Bond map: each listed signal and supply bonds at its own pad on the bare die.\n")
+    assert stated["status"] == "STATED" and stated["citations"][0]["line"] == 4
+    assert status("pins", "Each signal bonds to its own package pin.\n")["status"] == "STATED"
+    # a heading, an open item or a mention declares nothing
+    for name, text in (("heading", "## Delivery and bond map\n"), ("open", "- Bond map: to be decided.\n"),
+                       ("mention", "- Bond map: see the assembly house.\n"), ("pads", "The die has 15 bond pads.\n")):
+        assert status(name, text)["status"] == "QUESTION", name
+
+
 def test_explicit_no_numeric_coverage_in_prose_still_asks(tmp_path):
     project = _project(tmp_path, (
         "# Test\n\nProduction test must generate patterns for stuck-at faults.\n"
