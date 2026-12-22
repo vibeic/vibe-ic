@@ -53,6 +53,11 @@ INSIDE_S = 1e-12
 #: A deck off its aim runs again with the measured crossing errors removed, at most this often, and not when it misses
 #: the box by more than CORRECT_S.
 CORRECT_S, CORRECTIONS = 50e-12, 3
+#: In a coarse sweep that may end the climb, aggressors whose linear droops together fill at most this part of the room
+#: under the margins are charged the droop instead of two decks each (droops()).
+CHARGED_ROOM = 0.5
+#: The charged aggressors as one mover of the sweep.
+TOGETHER = "the charged aggressors together"
 
 
 def box(case, spef, slews):
@@ -183,6 +188,36 @@ def _relative(start, targets, aims):
     aims = {**targets, **aims}
     return {**aims, **{a: min(max(aims[a] - back, low), high) for a, (low, high) in ranges.items()
                        if back or a in asked}}
+
+
+def droops(start, targets, responses, receivers):
+    """{moved aggressor: {receiver: volts}}: the most of its linear response that a native peak displaced from the
+    linear one by up to REACH_STEPS can cost it, thus the most moving it can win back. The linear peak is that of the
+    responses summed at `targets`. The highest value counts over the aggressor's whole window, widened by the reach
+    because the others can move the other way.
+
+    It holds in sum, not for each aggressor. On 112 saved coarse sweeps of 18 cases the native gains in sight of the
+    aggressors with the smallest droops never summed to more than their droops or REACH_STEPS times their common
+    change of one step, whichever is larger; a single one often gained more than its own droop."""
+    import numpy as np
+    h, dt, lag = responses
+    reach, found = REACH_STEPS * STEPS_S[0], {a: {} for a in start["range"]}
+
+    def at(a, node, ages):
+        series = np.asarray(h[a][node], dtype=float)
+        return np.interp(ages, np.arange(len(series)) * dt, series, left=0.0)
+    first, last = min(targets.values()), max(targets.values())
+    times = np.arange(first - max(lag.values()), last + max(len(next(iter(h[a].values()))) for a in targets) * dt,
+                      min(dt, 2e-12))
+    for r in receivers:
+        node = r["node"]
+        peak = times[int(np.argmax(sum(at(a, node, times - v + lag[a]) for a, v in targets.items())))]
+        for a, (low, high) in start["range"].items():
+            age = peak - targets[a] + lag[a]
+            near = at(a, node, np.linspace(age - reach, age + reach, 65))
+            span = np.arange(peak - high + lag[a] - 2 * reach, peak - low + lag[a] + 2 * reach + dt, dt)
+            found[a][f"{r['inst']}/{r['pin']}"] = float(max(at(a, node, span).max(), near.max()) - near.min())
+    return found
 
 
 def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
@@ -341,13 +376,14 @@ class Journal:
 
 
 def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=(), journal=None, each=None,
-           band=None):
+           band=None, droop=None):
     """Search from `begin` (starts()): {"verdict", "why", "level_v", "residual_v", "result": the deciding deck's full
     native result, "best": its highest alignments as starts, "decks", "journal_decks", ...}.
     simulate(offsets, shifts) runs one deck; legal(result) is the decision's own legality test; `samples` are the
     decision's own (offsets, result), which count like any deck of the search where they lie inside the box; `each`
     runs a list of independent calls and returns their results in order; `band`(margin) is the error band of the
-    numerics (V), without which no climb ends before its finest step."""
+    numerics (V), without which no climb ends before its finest step; `droop`(start, targets) is droops() of the case,
+    without which every aggressor gets its own decks."""
     margins = {f"{r['inst']}/{r['pin']}": r["margin_v"] for r in case["receivers"]}
     guard = max(glitch._align_guard(guards, m) / m for m in margins.values())
     each = each or (lambda calls: [call() for call in calls])
@@ -415,22 +451,55 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         return min(m - max(d["levels"][k] for d in inside) - glitch._align_guard(guards, m) - band(m) - change[k]
                    for k, m in margins.items())
 
-    def within_the_margin(start, at, targets, step, moves, tried, base):
+    def cheap(start, targets, step):
+        """{aggressor: droops()} of those charged instead of moved one by one: the smallest droops, of aggressors
+        free to move a step both ways, up to CHARGED_ROOM of every receiver's room."""
+        volts = droop(start, targets) if droop else {}
+        limit = {k: CHARGED_ROOM * (m - max(d["levels"][k] for d in decks if d["inside"] or d["legal"])
+                                    - glitch._align_guard(guards, m) - band(m)) for k, m in margins.items()}
+        chosen, spent = {}, dict.fromkeys(margins, 0.0)
+        for a in sorted(volts, key=lambda a: max(volts[a][k] / m for k, m in margins.items())):
+            low, high = start["range"][a]
+            if low > targets[a] - step or high < targets[a] + step:
+                continue
+            spent = {k: v + volts[a][k] for k, v in spent.items()}
+            if any(spent[k] > limit[k] for k in margins):
+                break
+            chosen[a] = volts[a]
+        return chosen if len(chosen) > 2 else {}  # two need as many decks alone
+
+    def common(start, targets, charged, move):
+        """Every charged aggressor `move` s from its target, each up to its window's edge."""
+        return {a: min(max(targets[a] + move, start["range"][a][0]), start["range"][a][1]) for a in charged}
+
+    def within_the_margin(start, at, targets, step, moves, tried, base, charged={}):
         """After a complete coarse sweep: the facts that end the climb when nothing it could still reach matters, else
         None. The sweep's decks are compared with `base`, the alignment itself under the sweep's own crossing errors.
         Where only sides without a peak in sight keep the allowance too large, each is moved REACH_STEPS to show it.
         One more deck moves every aggressor at once to where its gain is expected (an open side: REACH_STEPS); it must
         stay within the allowance. Where a window's edge cuts an aggressor's move, _relative() makes it; the
-        allowance is taken with and without such decks, and the larger one counts."""
+        allowance is taken with and without such decks, and the larger one counts.
+        `charged` {aggressor: droops()}: these have no decks of their own. `moves` holds them once, moved TOGETHER,
+        which counts like any aggressor, and their droops are added to the allowance. TOGETHER is moved a step and
+        REACH_STEPS both ways: where that raises nothing, one that gained there gained no more than the others' falls,
+        and their droops are charged."""
         lead = max(margins, key=lambda k: base["levels"][k] / margins[k])
         edges, wide = _reaches(start, targets, step)
+        if charged:
+            edges[TOGETHER] = wide[TOGETHER] = (
+                min(-REACH_STEPS, *(edges[a][0] for a in charged)), max(REACH_STEPS, *(edges[a][1] for a in charged)))
+        origin = {**targets, TOGETHER: 0.0}
+
+        def aims(moved):
+            own = {a: v for a, v in moved.items() if a != TOGETHER}
+            return {**own, **(common(start, targets, charged, moved[TOGETHER]) if TOGETHER in moved else {})}
 
         def allowed(reach):
             views = []
             for limits in (edges, wide):
                 sweep = {}
                 for (a, v), d in zip(moves, tried):
-                    move = (v - targets[a]) / step
+                    move = (v - origin[a]) / step
                     if limits[a][0] - 1e-3 <= move <= limits[a][1] + 1e-3:
                         sweep.setdefault(a, {})[move] = d["levels"]
                 limits = {a: (max(low, -reach), min(high, reach)) for a, (low, high) in limits.items()}
@@ -439,8 +508,9 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                               for k in margins})
             if not all(all(view.values()) for view in views):
                 return None
-            return {k: {"volts": max(view[k]["volts"] for view in views), "moves": views[1][k]["moves"],
-                        "open": views[0][k]["open"] | views[1][k]["open"]} for k in margins}
+            return {k: {"volts": max(view[k]["volts"] for view in views) + sum(volts[k] for volts in charged.values()),
+                        "moves": views[1][k]["moves"], "open": views[0][k]["open"] | views[1][k]["open"]}
+                    for k in margins}
 
         def fits(found):
             return found and room({k: v["volts"] for k, v in found.items()}) >= 0
@@ -448,10 +518,10 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
             return None
         found = allowed(math.inf)
         if found and not fits(found) and fits(allowed(REACH_STEPS)):
-            more = [(a, targets[a] + min(max(side * REACH_STEPS, wide[a][0]), wide[a][1]) * step) for a, side in sorted(
+            more = [(a, origin[a] + min(max(side * REACH_STEPS, wide[a][0]), wide[a][1]) * step) for a, side in sorted(
                 set().union(*(v["open"] for v in found.values())))]
             moves = moves + more
-            tried = tried + each([lambda a=a, v=v: deck(start, _relative(start, targets, {a: v}), at["error"])
+            tried = tried + each([lambda a=a, v=v: deck(start, _relative(start, targets, aims({a: v})), at["error"])
                                   for a, v in more])
             if ended() or not all(d["landed"] for d in tried):
                 return None
@@ -459,7 +529,8 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         if not fits(found):
             return None
         change = {k: v["volts"] for k, v in found.items()}
-        joint = _relative(start, targets, {a: targets[a] + move * step for a, move in found[lead]["moves"].items()})
+        joint = _relative(start, targets,
+                          aims({a: origin[a] + move * step for a, move in found[lead]["moves"].items()}))
         check = deck(start, joint, at["error"])
         if ended() or not check["landed"] or room(change) < 0 or any(
                 check["levels"][k] > base["levels"][k] + change[k] for k in margins):
@@ -469,9 +540,11 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 "joint": {"moves_s": {a: v - targets[a] for a, v in joint.items()
                                       if a in start["range"]}, "level_v": check["levels"]},
                 # past_window_s: the part of the move that the others made, the other way (_relative()).
-                "sweep": [{"aggressor": a, "move_s": v - targets[a], "level_v": d["levels"],
-                           "past_window_s": v - min(max(v, start["range"][a][0]), start["range"][a][1])}
-                          for (a, v), d in zip(moves, tried)]}
+                "sweep": [{"aggressor": a, "move_s": v - origin[a], "level_v": d["levels"], "past_window_s":
+                           0.0 if a == TOGETHER else v - min(max(v, start["range"][a][0]), start["range"][a][1])}
+                          for (a, v), d in zip(moves, tried)],
+                # No decks of their own: the linear droop each was charged, part of allowance_v.
+                "charged_v": dict(charged)}
 
     def climb(start, at, early=True):
         """{"why": why it did not converge or "", "change": {receiver: largest level change in the last sweep, or the
@@ -494,15 +567,28 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 aims = [(a, min(max(sign, wide[a][0]), wide[a][1])) for a in edges for sign in (1, -1)]
                 moves += [(a, targets[a] + move * step) for a, move in aims
                           if not edges[a][0] - 1e-3 <= move <= edges[a][1] + 1e-3]
-                tried = each([*(lambda a=a, v=v: deck(start, _relative(start, targets, {a: v}), error)
-                                for a, v in moves),
+                single = [lambda a=a, v=v: deck(start, _relative(start, targets, {a: v}), error) for a, v in moves]
+                charged = cheap(start, targets, step) if stops else {}
+                own = [k for k, (a, _) in enumerate(moves) if a not in charged]
+                both = [(TOGETHER, move * step) for move in (1, -1, REACH_STEPS, -REACH_STEPS)] if charged else []
+                tried = each([*(single[k] for k in own),
+                              *(lambda v=v: deck(start, {**targets, **common(start, targets, charged, v)}, error)
+                                for _, v in both),
                               *([lambda: deck(start, targets, error)] if stops else [])])
                 sweeps += 1
                 if ended():
                     return finish(ended())
                 if stops:
-                    base = tried.pop()
-                    facts = within_the_margin(start, at, targets, step, moves, tried, base)
+                    base, facts = tried.pop(), None
+                    if charged:
+                        facts = within_the_margin(start, at, targets, step, [*(moves[k] for k in own), *both], tried,
+                                                  base, charged)
+                        if not facts and not ended():  # not enough: the charged ones get their own decks after all
+                            rest = [k for k in range(len(moves)) if k not in own]
+                            done = dict(zip(own + rest, tried[:len(own)] + each([single[k] for k in rest])))
+                            tried = [done[k] for k in range(len(moves))]
+                    if not facts and not ended():
+                        facts = within_the_margin(start, at, targets, step, moves, tried, base)
                     if ended():
                         return finish(ended())
                     if facts:
