@@ -3044,15 +3044,18 @@ def stage_nodes(devices, pin, power, ground):
 
 
 def unity_gain_points(xs, ys, vdd):
-    """(VIL, VIH) of a full-swing transfer curve, swept either way: the outermost inputs where
-    |gain| = 1."""
+    """(VIL, VIH) of a full-swing transfer curve, swept either way: the last sweep points outside the
+    outermost inputs where |gain| reaches 1. The first point inside gives up to one step too much margin; a
+    straight line between the two still passed the crossing at 62 of 1,196 gf180mcuD receiver margins. Never the
+    end of the sweep itself: a margin of zero would read as no margin."""
     if len(xs) < 5 or abs(ys[0] - ys[-1]) < 0.8 * vdd:
         return None
     gains = [(ys[i + 1] - ys[i - 1]) / (xs[i + 1] - xs[i - 1]) for i in range(1, len(xs) - 1)]
-    steep = [xs[i] for i, gain in enumerate(gains, 1) if abs(gain) >= 1]
+    steep = [i for i, gain in enumerate(gains, 1) if abs(gain) >= 1]
     if not steep:
         return None
-    return min(steep), max(steep)
+    ends = xs[max(steep[0] - 1, 1)], xs[min(steep[-1] + 1, len(xs) - 2)]
+    return min(ends), max(ends)
 
 
 def _names_pin(expr, pin_name):
@@ -3125,7 +3128,7 @@ def first_step_jump(xs, ys):
 
 
 def characterize(libs, cells_path, models_path, devices, receivers, drivers, power, ground,
-                 directory, run, cwd, *, points=400, vector_limit=256):
+                 directory, run, cwd, *, points=4000, vector_limit=256):
     """One ngspice deck: DC transfer curves of every receiver pin (all other-input vectors) and
     the DC output characteristic of every driver without a timing arc."""
     directory = Path(directory)
@@ -3190,11 +3193,12 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
     waves = {"up": directory / "dc.txt", "down": directory / "dc_down.txt"}
     vectors = [f"v({p})" for p in probes]
     deck = directory / "dc.sp"
+    step = vdd / points  # half a step past the end: the summed steps may round past it, and ngspice then drops that point
     deck.write_text("\n".join(lines) + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=7\n"
-                    f"dc VIN 0 {vdd} {vdd / points:.9g}\n"
+                    f"dc VIN 0 {vdd + step / 2:.9g} {step:.9g}\n"
                     f"let vibeic_sample = vector(length({vectors[0]}))\n"
                     f"wrdata {waves['up']} " + " ".join(vectors) + " vibeic_sample\n"
-                    f"dc VIN {vdd} 0 {-vdd / points:.9g}\n"
+                    f"dc VIN {vdd} {-step / 2:.9g} {-step:.9g}\n"
                     f"let vibeic_sample = vector(length({vectors[0]}))\n"
                     f"wrdata {waves['down']} " + " ".join(vectors) + " vibeic_sample\n.endc\n.end\n")
     for wave in waves.values():
