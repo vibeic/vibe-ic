@@ -14,12 +14,14 @@ such a case decide() searches the legal alignments with the plugin's own transis
            left out is recorded): a sweep moves one aggressor at a time by a step both ways; then the best legal deck
            is taken among the single moves, all improving moves together, and every aggressor at the peak of the
            parabola through its three levels (whole and half way). It ends when a whole sweep of the finest step raises
-           nothing. The residual is the largest change of a receiver's level within that last sweep.
+           nothing; the residual is then the largest change of a receiver's level within that last sweep. It also ends
+           after a sweep of the coarse step whose own decks leave no room for a peak that matters (allowance(), which is
+           then the residual): highest level + alignment guard + numerics band + allowance is within every margin.
 
 A deck stands for the alignment it aims at only when its own crossings land there within the finest step; otherwise it
 runs again with its measured crossing errors removed. An incomplete deck ends the search without a verdict.
 
-PASS: every climb converged, and highest legal level + declared alignment guard + residual is within
+PASS: every climb ended in one of these ways, and highest legal level + declared alignment guard + residual is within
 every margin. FAIL: a deck the decision's own legality test accepts is above a margin. Otherwise NOT_MEASURED.
 A search, like the four samples, is a calibrated method and not a proof. No margin or guard is set here.
 
@@ -38,7 +40,7 @@ STEPS_S = (16e-12, 4e-12)
 #: Aggressors moved: linear contribution within the window at the start's instant at least this share of the total (for
 #: the edges-together start, which has no linear instant: highest linear response at any time at least this share).
 ACTIVE_SHARE = 0.01
-#: A parabola's peak is trusted this many steps away.
+#: A parabola's peak is trusted this many steps away; a side without one is moved this far (allowance()).
 REACH_STEPS = 4
 #: Two linear peaks of one receiver closer in time than this are one start, the higher one.
 START_SEPARATION_S = 0.5e-9
@@ -86,6 +88,97 @@ def _miss(crossings, spans, period):
         return 0.0 if x <= width[a] else min(x - width[a], period - x)
     return min(max(outside(t, a) for a in spans)
                for t in [*lows.values(), *((lows[a] + width[a]) % period for a in spans)])
+
+
+def _parabola(points):
+    """(bend, peak move or None) of the parabola through three (move, level); bend < 0 has a peak."""
+    (a, x), (b, y), (c, z) = points
+    bend = ((z - y) / (c - b) - (y - x) / (b - a)) / (c - a)
+    slope = (y - x) / (b - a) - bend * (a + b)
+    return bend, -slope / (2 * bend) if bend < 0 else None
+
+
+def allowance(at, sweep, edges, highest):
+    """What a climb could still gain on one receiver after a complete sweep of the coarse step: {"volts", "moves":
+    {aggressor: where its gain is expected}, "open": {(aggressor, side) without a peak in sight}}, or None where the
+    sweep does not point to a near peak. Moves are in steps from the climb's alignment, whose level is `at`; sweep:
+    {aggressor: {move: level}}; edges: {aggressor: (move to its window's start, to its end)}; highest: this is the
+    receiver whose level the climb raises.
+
+    Each aggressor gains at most what its own levels show: the peak of the parabola through its highest level and the
+    levels on both sides, or beyond its last level a peak within REACH_STEPS. A side without such a peak is open: it is
+    taken to rise on to the window's edge, along its parabola where that bends down, else straight.
+    Together they gain, to first order and whatever their cross terms, at most the sum of slope x distance where the
+    level is concave: every aggressor with a peak counts at least its slope over the farthest such peak, one step or
+    more. The sum is never less than the largest change a single step made. All aggressors together must bend down to a
+    peak within REACH_STEPS."""
+    slopes = bends = straight = 0.0
+    distance, peaked, moves, open_sides = 1.0, [], {}, set()
+    for a, levels in sweep.items():
+        points = sorted({0.0: at, **levels}.items())
+        k = [move for move, _ in points].index(0.0)
+        if 0 < k < len(points) - 1:
+            bend, _ = _parabola(points[k - 1:k + 2])
+            slope = abs((points[k + 1][1] - at) / points[k + 1][0] - bend * points[k + 1][0])
+            bends -= 2 * bend
+        else:
+            slope = max([0.0, *((level - at) / abs(move) for move, level in points if move and abs(move) <= 1.001)])
+        slopes += slope
+        top = max(range(len(points)), key=lambda i: points[i][1])
+        moves[a], gain, unseen = points[top][0], points[top][1] - at, 0.0
+        if 0 < top < len(points) - 1:
+            bend, peak = _parabola(points[top - 1:top + 2])
+            if peak is not None:
+                moves[a] = peak
+                gain -= bend * (peak - points[top][0]) ** 2
+        for side, (end, inner) in ((-1, points[:2]), (1, points[:-3:-1])):
+            edge = edges[a][side > 0]
+            if end[1] <= inner[1] or abs(edge - end[0]) < 1e-3:
+                continue  # it falls towards this side, or ends at the window's edge
+            rise = (end[1] - inner[1]) / abs(end[0] - inner[0])
+            bend, peak = _parabola(points[:3] if side < 0 else points[-3:]) if len(points) > 2 else (0.0, None)
+            stop = edge if peak is None or abs(peak) > abs(edge) else peak
+            if peak is None:
+                beyond = end[1] - at + rise * abs(edge - end[0])
+            else:
+                beyond = end[1] - at + bend * ((stop - peak) ** 2 - (end[0] - peak) ** 2)
+            if abs(stop) <= REACH_STEPS:
+                if beyond > gain:
+                    moves[a], gain = stop, beyond
+            else:
+                open_sides.add((a, side))
+                if beyond > unseen:
+                    unseen, moves[a] = beyond, side * float(REACH_STEPS)
+        if unseen:
+            straight += max(unseen, gain)
+        else:
+            peaked.append((slope, gain))
+            distance = max(distance, abs(moves[a]))
+    if highest and slopes > bends * REACH_STEPS:
+        return None
+    largest = max(abs(level - at) for levels in sweep.values() for move, level in levels.items() if abs(move) <= 1.001)
+    return {"volts": max(largest, straight + sum(max(slope * distance, gain) for slope, gain in peaked)),
+            "moves": moves, "open": open_sides}
+
+
+def _reaches(start, targets, step):
+    """{aggressor: (lowest, highest move)} in steps: to its window's edges, and _relative() to the others, which adds
+    what the one with the most room can move the other way."""
+    edges = {a: ((low - targets[a]) / step, (high - targets[a]) / step) for a, (low, high) in
+             start["range"].items()}
+    return edges, {a: (low - max([0.0, *(e[1] for b, e in edges.items() if b != a)]),
+                       high + max([0.0, *(-e[0] for b, e in edges.items() if b != a)]))
+                   for a, (low, high) in edges.items()}
+
+
+def _relative(start, targets, aims):
+    """`targets` with the aggressors of `aims` there. What an aim lies beyond its window's edge, all the others move
+    the other way, each up to its own edge: only the distances between crossings count, so a peak an aggressor
+    cannot reach may be reached by the others together, which no single move of theirs shows."""
+    aims, ranges = {**targets, **aims}, start["range"]
+    back = (max([0.0, *(aims[a] - high for a, (_, high) in ranges.items())])
+            + min([0.0, *(aims[a] - low for a, (low, _) in ranges.items())]))
+    return {**aims, **{a: min(max(aims[a] - back, low), high) for a, (low, high) in ranges.items()}}
 
 
 def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
@@ -243,12 +336,14 @@ class Journal:
                       "crossings_s": result["aggressor_crossings_s"]})
 
 
-def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=(), journal=None, each=None):
+def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=(), journal=None, each=None,
+           band=None):
     """Search from `begin` (starts()): {"verdict", "why", "level_v", "residual_v", "result": the deciding deck's full
     native result, "best": its highest alignments as starts, "decks", "journal_decks", ...}.
     simulate(offsets, shifts) runs one deck; legal(result) is the decision's own legality test; `samples` are the
     decision's own (offsets, result), which count like any deck of the search where they lie inside the box; `each`
-    runs a list of independent calls and returns their results in order."""
+    runs a list of independent calls and returns their results in order; `band`(margin) is the error band of the
+    numerics (V), without which no climb ends before its finest step."""
     margins = {f"{r['inst']}/{r['pin']}": r["margin_v"] for r in case["receivers"]}
     guard = max(glitch._align_guard(guards, m) / m for m in margins.values())
     each = each or (lambda calls: [call() for call in calls])
@@ -310,9 +405,77 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         levels = result.get("receivers_level_v") or {}
         return result if all(abs(levels.get(k, math.inf) - entry["levels"][k]) <= NOISE_V for k in margins) else None
 
-    def climb(start, at):
-        """(why it did not converge or "", {receiver: largest level change in the last sweep}, sweeps, end ratio)."""
-        targets, sweeps = start["targets"], 0
+    def room(change):
+        """The least any receiver keeps to its margin above highest level + guard + band + `change`."""
+        inside = [d for d in decks if d["inside"] or d["legal"]]
+        return min(m - max(d["levels"][k] for d in inside) - glitch._align_guard(guards, m) - band(m) - change[k]
+                   for k, m in margins.items())
+
+    def within_the_margin(start, at, targets, step, moves, tried, base):
+        """After a complete coarse sweep: the facts that end the climb when nothing it could still reach matters, else
+        None. The sweep's decks are compared with `base`, the alignment itself under the sweep's own crossing errors.
+        Where only sides without a peak in sight keep the allowance too large, each is moved REACH_STEPS to show it.
+        One more deck moves every aggressor at once to where its gain is expected (an open side: REACH_STEPS); it must
+        stay within the allowance. Where a window's edge cuts an aggressor's move, _relative() makes it; the
+        allowance is taken with and without such decks, and the larger one counts."""
+        lead = max(margins, key=lambda k: base["levels"][k] / margins[k])
+        edges, wide = _reaches(start, targets, step)
+
+        def allowed(reach):
+            views = []
+            for limits in (edges, wide):
+                sweep = {}
+                for (a, v), d in zip(moves, tried):
+                    move = (v - targets[a]) / step
+                    if limits[a][0] - 1e-3 <= move <= limits[a][1] + 1e-3:
+                        sweep.setdefault(a, {})[move] = d["levels"]
+                limits = {a: (max(low, -reach), min(high, reach)) for a, (low, high) in limits.items()}
+                views.append({k: allowance(base["levels"][k], {a: {move: levels[k] for move, levels in sides.items()}
+                                                               for a, sides in sweep.items()}, limits, k == lead)
+                              for k in margins})
+            if not all(all(view.values()) for view in views):
+                return None
+            return {k: {"volts": max(view[k]["volts"] for view in views), "moves": views[1][k]["moves"],
+                        "open": views[0][k]["open"] | views[1][k]["open"]} for k in margins}
+
+        def fits(found):
+            return found and room({k: v["volts"] for k, v in found.items()}) >= 0
+        if not all(d["landed"] for d in [base, *tried]):
+            return None
+        found = allowed(math.inf)
+        if found and not fits(found) and fits(allowed(REACH_STEPS)):
+            more = [(a, targets[a] + min(max(side * REACH_STEPS, wide[a][0]), wide[a][1]) * step) for a, side in sorted(
+                set().union(*(v["open"] for v in found.values())))]
+            moves = moves + more
+            tried = tried + each([lambda a=a, v=v: deck(start, _relative(start, targets, {a: v}), at["error"])
+                                  for a, v in more])
+            if ended() or not all(d["landed"] for d in tried):
+                return None
+            found = allowed(math.inf)
+        if not fits(found):
+            return None
+        change = {k: v["volts"] for k, v in found.items()}
+        joint = _relative(start, targets, {a: targets[a] + move * step for a, move in found[lead]["moves"].items()})
+        check = deck(start, joint, at["error"])
+        if ended() or not check["landed"] or room(change) < 0 or any(
+                check["levels"][k] > base["levels"][k] + change[k] for k in margins):
+            return None
+        return {"allowance_v": change, "end": max(d["ratio"] for d in [at, base, check, *tried]),
+                "top": max([base, check, *tried], key=lambda d: d["ratio"]), "level_v": base["levels"],
+                "joint": {"moves_s": {a: v - targets[a] for a, v in joint.items()
+                                      if a in start["range"]}, "level_v": check["levels"]},
+                # past_window_s: the part of the move that the others made, the other way (_relative()).
+                "sweep": [{"aggressor": a, "move_s": v - targets[a], "level_v": d["levels"],
+                           "past_window_s": v - min(max(v, start["range"][a][0]), start["range"][a][1])}
+                          for (a, v), d in zip(moves, tried)]}
+
+    def climb(start, at, early=True):
+        """{"why": why it did not converge or "", "change": {receiver: largest level change in the last sweep, or the
+        allowance}, "sweeps", "end": end ratio, "early": within_the_margin()'s facts or None}."""
+        targets, sweeps, early = start["targets"], 0, early and band is not None
+
+        def finish(why, change=(), end=None, facts=None):
+            return {"why": why, "change": dict(change), "sweeps": sweeps, "end": end or at["ratio"], "early": facts}
         for step in STEPS_S:
             while True:
                 moves = []
@@ -322,10 +485,28 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                         if abs(value - targets[a]) > 1e-15:
                             moves.append((a, value))
                 error = at["error"]
-                tried = each([lambda a=a, v=v: deck(start, {**targets, a: v}, error) for a, v in moves])
+                stops = early and step == STEPS_S[0] and room(dict.fromkeys(margins, 0.0)) >= 0
+                edges, wide = _reaches(start, targets, step)
+                aims = [(a, min(max(sign, wide[a][0]), wide[a][1])) for a in edges for sign in (1, -1)]
+                beyond = [(a, targets[a] + move * step) for a, move in aims
+                          if stops and not edges[a][0] - 1e-3 <= move <= edges[a][1] + 1e-3]
+                tried = each([*(lambda a=a, v=v: deck(start, {**targets, a: v}, error) for a, v in moves),
+                              *(lambda a=a, v=v: deck(start, _relative(start, targets, {a: v}), error)
+                                for a, v in beyond),
+                              *([lambda: deck(start, targets, error)] if stops else [])])
                 sweeps += 1
                 if ended():
-                    return ended(), {}, sweeps, at["ratio"]
+                    return finish(ended())
+                if stops:
+                    base = tried.pop()
+                    facts = within_the_margin(start, at, targets, step, moves + beyond, tried, base)
+                    tried = tried[:len(moves)]
+                    if ended():
+                        return finish(ended())
+                    if facts:
+                        return finish("", facts["allowance_v"], facts["end"], facts)
+                    if base["landed"] and base["ratio"] > at["ratio"]:
+                        at = base  # the same alignment, nearer its aim
                 better = [(a, v, d) for (a, v), d in zip(moves, tried) if d["landed"]
                           and d["ratio"] - at["ratio"] > NOISE_V / max(margins.values())]
                 if not better:
@@ -352,12 +533,12 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                     [lambda move=move: deck(start, {**targets, **move}, error) for move in steps]))
                     if d["landed"]]
                 if ended():
-                    return ended(), {}, sweeps, at["ratio"]
+                    return finish(ended())
                 move, best = max(options, key=lambda option: option[1]["ratio"])
                 targets, at = {**targets, **move}, best
         lost = "" if all(d["landed"] for d in tried) else "a neighbour in a search's last sweep did not land on its aim"
         change = {k: max([abs(d["levels"][k] - at["levels"][k]) for d in tried], default=0.0) for k in margins}
-        return lost, change, sweeps, at["ratio"]
+        return finish(lost, change)
 
     def ended():
         """Why the search stops at once: a violation decides, an incomplete deck leaves it undecided."""
@@ -371,7 +552,15 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         firsts = each([lambda s=s: deck(s, s["targets"], {}) for s in begin])
         if ended():
             return None, ended(), {}
-        residual, sweeps, climbed = dict.fromkeys(margins, 0.0), 0, []
+        climbed, ends, sweeps = [], [], 0  # (start, end ratio) and climb()'s record of every climb
+
+        def again(start, at, **options):
+            nonlocal sweeps
+            ended_by = climb(start, at, **options)
+            sweeps += ended_by["sweeps"]
+            climbed.append((start, ended_by["end"]))
+            ends.append(ended_by)
+            return ended_by["why"]
         for start, at in sorted(zip(begin, firsts), key=lambda pair: -pair[1]["ratio"]):
             # The same linear peak seen from several receivers gives starts a few picoseconds apart, and every deck
             # judges every receiver: the one whose deck is highest is climbed.
@@ -387,25 +576,31 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 continue
             if not at["landed"]:
                 return None, "a start alignment's own crossings stayed off their aim", {}
-            why, change, count, end = climb(start, at)
-            sweeps += count
-            climbed.append((start, end))
-            if why:
+            if why := again(start, at):
                 return None, why, {}
-            residual = {k: max(residual[k], change[k]) for k in margins}
         # The highest level must be where a climb ended, not a deck met on the way (one off its aim) nor a decision
         # sample. Each further climb ends no lower than the deck it starts from.
-        while (top := max((d for d in decks if d["inside"] or d["legal"]), key=lambda d: d["ratio"]))["ratio"] > max(
-                end for _, end in climbed) + NOISE_V / max(margins.values()):
-            if "start" not in top:
-                return None, "a decision sample inside the box is higher than every climb's end", {}
-            why, change, count, end = climb(top["start"], top)
-            sweeps += count
-            climbed.append((top["start"], end))
+        while True:
+            top = max((d for d in decks if d["inside"] or d["legal"]), key=lambda d: d["ratio"])
+            if top["ratio"] > max(end for _, end in climbed) + NOISE_V / max(margins.values()):
+                if "start" not in top:
+                    return None, "a decision sample inside the box is higher than every climb's end", {}
+                why = again(top["start"], top)
+            else:
+                # A climb that ended early did so against the highest level of that moment: where a later climb went
+                # higher and its allowance no longer fits, it goes on to the finest step.
+                late = next((e for e in ends if e["early"] and room(e["change"]) < 0), None)
+                if late is None:
+                    break
+                ends.remove(late)
+                why = again(late["early"]["top"]["start"], late["early"]["top"], early=False)
             if why:
                 return None, why, {}
-            residual = {k: max(residual[k], change[k]) for k in margins}
-        return residual, "", {"sweeps": sweeps, "climbs": len(climbed)}
+        residual = {k: max(e["change"][k] for e in ends) for k in margins}
+        return residual, "", {"sweeps": sweeps, "climbs": len(climbed), "climb_ends": [
+            {"rule": "within the margin after a coarse sweep",
+             **{k: v for k, v in e["early"].items() if k not in ("top", "end")}} if e["early"] else
+            {"rule": "a sweep of the finest step raised nothing", "residual_v": e["change"]} for e in ends]}
 
     for offsets, result in samples:
         graded(offsets, result)
