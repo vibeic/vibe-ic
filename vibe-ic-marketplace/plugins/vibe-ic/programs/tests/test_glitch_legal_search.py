@@ -56,7 +56,8 @@ class Circuit:
                 "passes": [{"attempt": "aligned", "retry": False, "reused_probe": False}]}
 
 
-def _run(margin, circuit=None, legal=None, slews=None, journal=None, samples=(), band=None):
+def _run(margin, circuit=None, legal=None, slews=None, journal=None, samples=(), band=None,
+         charge=False):
     case, slews = _case(margin), slews or _slews()
     spans, why = search.box(case, SPEF, slews)
     assert spans, why
@@ -64,7 +65,8 @@ def _run(margin, circuit=None, legal=None, slews=None, journal=None, samples=(),
     begin, _ = search.starts(case, SPEF, *spans, (h, DT, LAG), GUARDS)
     legal = legal or glitch._legality(case, SPEF, slews)[0]
     return search.decide(case, *spans, begin, circuit or Circuit(), {}, legal, GUARDS, samples, journal,
-                         band=band)
+                         band=band, droop=(lambda start, targets: search.droops(start, targets, (h, DT, LAG),
+                                                                                case["receivers"])) if charge else None)
 
 
 def _exhaustive():
@@ -740,3 +742,86 @@ def test_a_move_past_a_window_is_made_by_the_others_the_other_way():
     edges, wide = search._reaches(start, at, 1.0)
     assert edges == start["range"]
     assert wide == {"a": (-14.0, 18.0), "b": (-12.0, 18.0), "c": (-18.0, 7.0)}  # own room and the most of another's
+
+
+def test_a_droop_is_what_a_displaced_peak_can_cost_an_aggressor():
+    responses = {net: {"r": _response(k)} for k, net in enumerate("ab")}, DT, LAG
+    targets = {"a": LAG["a"] - 160e-12, "b": LAG["b"] - 200e-12}  # both responses peak at the same instant
+    receivers, wide = _case(1.0)["receivers"], (-1e-9, 1e-9)
+    found = search.droops({"range": {"a": wide, "b": wide}}, targets, responses, receivers)
+    for net, peak in (("a", 0.3), ("b", 0.26)):
+        assert found[net]["u1/A"] == pytest.approx(peak * (1 - math.exp(-(64 / 120) ** 2)), rel=0.01)
+    # 100 ps from its peak it can win that back too, unless its window keeps it farther away than the others can move.
+    late = {**targets, "a": targets["a"] + 100e-12}
+    found = search.droops({"range": {"a": wide, "b": wide}}, late, responses, receivers)
+    assert found["a"]["u1/A"] > 0.3 * (1 - math.exp(-(100 / 120) ** 2))
+    held = search.droops({"range": {"a": (late["a"], 1e-9), "b": wide}}, late, responses, receivers)
+    assert held["a"]["u1/A"] <= found["a"]["u1/A"]
+    # An aggressor that drives an IO pad cell keeps its own decks: its linear response is no upper bound.
+    assert search.droops({"range": {"a": wide, "b": wide}}, late, responses, receivers, ["a"]) == {"b": found["b"]}
+
+
+def test_weak_aggressors_are_charged_their_droop_instead_of_being_moved():
+    top, swept, found = _exhaustive(), _run(10.0, band=BAND), _run(10.0, band=BAND, charge=True)
+    assert found["verdict"] == swept["verdict"] == "PASS" and all(_rules(found))
+    assert found["decks"] < swept["decks"]
+    assert found["level_v"]["u1/A"] + found["residual_v"]["u1/A"] >= max(top, swept["level_v"]["u1/A"])
+    for end in found["climb_ends"]:
+        moved = {d["aggressor"] for d in end["sweep"]}
+        assert not moved & end["charged_v"].keys()
+        if end["charged_v"]:
+            assert search.TOGETHER in moved
+            assert end["allowance_v"]["u1/A"] >= sum(v["u1/A"] for v in end["charged_v"].values())
+    assert any(end["charged_v"] for end in found["climb_ends"])
+    for share in (0.7, 0.8, 0.88, 0.91, 0.925, 0.95, 1.01):
+        assert _run(top / share, band=BAND, charge=True)["verdict"] == _run(top / share, band=BAND)["verdict"]
+
+
+def _charged(weak, droop, margin=1.0, slip=False):
+    """decide() on a strong aggressor s and four weak ones, 1 V margin, windows of 900 ps both ways; each weak one is
+    charged `droop` V. weak(k, x): what weak k adds at x ps from its linear peak."""
+    nets, count = ["s", "w0", "w1", "w2", "w3"], []
+    spans = {**{net: (4.1e-9, 5.9e-9) for net in nets}, "r": (4.99e-9, 5.01e-9)}
+
+    def deck(offsets, shifts):
+        count.append(offsets)
+        x = {net: 1e12 * offsets[net] for net in nets}
+        crossings = {net: 5e-9 + value for net, value in offsets.items()}
+        if slip and all(abs(x[f"w{k}"]) > 8 for k in range(4)):  # the common deck never lands
+            crossings["w2"] += 6e-12 * (-1) ** len(count)
+        level = 0.55 - 1e-5 * x["s"] ** 2 + sum(weak(k, x[f"w{k}"]) for k in range(4))
+        return {"receivers_level_v": {"u/A": level}, "receivers_v": {}, "aggressor_crossings_s": crossings,
+                "passes": []}
+    start = {"targets": dict.fromkeys(spans, 0.0), "range": {net: (-899e-12, 899e-12) for net in nets}, "always": True}
+    found = search.decide(
+        {"receivers": [{"inst": "u", "pin": "A", "margin_v": margin}]}, spans, PERIOD, [start], deck, {},
+        lambda result: glitch._windows_admit(spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, band=BAND,
+        droop=lambda start, targets: {net: {"u/A": 0.5 if net == "s" else droop} for net in start["range"]})
+    return found
+
+
+def test_charged_aggressors_at_their_peaks_are_moved_together():
+    found = _charged(lambda k, x: 0.05 - 5e-6 * x * x, 0.02)
+    end = found["climb_ends"][0]
+    assert found["verdict"] == "PASS" and sorted(end["charged_v"]) == ["w0", "w1", "w2", "w3"]
+    assert [d["aggressor"] for d in end["sweep"]] == ["s"] * 2 + [search.TOGETHER] * 4
+    # start, s both ways, the four together a step and four steps both ways, the alignment again, the joint deck
+    assert found["decks"] == 9 and found["residual_v"]["u/A"] >= 4 * 0.02
+
+
+@pytest.mark.parametrize("far", [
+    lambda x: 0.35 * math.exp(-((x - 100) / 60) ** 2),  # its native peak is 100 ps from the linear one
+    lambda x: 0.35 * math.exp(-((x + 160) / 90) ** 2),  # one step shows less than the others' falls bend back
+    lambda x: 0.35 * math.exp(-((x - 100) / 28) ** 2)])  # one step gains 0.05 mV, far below the others' falls
+def test_a_charged_aggressor_whose_native_peak_is_far_from_the_linear_one_does_not_pass(far):
+    found = _charged(lambda k, x: far(x) if k == 2 else 0.05 - 5e-6 * x * x, 0.02)
+    assert found["verdict"] == "FAIL"
+
+
+def test_where_the_charge_does_not_fit_or_its_deck_does_not_land_every_aggressor_is_moved():
+    def weak(k, x):
+        return 0.05 - 5e-6 * x * x
+    for found in (_charged(weak, 0.2), _charged(weak, 0.02, slip=True)):
+        end = found["climb_ends"][0]
+        assert found["verdict"] == "PASS" and not end["charged_v"]
+        assert {d["aggressor"] for d in end["sweep"]} == {"s", "w0", "w1", "w2", "w3"}
