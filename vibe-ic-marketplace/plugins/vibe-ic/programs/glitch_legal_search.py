@@ -8,9 +8,10 @@ such a case decide() searches the legal alignments with the plugin's own transis
            decision also counts as legal, widened on both sides by the constraints' clock uncertainty. It contains every
            alignment the decision calls legal, so a PASS over it holds over those;
   starts   the linear screen's highest legal alignments, and the legal alignment with the most edges together;
-  ascent   from the highest starts: move one aggressor at a time by STEPS_S, take the best legal move (or all improving
-           moves together when that is higher), until a whole sweep of the finest step raises nothing. The residual is
-           the largest change of a receiver's level within that last sweep.
+  ascent   from the highest starts: a sweep moves one aggressor at a time by a step both ways; then the best legal deck
+           is taken among the single moves, all improving moves together, and every aggressor at the peak of the
+           parabola through its three levels (whole and half way). It ends when a whole sweep of the finest step raises
+           nothing. The residual is the largest change of a receiver's level within that last sweep.
 
 PASS: every start worth searching converged, and highest legal level + declared alignment guard + residual is within
 every margin. FAIL: a deck the decision's own legality test accepts is above a margin. Otherwise NOT_MEASURED.
@@ -28,8 +29,11 @@ import glitch_noise as glitch
 
 #: Search steps: a coarse ascent, then the fine one whose last sweep gives the residual.
 STEPS_S = (16e-12, 4e-12)
-#: Aggressors moved: linear contribution within the window at the start's instant at least this share of the total.
+#: Aggressors moved: linear contribution within the window at the start's instant at least this share of the total (for
+#: the edges-together start, which has no linear instant: highest linear response at any time at least this share).
 ACTIVE_SHARE = 0.01
+#: A parabola's peak is trusted this many steps away.
+REACH_STEPS = 4
 #: Linear local maxima within this share of the highest are starts; two are distinct when this far apart in time.
 START_SHARE, START_SEPARATION_S = 0.10, 0.5e-9
 #: Starts whose own deck is within this share of the highest start deck are searched (the edges-together one always).
@@ -160,7 +164,8 @@ def starts(case, spef, spans, period, responses):
         if chosen is None or (len(members), pairs) > (len(chosen[1]), chosen[2]):
             chosen = t, members, pairs
     instant = chosen[0] + edge / 2
-    moved = list(dict.fromkeys([*chosen[1], *(out[0]["range"] if out else ())]))
+    strong = {a for a in aggs for node in totals if cut[a, node].max() >= ACTIVE_SHARE * highest[node]}
+    moved = list(dict.fromkeys([*(a for a in chosen[1] if a in strong), *(out[0]["range"] if out else ())]))
     out.append(start(instant, {a: into_window(a, instant, 0.0) for a in aggs}, moved, True))
     return out
 
@@ -293,18 +298,31 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                           and d["ratio"] - at["ratio"] > NOISE_V / max(margins.values())]
                 if not better:
                     break
-                per_net = {}
-                for a, v, d in better:
-                    if a not in per_net or d["ratio"] > per_net[a][1]["ratio"]:
-                        per_net[a] = v, d
-                a, v, best = max(better, key=lambda move: move[2]["ratio"])
-                step_to = {a: v}
-                if len(per_net) > 1:
-                    joint = {a: v for a, (v, _) in per_net.items()}
-                    both = deck({**targets, **joint}, error)
-                    if both["ratio"] is not None and both["inside"] and both["ratio"] > best["ratio"]:
-                        step_to, best = joint, both
-                targets, at = {**targets, **step_to}, best
+                level = {}
+                for (a, v), d in zip(moves, tried):
+                    if d["ratio"] is not None and d["inside"]:
+                        level.setdefault(a, {})[v > targets[a]] = v, d["ratio"]
+                joint, peak = {}, {}
+                for a, sides in level.items():
+                    v, ratio = max(sides.values(), key=lambda side: side[1])
+                    if ratio - at["ratio"] > NOISE_V / max(margins.values()):
+                        joint[a] = peak[a] = v
+                    if len(sides) == 2:
+                        (up, high), (down, low) = sides[True], sides[False]
+                        bend = 2 * at["ratio"] - high - low
+                        if bend > 0 and abs(up + down - 2 * targets[a]) < 1e-15:
+                            shift = step * max(-REACH_STEPS, min(REACH_STEPS, (high - low) / (2 * bend)))
+                            peak[a] = min(max(targets[a] + shift, start["range"][a][0]), start["range"][a][1])
+                together = [joint, peak, {a: (targets[a] + v) / 2 for a, v in peak.items()}]
+                steps = [move for k, move in enumerate(together) if len(move) > 1 and move not in together[:k]]
+                options = [({a: v}, d) for a, v, d in better]
+                options += [(move, d) for move, d in zip(steps, each(
+                    [lambda move=move: deck({**targets, **move}, error) for move in steps]))
+                    if d["ratio"] is not None and d["inside"]]
+                if violation():
+                    return False, {}, sweeps, at["ratio"]
+                move, best = max(options, key=lambda option: option[1]["ratio"])
+                targets, at = {**targets, **move}, best
         complete = all(d["ratio"] is not None for d in tried)
         return complete, {k: max([abs(d["levels"][k] - at["levels"][k]) for d in tried if d["ratio"] is not None],
                                  default=0.0) for k in margins}, sweeps, at["ratio"]
