@@ -27,7 +27,7 @@ limit of ours.
 from __future__ import annotations
 
 from bisect import bisect_right
-from contextlib import suppress
+from contextlib import contextmanager, nullcontext, suppress
 import functools
 import gzip
 import hashlib
@@ -2258,6 +2258,21 @@ def _offset_headroom(workers):
         return False
 
 
+#: ngspice threads of a deck that runs while workers of its range have nothing to do. The transistor models are
+#: evaluated in parallel; the waveforms are byte for byte those of one thread.
+LONE_DECK_THREADS = 4
+
+
+def _threaded_run(run, threads):
+    """`run` with its deck's `set num_threads` raised to `threads`."""
+    def threaded(argv, cwd, **options):
+        if threads > 1:
+            path = Path(argv[-1])
+            path.write_text(path.read_text().replace("\nset num_threads=1\n", f"\nset num_threads={threads}\n", 1))
+        return run(argv, cwd, **options)
+    return threaded
+
+
 def simulation_records(pending, simulate, workers, *, share_pool=False):
     """Run each pending case once, in descending bound/margin priority."""
     from collections import deque
@@ -2281,6 +2296,24 @@ def simulation_records(pending, simulate, workers, *, share_pool=False):
         future = pool.submit(fn)
         future.add_done_callback(lambda _: idle.release())
         return future
+
+    @contextmanager
+    def threads(decks=1):
+        """How many ngspice threads each of `decks` decks run side by side may take: idle workers beyond one per deck,
+        held until they end. Never fewer decks at once for it."""
+        held = 0
+        while held + 1 < min(workers, LONE_DECK_THREADS * decks) and idle.acquire(blocking=False):
+            held += 1
+        each = (held + 1) // decks
+        keep = (each - 1) * decks if each > 1 else 0
+        for _ in range(held - keep):
+            idle.release()
+        try:
+            yield max(1, each)
+        finally:
+            for _ in range(keep):
+                idle.release()
+    submit_idle.threads = threads
 
     def one(index, item):
         started = time.monotonic()
@@ -5654,10 +5687,15 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             if not retry:
                 numerics = {**numerics, "no_retry": True}
             place_w = root / "window"
+            def side_by_side(decks=1):
+                return submit_idle.threads(decks) if submit_idle else nullcontext(1)
+
             def original_aligned():
-                return simulate_case(case, spef, libs, cells_path, models, power, ground, ports,
-                                     root, run, place, slews, timing=timing, numerics=numerics,
-                                     **({"stop_probe": True} if distributed and len(case["aggressors"]) > 1 else {}))
+                with side_by_side() as threads:
+                    return simulate_case(case, spef, libs, cells_path, models, power, ground, ports,
+                                         root, _threaded_run(run, threads), place, slews, timing=timing,
+                                         numerics=numerics, **({"stop_probe": True} if distributed
+                                                               and len(case["aggressors"]) > 1 else {}))
             aligned = original_aligned()
             if retry and has_reduced_models and models != models_path and aligned.get("error"):
                 models = models_path
@@ -5668,10 +5706,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             # Overlap the independent full decks instead, using only idle shard workers.
             scheduled = []
 
-            def start_offset(offsets, shifts, name):
+            def start_offset(offsets, shifts, name, threads=1):
                 from functools import partial
                 extra = dict(deck_generation=0.0, ngspice=0.0, waveform_read=0.0)
-                future = submit_idle(partial(replay, root / name, partial(run, account=extra),
+                future = submit_idle(partial(replay, root / name, _threaded_run(partial(run, account=extra), threads),
                                              offsets, shifts, extra, numerics=numerics, model_path=models))
                 if future is not None:
                     scheduled.append((offsets, future, extra))
@@ -5683,19 +5721,24 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     for name, plan in _linear_offsets(screen, offsets):
                         if start_offset(plan, shifts, name) is None:
                             break
-                return replay(place_w, run, offsets, shifts, timing, numerics=numerics, model_path=models)
+                with side_by_side() as threads:
+                    return replay(place_w, _threaded_run(run, threads), offsets, shifts, timing, numerics=numerics,
+                                  model_path=models)
 
-            def final(offsets, shifts):
+            def final(offsets, shifts, threads=None):
                 for plan, future, _ in scheduled:
                     if plan == offsets:
                         return future.result()
-                return replay(place_w, run, offsets, shifts, timing, numerics=numerics, model_path=models)
+                with nullcontext(threads) if threads else side_by_side() as threads:
+                    return replay(place_w, _threaded_run(run, threads), offsets, shifts, timing, numerics=numerics,
+                                  model_path=models)
 
             def pair(first, last, shifts):
-                if start_offset(first, shifts, "window_all") is None:
-                    return None
-                last_result = final(last, shifts)
-                return final(first, shifts), last_result
+                with side_by_side(2) as threads:
+                    if start_offset(first, shifts, "window_all", threads) is None:
+                        return None
+                    last_result = final(last, shifts, threads)
+                    return final(first, shifts), last_result
 
             def search(legal, shifts, samples):
                 """glitch_legal_search on this tier's own decks, idle shard workers taking what they can."""
@@ -5710,12 +5753,15 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 if why:
                     return {"verdict": "NOT_MEASURED", "why": why, "retried": 0, "violation": False}
                 numbers, added = itertools.count(), threading.Lock()
+                batch = []  # ngspice threads per deck of the calls each() is running
                 root.mkdir(parents=True, exist_ok=True)
 
                 def legal_deck(offsets, shifts):
                     extra = dict(deck_generation=0.0, ngspice=0.0, waveform_read=0.0)
-                    with TemporaryDirectory(prefix=f"legal_{next(numbers):04d}_", dir=root) as place:
-                        result = replay(Path(place), lambda argv, cwd: run(argv, cwd, account=extra), offsets, shifts,
+                    with (TemporaryDirectory(prefix=f"legal_{next(numbers):04d}_", dir=root) as place,
+                          nullcontext(batch[0]) if batch else side_by_side() as threads):
+                        result = replay(Path(place), _threaded_run(
+                            lambda argv, cwd: run(argv, cwd, account=extra), threads), offsets, shifts,
                                         extra, numerics=numerics, model_path=models)
                     with added:
                         for key, elapsed in extra.items():
@@ -5723,6 +5769,16 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     return result
 
                 def each(calls):
+                    if not calls:
+                        return []
+                    with side_by_side(len(calls)) as threads:
+                        batch[:] = [threads]
+                        try:
+                            return run_each(calls)
+                        finally:
+                            batch.clear()
+
+                def run_each(calls):
                     waiting, results = list(enumerate(calls)), {}
                     futures = {}
                     try:
