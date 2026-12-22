@@ -429,14 +429,14 @@ def test_the_reference_numerics_never_pass_a_violation_the_candidate_search_met(
 
     def height(distance, numerics):
         if distance < -101 or 240 < distance < 260:
-            return 0.3  # the window centres
+            return 0.64 if reference == "lower" else 0.3  # the window centres
         if abs(distance) < 1e-6:  # every edge at once, outside the windows, holds the case back
             return 0.7 if reference == "samples_clear" and numerics == "2p" else 0.9
         x = distance + 40
         if x <= 110:
             return 0.6 + (x * 1e-4 if x < 0 else x * 2.5e-5 * (1 if numerics == "50p" else -1))
         ridge = 0.6 + min(1.06 * margin - 0.6, (x - 110) * 0.004)
-        return min(ridge, 0.75) if reference == "lower" and numerics == "2p" else ridge
+        return min(ridge, 0.65) if reference == "lower" and numerics == "2p" else ridge
 
     def simulate(case, *args, offsets=None, shifts=None, numerics=None, **kw):
         result = circuit(offsets or dict.fromkeys(NETS, 0.0), shifts)
