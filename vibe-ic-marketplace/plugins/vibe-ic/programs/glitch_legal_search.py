@@ -7,7 +7,8 @@ such a case decide() searches the legal alignments with the plugin's own transis
   box      each aggressor's arrival window, joined with its windows from the measured-capacitance OpenSTA runs that the
            decision also counts as legal, widened on both sides by the constraints' clock uncertainty. It contains every
            alignment the decision calls legal, so a PASS over it holds over those;
-  starts   every peak of the linear screen's legal alignments that the screen's own limit does not clear, the legal
+  starts   every peak of the linear screen's legal alignments that the screen's own limit does not clear (every peak
+           where an IO pad cell on a screened net keeps the screen from clearing anything), the legal
            alignment with the most edges together, and what a search under the candidate numerics found highest;
   ascent   from each start whose deck is not more than the alignment guard below the highest level climbed to (what is
            left out is recorded): a sweep moves one aggressor at a time by a step both ways; then the best legal deck
@@ -87,10 +88,11 @@ def _miss(crossings, spans, period):
                for t in [*lows.values(), *((lows[a] + width[a]) % period for a in spans)])
 
 
-def starts(case, spef, spans, period, responses, guards):
+def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
     """(start alignments, linear peaks left out). A start: {"targets": {aggressor: crossing relative to the instant},
     "range": {moved aggressor: (lowest, highest)}, "always": climb it whatever its own deck says, "unmoved_share": of
-    the linear total}. responses = the screen's (h {aggressor: {node: linear response}}, dt, lag)."""
+    the linear total}. responses = the screen's (h {aggressor: {node: linear response}}, dt, lag). Without `may_clear` (a
+    screened net drives an IO pad cell, where the screen may not clear a receiver) its limit leaves no peak out."""
     import numpy as np
     h, dt, lag = responses
     aggs = [a["net"] for a in case["aggressors"]]
@@ -136,16 +138,20 @@ def starts(case, spef, spans, period, responses, guards):
         around = glitch._sliding_window_max(np.roll(total, -apart), 2 * apart)
         linear = (total + tails[r["node"]]) / r["margin_v"]
         clear = linear * (1 + guards["g_screen"]) + glitch._screen_offset(guards, r["margin_v"]) / r["margin_v"] <= 1.0
-        peaks += [(float(linear[i]), r["node"], int(i)) for i in np.nonzero((total >= around) & ~clear)[0]]
         turns = np.nonzero(total != np.roll(total, 1))[0]  # one index per run of equal values
         tops = turns[(total[turns] > total[np.roll(turns, 1)]) & (total[turns] > total[np.roll(turns, -1)])]
+        kept = (total >= around) & ~clear
+        if not may_clear:
+            kept[[i for i in tops if total[i] >= max(around[i], ACTIVE_SHARE * total.max())]] = True
+        peaks += [(float(linear[i]), r["node"], int(i)) for i in np.nonzero(kept)[0]]
         name = f"{r['inst']}/{r['pin']}"
         left_out += [{"receiver": name, "instant_s": int(i) * dt, "linear": float(linear[i]),
                       "why": "within 0.5 ns of a higher peak"} for i in tops if not clear[i] and total[i] < around[i]]
-        low = [i for i in tops if clear[i]]
+        low = [i for i in tops if clear[i] and not kept[i]]
         if low:
             left_out.append({"receiver": name, "peaks": len(low), "linear": float(max(linear[i] for i in low)),
-                             "why": "cleared by the screen's own limit"})
+                             "why": "cleared by the screen's own limit" if may_clear else
+                             "within 0.5 ns of a higher peak, or under 1 % of the highest"})
     out, seen = [], []
     for _, node, i in sorted(peaks, key=lambda p: -p[0]):
         targets, within, contribution = {}, {}, {}
@@ -371,7 +377,9 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
             # judges every receiver: the one whose deck is highest is climbed.
             twin = any(all(abs(start["targets"][a] - other["targets"][a]) <= STEPS_S[0]
                            for a in {**start["range"], **other["range"]}) for other, _ in climbed)
-            low = not start["always"] and climbed and at["ratio"] < max(end for _, end in climbed) - guard
+            # A deck off its aim says nothing about this start, so only one that landed can be too low to climb.
+            low = (at["landed"] and not start["always"] and climbed
+                   and at["ratio"] < max(end for _, end in climbed) - guard)
             if twin or low:
                 skipped.append({"start": begin.index(start), "ratio": at["ratio"], "why":
                                 "one step from a climbed start" if twin else
@@ -382,6 +390,18 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
             why, change, count, end = climb(start, at)
             sweeps += count
             climbed.append((start, end))
+            if why:
+                return None, why, {}
+            residual = {k: max(residual[k], change[k]) for k in margins}
+        # The highest level must be where a climb ended, not a deck met on the way (one off its aim) nor a decision
+        # sample. Each further climb ends no lower than the deck it starts from.
+        while (top := max((d for d in decks if d["inside"] or d["legal"]), key=lambda d: d["ratio"]))["ratio"] > max(
+                end for _, end in climbed) + NOISE_V / max(margins.values()):
+            if "start" not in top:
+                return None, "a decision sample inside the box is higher than every climb's end", {}
+            why, change, count, end = climb(top["start"], top)
+            sweeps += count
+            climbed.append((top["start"], end))
             if why:
                 return None, why, {}
             residual = {k: max(residual[k], change[k]) for k in margins}

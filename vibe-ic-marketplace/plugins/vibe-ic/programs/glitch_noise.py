@@ -5736,7 +5736,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     results.update((index, future.result()) for index, future in futures.items())
                     return [results[index] for index in range(len(calls))]
 
-                begin, left_out = legal_search.starts(case, spef, *spans, responses[0], guards)
+                begin, left_out = legal_search.starts(case, spef, *spans, responses[0], guards,
+                                                      may_clear=not linear.get("io_sink_nets"))
                 begin += [start for found in earlier for start in found["best"]]
                 journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}")
                            if legal_journal is not None else None)

@@ -227,6 +227,69 @@ def test_a_start_is_left_out_only_when_its_deck_is_the_guard_below_a_climb_and_t
     assert skipped["start"] == 1 and skipped["ratio"] < 1 / 1.2 - 0.07
 
 
+def _on_a_line(level, error, begin, samples=()):
+    """decide() on two aggressors where only x = crossing of a - crossing of b counts: level(x in ps), a's crossing
+    error(offset of a, deck number), starts (x in ps, always), margin 1 V."""
+    spans, count = {"a": (1e-9, 3e-9), "b": (1.9e-9, 2.1e-9)}, []
+
+    def deck(offsets, shifts):
+        count.append(offsets)
+        crossings = {"a": 5e-9 + offsets["a"] + error(offsets["a"], len(count)), "b": 5e-9 + offsets["b"]}
+        return {"receivers_level_v": {"u/A": level((crossings["a"] - crossings["b"]) * 1e12)}, "receivers_v": {},
+                "aggressor_crossings_s": crossings, "passes": []}
+    case = {"receivers": [{"inst": "u", "pin": "A", "margin_v": 1.0}]}
+    starts = [{"targets": {"a": x * 1e-12, "b": 0.0}, "range": {"a": (-900e-12, 900e-12)}, "always": always}
+              for x, always in begin]
+    return search.decide(case, spans, PERIOD, starts, deck, {}, lambda result: glitch._windows_admit(
+        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples)
+
+
+def _second_hill(x):
+    return 0.80 - 1e-5 * abs(x) if abs(x) < 60 else min(1.02, 0.80 + 0.003 * (abs(x) - 60)) if x > 0 else 0.7
+
+
+def test_a_deck_off_its_aim_that_is_higher_than_every_climb_is_climbed_too():
+    # The first deck lands 90 ps away on the hill to 1.02 V; its corrected rerun climbs the 0.80 V one.
+    found = _on_a_line(_second_hill, lambda offset, number: 90e-12 if number == 1 else 0.0, [(0, True)])
+    assert found["verdict"] == "FAIL" and found["level_v"]["u/A"] > 1.0
+    low = _on_a_line(lambda x: 0.5 * _second_hill(x), lambda offset, number: 90e-12 if number == 1 else 0.0,
+                     [(0, True)])
+    assert low["verdict"] == "PASS" and low["climbs"] == 2 and low["level_v"]["u/A"] == pytest.approx(0.51)
+
+
+def test_a_decision_sample_higher_than_every_climb_never_decides_a_pass():
+    def run(at):
+        crossings = {"a": 5e-9 + at, "b": 5e-9}
+        sample = {"receivers_level_v": {"u/A": _second_hill(at * 1e12)}, "receivers_v": {}, "passes": [],
+                  "aggressor_crossings_s": crossings}
+        return _on_a_line(_second_hill, lambda offset, number: 0.0, [(0, True)], [({"a": at, "b": 0.0}, sample)])
+    assert run(20e-12)["verdict"] == "PASS"
+    found = run(100e-12)
+    assert found["verdict"] == "NOT_MEASURED" and "decision sample" in found["why"]
+
+
+def test_a_start_that_never_landed_is_not_skipped_as_low():
+    def level(x):
+        return 0.80 - 1e-5 * abs(x) if x < 300 else 1.02 - 0.004 * abs(x - 500) if abs(x - 500) < 110 else 0.5
+
+    def run(miss):
+        return _on_a_line(level, lambda offset, number: miss * (-1) ** number if offset > 3e-10 else 0.0,
+                          [(0, True), (500, False)])
+    assert run(0.0)["verdict"] == "FAIL"
+    found = run(140e-12)
+    assert found["verdict"] == "NOT_MEASURED" and "off their aim" in found["why"]
+
+
+def test_no_linear_peak_is_cleared_where_an_io_pad_cell_keeps_the_screen_from_clearing():
+    case = _case(10.0)
+    box, _ = search.box(case, SPEF, _slews())
+    responses = {net: {"r": _response(k)} for k, net in enumerate(NETS)}, DT, LAG
+    begin, left_out = search.starts(case, SPEF, *box, responses, GUARDS)
+    assert [s["always"] for s in begin] == [True] and left_out[0]["peaks"] == 3
+    begin, left_out = search.starts(case, SPEF, *box, responses, GUARDS, may_clear=False)
+    assert [set(s["range"]) for s in begin if not s["always"]] == [{"a", "b", "e"}, {"c"}, {"d"}] and not left_out
+
+
 def test_the_box_holds_every_window_the_decision_counts_as_legal():
     case = _case(1.0)
     wide = {**SPANS, "a": (2.5e-9, 3.1e-9)}
@@ -370,8 +433,8 @@ def test_the_candidate_numerics_count_the_search_residual_in_their_band():
         assert glitch.candidate_standard_b_decides(case, case["simulation"], two_stage, GUARD) is decides
 
 
-@pytest.mark.parametrize("bounded", [True, False])
-def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, monkeypatch, bounded):
+@pytest.mark.parametrize("bounded,pads", [(True, None), (False, None), (True, ["a"])])
+def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, monkeypatch, bounded, pads):
     spans = SPANS if bounded else {**SPANS, "c": None}
     circuit, numerics_seen = Circuit(), set()
     h = {net: {"r": _response(k)} for k, net in enumerate(NETS)}
@@ -387,7 +450,7 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
 
     def screen(*args, responses=None, **kw):
         responses.append((h, DT, LAG))
-        return {}
+        return {"io_sink_nets": pads} if pads else {}
     margin = 0.85  # every edge at once is above it, the windows keep them apart
     case = {**_case(margin), "bound_v": 2.0, "margin_v": margin, "endpoint_gaps": {"a": {}},
             "holding_ohm": 100, "holding_basis": glitch.HOLDING_LABEL}
@@ -413,6 +476,8 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
         assert case["verdict"] == "NOT_MEASURED" and not (tmp_path / "journal").exists()
         return
     assert case["verdict"] == "PASS" and result["numerics"] == "C2" and numerics_seen == {"50p"}
+    found = result["standard_b"]["legal_search"]  # with a pad cell the peaks of c and d are searched, not cleared
+    assert (found["starts"], bool(found["peaks_left_out"])) == ((4, False) if pads else (1, True))
     assert "C2 candidate band" in case["verdict_basis"]
     assert not list((tmp_path / "work").iterdir())
     done = len(circuit.decks)
