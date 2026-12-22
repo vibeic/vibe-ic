@@ -374,8 +374,11 @@ def run(project, directory, *, state, config, route=None) -> dict:
         return row
 
     jobs = [(p, c) for p in prepared for c in enumerate(bound.items())]
-    with ThreadPoolExecutor(max_workers=max(1, container_cpus())) as pool:
-        rows.extend(pool.map(simulate, jobs))
+    # One single-threaded vvp per job on the whole CPU grant, the longest pattern first; rows keep their order.
+    longest_first = sorted(range(len(jobs)), key=lambda i: (jobs[i][0][2] / "events.txt").stat().st_size, reverse=True)
+    with ThreadPoolExecutor(max_workers=max(1, container_cpus(thread_budget=False))) as pool:
+        started = {i: pool.submit(simulate, jobs[i]) for i in longest_first}
+        rows.extend(started[i].result() for i in range(len(jobs)))
     measured = [r for r in rows if r["status"] in ("PASS", "FAIL")]
     report = directory / "shipped_pattern_replay.json"
     report.write_text(json.dumps({"patterns": ate["patterns"], "not_converted": ate["not_converted"],
