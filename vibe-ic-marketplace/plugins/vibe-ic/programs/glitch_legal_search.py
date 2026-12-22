@@ -498,7 +498,8 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
 
         def allowed(reach):
             views = []
-            for limits in (edges, wide):
+            # A peak just beyond REACH_STEPS must not allow less than one just inside, which bounds the others' moves too.
+            for limits, reach in ((edges, reach), (wide, reach), (edges, REACH_STEPS), (wide, REACH_STEPS)):
                 sweep = {}
                 for (a, v), d in zip(moves, tried):
                     move = (v - origin[a]) / step
