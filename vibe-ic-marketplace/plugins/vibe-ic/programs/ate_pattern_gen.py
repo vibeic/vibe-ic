@@ -75,6 +75,17 @@ minus its `set_output_delay` (`sdc_constraints.bench_output_deadline`, the
 deadline the GLS bench samples at; an output without one is compared one
 tick before the edge). The header names each output's offset and basis.
 
+Response to a moved input: moving an input change to its arrival also delays
+what the outputs do because of it (a reset asserted between two clock edges
+clears them only once the tester drives it). When a strobe falls while a moved
+change is not driven yet, the compare expects what the pin can show then. If
+nothing the bench did since that change has reached the chip, that is the value
+from before it. If something else has (a clock edge, an unmoved input, another
+input with an earlier arrival) or an output changed with no stimulus of its
+own, the trace cannot tell what an output answered: a bit that changed since
+then is masked and every other bit is still compared. The header counts both
+per output under `moved_input_response`.
+
 Refusals are never silent: a port the trace does not carry, a scope the VCD
 does not declare, or a trace whose bytes no longer match the Step-5 record
 yields NO pattern for that case and a named reason.
@@ -99,6 +110,7 @@ import bisect
 import heapq
 from decimal import Decimal
 from fractions import Fraction
+from itertools import chain
 import json
 import sys
 from pathlib import Path
@@ -264,10 +276,12 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
                 timemap: Optional[Callable[[int], Fraction]] = None,
                 edges: Optional[List[int]] = None,
                 ties: Optional[Dict[str, Dict[str, Any]]] = None,
-                asynchronous: Optional[Dict[str, str]] = None) -> Iterator[str]:
-    """One text row per timestamp at which a PORT changed:
-    `<time> <drive> <expect> <bidir>`, each column the ports' bit strings
-    joined by `_` (MSB first, `-` for an empty column).
+                asynchronous: Optional[Dict[str, str]] = None
+                ) -> Iterator[Tuple[int, List[str], Optional[str]]]:
+    """(time, [time, drive, expect, bidir], pin) per timestamp at which a PORT
+    changed, each column the ports' bit strings joined by `_` (MSB first, `-`
+    for an empty column). `pin` is None, or while a delayed change is in flight
+    the expect column the chip can show then (see the module docstring).
 
     `delays` {id: units} places every change of that id after the trace's
     first timestamp that much later; the first timestamp's level is the
@@ -291,7 +305,10 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
     edges = edges or []
     state: Dict[str, str] = {}
     pending: List[Tuple[int, int, str, str]] = []
-    in_flight: Dict[str, int] = {}
+    in_flight: Dict[str, int] = {}  # id: the time its change was made, until it is driven
+    # From the oldest change in flight on, per timestamp: [time, expect before it, has any of it reached the chip].
+    since: List[List[Any]] = []
+    stimuli = {vid for kind in ("drive", "bidir") for _n, vid, _w in cols[kind]}
     order = 0
     first = True
 
@@ -306,20 +323,32 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
         tie["rows"] = tie.get("rows", 0) + 1
         return value.replace("z", str(tie["level"]))
 
-    def row(t: int) -> str:
+    def expected() -> str:
+        return "_".join(_extend(state.get(vid, "x"), w) for _n, vid, w in cols["expect"]) or "-"
+
+    def row(t: int) -> Tuple[int, List[str], Optional[str]]:
         parts = [str(t)]
         for kind in ("drive", "expect", "bidir"):
             parts.append("_".join(
                 drive(n, _extend(state.get(vid, "x"), w), t) if kind == "drive"
                 else _extend(state.get(vid, "x"), w)
                 for n, vid, w in cols[kind]) or "-")
-        return " ".join(parts) + "\n"
+        oldest = min(in_flight.values(), default=None)
+        since[:] = [e for e in since if oldest is not None and e[0] >= oldest]
+        if not since:
+            return t, parts, None
+        if not any(reached for _t, _before, reached in since):
+            return t, parts, since[0][1]
+        return t, parts, "".join(c if all(before[i] == c for _t, before, _r in since) else "x"
+                                 for i, c in enumerate(parts[2]))
 
     def apply(vid: str, val: str, into: Dict[str, str]) -> None:
         into[vid] = val
-        in_flight[vid] -= 1
+        made = in_flight.pop(vid)
+        for entry in since:
+            entry[2] = entry[2] or entry[0] == made
 
-    def due(before: Optional[int]) -> Iterator[str]:
+    def due(before: Optional[int]) -> Iterator[Tuple[int, List[str], Optional[str]]]:
         while pending and (before is None or pending[0][0] < before):
             at = pending[0][0]
             while pending and pending[0][0] == at:
@@ -346,17 +375,19 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
             if not first and vid in undeclared:
                 raise ValueError(f"input {undeclared[vid]!r} changes at {t} without one declared SDC input arrival")
             if delays.get(vid) and not first:
-                if in_flight.get(vid):
+                if vid in in_flight:
                     raise ValueError(f"a pulse at {t} is narrower than the declared arrival of its input")
                 following = bisect.bisect_right(edges, t)
                 if following < len(edges) and t + delays[vid] >= edges[following]:
                     raise ValueError(f"the declared arrival of an input change at {t} reaches the next "
                                      f"clock edge at {edges[following]}")
                 order += 1
-                in_flight[vid] = 1
+                in_flight[vid] = t
                 heapq.heappush(pending, (t + delays[vid], order, vid, val))
             else:
                 now[vid] = val
+        if in_flight:
+            since.append([t, expected(), t not in in_flight.values() or not stimuli.isdisjoint(now)])
         while pending and pending[0][0] == t:
             _t, _n, vid, val = heapq.heappop(pending)
             apply(vid, val, now)
@@ -366,6 +397,36 @@ def vector_rows(vcd: Path, cols: Dict[str, List[Tuple[str, str, int]]],
         state.update(now)
         yield row(t)
     yield from due(None)
+
+
+def strobed_rows(rows: Iterator[Tuple[int, List[str], Optional[str]]], edges: List[int],
+                 strobes: List[Optional[Tuple[str, int]]], responses: Dict[str, Dict[str, int]]) -> Iterator[str]:
+    """The text rows `<time> <drive> <expect> <bidir>`: a bit of a `vector_rows`
+    row that is compared before the next row shows its `pin` value.
+
+    `strobes` gives (port, units after each rising edge) per character of the
+    expect column. `responses` {port: {"held", "masked"}} counts the compares
+    that differ from the trace's own value."""
+    last = None
+    for item in chain(rows, [None]):
+        if last is not None:
+            t, parts, pin = last
+            if pin is not None and pin != parts[2]:
+                shown = list(parts[2])
+                for i, value in enumerate(pin):
+                    if value == shown[i]:
+                        continue
+                    port, offset = strobes[i]
+                    k = bisect.bisect_right(edges, t - offset)
+                    if k == len(edges) or (item is not None and edges[k] + offset > item[0]):
+                        continue
+                    if value in "01" or shown[i] in "01":
+                        count = responses.setdefault(port, {"held": 0, "masked": 0})
+                        count["held" if value in "01" else "masked"] += 1
+                    shown[i] = value
+                parts[2] = "".join(shown)
+            yield " ".join(parts) + "\n"
+        last = item
 
 
 _TIMESCALE_S = {"s": Decimal(1), "ms": Decimal("1e-3"), "us": Decimal("1e-6"),
@@ -567,13 +628,20 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
         read = [vid for v in cols.values() for _n, vid, _w in v]
         if any(read.count(vid) > 1 for vid in [*delays, *undeclared, *asynchronous]):
             return {"status": "REFUSED", "reason": "an input's trace signal is read by more than one column"}
+    strobes: List[Optional[Tuple[str, int]]] = []
+    for name, _vid, w in cols["expect"] if strobe is not None else ():
+        port = strobe["ports"][name]
+        strobes += [None] if strobes else []
+        strobes += [(name, (port.get("bits") or {}).get(str(w - 1 - i), port)["trace_units"]) for i in range(w)]
+    responses: Dict[str, Dict[str, int]] = {}
     n = 0
     ties = {name: dict(level) for name, level in (undriven_levels or {}).items()}
     try:
         with _aa.writing(vec_path, "wb") as raw:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw,
                                mtime=0) as gz:
-                for row in vector_rows(vcd, cols, delays, undeclared, timemap, edges, ties, asynchronous):
+                rows = vector_rows(vcd, cols, delays, undeclared, timemap, edges, ties, asynchronous)
+                for row in strobed_rows(rows, edges, strobes, responses):
                     gz.write(row.encode())
                     n += 1
     except UndrivenInput as exc:
@@ -602,6 +670,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
                     "timestamp in the zero-delay simulation; 'x' masks the "
                     "compare")),
         "vector_count": n,
+        **({"moved_input_response": responses} if responses else {}),
         **({"undriven_inputs": {k: v for k, v in ties.items() if v.get("rows")}}
            if any(v.get("rows") for v in ties.values()) else {}),
     }
