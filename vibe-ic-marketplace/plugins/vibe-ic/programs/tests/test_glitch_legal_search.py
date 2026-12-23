@@ -481,7 +481,7 @@ def test_a_finished_search_is_replayed_from_its_journal_and_the_deciding_deck_si
     assert len(fourth.decks) == 1
 
 
-@pytest.mark.parametrize("change", ["net", "margin", "vectors", "numerics", "corner", "offsets", "shifts"])
+@pytest.mark.parametrize("change", ["net", "vectors", "numerics", "corner", "offsets", "shifts"])
 def test_a_journal_of_other_inputs_is_not_taken(tmp_path, change):
     fresh, again = Circuit(), Circuit()
     first = _run(10.0, fresh, journal=_journal(tmp_path))
@@ -489,8 +489,6 @@ def test_a_journal_of_other_inputs_is_not_taken(tmp_path, change):
     path, = tmp_path.iterdir()
     if change == "net":
         case["net"] = "w"
-    elif change == "margin":
-        case["receivers"][0]["margin_v"] = 9.0
     elif change == "vectors":
         case["holding_vectors"] = [{"A": 1}]
     elif change == "corner":
@@ -898,3 +896,55 @@ def test_where_the_charge_does_not_fit_or_its_deck_does_not_land_every_aggressor
         end = found["climb_ends"][0]
         assert found["verdict"] == "PASS" and not end["charged_v"]
         assert {d["aggressor"] for d in end["sweep"]} == {"s", "w0", "w1", "w2", "w3"}
+
+
+def test_a_journal_saved_under_another_margin_is_read(tmp_path):
+    fresh, again = Circuit(), Circuit()
+    first = _run(10.0, fresh, journal=_journal(tmp_path))
+    second = _run(9.0, again, journal=_journal(tmp_path, _case(9.0)))
+    assert second["level_v"] == first["level_v"] and len(again.decks) == 1 < len(fresh.decks)
+
+
+@pytest.mark.parametrize("band, charge", [(None, False), (BAND, False), (BAND, True)])
+def test_a_finished_search_is_decided_again_from_its_record(band, charge):
+    """Under its own margin the record gives its own residual; under another, a PASS only where a new search passes."""
+    first = json.loads(json.dumps(_run(1.0, band=band, charge=charge), default=float))
+    assert first["verdict"] == "PASS"
+    first["peaks_left_out"] = []
+    key, = first["level_v"]
+    level, held = first["level_v"][key], []
+    for margin in (1.0, *np.linspace(level * 0.98, level * 1.4, 40)):
+        residual, why = search.holds_again(first, {key: 1.0}, {key: margin}, GUARDS, band or (lambda m: 0.0))
+        if residual is None:
+            assert why
+            continue
+        held.append(margin)
+        assert residual[key] == pytest.approx(first["residual_v"][key], abs=1e-12)
+        assert level + 0.07 * margin + residual[key] <= margin
+        assert _run(margin, band=band, charge=charge)["verdict"] == "PASS"
+    assert 1.0 in held and 1 < len(held) < 41
+
+
+def test_a_record_that_does_not_tell_is_searched_again():
+    first = json.loads(json.dumps(_run(1.0, band=BAND), default=float))
+    first["peaks_left_out"] = []
+    key, = first["level_v"]
+
+    def again(margin=0.99, **change):
+        return search.holds_again({**first, **change}, {key: 1.0}, {key: margin}, GUARDS, BAND)
+    assert again()[0]
+    without = [{k: v for k, v in e.items() if k != "edges"} for e in first["climb_ends"]]
+    assert again(climb_ends=without) == (None, "the legal search's record does not hold its climbs")
+    assert again(climb_ends=[]) == (None, "the legal search's record does not hold its climbs")
+    low = {"start": 1, "ratio": first["level_v"][key] - 0.071, "why": "more than the alignment guard below a climbed level"}
+    assert again(skipped_starts=[low])[0]
+    assert again(1.05, skipped_starts=[low]) == (None, "a start left out as too low is no longer")
+    peak = {"receiver": key, "linear": 0.845, "why": "cleared by the screen's own limit"}
+    assert again(peaks_left_out=[peak]) == (None, "a linear peak left out is no longer cleared by the screen's limit")
+    two = {key: 1.0, "u2/A": 1.0}
+    both = lambda v: {key: v[key], "u2/A": v[key] - 0.01}
+    record = {**first, "level_v": both(first["level_v"]), "climb_ends": [
+        {"rule": "", "level_v": both(first["level_v"]), "residual_v": both({key: 0.02})}]}
+    assert search.holds_again(record, two, {key: 0.99, "u2/A": 0.985}, GUARDS, BAND)[0]
+    assert search.holds_again(record, two, {key: 0.99, "u2/A": 0.95}, GUARDS, BAND) == (
+        None, "another receiver is nearest its margin than in the search")

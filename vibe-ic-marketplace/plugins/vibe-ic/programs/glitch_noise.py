@@ -2708,9 +2708,13 @@ def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate, risin
 
 
 
+#: What a receiver's level is compared with; no deck is built from it.
+JUDGED_AGAINST = ("margin_v", "margin_basis", "bound_v")
+
+
 def worst_hold_scenario(case, scenarios, simulate):
     """Run the complete screen and decision path per hold. Keep a definite failure even after a missing result."""
-    records, passes, times = [], [], {}
+    records, natives, passes, times = [], [], [], {}
     selected = None
     for index, (plan, kept) in enumerate(scenarios):
         hold = {"static": plan["static"], "kept": kept}
@@ -2722,6 +2726,7 @@ def worst_hold_scenario(case, scenarios, simulate):
         levels = result.get("receivers_level_v") or {}
         records.append({**hold, "verdict": verdict, "tier": standard.get("tier"),
                         "levels_v": levels, "decks": standard.get("decks")})
+        natives.append({k: v for k, v in result.items() if k not in ("passes", "stage_seconds")})
         passes.extend(result.get("passes", []))
         for name, elapsed in result.get("stage_seconds", {}).items():
             times[name] = times.get(name, 0) + elapsed
@@ -2734,6 +2739,9 @@ def worst_hold_scenario(case, scenarios, simulate):
         if verdict == "FAIL":
             break
     _, chosen, result = selected
+    for index, record in enumerate(records):
+        if index != chosen:  # the chosen one's is this result itself
+            record["result"] = natives[index]
     return {**result, "passes": passes, "stage_seconds": times, "hold_scenarios": records,
             "hold_scenario_decided": chosen}
 
@@ -4967,6 +4975,9 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
                                      "its Liberty pin capacitance is not an upper bound for the linear screen"}
                  if screen.get("io_sink_nets") else {}),
               "screen_v": {key: screen_value(screen, r["node"]) for key, r in keys.items()},
+              # The two values whose largest share of a margin placed the linear samples (_screen_values()).
+              "placed_v": [{key: screen[u][r["node"]] for key, r in keys.items()}
+                           for u in ("U_all_v", "U_win_v") if screen.get(u)],
               "samples": [{"sample": name, "offsets_s": offsets, "legal": legal(result)
                            if result.get("receivers_level_v") is not None else None,
                            "receivers_level_v": result.get("receivers_level_v"),
@@ -5483,6 +5494,90 @@ def reference_decides(case, result, base_error_v):
     if any(v is None or r.get("margin_v") is None or v > r["margin_v"] for r, v in pairs):
         return False
     return any(base_error_v > 0.01 * r["margin_v"] and r["margin_v"] - v < base_error_v for r, v in pairs)
+
+
+def decided_again(case, before, result, two_stage, guards, same_loads):
+    """(the finished Tier 2 `result` of `before` as a decision of `case`, "") where its own measured levels decide it
+    under the receiver margins of `case` and today's guard bands, else (None, why it must be simulated). `case` and
+    `before` are the same circuit; only what a level is compared with differs. The sums are the ones settle() decides
+    with. A violation stays one while a level is above a margin; an unresolved case is always simulated.
+    same_loads(): the measured screen's receiver loads, chosen by the margin, are the same for both."""
+    margins, old = ({f"{r['inst']}/{r['pin']}": r["margin_v"] for r in c["receivers"]} for c in (case, before))
+    if result.get("hold_scenarios"):
+        records, decided = [], None
+        for index, record in enumerate(result["hold_scenarios"]):
+            chosen = index == result["hold_scenario_decided"]
+            native = {k: v for k, v in result.items() if k != "hold_scenarios"} if chosen else record.get("result")
+            if native is None:
+                return None, "the levels of a hold scenario are not in the record"
+            again, why = decided_again(case, before, native, two_stage, guards, same_loads)
+            if again is None:
+                return None, why
+            records.append(record if chosen else {**record, "result": again})
+            decided = again if chosen else decided
+        return {**decided, "hold_scenarios": records}, ""
+    level = result.get("receivers_level_v") or {}
+    standard = result.get("standard_b")
+    if None in margins.values() or None in old.values():
+        return None, "a receiver has no margin"
+    screened = standard is not None and standard["tier"] == "screen"
+    if not screened and not margins.keys() <= level.keys():
+        return None, "no complete native result"
+    above = lambda limits: any(level[k] > m for k, m in limits.items())
+    if standard is None or guards is None:
+        if standard is not None:
+            return None, "no declared guard bands"
+        if result.get("receiver_max_v") is None or result.get("reason"):
+            return None, "no complete native result"
+        if above(margins):
+            return (result, "") if above(old) else (None, "above the margin")
+        if (result.get("alignment") or {}).get("mode") == "timing_window":
+            return None, "decided at one alignment of its arrival windows"
+        if two_stage and result.get("numerics") == two_stage["candidate"]:
+            return (result, "") if candidate_decides(case, result, two_stage) else (
+                None, "inside the candidate numerics' band")
+        if two_stage and result.get("numerics") == "original" and reference_decides(
+                case, result, two_stage["base_error_v"]):
+            return None, "inside the original numerics' band"
+        return result, ""
+    if standard["verdict"] == "FAIL":
+        return (result, "") if above(margins) else (None, "a violation is within the margin")
+    if standard["verdict"] != "PASS":
+        return None, "no decision"
+    if screened:
+        screen = standard["screen"]
+        measured = screen.get("measured_screen") or {}
+        within = lambda u, band: all(u.get(k) is not None and u[k] * (1 + (band or 0)) * (1 + guards["g_screen"])
+                                     + _screen_offset(guards, m) <= m for k, m in margins.items())
+        loads = {f"{r['inst']}/{r['pin']}": (measured.get("U_all_v") or {}).get(r["node"]) for r in case["receivers"]}
+        # The screen's limit on the driver's own deviation also scales with g_screen.
+        if guards["g_screen"] > standard["guards"]["g_screen"] or not same_loads():
+            return None, "the screen's own inputs differ"
+        if not within(standard["screen_v"], screen.get("split_band")) or not within(loads, measured.get("split_band")):
+            return None, "above the screen's limit"
+        return {**result, "standard_b": {**standard, "guards": guards}}, ""
+    candidate = two_stage is not None and result.get("numerics") == two_stage["candidate"]
+    if standard.get("legal_search"):
+        import glitch_legal_search
+        band = lambda m: max(2 * two_stage["candidate_error_v"], 0.01 * m) if two_stage else 0.0
+        residual, why = glitch_legal_search.holds_again(standard["legal_search"], old, margins, guards, band)
+        if residual is None:
+            return None, why
+        standard = {**standard, "legal_search": {**standard["legal_search"], "residual_v": residual}}
+    else:
+        # The samples sit where the linear model is worst for the receiver nearest its margin.
+        worst = lambda u, limits: max(limits, key=lambda k: u[k] / limits[k])
+        if len(margins) > 1 and ("placed_v" not in standard or any(
+                worst(u, old) != worst(u, margins) for u in standard["placed_v"])):
+            return None, "the samples were not placed for the receiver now nearest its margin"
+        if any(standard["max_level_v"][k] + _align_guard(guards, m) > m for k, m in margins.items()):
+            return None, "highest sampled level + alignment guard is above the margin"
+    result = {**result, "standard_b": {**standard, "guards": guards}}
+    if candidate:
+        if not candidate_standard_b_decides(case, result, two_stage, guards):
+            return None, "inside the candidate numerics' band"
+        result["standard_b"]["candidate"] = candidate_standard_b_clearance(case, result, two_stage, guards)
+    return result, ""
 
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,

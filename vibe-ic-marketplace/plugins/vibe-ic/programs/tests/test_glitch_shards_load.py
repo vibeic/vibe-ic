@@ -85,3 +85,133 @@ def test_pack_keeps_corner_number_and_shared_view_only(tmp_path):
     assert (copied / ".spiceinit").read_text() == ".spiceinit"
     assert shards.load() == data
     assert json.loads((tier / "cases.json").read_text()) == selection
+
+
+GUARDS = {"authority": "TEST ONLY", "g_screen": 0.0, "a_screen_margin_fraction": 0.15, "g_align_margin_fraction": 0.07}
+TWO_STAGE = {"candidate": "C2", "tmax": "50p", "options": "", "candidate_error_v": 0.005, "base_error_v": 0.07,
+             "decision_tier": True}
+
+
+def _victim(net, margin, **more):
+    return {"net": net, "state": "low", "aggressors": [{"net": "a"}], "verdict": "NOT_MEASURED", "reason": "pending",
+            "margin_v": margin, "receivers": [{"inst": "u", "pin": "A", "node": "n", "cell": "INV", "margin_v": margin,
+                                               "bound_v": 2.0, "state_changing_input": True}], **more}
+
+
+def _simulated(level, numerics="C2", **more):
+    return {"receivers_level_v": {"u/A": level}, "receivers_v": {"u/A": level}, "receiver_max_v": level, "passes": [],
+            "numerics": numerics, **more}
+
+
+def _screened(level, measured, tier="screen"):
+    return {"passes": [], "standard_b": {"tier": tier, "verdict": "PASS", "guards": GUARDS, "screen_v": {"u/A": level},
+                                         "screen": {"measured_screen": {"U_all_v": {"n": measured}}}, "decks": 0}}
+
+
+def _decided(level, verdict="PASS", numerics="C2"):
+    return _simulated(level, numerics, standard_b={
+        "tier": "decision", "verdict": verdict, "decided_by": numerics, "guards": GUARDS, "max_level_v": {"u/A": level}, "samples": []})
+
+
+def _holds(*results, decided=0):
+    records = [{"static": {}, "kept": [], "verdict": "PASS", "tier": None, "levels_v": {},
+                **({"result": r} if i != decided and r else {})} for i, r in enumerate(results)]
+    return {**results[decided], "hold_scenarios": records, "hold_scenario_decided": decided}
+
+
+#: name: (stored result, margin it was decided under, decided from the record under 1.0 V)
+STORED = {
+    "clear": (_simulated(0.5), 1.1, True), "band": (_simulated(0.995), 1.1, False),
+    "fail_stays": (_simulated(1.2, "original"), 1.1, True), "fail_no_more": (_simulated(0.98, "original"), 0.97, False),
+    "new_fail": (_simulated(1.05, "original"), 1.2, False),
+    "window": (_simulated(0.5, "original", alignment={"mode": "timing_window"}), 1.1, False),
+    "original": (_simulated(0.5, "original"), 1.1, True), "original_band": (_simulated(0.95, "original"), 1.1, False),
+    "screen": (_screened(0.84, 0.80), 1.1, True), "screen_high": (_screened(0.86, 0.80), 1.1, False),
+    "measured_high": (_screened(0.80, 0.86), 1.1, False),
+    "decision": (_decided(0.91), 1.1, True), "decision_band": (_decided(0.925), 1.1, False),
+    "reference": (_decided(0.925, numerics="REF-B"), 1.1, True),
+    "reference_high": (_decided(0.935, numerics="REF-B"), 1.1, False),
+    "unresolved": (_decided(0.5, "NOT_MEASURED"), 1.1, False), "error": ({"error": "x", "reason": "no_deck"}, 1.1, False),
+    "holds": (_holds(_decided(0.8), _screened(0.8, 0.8)), 1.1, True),
+    "holds_high": (_holds(_decided(0.8), _screened(0.86, 0.8)), 1.1, False),
+    "holds_unknown": (_holds(_decided(0.8), None), 1.1, False),
+    "no_record": (None, 1.1, False),
+}
+
+
+def _rounds(tmp_path, monkeypatch, *, change=lambda name, case: case, slews=None):
+    monkeypatch.setattr(glitch_shards.glitch, "declared_guards", lambda: GUARDS)
+    monkeypatch.setattr(glitch_shards.glitch, "holding_chords", lambda cases: {})
+    monkeypatch.setattr(glitch_shards.glitch, "_receiver_screen_caps", lambda *a: {})
+    rounds = []
+    for kind in ("old", "new"):
+        shards = glitch_shards.GlitchShards(tmp_path / kind)
+        cases = [_victim(name, margin if kind == "old" else 1.0) for name, (_, margin, _) in STORED.items()]
+        order = list(range(len(cases)))
+        if kind == "new":  # other case numbers, as in a round prepared again
+            cases, order = [change(c["net"], c) for c in cases[::-1]], order[::-1]
+        shards.save({"analysed": [["tt", {"nets": {}}, cases, [], ("lib",), None,
+                                   slews if kind == "new" else {"_clock_uncertainty_s": 1e-10}]],
+                     "settings": {"two_stage": TWO_STAGE, "power": "VDD", "ground": "VSS"}})
+        (shards.root / "views/0").mkdir(parents=True)
+        for f in ("cells", "models"):
+            (shards.root / "views/0" / f).write_text(f)
+        (shards.root / "views/0/files.json").write_text(json.dumps({"paths": ["cells", "models"], "ports": {}}))
+        (shards.root / "tier2/results").mkdir(parents=True)
+        (shards.root / "tier2/cases.json").write_text(json.dumps([[[i, 100 + i] for i in range(len(cases))]]))
+        rounds.append((shards, cases))
+    old, new = rounds
+    for i, (result, *_) in enumerate(STORED.values()):
+        if result is not None:
+            (old[0].root / f"tier2/results/{i}.json").write_text(
+                json.dumps(["tier2", 0, i, i + 1, 4, [[100 + i, result, 1.0, 0.0]]]))
+    return old, new
+
+
+def test_a_new_margin_is_decided_from_the_stored_results_where_they_tell(tmp_path, monkeypatch):
+    (old, _), (new, cases) = _rounds(tmp_path, monkeypatch)
+    taken, left = new.rejudge(old.root)
+    assert {c["net"] for c in left} == {name for name, (*_, again) in STORED.items() if not again}
+    assert taken == len(STORED) - len(left) and all(c["why"] for c in left)
+    assert json.loads((new.root / "tier2/to_simulate.json").read_text()) == left
+    # The merge reads them with the cases simulated later, and gives the verdicts.
+    pending = [(case, None) for case in cases]
+    plan = json.loads((new.root / "tier2/cases.json").read_text())
+    (new.root / "tier2/cases.json").write_text(json.dumps([[[i, i] for i, _ in plan[0]]]))
+    for path in (new.root / "tier2/results").glob("*.json"):
+        data = json.loads(path.read_text())
+        path.write_text(json.dumps([*data[:5], [[r[0] - 100, *r[1:]] for r in data[5]]]))
+    analysed = [["tt", None, cases, [], ("lib",), None, None]]
+    with pytest.raises(glitch_shards.IncompleteRound, match=f"{taken}/{len(STORED)} case results"):
+        new.merge("tier2", analysed, pending, {}, 1)
+    seen = []
+
+    def simulate(missing, collect_records):
+        seen.extend(case["net"] for case, _ in missing)
+        collect_records([(i, {"error": "x"}, 0.0, 0.0) for i in range(len(missing))])
+    new.merge("tier2", analysed, pending, {}, 1, simulate_missing=simulate)
+    assert sorted(seen) == sorted(c["net"] for c in left)
+    assert {c["net"]: c["verdict"] for c in cases if c["net"] not in seen} == {
+        name: "FAIL" if name == "fail_stays" else "PASS" for name, (*_, again) in STORED.items() if again}
+
+
+def test_nothing_is_taken_over_from_another_circuit_or_a_damaged_round(tmp_path, monkeypatch):
+    (old, _), (new, _) = _rounds(tmp_path / "case", monkeypatch, change=lambda name, case: {
+        **case, "total_f": 1e-15} if name == "clear" else case)
+    assert {c["net"]: c["why"] for c in new.rejudge(old.root)[1]}["clear"] == "the prepared case differs"
+    (old, _), (new, _) = _rounds(tmp_path / "corner", monkeypatch, slews={"n/Z": (1e-10, 1e-10)})
+    taken, left = new.rejudge(old.root)
+    assert not taken and {c["why"] for c in left} == {"the corner's inputs differ"}
+    (old, _), (new, _) = _rounds(tmp_path / "damaged", monkeypatch)
+    (old.root / "tier2/results/0.json").write_text(json.dumps(["tier2", 0, 0, 2, 4, [[100, _simulated(0.5), 1, 0]]]))
+    with pytest.raises(glitch_shards.IncompleteRound, match="invalid range"):
+        new.rejudge(old.root)
+    assert not any((new.root / "tier2/results").iterdir())
+
+
+def test_a_second_pass_keeps_the_results_already_there(tmp_path, monkeypatch):
+    (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
+    _, left = new.rejudge(old.root)
+    before = {p.name: p.read_text() for p in (new.root / "tier2/results").iterdir()}
+    assert new.rejudge(old.root) == (0, left)
+    assert before == {p.name: p.read_text() for p in (new.root / "tier2/results").iterdir()}
