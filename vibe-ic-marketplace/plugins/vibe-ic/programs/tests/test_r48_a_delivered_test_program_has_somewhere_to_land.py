@@ -165,3 +165,17 @@ def test_only_a_copy_that_names_the_delivered_file_is_a_copy(tmp_path):
     assert not T.installed_delivered_copy(tmp_path, copy)
     copy.write_text(text.replace("input/sim/tb", "input/tb"))
     assert not T.installed_delivered_copy(tmp_path, copy)
+
+
+def test_the_report_names_a_replaced_copy_and_says_when_it_differed(tmp_path):
+    _, out, copy = _installed_then_corrected(tmp_path, corrected="module delivered_old; endmodule\n")
+    first, same, edited = {}, {}, {}
+    T._emit_case_delivered_oracle(tmp_path, _case(), out, same)
+    copy.write_text(copy.read_text() + "// USER EDIT\n")
+    T._emit_case_delivered_oracle(tmp_path, _case(), out, edited)
+    copy.unlink()
+    T._emit_case_delivered_oracle(tmp_path, _case(), out, first)
+    for report, differed in ((same, False), (edited, True)):
+        assert report["delivered_oracles"][0]["replaced"] == copy.name
+        assert report["delivered_oracles"][0]["replaced_differed_below_stamp"] is differed
+    assert "replaced" not in first["delivered_oracles"][0]

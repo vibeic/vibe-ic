@@ -1776,7 +1776,9 @@ def _emit_case_delivered_oracle(project: Path, case: dict, out_dir: Path,
     """
     name = case.get("name", "")
     installed = Path(out_dir) / f"{name}.v"
+    replaced = None
     if installed_delivered_copy(project, installed):
+        replaced = installed.read_text(errors="replace")
         # Removed first: a delivered file that is refused below must not leave the old copy behind.
         installed.unlink()
     kept = authored_oracle_preserved(out_dir, name, report)
@@ -1835,7 +1837,11 @@ def _emit_case_delivered_oracle(project: Path, case: dict, out_dir: Path,
                          if prog is not None else None),
              "port_rebindings": _rebound,
              "bound_by": ("declaration.json" if _rebound
-                          else "L3 typical set (declaration silent)")})
+                          else "L3 typical set (declaration silent)"),
+             **({} if replaced is None else {
+                 "replaced": installed.name,
+                 "replaced_differed_below_stamp":
+                     re.sub(r"\A(?://\s*DELIVERED(?:_PROGRAM)?\s*:.*\n)+", "", replaced) != text})})
     return dst
 
 
