@@ -54,7 +54,8 @@ NOISE_V = 1e-5
 #: Planned crossings stay this far inside their windows.
 INSIDE_S = 1e-12
 #: A deck off its aim runs again with the measured crossing errors removed, at most this often, and not when it misses
-#: the box by more than CORRECT_S.
+#: the box by more than CORRECT_S. A start's own deck, whose edges no nearby deck has corrected yet, may miss it by up
+#: to START_SEPARATION_S: a start that never lands leaves the whole search without a verdict.
 CORRECT_S, CORRECTIONS = 50e-12, 3
 #: In a coarse sweep that may end the climb, aggressors whose linear droops together fill at most this part of the room
 #: under the margins are charged the droop instead of two decks each (droops()).
@@ -418,7 +419,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         retried.extend(p for p in result.get("passes", ()) if p.get("retry"))
         return result
 
-    def deck(start, targets, error, tries=CORRECTIONS):
+    def deck(start, targets, error, tries=CORRECTIONS, near=CORRECT_S):
         """One deck whose crossings aim at `targets`: the edges are moved by the crossing errors of a nearby deck
         (switching neighbours move a crossing by picoseconds). The deck's own crossings decide whether it is legal and
         whether it landed: inside the box, every crossing within the finest step of its aim."""
@@ -436,8 +437,8 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         entry["landed"] = entry["inside"] and off_aim <= STEPS_S[-1]
         entry["start"] = {"targets": {a: offsets[a] + entry["error"][a] for a in offsets}, "range": start["range"],
                           "always": True}
-        if tries and not entry["landed"] and _miss(result["aggressor_crossings_s"], spans, period) < CORRECT_S:
-            return deck(start, targets, entry["error"], tries - 1)
+        if tries and not entry["landed"] and _miss(result["aggressor_crossings_s"], spans, period) < near:
+            return deck(start, targets, entry["error"], tries - 1, near)
         return entry
 
     def graded(offsets, result, read=False, error=None):
@@ -661,7 +662,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
     skipped = []
 
     def search():
-        firsts = each([lambda s=s: deck(s, s["targets"], {}) for s in begin])
+        firsts = each([lambda s=s: deck(s, s["targets"], {}, near=START_SEPARATION_S) for s in begin])
         if ended():
             return None, ended(), {}
         climbed, ends, sweeps = [], [], 0  # (start, end ratio) and climb()'s record of every climb
