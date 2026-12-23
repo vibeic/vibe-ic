@@ -429,7 +429,9 @@ def without_reset_window(text: str, project) -> str:
     row = re.compile(r"\s*set_input_delay\s+([0-9.eE+-]+)\s.*\s-" + edge + r"\s+-(min|max)\s.*\[get_ports\s+\{"
                      + re.escape(port) + r"\}\]")
     return "".join(line for line in text.splitlines(True) if not (
-        (delay := row.match(line)) and abs(float(delay[1]) - record.get(delay[2] + "_ns", float("inf"))) <= 0.00005))
+        (delay := row.match(line))
+        # The chip SDC prints the recorded delay with 6 significant digits (_sdc).
+        and abs(float(delay[1]) - float(f"{record.get(delay[2] + '_ns', float('inf')):g}")) <= 0.00005))
 
 
 def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns: float,

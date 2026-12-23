@@ -225,7 +225,14 @@ def read_sta_reports(directory: Path, config: dict, *, project: Path | None = No
         path = Path(project) / "work/flow/chip/preparation.json"
         if chip_ports and path.is_file():
             reports.append(str(path))
-            for index, port in enumerate(json.loads(path.read_text())["ports"]):
+            prepared = json.loads(path.read_text())
+            release = prepared.get("reset_release") or {}
+            if "port" in release:
+                window = " and ".join(f"-{side} {release[side + '_ns']:g} ns" for side in ("max", "min")
+                                      if side + "_ns" in release)
+                details.append(f"Input delay {window} on {release['port']} ({release['edge']}) is the documents' reset "
+                               f"release window: reset_release in {path}.")
+            for index, port in enumerate(prepared["ports"]):
                 if port["direction"] in {"input", "output"}:
                     declarations.setdefault(port["name"], {"direction": port["direction"], "sources": [
                         {"file": str(path), "field": f"ports[{index}].direction", "value": port["direction"]}]})

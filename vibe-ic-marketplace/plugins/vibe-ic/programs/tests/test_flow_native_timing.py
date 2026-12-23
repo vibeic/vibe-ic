@@ -306,6 +306,19 @@ def test_only_chip_timing_reads_pad_preparation(tmp_path, ic, damaged):
     assert (str(prep) in result["reports"]) is ic
     assert result["native_metrics"]["invalid_timing_exceptions"] > 0
     assert result["status"] == "FAIL"
+    assert "reset release window" not in result["detail"]
+
+
+def test_the_timing_row_names_the_written_reset_release_window(tmp_path):
+    prep = tmp_path / "work/flow/chip/preparation.json"
+    prep.parent.mkdir(parents=True)
+    corner(tmp_path / "sta", positive=True)
+    for release, stated in (({"port": "arst_n", "edge": "rise", "max_ns": 123.333333}, True),
+                            ({"not_written": "no sentence"}, False)):
+        prep.write_text(json.dumps({"ports": [], "reset_release": release}))
+        detail = reader.read_sta_reports(tmp_path / "sta", {}, project=tmp_path)["detail"]
+        assert ("Input delay -max 123.333 ns on arst_n (rise) is the documents' reset release window: "
+                f"reset_release in {prep}." in detail) is stated
 
 
 @pytest.mark.parametrize("bad_sdc,expected", [(True, "FAIL"), (False, "PASS")])
