@@ -230,7 +230,7 @@ def test_a_start_is_left_out_only_when_its_deck_is_the_guard_below_a_climb_and_t
     assert skipped["start"] == 1 and skipped["ratio"] < 1 / 1.2 - 0.07
 
 
-def _on_a_line(level, error, begin, samples=(), band=None):
+def _on_a_line(level, error, begin, samples=(), band=None, journal=None):
     """decide() on two aggressors where only x = crossing of a - crossing of b counts: level(x in ps), a's crossing
     error(offset of a, deck number), starts (x in ps, always), margin 1 V."""
     spans, count = {"a": (1e-9, 3e-9), "b": (1.9e-9, 2.1e-9)}, []
@@ -244,7 +244,7 @@ def _on_a_line(level, error, begin, samples=(), band=None):
     starts = [{"targets": {"a": x * 1e-12, "b": 0.0}, "range": {"a": (-900e-12, 900e-12)}, "always": always}
               for x, always in begin]
     return search.decide(case, spans, PERIOD, starts, deck, {}, lambda result: glitch._windows_admit(
-        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples, band=band)
+        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples, journal, band=band)
 
 
 def _second_hill(x):
@@ -487,6 +487,34 @@ def test_a_journal_whose_deciding_deck_does_not_reproduce_decides_nothing(tmp_pa
     path.write_text("\n".join(map(json.dumps, lines)))
     found = _run(10.0, journal=_journal(tmp_path))
     assert found["verdict"] == "NOT_MEASURED" and "does not reproduce" in found["why"]
+
+
+@pytest.mark.parametrize("band", [None, lambda margin: 0.01 * margin])
+@pytest.mark.parametrize("scale, x, tmax, verdict, level", [
+    (0.5, 90, "50p", "PASS", 0.51),            # the climb goes on from the saved deck to the top of its hill
+    (0.93, 90, "50p", "NOT_MEASURED", 0.9486),  # that top + guard is above the margin; the lower hill's is not
+    (1.0, 140, "50p", "FAIL", 1.02),           # a legal saved deck above the margin
+    (0.5, 1500, "50p", "PASS", 0.40),          # outside the box
+    (0.5, 90, "2p", "PASS", 0.40)])            # of other inputs
+def test_a_saved_deck_no_climb_asks_for_counts_and_is_climbed_from(tmp_path, band, scale, x, tmax, verdict, level):
+    def height(at):
+        return scale * _second_hill(at)
+    offsets = {"a": x * 1e-12, "b": 0.0}
+    _journal(tmp_path, tmax=tmax).add(offsets, {}, {
+        "receivers_level_v": {"u/A": height(x)}, "aggressor_crossings_s": {a: 5e-9 + v for a, v in offsets.items()}})
+    found = _on_a_line(height, lambda offset, number: 0.0, [(0, True)], band=band, journal=_journal(tmp_path))
+    assert found["verdict"] == verdict and found["level_v"]["u/A"] == pytest.approx(level)
+    assert _on_a_line(height, lambda offset, number: 0.0, [(0, True)], band=band)["verdict"] == "PASS"
+
+
+def test_the_start_at_a_saved_deck_stays_in_the_windows_of_its_own_cycle():
+    targets = {"a": 0.0, "b": 0.2e-9, "c": 17e-9, "d": -3.3e-9, "e": 0.0}
+    start = search._start_at(targets, SPANS, PERIOD, ["a", "b", "c", "d"])
+    assert start["targets"] == pytest.approx(targets) and set(start["range"]) == set("abcd")
+    for net, (low, high) in start["range"].items():
+        assert low <= targets[net] <= high and high - low == pytest.approx(SPANS[net][1] - SPANS[net][0] - 2e-12)
+        for edge in (low, high):  # against e, which stays
+            assert search._miss({"e": 0.0, net: edge}, {k: SPANS[k] for k in ("e", net)}, PERIOD) < 1e-15
 
 
 GUARD = {**GUARDS, "authority": "test", "declaration": "test"}

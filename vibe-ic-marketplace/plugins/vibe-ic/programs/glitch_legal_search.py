@@ -28,8 +28,10 @@ every margin. FAIL: a deck the decision's own legality test accepts is above a m
 A search, like the four samples, is a calibrated method and not a proof. No margin or guard is set here.
 
 Every finished deck is appended to a journal, and a deck whose plain inputs (case, holding vectors, numerics, aggressor
-offsets) equal a journal entry's is read from it instead of simulated, so an interrupted search resumes. The deck that
-decides is always simulated by the run that reports it, and must reproduce its journal entry."""
+offsets) equal a journal entry's is read from it instead of simulated, so an interrupted search resumes. After the
+climbs, every other journal deck of the same inputs counts like one of the search: one inside the box that is higher
+than every climb's end is climbed from. The deck that decides is always simulated by the run that reports it, and must
+reproduce its journal entry."""
 import json
 import math
 import re
@@ -95,6 +97,21 @@ def _miss(crossings, spans, period):
         return 0.0 if x <= width[a] else min(x - width[a], period - x)
     return min(max(outside(t, a) for a in spans)
                for t in [*lows.values(), *((lows[a] + width[a]) % period for a in spans)])
+
+
+def _start_at(targets, spans, period, moved):
+    """The start at a deck's own alignment: the common shift that leaves every crossing the most room in its window."""
+    lows = {a: (low - targets[a]) % period for a, (low, _) in spans.items()}
+    room, shift = max((min(high - low - (t - lows[a]) % period for a, (low, high) in spans.items()), t)
+                      for t in lows.values())
+    shift, ranges = shift + room / 2, {}
+    for a in moved:
+        low, high = spans[a]
+        k = round((targets[a] + shift - (low + high) / 2) / period)
+        pad = min(INSIDE_S, (high - low) / 2)
+        ranges[a] = (low + k * period - shift + pad, high + k * period - shift - pad)
+    return {"targets": {**targets, **{a: min(max(targets[a], low), high) for a, (low, high) in ranges.items()}},
+            "range": ranges, "always": True}
 
 
 def _parabola(points):
@@ -669,6 +686,20 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 return None, "a start alignment's own crossings stayed off their aim", {}
             if why := again(start, at):
                 return None, why, {}
+        # Decks an earlier search of this case saved and this one did not ask for count too.
+        met = {journal.key(d["offsets"]) for d in decks} if journal else ()
+        for key, line in (journal.decks if journal else {}).items():
+            offsets = line["offsets_s"]
+            saved = journal.find(offsets, shifts) if key not in met else None
+            if saved:
+                entry = graded(offsets, saved, True)
+                if entry["ratio"] is None:  # not a finished deck of this case
+                    decks.pop()
+                    continue
+                entry["start"] = _start_at({a: offsets[a] + entry["error"][a] for a in spans}, spans, period,
+                                           dict.fromkeys(a for s in begin for a in s["range"]))
+        if ended():
+            return None, ended(), {}
         # The highest level must be where a climb ended, not a deck met on the way (one off its aim) nor a decision
         # sample. Each further climb ends no lower than the deck it starts from.
         while True:
