@@ -59,3 +59,13 @@ def test_no_clock_in_commands_run():
     import inspect
     source = inspect.getsource(adapters.Commands.run)
     assert "timeout" not in source.replace("no clock", "")
+
+
+def test_a_measured_process_reports_its_peak_and_its_own_exit(tmp_path):
+    commands = adapters.Commands(tmp_path)
+    commands.process = adapters.MeasuredProcess
+    used = commands.run([sys.executable, "-c", "x = b'1' * (300 << 20); print(len(x))"])
+    assert (used.returncode, used.stdout.strip()) == (0, str(300 << 20)) and used.peak_rss_bytes >= 300 << 20
+    assert commands.run([sys.executable, "-c", "raise SystemExit(3)"]).returncode == 3
+    assert commands.run([sys.executable, "-c", "import os; os.kill(os.getpid(), 9)"]).returncode == -9
+    assert adapters.Commands(tmp_path).run([sys.executable, "-c", ""]).peak_rss_bytes is None

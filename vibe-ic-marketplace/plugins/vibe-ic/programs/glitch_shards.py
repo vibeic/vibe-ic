@@ -246,7 +246,7 @@ class GlitchShards:
         the range starts its own in its output. `clock_uncertainty_s` is the constraints' set_clock_uncertainty for a
         round prepared before Step 70 recorded it (without either, a legal search is NOT_MEASURED): it only widens the
         searched windows, never the legal ones."""
-        from flow_native_adapters import Commands, container_cpus
+        from flow_native_adapters import Commands, MeasuredProcess, container_cpus
 
         if name != "tier2" and not (name.startswith("tier2_reopen_") and name[13:].isdecimal()):
             raise ValueError(f"Unknown Tier 2 round: {name}")
@@ -268,7 +268,9 @@ class GlitchShards:
         workers = container_cpus(thread_budget=False)
 
         def deck_run(argv, cwd):
-            return Commands(Path(str(argv[-1])).parent).run(argv, cwd=cwd)
+            commands = Commands(Path(str(argv[-1])).parent)
+            commands.process = MeasuredProcess
+            return commands.run(argv, cwd=cwd)
 
         def collect(records):
             native = sorted((indexes[i][1], result, spent, waiting)
