@@ -243,9 +243,9 @@ def _scan_cli():
     (10, 40.0, 3), (12.5, 40.0, 2), ("slow", 40.0, 1),
     # The tester clock itself, as _sdc and write_sdc print its period, and half of it.
     *((mhz / part, float(f"{float(f'{1000 / mhz:g}'):.4f}"), part) for part in (1, 2)
-      for mhz in (0.032768, 0.3, 0.7, 0.9, 1.8432, 3, 3.579545, 7, 7.5, 9, 10, 12, 15, 16, 20, 24, 25, 27, 30, 33, 40, 48, 50, 60, 66, 75, 80, 96, 100, 125, 133, 150, 200)),
-    # Both sides of the printed precision: 40.00004 and 40.00006 ns against 40.0000 ns.
-    (24.999975, 40.0, 1), (24.9999625, 40.0, 2), (29.9999, 33.3333, 2), (29, 33.3333, 2), (31, 33.3333, 1),
+      for mhz in (0.032768, 0.3, 0.7, 0.9, 1.8432, 3, 3.579545, 7, 7.5, 9, 10, 12, 15, 16, 20, 24, 25, 27, 30, 33, 40, 48, 50, 60, 66, 75, 80, 96, 100, 125, 133, 150, 200, 220)),
+    # Both sides of the printed precision: 40.00009 and 40.00011 ns against 40.0000 ns.
+    (24.99994375, 40.0, 1), (24.99993125, 40.0, 2), (29.9999, 33.3333, 2), (29, 33.3333, 2), (31, 33.3333, 1),
     (7.4999, 133.333, 2), (0.2999, 3333.33, 2)])
 def test_a_slower_declared_shift_clock_spaces_the_shift_edges(tmp_path, frequency, period, cycles):
     docs = tmp_path / "phase1/generated_docs"

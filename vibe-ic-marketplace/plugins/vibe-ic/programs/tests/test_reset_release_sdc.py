@@ -171,6 +171,15 @@ def test_a_delay_this_writer_did_not_write_is_never_filtered(tmp_path, record):
     assert sdc_constraints.bench_input_timing(text, ["d"], "ck", 25)["input_arrival_ns"] == 12
 
 
+def test_a_window_that_needs_more_than_six_digits_is_still_filtered(tmp_path):
+    """A 133.333333 ns clock: the record holds 123.333333, the SDC prints 123.333."""
+    project = prepared(tmp_path, {"port": "arst_n", "edge": "rise", "max_ns": 133.333333 - 10})
+    window = [("26.6667", " -rise -min", "arst_n"), ("123.3330", " -rise -max", "arst_n"), ("26.6667", " -fall", "arst_n")]
+    assert "123.3330" not in sdc_constraints.without_reset_window(delays(window), project)
+    other = delays([("123.3340", " -rise -max", "arst_n")])
+    assert sdc_constraints.without_reset_window(other, project) == other
+
+
 def test_opensta_checks_recovery_and_removal_at_the_window(sdc, tmp_path):
     sta = shutil.which("sta")
     if sta is None:

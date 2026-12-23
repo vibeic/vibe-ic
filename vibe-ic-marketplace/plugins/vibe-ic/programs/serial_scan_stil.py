@@ -581,14 +581,14 @@ def scan_tools_capable():
 def shift_cycles(project, clock, period_ns):
     """Tester periods from one shift edge to the next: more than one only where L20 declares a
     shift frequency slower than the tester clock (the one STA times scan shift at). The tester
-    period is the SDC's, printed with 6 significant digits (_sdc) and 4 decimals (write_sdc): half
-    its last digit is no difference."""
+    period is the SDC's, printed with 6 significant digits (_sdc) and then 4 decimals (write_sdc):
+    half the last digit of both together is no difference."""
     from flow_native_timing import documented_test_modes
 
     modes, _ = documented_test_modes(project)
     declared = modes["modes"]["scan_shift"]["clocks"].get(clock) if modes else None
     period = Decimal(str(period_ns))
-    rounding = max(Decimal("0.00005"), Decimal(5).scaleb(period.adjusted() - 6))
+    rounding = Decimal("0.00005") + Decimal(5).scaleb(period.adjusted() - 6)
     return max(1, math.ceil(Decimal(declared) / (period + rounding))) if declared else 1
 
 
