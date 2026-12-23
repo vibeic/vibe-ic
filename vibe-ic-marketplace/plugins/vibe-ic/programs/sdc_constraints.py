@@ -417,6 +417,28 @@ def clock_waveform(text: str, clock_port: str, what: str = 'clock'):
     return period, rise, fall, bool(waveform)
 
 
+def without_edge_windows(text: str) -> str:
+    """The SDC (as OpenSTA write_sdc prints it) less each input's one-edge min/max window.
+
+    A documented reset release window constrains one edge to a range; a bench or tester drives
+    the input at the single delay of its other edge. Any other nonuniform delay stays.
+    """
+    rows, delays = [], {}
+    for line in text.splitlines():
+        row = re.match(r"\s*set_input_delay\s+([0-9.eE+-]+)\s.*\s-(rise|fall)\s+-(min|max)\s.*"
+                       r"\[get_ports\s+\{([^}]+)\}\]", line)
+        rows.append((line, row and (row[4], row[2])))
+        if row:
+            delays.setdefault((row[4], row[2]), {}).setdefault(row[3], set()).add(float(row[1]))
+
+    def values(port, edge):
+        sides = delays.get((port, edge), {})
+        return sides["min"] | sides["max"] if len(sides) == 2 else set()
+    return "\n".join(line for line, key in rows if not (
+        key and len(values(*key)) == 2
+        and len(values(key[0], "fall" if key[1] == "rise" else "rise")) == 1)) + "\n"
+
+
 def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns: float,
                        *, require_physical_clock_name: bool = False) -> dict:
     """External driver's latest arrival and the clock's own waveform, from the SDC.
@@ -427,7 +449,7 @@ def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns:
     Reset rescheduling can require the name of the physical clock object.
     """
     from decimal import Decimal
-    text = _substitute_vars(text, _collect_tcl_vars(text))
+    text = without_edge_windows(_substitute_vars(text, _collect_tcl_vars(text)))
     units = re.findall(r"set_units[^\n]*?-time\s+(?:([\d.]+)\s*)?(ns|ps|us|ms|s)\b", text)
     scale = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1, 'ps': .001}
     factor = float(units[-1][0] or 1) * scale[units[-1][1]] if units else 1

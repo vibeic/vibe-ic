@@ -41,6 +41,57 @@ def _design_input_transition(project: Path) -> Optional[Tuple[str, str]]:
     return None
 
 
+def reset_release_window(project: Path, inputs, clocks, period_ns: float) -> dict:
+    """When the documents let an asynchronous reset be released, as input delays after the
+    rising clock edge: {"port", "edge", "max_ns" and/or "min_ns", "source"}.
+
+    Read: "reset release is [stable] at least <time> before and after (or before, or after) a
+    rising clock edge", for the one input the documents call the asynchronous reset with its
+    active level. Otherwise {"not_written": reason}; the SDC then keeps its generic delay.
+    """
+    from scan_reset_test import _NUMBER, _TEST, _documents, _ns, _quote, _units
+
+    names = [name for name in inputs if name not in clocks]
+    units = [(name, unit) for name, text in _documents(project) for unit in _units(text)]
+    levels: dict = {}
+    for _, unit in units:
+        level = re.search(r"\bactive[- ](low|high)\b", unit, re.I)
+        if not level or not re.search(r"\basynchronous\b|非同步", unit, re.I) or not re.search(r"\breset\b", unit, re.I):
+            continue
+        # A port-table row describes its first cell; prose must name one input only.
+        text = unit.strip().strip("|").split("|")[0] if unit.lstrip().startswith("|") else unit
+        named = [name for name in names if re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", text)]
+        if len(named) == 1:
+            levels.setdefault(named[0], set()).add(level[1].lower())
+    pins = "|".join(["reset", *(f"`?{re.escape(name)}`?" for name in levels)])
+    pattern = re.compile(
+        rf"(?<![\w$`])({pins})\s+(?:release|de-?assertion|(?:is|must\s+be|shall\s+be)\s+(?:released|de-?asserted))\s+"
+        rf"(?:(?:is|must\s+be|shall\s+be)\s+)?(?:stable\s+)?(?:for\s+)?at\s+least\s+{_NUMBER}\s*(ps|ns|us|µs)\s+"
+        r"(before\s+and\s+after|before|after)\s+(?:(?:a|the|any|each|every)\s+)?(?:next\s+)?rising\s+"
+        r"(?:(?:system|functional|main)\s+)?(?:clock\s+|clk\s+|`clk`\s+)?edges?\b", re.I)
+    found = [(match, _quote(name, unit)) for name, unit in units if not re.search(_TEST, unit, re.I)
+             for match in pattern.finditer(unit)]
+    if not found:
+        return {"not_written": "no input document sentence the program reads states when the reset may be released "
+                               "relative to the clock edge; recovery and removal are checked at the generic input delay"}
+    sources = sorted({quote for _, quote in found})
+    ports = {match[1].strip("`") for match, _ in found if match[1].lower() != "reset"} or set(levels)
+    if len(ports) != 1 or len(levels[next(iter(ports))]) != 1:
+        return {"not_written": f"the documents do not give one asynchronous reset input and its active level "
+                               f"({sorted(ports)})", "sources": sources}
+    if len(clocks) != 1:
+        return {"not_written": f"the release time is not bound to one of the clocks {list(clocks)}", "sources": sources}
+    before = max((_ns(m[2], m[3], None) for m, _ in found if m[4].lower().startswith("before")), default=None)
+    after = max((_ns(m[2], m[3], None) for m, _ in found if m[4].lower().endswith("after")), default=None)
+    if (before or 0) + (after or 0) >= period_ns:
+        return {"not_written": f"the stated release times leave no window in the {period_ns:g} ns clock period",
+                "sources": sources}
+    port = ports.pop()
+    return {"port": port, "edge": "rise" if levels[port] == {"low"} else "fall",
+            **({} if before is None else {"max_ns": period_ns - before}),
+            **({} if after is None else {"min_ns": after}), "sources": sources}
+
+
 def _input_delay_coverage(text):
     """Read the edge/side and reference of each port delay from OpenSTA write_sdc."""
     from glitch_noise import _plain

@@ -2287,7 +2287,8 @@ def bench_input_delays(tb_text: str, clocks: dict, sdc_text: str) -> Dict[str, s
         return {}
     unit = float(ts[1]) * _UNIT_S[ts[2]]
     delays = {}
-    for line in sdc_text.splitlines():
+    from sdc_constraints import without_edge_windows
+    for line in without_edge_windows(sdc_text).splitlines():
         delay = re.match(r"\s*set_input_delay\s+([0-9.eE+-]+)\s+", line)
         ports = re.search(r"\[get_ports\s+\{([^}]+)\}\]", line)
         if delay and ports:
