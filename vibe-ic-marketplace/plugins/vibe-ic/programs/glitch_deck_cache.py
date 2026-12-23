@@ -15,7 +15,7 @@ the same run already simulated. This module is a runner wrapper around ngspice f
 * A hit returns the stored ngspice output and the byte-identical waveform at the path the deck
   names; ``simulate_case`` then parses, validates and judges it under the current gate exactly as a
   fresh run. No verdict is stored. A missing or altered entry (size, sha256, key, format) is a miss.
-* Reading happens ONLY in a repair round whose request names victims and is not ``final`` (this
+* Reading happens ONLY in a repair round whose request names victims or edits and is not ``final`` (this
   includes the first round of a run resumed with a saved request). The official path (no loop) has
   no cache; the ``final`` round neither reads nor writes. A round with hits is judged by the repair
   loop like any other, but the loop never ends on one: whenever the round about to be published, or
@@ -340,7 +340,7 @@ class DeckCache:
 
 def for_project(design_dir):
     """The cache of a glitch repair loop in progress, or None (no loop in this run, or the final
-    round). Reads only in an intermediate repair round: a request naming victims, not final."""
+    round). Reads only in an intermediate repair round: a request naming victims or edits, not final."""
     if not design_dir:
         return None
     project = Path(str(design_dir))
@@ -357,4 +357,4 @@ def for_project(design_dir):
         number = len(json.loads((project / LEDGER_REL).read_text()).get("passes") or [])
     except (OSError, ValueError):
         number = 0
-    return DeckCache(folder, read=bool(request.get("victims")), source={"round": number})
+    return DeckCache(folder, read=bool(request.get("victims") or request.get("edits")), source={"round": number})
