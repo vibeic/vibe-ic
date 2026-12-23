@@ -679,7 +679,8 @@ def _driver_input_gaps(case, input_nets, spef, libs):
 def _receiver_input_gaps(case, input_nets):
     """The aggressors of a case's deck that are also an input of a cell the victim net feeds. Such a net couples into
     the victim's pin through that receiver's transistors: the bounds leave this path out, and only the full-load deck
-    wires both pins to one instance."""
+    can wire both pins to one instance. It does not where the receiver also drives an aggressor: the neighbour's pin
+    is then on a separate copy (driver_connections)."""
     aggressors, gaps = {a["net"] for a in case["aggressors"]}, {}
     for inst in sorted({sink["inst"] for sink in case["sinks"] if sink.get("inst") is not None}):
         for net, sinks in input_nets.get(inst, {}).items():
@@ -688,6 +689,19 @@ def _receiver_input_gaps(case, input_nets):
                                             "terminals": []})
                 gap["terminals"] = sorted({*gap["terminals"], *(sink["node"] for sink in sinks)})
     return gaps
+
+
+def _receiver_output_gaps(case, nets):
+    """The aggressors of a case's deck that a cell the victim net feeds drives. Their edge feeds back into the
+    victim's pin through that cell. The bounds and the simple deck leave this path out; the full-load deck keeps the pin
+    on the driver where the aggressor's plan holds it at the victim's level, and on a separate copy elsewhere."""
+    fed = {}
+    for sink in case["sinks"]:
+        if sink.get("inst") is not None:
+            fed.setdefault(sink["inst"], []).append(sink["node"])
+    drivers = {a["net"]: ((nets.get(a["net"]) or {}).get("driver") or {}).get("inst") for a in case["aggressors"]}
+    return {net: {"reason": "the net is driven by a receiver of the victim", "terminals": sorted(fed[inst])}
+            for net, inst in drivers.items() if inst in fed}
 
 
 def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
@@ -771,7 +785,8 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     "port": driver.get("port"), "declared_driver": driver.get("declared"),
                     "annotated": not ((driver.get("port") or _plain(f"{driver.get('inst')}/{driver.get('pin')}"))
                                       in unannotated)}
-            gaps = {**_receiver_input_gaps(case, input_nets),
+            gaps = {**_receiver_output_gaps(case, nets),
+                    **_receiver_input_gaps(case, input_nets),
                     **_driver_input_gaps(case, input_nets, spef, libs),
                     **_endpoint_gaps(entry, nets, aggressors, components)}
             if gaps:
