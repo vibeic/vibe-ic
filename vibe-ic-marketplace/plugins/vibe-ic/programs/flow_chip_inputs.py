@@ -1525,6 +1525,7 @@ def _io_budget_ns(period: float, delay) -> float:
 def core_input_delays_ns(project: Path, config: dict, ports: list[dict]) -> dict:
     """The `set_input_delay` that `_sdc` writes for every non-clock input bit, in ns,
     with the clock period it is a fraction of: {"clock", "period_ns", "input_delays_ns"}.
+    A documented reset release window (`reset_release`) is a range, not an arrival: not here.
 
     Empty when the SDC is the design's own (PNR_SDC_FILE) or there is more than
     one core clock (the delays are then per clock, not one number per input)."""
@@ -1539,6 +1540,19 @@ def core_input_delays_ns(project: Path, config: dict, ports: list[dict]) -> dict
     return {"clock": clocks[0], "period_ns": period,
             "input_delays_ns": {bit: budget for port in ports for bit in _bits(port)
                                 if port["direction"] == "input" and bit not in clocks}}
+
+
+def reset_release(project: Path, config: dict, ports: list[dict]) -> dict:
+    """The documented reset release window `_sdc` writes, or why it writes none."""
+    from sdc_environment import reset_release_window
+    if config.get("PNR_SDC_FILE"):
+        return {"not_written": "the design supplies its own SDC"}
+    clocks = _required(config, "CLOCK_PORT")
+    clocks = [clocks] if isinstance(clocks, str) else clocks
+    period = float(_clock_periods(project, config).get(clocks[0]) or _required(config, "CLOCK_PERIOD"))
+    return reset_release_window(project, [bit for port in ports if port["direction"] == "input"
+                                          for bit in _bits(port)], clocks, period,
+                                _io_budget_ns(period, _io_delay_fraction(project, config)))
 
 
 def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] | None = None) -> str:
@@ -1583,6 +1597,14 @@ def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] |
             if names:
                 additive = " -add_delay" if index else ""
                 lines.append(f"{command} [sta::time_sta_ui [expr {{{budget:g} * 1e-9}}]] -clock core_clock_{index}{additive} {collection(names)}")
+    release = reset_release(project, config, ports)
+    if "port" in release:
+        # Only the release edge moves; the asserting edge keeps the generic delay.
+        lines.extend("# Documented reset release: " + source.encode("ascii", "replace").decode().replace("\\", "/")
+                     for source in release["sources"])
+        lines.extend(f"set_input_delay [sta::time_sta_ui [expr {{{release[side + '_ns']:g} * 1e-9}}]] "
+                     f"-clock core_clock_0 -{release['edge']} -{side} {collection([release['port']])}"
+                     for side in ("max", "min") if side + "_ns" in release)
     lines.extend(_electrical_sdc(config, set(config) if declared is None else declared))
     if config.get("TIME_DERATING_CONSTRAINT") is not None:
         fraction = float(config["TIME_DERATING_CONSTRAINT"]) / 100
@@ -1900,6 +1922,7 @@ if {[info exists ::env(STEP_ID)] && $::env(STEP_ID) eq "Magic.SpiceExtraction"
               # The input arrivals written to constraints.sdc, for benches that place
               # stimulus by them (the same computation, not a second reading).
               "input_delay_basis": core_input_delays_ns(project, sdc_config, ports),
+              "reset_release": reset_release(project, sdc_config, ports),
               "pads": chosen, "pad_sides": ordered,
               # Supply order a supply-tied pad enable relies on (pad_ring_power_up.CONVENTION).
               "power_up_sequence": power_up.sequence(chosen),

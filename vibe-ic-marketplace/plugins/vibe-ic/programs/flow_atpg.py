@@ -1862,7 +1862,9 @@ def _functional_pad_parametric(work, traces, ports, sdc, clocks, *, state, confi
     folder.mkdir(parents=True, exist_ok=True)
     step = {"name": "OpenSTIL.PadParametricFrames", "ran": False, "exit_code": None, "status": "NOT_MEASURED"}
     try:
-        data, facts = grader.functional_parametric_frames(traces, ports, sdc.read_text(), clocks,
+        from sdc_constraints import without_reset_window
+        data, facts = grader.functional_parametric_frames(traces, ports, without_reset_window(
+                                                              sdc.read_text(), config.get("DESIGN_DIR")), clocks,
                                                           pad_parametric.measurement_plan(pads))
     except (OSError, ValueError) as exc:
         step["detail"] = f"Pad parametric frames not written: {exc}"

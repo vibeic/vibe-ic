@@ -433,13 +433,14 @@ _TIMESCALE_S = {"s": Decimal(1), "ms": Decimal("1e-3"), "us": Decimal("1e-6"),
                 "ns": Decimal("1e-9"), "ps": Decimal("1e-12"), "fs": Decimal("1e-15")}
 
 
-def declared_input_arrivals(sdc: Path, sdf_texts: List[str] = ()) -> Dict[str, Any]:
+def declared_input_arrivals(sdc: Path, sdf_texts: List[str] = (), project: Optional[Path] = None) -> Dict[str, Any]:
     """The design's declared tester input timing, read from its SDC by the
     derivation the GLS bench bridge uses: {sdc, unit_source,
     clocks, arrival_ns {port: ns}}. ValueError when the SDC cannot be read."""
     import sdf_gate_sim as _gls
+    from sdc_constraints import without_reset_window
     clocks = _gls.declared_sdc_clocks(Path(sdc), list(sdf_texts))
-    arrivals = _gls.bench_input_delays("`timescale 1ns/1ps", clocks, Path(sdc).read_text()) \
+    arrivals = _gls.bench_input_delays("`timescale 1ns/1ps", clocks, without_reset_window(Path(sdc).read_text(), project)) \
         if clocks.get("unit_s") else {}
     return {"sdc": str(sdc),
             "unit_source": clocks.get("unit_source"), "clocks": sorted(clocks["clocks_s"]),
@@ -534,7 +535,8 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
                   sdf_texts: List[str] = (),
                   launched_ns: Optional[Dict[str, Any]] = None,
                   undriven_levels: Optional[Dict[str, Dict[str, Any]]] = None,
-                  asynchronous_ports: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  asynchronous_ports: Optional[Dict[str, Any]] = None,
+                  project: Optional[Path] = None) -> Dict[str, Any]:
     """Write the gzip vector file; return the header, or {"status": "REFUSED"}.
 
     `asynchronous_ports` {port: timing_class_sources} are the inputs the design
@@ -569,7 +571,7 @@ def write_pattern(vcd: Path, scope: str, ports: List[Dict[str, str]],
     timemap, edges = None, []
     if sdc is not None:
         try:
-            declared = declared_input_arrivals(Path(sdc), sdf_texts)
+            declared = declared_input_arrivals(Path(sdc), sdf_texts, project)
         except (OSError, ValueError) as exc:
             return {"status": "REFUSED", "reason": f"the declared SDC cannot be read: {exc}"}
         words = timescale.replace(" ", "")
@@ -790,7 +792,7 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
         out_dir.mkdir(parents=True, exist_ok=True)
         vec = out_dir / f"{seed}.vec.gz"
         launched = (case.get("observation") or {}).get("input_delays_ns") or {}
-        doc = write_pattern(vcd, str(tr.get("scope")), ports, vec, sdc=sdc, sdf_texts=sdf_texts,
+        doc = write_pattern(vcd, str(tr.get("scope")), ports, vec, sdc=sdc, sdf_texts=sdf_texts, project=project,
                             launched_ns=launched if isinstance(launched, dict) else {},
                             undriven_levels=levels,
                             asynchronous_ports=(declared_asynchronous_inputs(project, rec, vcd, str(tr.get("scope")))

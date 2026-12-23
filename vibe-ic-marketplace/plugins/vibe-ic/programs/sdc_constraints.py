@@ -417,6 +417,21 @@ def clock_waveform(text: str, clock_port: str, what: str = 'clock'):
     return period, rise, fall, bool(waveform)
 
 
+def without_reset_window(text: str, project) -> str:
+    """The SDC (as OpenSTA write_sdc prints it) less the documented reset release delay that chip
+    preparation recorded writing: a bench or tester drives the reset at its generic delay."""
+    import json
+    try:
+        record = json.loads((Path(project) / "work/flow/chip/preparation.json").read_text())["reset_release"]
+        port, edge = record["port"], record["edge"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return text
+    row = re.compile(r"\s*set_input_delay\s+([0-9.eE+-]+)\s.*\s-" + edge + r"\s+-(min|max)\s.*\[get_ports\s+\{"
+                     + re.escape(port) + r"\}\]")
+    return "".join(line for line in text.splitlines(True) if not (
+        (delay := row.match(line)) and abs(float(delay[1]) - record.get(delay[2] + "_ns", float("inf"))) <= 0.00005))
+
+
 def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns: float,
                        *, require_physical_clock_name: bool = False) -> dict:
     """External driver's latest arrival and the clock's own waveform, from the SDC.

@@ -385,7 +385,8 @@ def _context(project, state, config):
         _missing("has no complete native simulation models: " + str(closure))
     sdc = state.get("sdc")
     try:
-        sdc_text = Path(str(sdc)).read_text() if sdc else ""
+        from sdc_constraints import without_reset_window
+        sdc_text = without_reset_window(Path(str(sdc)).read_text(), config.get("DESIGN_DIR")) if sdc else ""
     except OSError as exc:
         _missing(f"cannot read its implementation SDC: {exc}")
     return ReplayContext(config["DESIGN_NAME"], ports, chain, controls, reset, period,
