@@ -1394,8 +1394,8 @@ def generate(project: Path, container: Optional[str] = None,
         return _finish(NOT_MEASURED, EXECUTION_ERROR,
                        f"canonical Step-4 authored TBs are ambiguous: {exc}")
     for authored in canonical_authored:
-        if authored.stem not in declared_names:
-            continue
+        if authored.stem not in declared_names or _tbg.installed_delivered_copy(project, authored):
+            continue  # an installed copy of a delivered bench is installed again from the input below
         target = fdir / authored.name
         shutil.copy2(authored, target)
         digest = sha256_file(authored)
@@ -1426,7 +1426,7 @@ def generate(project: Path, container: Optional[str] = None,
                 return _finish(NOT_MEASURED, EXECUTION_ERROR,
                                f"previous full-stack authored TBs are "
                                f"ambiguous: {exc}")
-            if authored is not None:
+            if authored is not None and not _tbg.installed_delivered_copy(project, authored):
                 target = fdir / authored.name
                 shutil.copy2(authored, target)
                 rec.setdefault("preserved_authored", []).append({

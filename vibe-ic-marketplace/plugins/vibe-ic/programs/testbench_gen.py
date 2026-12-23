@@ -1752,6 +1752,17 @@ def retime_delivered_tb(text: str, declared_latency: "int | None"
     return pat.sub(rf"\g<1>{declared_latency}\g<3>", text, count=1), None
 
 
+def installed_delivered_copy(project: Path, path: Path) -> bool:
+    """True when `path` is a copy this producer installed of a testbench the input still delivers:
+    its first line names that input file. Such a copy follows the input; it is not authored work."""
+    source = delivered_case_oracle(project, Path(path).stem)
+    if source is None or not Path(path).is_file():
+        return False
+    with Path(path).open(errors="replace") as stream:
+        found = _DELIVERED_RE.match(stream.readline())
+    return bool(found) and found.group(1) == str(source.relative_to(Path(project)))
+
+
 def _emit_case_delivered_oracle(project: Path, case: dict, out_dir: Path,
                                 report: "dict | None") -> "Path | None":
     """Install the DELIVERED testbench for this case into the L10 run.
@@ -1759,9 +1770,17 @@ def _emit_case_delivered_oracle(project: Path, case: dict, out_dir: Path,
     Runs BEFORE every generator: a program the design delivered outranks
     anything this producer could derive. An oracle already AUTHORED in the run
     directory outranks both -- `authored_oracle_preserved` is asked first, so
-    re-running the flow never clobbers work in progress.
+    re-running the flow never clobbers work in progress. A copy this function
+    installed earlier (its first line names this same input file) is not
+    authored work: it is installed again, so a corrected input reaches the run.
     """
     name = case.get("name", "")
+    installed = Path(out_dir) / f"{name}.v"
+    replaced = None
+    if installed_delivered_copy(project, installed):
+        replaced = installed.read_text(errors="replace")
+        # Removed first: a delivered file that is refused below must not leave the old copy behind.
+        installed.unlink()
     kept = authored_oracle_preserved(out_dir, name, report)
     if kept is not None:
         return kept
@@ -1818,7 +1837,11 @@ def _emit_case_delivered_oracle(project: Path, case: dict, out_dir: Path,
                          if prog is not None else None),
              "port_rebindings": _rebound,
              "bound_by": ("declaration.json" if _rebound
-                          else "L3 typical set (declaration silent)")})
+                          else "L3 typical set (declaration silent)"),
+             **({} if replaced is None else {
+                 "replaced": installed.name,
+                 "replaced_differed_below_stamp":
+                     re.sub(r"\A(?://\s*DELIVERED(?:_PROGRAM)?\s*:.*\n)+", "", replaced) != text})})
     return dst
 
 
