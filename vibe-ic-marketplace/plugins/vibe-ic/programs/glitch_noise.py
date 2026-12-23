@@ -639,6 +639,25 @@ def _endpoint_gaps(entry, nets, aggressors, components):
     return gaps
 
 
+def _driver_input_nets(nets):
+    """{instance: {net: [nodes]}} of every extracted load pin: the nets each cell has as its inputs."""
+    out = {}
+    for net, entry in nets.items():
+        for sink in entry["sinks"]:
+            if sink.get("inst") is not None:
+                out.setdefault(sink["inst"], {}).setdefault(net, []).append(sink["node"])
+    return out
+
+
+def _driver_input_gaps(case, input_nets):
+    """The nets of a coupled case's deck that are inputs of its held driver. Such a net also couples through that
+    cell's transistors: the bounds leave this path out, and only the full-load deck connects the pin and runs every
+    hold state (victim_hold_scenarios)."""
+    pins = input_nets.get(case["driver_inst"], {}) if case["aggressors"] else {}
+    return {net: {"reason": "the net is an input of the held victim's driver", "terminals": sorted(pins[net])}
+            for net in [case["net"]] + [a["net"] for a in case["aggressors"]] if net in pins}
+
+
 def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
     """Per victim and hold state: the inputs of the SI2 engine for each aggressor, tagged with
     the net's scope. `holding` {(cell, pin, state): ohm} from the PDK cell's DC output
@@ -649,6 +668,7 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
     complete)."""
     nets = spef["nets"]
     components = {}
+    input_nets = _driver_input_nets(nets)
     out = []
     for net, entry in nets.items():
         scope = net_scope(entry, pads)
@@ -719,7 +739,7 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     "port": driver.get("port"), "declared_driver": driver.get("declared"),
                     "annotated": not ((driver.get("port") or _plain(f"{driver.get('inst')}/{driver.get('pin')}"))
                                       in unannotated)}
-            gaps = _endpoint_gaps(entry, nets, aggressors, components)
+            gaps = {**_driver_input_gaps(case, input_nets), **_endpoint_gaps(entry, nets, aggressors, components)}
             if gaps:
                 case["endpoint_gaps"] = gaps
             pad_nets = [n for n in [net] + [a["net"] for a in aggressors]
@@ -1126,7 +1146,8 @@ def judge(cases, libs, margins=None, design=None, connections=None):
             missing = [f"{r['cell']}/{r['pin']}" for r in receivers if r["margin_v"] is None]
             _set(case, "NOT_MEASURED", "no_margin", "no noise margin at receiver " + ", ".join(sorted(set(missing))))
         elif case.get("endpoint_gaps"):
-            _set(case, "NOT_MEASURED", "pending", "native deck required: aggressor endpoint equivalence unproven")
+            _set(case, "NOT_MEASURED", "pending", "native deck required: aggressor endpoint "
+                 "equivalence unproven, or a net of the deck is an input of the held driver")
         elif (case["rc_bound"].get("error") is None and case["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
               and (case["holding_basis"] == DECLARED_LABEL or case["rc_bound"]["driver_v"] <= reach)
               and all(r["bound_v"] is not None and r["bound_v"] <= r["margin_v"] for r in receivers)):
