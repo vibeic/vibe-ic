@@ -328,11 +328,11 @@ PATH_PORTS = {"inv": ["A", "Y", "VDD", "VSS"], "nand2": ["A", "B", "Y", "VDD", "
          "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
 
 
-def _cases(tmp_path, load, driver="*3:Y", cell="NAND2"):
+def _cases(tmp_path, load, driver="*3:Y", cell="NAND2", load_cell=None):
     """The victim is driven by `cell` and coupled a thousand times weaker than in SPEF; `load` receives the aggressor."""
     text = SPEF.replace("*I *3:Y O *D INV", f"*I *3:Y O *D {cell}").replace("*1:1 *2:1 0.004", "*1:1 *2:1 0.000004")
     text = text.replace("*2:1 *1:1 0.004", "*2:1 *1:1 0.000004")
-    text = text.replace("*I *5:Y O *D INV", f"*I *5:Y O *D INV\n*I {load} I *D {cell}")
+    text = text.replace("*I *5:Y O *D INV", f"*I *5:Y O *D INV\n*I {load} I *D {load_cell or cell}")
     text = text.replace("1 *5:Y *2:1 10", f"1 *5:Y *2:1 10\n2 *2:1 {load} 1").replace("*3:Y", driver)
     path = tmp_path / "gate_path.spef"
     path.write_text(text)
@@ -422,3 +422,33 @@ def test_a_net_without_neighbours_and_a_port_driver_have_no_such_input():
     case = {"net": "n", "state": "low", "driver_inst": "u", "aggressors": []}
     assert glitch._driver_input_gaps(case, inputs, None, None) == {}
     assert glitch._driver_input_gaps({**case, "driver_inst": None, "aggressors": [{"net": "x"}]}, inputs, None, None) == {}
+
+
+# The same for a neighbour on another input of a cell that receives the victim net (u_ff, whose CLK is on the victim).
+def test_a_neighbour_on_another_input_of_the_receiver_never_passes_on_the_ceiling(tmp_path):
+    spef, libs, cases = _cases(tmp_path, "*6:D", load_cell="DFF")
+    assert set(cases) == {"low", "high"}
+    for case in cases.values():
+        assert list(case["endpoint_gaps"]) == ["aggr"] and case["endpoint_gaps"]["aggr"]["terminals"] == ["u_ff:D"]
+        assert case["bound_v"] < 0.01 * min(r["margin_v"] for r in case["receivers"])
+        assert (case["verdict"], case["reason"]) == ("NOT_MEASURED", "pending")
+        assert glitch.deck_gap(case, spef, libs, PATH_PORTS) is None
+        receiver = [r.split() for r in _deck(case, spef, libs).lower().splitlines()
+                    if r.startswith("xload") and r.endswith(" dff")]
+        assert len(receiver) == 1 and {receiver[0][1], receiver[0][3]} == {"n_u_ff_d", "n_u_ff_clk"}  # one instance
+
+
+def test_a_neighbour_on_another_instance_of_the_receiver_cell_keeps_ceiling_and_deck(tmp_path):
+    spef, libs, cases = _cases(tmp_path, "*7:D", load_cell="DFF")
+    assert set(cases) == {"low", "high"}
+    for case in cases.values():
+        _stays_on_the_ceiling(case, spef, libs)
+
+
+def test_only_a_switching_neighbour_on_a_receiver_counts():
+    pins = {"u": {"n": [{"pin": "A", "node": "u:A"}], "x": [{"pin": "B", "node": "u:B"}, {"pin": "C", "node": "u:C"}],
+                  "quiet": [{"pin": "D", "node": "u:D"}]}, "w": {"x": [{"pin": "A", "node": "w:A"}]}}
+    case = {"net": "n", "sinks": [{"inst": "u"}, {"inst": None}], "aggressors": [{"net": "x"}, {"net": "far"}]}
+    gaps = glitch._receiver_input_gaps(case, pins)
+    assert {net: gap["terminals"] for net, gap in gaps.items()} == {"x": ["u:B", "u:C"]}
+    assert glitch._receiver_input_gaps({**case, "aggressors": []}, pins) == {}
