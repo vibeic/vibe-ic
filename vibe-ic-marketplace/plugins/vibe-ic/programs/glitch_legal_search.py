@@ -14,7 +14,10 @@ such a case decide() searches the legal alignments with the plugin's own transis
   ascent   from each start whose deck is not more than the alignment guard below the highest level climbed to (what is
            left out is recorded): a sweep moves one aggressor at a time by a step both ways; then the best legal deck
            is taken among the single moves, all improving moves together, and every aggressor at the peak of the
-           parabola through its three levels (whole and half way). A step past an aggressor's window's edge is made by
+           parabola through its three levels (whole and half way). While those moves keep the direction of the two
+           sweeps before, the last one's whole move is also tried 2, 4, 8, ... times as long, up to the windows' edges
+           (farther()), and counts as far as each is higher than the one before: a long straight rise does not take a
+           sweep per step. A step past an aggressor's window's edge is made by
            all the others the other way (_relative()): only the distances between crossings count. It ends when a whole
            sweep of the finest step raises nothing; the residual is then the largest change of a receiver's level within
            that last sweep. It also ends after a sweep of the coarse step whose own decks leave no room for a peak that
@@ -207,6 +210,21 @@ def _relative(start, targets, aims):
     aims = {**targets, **aims}
     return {**aims, **{a: min(max(aims[a] - back, low), high) for a, (low, high) in ranges.items()
                        if back or a in asked}}
+
+
+def farther(start, targets, last, joint):
+    """Alignments 2, 4, 8, ... times the last sweep's move `last` {aggressor: s} away from `targets`, each aggressor up
+    to its window's edge; the last one has the aggressor that moved most at its edge. None where `last` moved a single
+    aggressor or where `joint` {aggressor: aim}, this sweep's improving moves together, does not go on that way."""
+    last = {a: d for a, d in last.items() if abs(d) > 1e-15}
+    if len(last) < 2 or sum((v - targets[a]) * last.get(a, 0.0) for a, v in joint.items()) <= 0:
+        return []
+    most, found, times = max(last, key=lambda a: abs(last[a])), [], 2
+    while not found or start["range"][most][0] < found[-1][most] < start["range"][most][1]:
+        found.append({a: min(max(targets[a] + times * d, start["range"][a][0]), start["range"][a][1])
+                      for a, d in last.items()})
+        times *= 2
+    return found
 
 
 def droops(start, targets, responses, receivers, unbounded=()):
@@ -571,10 +589,13 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 # No decks of their own: the linear droop each was charged, part of allowance_v.
                 "charged_v": dict(charged)}
 
-    def climb(start, at, early=True):
+    def climb(start, at, early=True, reached=0.0):
         """{"why": why it did not converge or "", "change": {receiver: largest level change in the last sweep, or the
-        allowance}, "sweeps", "end": end ratio, "early": within_the_margin()'s facts or None}."""
+        allowance}, "sweeps", "end": end ratio, "early": within_the_margin()'s facts or None}. `reached`: the highest end
+        ratio of the climbs before. Only below it are farther() moves tried: they may lead to another hill than single
+        steps do, and there the climb matters only if it rises above."""
         targets, sweeps, early = start["targets"], 0, early and band is not None
+        last, onward = dict.fromkeys(targets, 0.0), False  # the last sweep's move; whether it went on the one before
 
         def finish(why, change=(), end=None, facts=None):
             return {"why": why, "change": dict(change), "sweeps": sweeps, "end": end or at["ratio"], "early": facts}
@@ -641,14 +662,24 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                             peak[a] = targets[a] + step * min(max(shift, wide[a][0]), wide[a][1])
                 together = [joint, peak, {a: (targets[a] + v) / 2 for a, v in peak.items()}]
                 steps = [move for k, move in enumerate(together) if len(move) > 1 and move not in together[:k]]
+                longer = farther(start, targets, last, joint) if onward and at["ratio"] < reached else []
                 options = [({a: v}, d) for a, v, d in better]
-                options += [(move, d) for move, d in zip(steps, each(
-                    [lambda move=move: deck(start, _relative(start, targets, move), error) for move in steps]))
-                    if d["landed"]]
+                ran = each([lambda move=move: deck(start, _relative(start, targets, move), error)
+                            for move in steps + longer])
+                options += [(move, d) for move, d in zip(steps, ran) if d["landed"]]
+                rise = at["ratio"]
+                for move, d in zip(longer, ran[len(steps):]):
+                    if not d["landed"] or d["ratio"] <= rise:
+                        break  # what lies beyond a fall is another hill: climbed after the climbs where it is higher
+                    options.append((move, d))
+                    rise = d["ratio"]
                 if ended():
                     return finish(ended())
                 move, best = max(options, key=lambda option: option[1]["ratio"])
-                targets, at = _relative(start, targets, move), best
+                moved = _relative(start, targets, move)
+                before, last = last, {a: v - targets[a] for a, v in moved.items()}
+                onward = sum(last[a] * before[a] for a in last) > 0
+                targets, at = moved, best
         lost = "" if all(d["landed"] for d in tried) else "a neighbour in a search's last sweep did not land on its aim"
         change = {k: max([abs(d["levels"][k] - at["levels"][k]) for d in tried], default=0.0) for k in margins}
         return finish(lost, change)
@@ -669,7 +700,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
 
         def again(start, at, **options):
             nonlocal sweeps
-            ended_by = climb(start, at, **options)
+            ended_by = climb(start, at, reached=max((end for _, end in climbed), default=0.0), **options)
             sweeps += ended_by["sweeps"]
             climbed.append((start, ended_by["end"]))
             ends.append(ended_by)

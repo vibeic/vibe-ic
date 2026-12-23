@@ -813,6 +813,62 @@ def test_a_climb_to_the_finest_step_makes_the_common_move_too(narrow, broad, awa
     assert found["verdict"] == "PASS" and not any(_rules(found)) and top < 1.0
 
 
+def _long_rise(monkeypatch, peak, edge, longer=True, hill=0.4):
+    """Two aggressors that gain more together than one alone, on a slope towards `peak` ps in windows that end `edge` ps
+    away, and a narrow hill `hill` V higher near the other end that is climbed first; margin 1 V. Returns the record,
+    the decks of the slope and their highest level."""
+    if not longer:
+        monkeypatch.setattr(search, "farther", lambda *_: [])
+    spans, count = {"a": (5e-9 - edge * 1e-12, 5e-9 + edge * 1e-12), "r": (4.9e-9, 5.1e-9)}, []
+    spans["b"], away = spans["a"], math.copysign(edge - 100, -peak)
+
+    def deck(offsets, shifts):
+        a, b, r = (1e12 * offsets[net] for net in "abr")
+        x = (a + b) / 2 - r
+        level = (0.25 * math.exp(-((a - b) / 400) ** 2) + 0.25 * math.exp(-((x - peak) / 900) ** 2)
+                 + hill * math.exp(-((x - away) / 100) ** 2))
+        if x * peak >= 0:
+            count.append((level, dict(offsets)))
+        return {"receivers_level_v": {"u/A": level}, "receivers_v": {}, "passes": [],
+                "aggressor_crossings_s": {net: 5e-9 + value for net, value in offsets.items()}}
+    starts = [{"targets": {"a": x * 1e-12, "b": x * 1e-12, "r": 0.0}, "always": True,
+               "range": dict.fromkeys("ab", (-edge * 1e-12, edge * 1e-12))} for x in (0, away)]
+    found = search.decide({"receivers": [{"inst": "u", "pin": "A", "margin_v": 1.0}]}, spans, PERIOD, starts, deck,
+                          {}, lambda result: glitch._windows_admit(spans, PERIOD, result["aggressor_crossings_s"]),
+                          GUARDS)
+    return found, count, max(level for level, _ in count)
+
+
+@pytest.mark.parametrize("peak, edge, top", [
+    (1200, 1700, 0.5), (-1200, 1700, 0.5), (1200, 800, 0.25 + 0.25 * math.exp(-(400 / 900) ** 2))])
+def test_a_long_straight_rise_below_an_earlier_climb_is_followed_in_growing_steps(monkeypatch, peak, edge, top):
+    found, count, level = _long_rise(monkeypatch, peak, edge)
+    before, steps, slow = _long_rise(monkeypatch, peak, edge, longer=False)
+    assert found["verdict"] == before["verdict"] == "PASS" and found["climbs"] == before["climbs"] == 2
+    # Both end at the slope's top, or at the windows' edge, no step leaves a window, and far fewer decks do it.
+    assert level == pytest.approx(top, abs=2e-4) and level >= slow - found["residual_v"]["u/A"]
+    assert all(abs(offsets[net]) <= edge * 1e-12 + 1e-15 for _, offsets in count for net in "ab")
+    assert len(count) < 0.6 * len(steps)
+
+
+def test_a_climb_that_is_the_highest_takes_no_longer_steps(monkeypatch):
+    """Longer steps may lead to another hill, so the highest climb keeps the path of single steps."""
+    found, count, _ = _long_rise(monkeypatch, 1200, 1700, hill=0.0)
+    before, steps, _ = _long_rise(monkeypatch, 1200, 1700, longer=False, hill=0.0)
+    assert count == steps and found["level_v"] == before["level_v"]
+
+
+def test_longer_steps_need_a_move_of_several_that_goes_on():
+    start = {"range": {"a": (-90.0, 90.0), "b": (-90.0, 30.0)}}
+    at, last = {"a": 0.0, "b": 0.0, "still": 0.0}, {"a": 16.0, "b": 8.0, "still": 0.0}
+    assert search.farther(start, at, last, {"a": 4.0}) == [
+        {"a": 32.0, "b": 16.0}, {"a": 64.0, "b": 30.0}, {"a": 90.0, "b": 30.0}]
+    assert not search.farther(start, at, last, {"a": -4.0})  # it turned back
+    assert not search.farther(start, at, last, {})
+    assert not search.farther(start, at, {"a": 16.0, "b": 0.0, "still": 0.0}, {"a": 4.0})  # one alone
+    assert not search.farther(start, at, dict.fromkeys(at, 0.0), {"a": 4.0, "b": 4.0})  # the first sweep
+
+
 def test_a_move_past_a_window_is_made_by_the_others_the_other_way():
     start = {"range": {"a": (-5.0, 9.0), "b": (-3.0, 9.0), "c": (-9.0, 2.0)}}
     at = {"a": 0.0, "b": 0.0, "c": 0.0, "still": 0.0}
