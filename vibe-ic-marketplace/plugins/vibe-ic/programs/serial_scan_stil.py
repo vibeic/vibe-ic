@@ -16,6 +16,7 @@ from collections import deque
 from decimal import Decimal
 from itertools import groupby
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -577,7 +578,21 @@ def scan_tools_capable():
     return True, ""
 
 
-def _write(directory, name, data):
+def shift_cycles(project, clock, period_ns):
+    """Tester periods from one shift edge to the next: more than one only where L20 declares a
+    shift frequency slower than the tester clock (the one STA times scan shift at). The tester
+    period is the SDC's, printed with 6 significant digits (_sdc) and 4 decimals (write_sdc): half
+    its last digit is no difference."""
+    from flow_native_timing import documented_test_modes
+
+    modes, _ = documented_test_modes(project)
+    declared = modes["modes"]["scan_shift"]["clocks"].get(clock) if modes else None
+    period = Decimal(str(period_ns))
+    rounding = max(Decimal("0.00005"), Decimal(5).scaleb(period.adjusted() - 6))
+    return max(1, math.ceil(Decimal(declared) / (period + rounding))) if declared else 1
+
+
+def _write(directory, name, data, shift_cycles=1):
     from flow_native_adapters import Commands
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -587,9 +602,13 @@ def _write(directory, name, data):
     logs = directory / ("native_" + name)
     logs.mkdir(exist_ok=True)
     process = Commands(logs).run(
-        [writer, "--scan", "--input", directory / (name + ".data"), "--output", output]) if writer else None
+        [writer, "--scan", "--input", directory / (name + ".data"), "--output", output,
+         *(["--shift-cycles", str(shift_cycles)] if shift_cycles > 1 else [])]) if writer else None
     if process is None or process.returncode or not output.is_file():
         output.unlink(missing_ok=True)
+        if shift_cycles > 1:
+            raise ValueError(f"the native serial STIL writer did not write the declared shift clock ({shift_cycles} "
+                             "tester periods per bit; it needs --shift-cycles)")
         raise ValueError("native serial STIL writer unavailable or refused the patterns")
     return output
 
@@ -641,7 +660,8 @@ def export(project, directory, *, state, config, model="stuck_at", report=None, 
         opening = leading if name == "stuck_at_serial" else ()
         data, facts = build_data(context, rows, frames, state_offset, width, scan_enable_level=level, iddq=iddq,
                                  parametric=parametric if name == "stuck_at_serial" else (), leading=opening)
-        output = _write(directory, name, data)
+        cycles = shift_cycles(project, context.controls["clock"], facts["period_ns"])
+        output = _write(directory, name, data, **({"shift_cycles": cycles} if cycles > 1 else {}))
         readback = measure((leading_expected if opening else []) + expected, output, context.controls,
                            directory / ("native_" + name + "_readback"),
                            model=model if not iddq else "iddq", scan_enable_level=level,
