@@ -285,6 +285,16 @@ def test_a_start_that_never_landed_is_not_skipped_as_low():
     assert found["verdict"] == "NOT_MEASURED" and "off their aim" in found["why"]
 
 
+def test_a_low_start_whose_first_deck_misses_the_box_is_corrected_and_left_out():
+    # Every crossing error is known only after a start's first deck: 1.5 ns + 60 ps lies outside a's window.
+    def run(miss):
+        return _on_a_line(lambda x: 0.6 if abs(x) < 300 else 0.2, lambda offset, number: miss if offset > 1e-9 else 0.0,
+                          [(0, True), (1090, False)])
+    found = run(70e-12)
+    assert found["verdict"] == "PASS" and [s["start"] for s in found["skipped_starts"]] == [1]
+    assert run(700e-12)["verdict"] == "NOT_MEASURED"  # beyond START_SEPARATION_S it is another alignment
+
+
 def test_no_linear_peak_is_cleared_where_an_io_pad_cell_keeps_the_screen_from_clearing():
     case = _case(10.0)
     box, _ = search.box(case, SPEF, _slews())
