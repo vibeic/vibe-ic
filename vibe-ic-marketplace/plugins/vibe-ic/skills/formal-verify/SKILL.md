@@ -858,3 +858,13 @@ outputs-only property. Any other result (FAIL, UNKNOWN, an encode error) gives
 no verdict, and the unchanged outputs-only proof decides; an unreset flop that
 never reaches an output is still not a failure. An undriven net is X: it never
 yields a PASS. Do not shorten the outputs-only proof to get a verdict.
+
+## Captured rule — count the document requirements closed, not the assertions proven
+
+Before the generated safety assertions, write one property for each document
+requirement the harness can express, from its sentence, and bind it in the
+disposition row. Read "Document requirements with a property: N of M" and the
+non-vacuity count in the row next to the proven count. One design had 11 of 11
+assertions proven, 0 of 11 document requirements with a property, and
+non-vacuity NOT_MEASURED: that proves the assertions, not the specification.
+Report the requirements without a property by name.
