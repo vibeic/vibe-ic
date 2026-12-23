@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lane_fault_sim  # noqa: E402
+import lane_fault_sim_net  # noqa: E402
 import production_test_fault_grade as grader  # noqa: E402
 from lane_fault_sim_net import Unsupported, read_vvp  # noqa: E402
 from test_production_test_fault_grade import PAR_CONTROLS, PAR_LOGIC, PAR_NETLIST, _par_program  # noqa: E402
@@ -334,6 +335,24 @@ def test_unknown_compiled_lines_are_named(tmp_path, text, reason):
     vvp.write_text(text)
     with pytest.raises(Unsupported, match=reason):
         read_vvp(vvp)
+
+
+@pytest.mark.parametrize("driver, reason", [
+    # accepted, so the build goes on to this fragment's missing bench thread
+    (".functor BUFZ 1, C4<1>, C4<0>, C4<0>, C4<0>;", "0 bench threads"),   # what the grader's own delay statement compiles to
+    (".functor BUFT 1, C8<551>, C4<0>, C4<0>, C4<0>;", "strengths into the fault-selected delay"),   # a pull: vvp delays it as one
+])
+def test_strengths_into_the_fault_selected_delay_are_refused(tmp_path, driver, reason):
+    vvp = tmp_path / "x.vvp"
+    words = "".join(f"L_0x{name} .functor BUFT 1, C4<{value:032b}>, C4<0>, C4<0>, C4<0>;\n"
+                    for name, value in (("10", 1), ("11", 15000), ("12", 0)))
+    vvp.write_text(SHEBANG + HEAD + 'v0x5_0 .var "__tf_fault", 31 0;\n' + words
+                   + "L_0x20 .cmp/eq 32, v0x5_0, L_0x10;\n"
+                   + "L_0x21 .functor MUXZ 32, L_0x12, L_0x11, L_0x20, C4<>;\n"
+                   + f"L_0x30 {driver}\nL_0x31 .delay 1 L_0x30, L_0x21, L_0x21, 0;\n")
+    model = read_vvp(vvp)
+    with pytest.raises(Unsupported, match=reason):
+        lane_fault_sim_net.build(model, set(), model.symbols["v0x5_0"])
 
 
 def test_only_declared_builds_are_used(tmp_path):

@@ -716,6 +716,8 @@ def _build(m, keep_labels, fault_var):
             inc = incoming.get(i, {})
             if n["width"] != 1 or kind[inc.get(1, 0)] != "F_MUXZ" or kind[inc.get(2, 0)] != "F_MUXZ":
                 raise Unsupported(f"delay {n['label']} shape")
+            if kind[inc.get(0, 0)] in STRONG:  # vvp delays the strengths too; this node keeps four states
+                raise Unsupported(f"strengths into the fault-selected delay {n['label']}")
         elif k == "CONCAT8":
             if fo.get(i):
                 raise Unsupported("concat8 drives further logic")
