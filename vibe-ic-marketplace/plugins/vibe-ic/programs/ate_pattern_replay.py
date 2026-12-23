@@ -245,7 +245,7 @@ def run(project, directory, *, state, config, route=None, converted=None) -> dic
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
     bound, split_corners = {}, {}
-    rows, prepared = [], []
+    rows, prepared, masked = [], [], {}
     for corner, path in sdfs.items():
         try:
             bound[corner], split_inventory = native.prepare_sdf_annotation(
@@ -268,6 +268,7 @@ def run(project, directory, *, state, config, route=None, converted=None) -> dic
             generated = replay_events(header, vectors)
             if not 0 < sum(event[2] == "A" for event in generated) == pattern["vector_count"]:
                 raise ValueError("vector count does not match the emitted pattern")
+            masked[case] = sum(count["masked"] for count in (header.get("moved_input_response") or {}).values())
         except (EOFError, IndexError, KeyError, OSError, TypeError, ValueError) as exc:
             rows.append({"case": case, "status": "NOT_MEASURED",
                          "detail": f"Cannot read emitted ATE pattern: {exc}"})
@@ -407,11 +408,17 @@ def run(project, directory, *, state, config, route=None, converted=None) -> dic
                           shipped_pattern_replay_checks=sum(r["checks"] for r in measured),
                           shipped_pattern_replay_mismatches=sum(r["mismatches"] for r in measured),
                           shipped_pattern_replay_timing_violations=sum(r.get("timing_violations", 0) for r in measured))
+    if len(masked) == len(ate["patterns"]):
+        # Compares the patterns leave out because a moved input makes the answer unknown (once per pattern).
+        out["metrics"]["shipped_pattern_masked_compares"] = sum(masked.values())
     unmeasured = [r for r in rows if r["status"] == "NOT_MEASURED"]
     out["status"] = "NOT_MEASURED" if ate["not_converted"] or unmeasured or not measured else "MEASURED"
     out["detail"] = (f"Shipped ATE patterns ({', '.join(p['case'] for p in ate['patterns'])}) replayed on the "
                      f"final netlist at {len(bound)} SDF corner(s): {out['metrics']['shipped_pattern_replay_checks']} "
                      f"strobed compares, {out['metrics']['shipped_pattern_replay_mismatches']} mismatches"
+                     + (f"; {sum(masked.values())} compare(s) masked in the patterns after a moved input ("
+                        + ", ".join(f"{case} {count}" for case, count in masked.items() if count) + ")"
+                        if any(masked.values()) else "")
                      + (f"; {len(unmeasured)} pattern/corner replay(s) not measured" if unmeasured else "")
                      + (f"; {len(ate['not_converted'])} seed(s) not converted, so not shipped: "
                         + "; ".join(f"{r['case']}: {r['reason']}" for r in ate["not_converted"])

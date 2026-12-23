@@ -277,9 +277,23 @@ def test_shipped_replay_runs_the_longest_pattern_at_every_corner_side_by_side_on
     assert out["status"] == "MEASURED" and out["metrics"]["shipped_pattern_replay_checks"] == 12
 
 
+@pytest.mark.parametrize("moved,damaged,masked", [
+    (None, None, 0),
+    ({"y": {"held": 4, "masked": 0}}, None, 0),
+    ({"y": {"held": 1, "masked": 2}, "z": {"held": 0, "masked": 3}}, None, 5),
+    ({"y": {"held": 1, "masked": 2}}, "short-vectors", None),   # an unread pattern leaves no count
+])
+def test_the_row_reports_how_many_compares_the_patterns_mask(tmp_path, monkeypatch, moved, damaged, masked):
+    _, out = _run_shipped_replay(tmp_path, monkeypatch, ["1", "0"], "REPLAY_RESULT checks=2 mismatches=0",
+                                 moved=moved, damaged=damaged)
+    assert out["metrics"].get("shipped_pattern_masked_compares") == masked
+    assert ("masked in the patterns after a moved input (t 5)" in out["detail"]) is bool(masked)
+    assert (out["status"] == "MEASURED") is (damaged is None)
+
+
 def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=None,
                         compile_stdout="", compile_stderr="", other=None, short_case=False,
-                        corners=("nom_tt_025C_5v00",), on_vvp=lambda cmd: None):
+                        corners=("nom_tt_025C_5v00",), on_vvp=lambda cmd: None, moved=None):
     import json as _json
     import types
     import flow_native_adapters
@@ -306,7 +320,8 @@ def _run_shipped_replay(tmp_path, monkeypatch, wants, transcript, *, damaged=Non
               "vectors_file": {"path": str(vec)},
               "columns": {"drive": [{"name": "clk", "width": 1}], "expect": [{"name": "y", "width": 1}],
                           "bidir": []},
-              "output_strobe": {"clock": "clk", "ports": {"y": {"trace_units": 500}}}}
+              "output_strobe": {"clock": "clk", "ports": {"y": {"trace_units": 500}}},
+              **({"moved_input_response": moved} if moved else {})}
     header_path = tmp_path / "p.json"
     header_path.write_text(_json.dumps(header))
     ate = {"not_converted": [], "excluded": [], **(other or {}),
