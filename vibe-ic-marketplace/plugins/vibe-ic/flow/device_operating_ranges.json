@@ -1,5 +1,5 @@
 {
- "_comment": "Documented upper operating voltage per device model, used ONLY by the declared-maximum CVC rerun (flow_ic_checks.declared_max_supply_overvoltage). CVC's own table (the PDK's libs.tech/librelane/cvc/models) carries the nominal 1.8 V; the PDK documentation gives the range over which its device models are valid. A rating is only ever raised to the documented value, never lowered. The foundry's absolute-maximum document is not public; this is the documented operating range, not a reliability limit.",
+ "_comment": "Documented upper operating voltage per device model, used ONLY by the declared-maximum CVC rerun (flow_ic_checks.declared_max_supply_overvoltage). CVC's own table (the PDK's libs.tech/librelane/cvc/models) carries the nominal 1.8 V; the PDK documentation gives the range over which its device models are valid. A rating is only ever raised to the documented value, never lowered; a model named here for which the PDK table states no Vgs/Vds at all gets the documented value. The foundry's absolute-maximum document is not public; this is the documented operating range, not a reliability limit.",
  "sky130A": {
   "sky130_fd_pr__nfet_01v8": {
    "vds_max_v": 1.95,
@@ -49,6 +49,18 @@
     "model_line": 182,
     "range_lines": "184-189",
     "text": "Operating Voltages where SPICE models are valid: V_DS = 0 to -1.95V; V_GS = 0 to -1.95V"
+   }
+  },
+  "sky130_fd_pr__esd_nfet_g5v0d10v5": {
+   "vds_max_v": 11.0,
+   "vgs_max_v": 5.0,
+   "citation": {
+    "document": "SkyWater SKY130 PDK documentation, docs/rules/device-details.rst, section ESD NMOS FET (skywater-pdk 7198cf647113f56041e02abf3eb623692820c5e1)",
+    "model_line": 713,
+    "range_lines": "715-719",
+    "text": "Operating Voltages where SPICE models are valid: V_DS = 0 to 11.0V (sky130_fd_pr__nfet_g5v0d10v5*); V_GS = 0 to 5.0V (sky130_fd_pr__nfet_g5v0d10v5*)",
+    "original_text": "Same section as first published (skywater-pdk 788451177d02577c7d841373cdbf62f8bd21b7e6, lines 782-788): models nshortesd, nhvesd, nhvesdnative; V_DS = 0 to 11.0V (nhv*); V_GS = 0 to 5.0V (nhv*). nhv* covers nhvesd. Commit b79a54e2351d84566ed113ad1ffb704d5c8ad028 renamed nhvesd to esd_nfet_g5v0d10v5 and nhv* to nfet_g5v0d10v5*, so the wildcard no longer spells the renamed model.",
+    "not_stated": "V_BS is given for nhv without a wildcard, so no body rating is taken for this model."
    }
   }
  }
