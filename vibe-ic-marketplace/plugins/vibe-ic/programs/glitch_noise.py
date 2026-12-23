@@ -5528,6 +5528,19 @@ def candidate_standard_b_decides(case, result, two_stage, guards):
     return clearance is not None and all(c["clearance_v"] >= c["band_v"] for c in clearance.values())
 
 
+def simple_deck_lacks_room(case, result, guards):
+    """The receivers of a simple-deck PASS whose level leaves less than the declared screen allowance (a_screen) below
+    the margin. The simple deck replaces real loads by Liberty capacitances, as the screen does, so it needs the same
+    room; without it the full-load deck decides (settle). [] for every other result, without a declaration, and
+    without a switching neighbour (the level is then static and the loads do not matter)."""
+    level = result.get("receivers_level_v") or {}
+    pairs = [(f"{r['inst']}/{r['pin']}", r.get("margin_v")) for r in case["receivers"]]
+    if (guards is None or not case.get("aggressors") or case.get("endpoint_gaps") or result.get("receiver_max_v") is None
+            or any(key not in level or margin is None or level[key] > margin for key, margin in pairs)):
+        return []
+    return [key for key, margin in pairs if level[key] + _screen_offset(guards, margin) > margin]
+
+
 def reference_decides(case, result, base_error_v):
     """An original PASS closer to a receiver's margin than the original numerics' own error, where that
     error exceeds 1 % of the margin, is decided by REF-B (TWO_STAGE, WP5.7)."""
@@ -5605,8 +5618,16 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                 found, view_seconds if index == 0 else 0.0, index == 0)
 
         if len(scenarios) < 2:
-            return simulate_scenario(0, case)
-        return worst_hold_scenario(case, scenarios, simulate_scenario)
+            result = simulate_scenario(0, case)
+        else:
+            result = worst_hold_scenario(case, scenarios, simulate_scenario)
+        close = simple_deck_lacks_room(case, result, guards)
+        if not close:
+            return result
+        full = {**case, "endpoint_gaps": {a["net"]: {"reason": "the simple deck leaves less than the declared screen "
+                                                     "allowance", "terminals": close} for a in case["aggressors"]}}
+        return {**simulate_deck(full, context, number, deck_dir / "full_load", submit_idle),
+                "simple_deck_level_v": result["receivers_level_v"]}
 
     def run_scenario(case, context, number, deck_dir, submit_idle, deadline, found, view_seconds, shadow_enabled):
         key, spef, libs, slews = context
