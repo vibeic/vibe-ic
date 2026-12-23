@@ -3209,15 +3209,18 @@ def first_step_jump(xs, ys):
 
 
 def characterize(libs, cells_path, models_path, devices, receivers, drivers, power, ground,
-                 directory, run, cwd, *, points=4000, vector_limit=256):
-    """One ngspice deck: DC transfer curves of every receiver pin (all other-input vectors) and
-    the DC output characteristic of every driver without a timing arc."""
+                 directory, run, cwd, *, points=4000, vector_limit=256, workers=1):
+    """DC transfer curves of every receiver pin (all other-input vectors) and the DC output characteristic of
+    every driver without a timing arc. One ngspice deck per input combination, `workers` side by side: in one
+    shared deck a single combination that needs gmin stepping made every other one repeat it at that sweep point
+    (sky130 mux4_2, 192 combinations: 2.3 h)."""
+    from concurrent.futures import ThreadPoolExecutor
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     vdd = max(lib["voltage"] for lib in libs)
     lines = [f"* PDK cell DC characteristics", f".include {models_path}", f".include {cells_path}", BINNING,
              f"VSUP vdd 0 {vdd}", "VIN vin 0 0"]
-    probes, curves, holds = [], [], []
+    instances, curves = [], []  # (instance line, its probed nodes); (cell, pin, (instance, column), node, tie)
     insensitive, considered = {}, set()
     for cell_name, pin in sorted(receivers):
         entry = devices.get(cell_name.lower())
@@ -3253,11 +3256,12 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
                     mapped.append("vdd" if tie[port] else "0")
                 else:
                     mapped.append(f"{name}_{port}")
-            lines.append(f"{name} {' '.join(mapped)} {cell_name}")
+            probes = []
             for node in nodes:
                 external = mapped[ports.index(node)] if node in ports else f"{name}.{node}"
+                curves.append((cell_name, pin, (len(instances), len(probes)), node, tie))
                 probes.append(external)
-                curves.append((cell_name, pin, len(probes) - 1, node, tie))
+            instances.append((f"{name} {' '.join(mapped)} {cell_name}", probes))
     try:
         holding, held = hold_resistance(libs, cells_path, models_path, devices, drivers, power, ground,
                                         directory, run, cwd)
@@ -3271,34 +3275,43 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
         return {}, holding, {"curves": 0, "holding": held, "pins": unsensitised}
     # Swept up and down: a state-holding stage (a flop's asynchronous set or reset) flips only
     # in the direction that leaves its held state.
-    waves = {"up": directory / "dc.txt", "down": directory / "dc_down.txt"}
-    vectors = [f"v({p})" for p in probes]
-    deck = directory / "dc.sp"
     step = vdd / points  # half a step past the end: the summed steps may round past it, and ngspice then drops that point
-    deck.write_text("\n".join(lines) + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=12\n"
-                    f"dc VIN 0 {vdd + step / 2:.9g} {step:.9g}\n"
-                    f"let vibeic_sample = vector(length({vectors[0]}))\n"
-                    f"wrdata {waves['up']} " + " ".join(vectors) + " vibeic_sample\n"
-                    f"dc VIN {vdd} {-step / 2:.9g} {-step:.9g}\n"
-                    f"let vibeic_sample = vector(length({vectors[0]}))\n"
-                    f"wrdata {waves['down']} " + " ".join(vectors) + " vibeic_sample\n.endc\n.end\n")
-    for wave in waves.values():
-        wave.unlink(missing_ok=True)
-    process = run(["ngspice", "-b", deck], cwd)
-    if process is None or process.returncode:
-        raise RuntimeError("ngspice DC characterization did not complete")
-    counts = _native_row_counts(process)
-    if len(counts) != 2:
-        raise RuntimeError(f"ngspice DC characterization expected two native row counts, got {counts}")
-    sweeps = {}
-    for (direction, wave), count in zip(waves.items(), counts):
-        start, end = (0.0, vdd) if direction == "up" else (vdd, 0.0)
-        try:
-            sweeps[direction] = _read_wrdata(wave, len(vectors), count, start, end)
-        except (OSError, ValueError) as exc:
-            raise RuntimeError(f"ngspice DC characterization {direction} sweep is unreadable: {exc}") from exc
-    margins, detail = {}, {"curves": len(curves), "valid": 0, "pins": {}, "sweeps": sorted(sweeps)}
-    for (cell_name, pin, column, node, tie), rows in ((c, r) for c in curves for r in sweeps.values()):
+
+    def sweep(index):
+        instance, probes = instances[index]
+        folder = directory / f"dc_{index}"
+        folder.mkdir(exist_ok=True)
+        waves = {"up": folder / "dc.txt", "down": folder / "dc_down.txt"}
+        vectors = [f"v({p})" for p in probes]
+        deck = folder / "dc.sp"
+        deck.write_text("\n".join([*lines, instance]) + "\n.control\nset num_threads=1\nset wr_singlescale\nset numdgt=12\n"
+                        f"dc VIN 0 {vdd + step / 2:.9g} {step:.9g}\n"
+                        f"let vibeic_sample = vector(length({vectors[0]}))\n"
+                        f"wrdata {waves['up']} " + " ".join(vectors) + " vibeic_sample\n"
+                        f"dc VIN {vdd} {-step / 2:.9g} {-step:.9g}\n"
+                        f"let vibeic_sample = vector(length({vectors[0]}))\n"
+                        f"wrdata {waves['down']} " + " ".join(vectors) + " vibeic_sample\n.endc\n.end\n")
+        for wave in waves.values():
+            wave.unlink(missing_ok=True)
+        process = run(["ngspice", "-b", deck], cwd)
+        if process is None or process.returncode:
+            raise RuntimeError(f"ngspice DC characterization did not complete ({deck})")
+        counts = _native_row_counts(process)
+        if len(counts) != 2:
+            raise RuntimeError(f"ngspice DC characterization expected two native row counts, got {counts} ({deck})")
+        rows = {}
+        for (direction, wave), count in zip(waves.items(), counts):
+            start, end = (0.0, vdd) if direction == "up" else (vdd, 0.0)
+            try:
+                rows[direction] = _read_wrdata(wave, len(vectors), count, start, end)
+            except (OSError, ValueError) as exc:
+                raise RuntimeError(f"ngspice DC characterization {direction} sweep is unreadable: {exc}") from exc
+        return rows
+
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(instances)))) as pool:
+        sweeps = list(pool.map(sweep, range(len(instances))))  # one failed deck fails the cell
+    margins, detail = {}, {"curves": len(curves), "valid": 0, "pins": {}, "sweeps": sorted(sweeps[0])}
+    for (cell_name, pin, (index, column), node, tie), rows in ((c, r) for c in curves for r in sweeps[c[2][0]].values()):
         xs, ys = [x for x, _ in rows], [values[column] for _, values in rows]
         points_ = unity_gain_points(xs, ys, vdd)
         key = f"{cell_name}/{pin}"
@@ -5996,9 +6009,14 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
 
 
 def characterizer(libs, cell_sources, tech_dir, power, ground, directory, run, workers=1):
-    """The `characterization` callable of analyze_corner for one library corner: one deck per
-    cell type, side by side; a cell whose deck fails keeps its nets on the library values."""
+    """The `characterization` callable of analyze_corner for one library corner: `workers` decks side by
+    side over all cell types; a cell with a failed deck keeps its nets on the library values."""
     from concurrent.futures import ThreadPoolExecutor
+    decks = threading.Semaphore(max(1, workers))
+
+    def limited(argv, cwd):
+        with decks:
+            return run(argv, cwd)
 
     def characterization(receivers, drivers):
         try:
@@ -6013,7 +6031,8 @@ def characterizer(libs, cell_sources, tech_dir, power, ground, directory, run, w
                 return cell_name, characterize(
                     libs, cells_path, models_path, devices,
                     {r for r in receivers if r[0] == cell_name}, {d for d in drivers if d[0] == cell_name},
-                    power, ground, Path(directory) / "dc" / re.sub(r"[^\w]", "_", cell_name), run, directory)
+                    power, ground, Path(directory) / "dc" / re.sub(r"[^\w]", "_", cell_name), limited, directory,
+                    workers=workers)
             except Exception as exc:
                 return cell_name, ({}, {}, {"error": repr(exc)})
 

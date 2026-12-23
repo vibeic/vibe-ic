@@ -4,6 +4,8 @@ import math
 import random
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -431,7 +433,7 @@ def test_negative_control_a_low_threshold_in_a_sensitised_combination_still_sets
                                              "VDD", "VSS", tmp_path, run, tmp_path)
     assert detail["pins"]["eflop/D"]["insensitive_vectors"] == 6  # DE=0, and CLK=1 (master holding), left out
     assert margins[("eflop", "D", "low")] == pytest.approx(0.1875, abs=0.02)
-    assert len(re.findall(r"^xr\d+ ", decks[0], re.M)) == 2  # only DE=1 with CLK=0 (SX 0/1) was simulated
+    assert [len(re.findall(r"^xr\d+ ", deck, re.M)) for deck in decks] == [1, 1]  # only DE=1 with CLK=0 (SX 0/1) was simulated
     case = {"receivers": [{"cell": "eflop", "inst": "u", "pin": "D", "margin_v": margins[("eflop", "D", "low")],
                            "bound_v": None, "state_changing_input": False}]}
     glitch._decide(case, {"receiver_max_v": 0.3, "receivers_v": {"u/D": 0.3}, "receivers_level_v": {"u/D": 0.3}})
@@ -496,6 +498,45 @@ def test_curves_that_only_jump_at_the_first_sweep_step_give_no_margin(tmp_path):
     assert ("eflop", "D", "low") not in margins and record["vil"] is None
     assert record["first_step_jumps"] == 2 and "first sweep step" in record["reason"]
     assert glitch.first_step_jump([0, 0.0125, 0.025], [5, 0, 0]) and not glitch.first_step_jump([0, 0.0125, 0.025], [5, 5, 5])
+
+
+@pytest.mark.parametrize("failure", ["returncode", "truncated", None])
+def test_one_failed_combination_deck_fails_its_cell_only(tmp_path, monkeypatch, failure):
+    """The decks of all cells share `workers` slots; one bad deck of a cell leaves that cell without a margin."""
+    views = tmp_path / "cells.sp"
+    views.write_text("")
+    monkeypatch.setattr(glitch, "spice_views", lambda *a: (str(views), "m.sp", {}))
+    ports, devs = ["D", "DE", "CLK", "Q", "VDD", "VSS"], _flop_devices()["eflop"][1][:2]
+    monkeypatch.setattr(glitch, "cell_devices", lambda *a: {"bad": (ports, devs), "good": (ports, devs)})
+    # both storage phases are kept without a sequential group: 4 combinations per cell
+    cell = {**_plain_flop(), "state": {}}
+    libs = [{"voltage": 5.0, "cells": {"bad": cell, "good": cell}, "time_s": 1e-9}]
+    lock, running, peak = threading.Lock(), [], []
+
+    def run(argv, cwd):
+        with lock:
+            running.append(1)
+            peak.append(len(running))
+        try:
+            time.sleep(0.01)
+            process = _dc_run(1.0)(argv, cwd)
+            if failure and Path(argv[-1]).parent.name == "dc_2" and "bad" in str(argv[-1]).split("/dc/")[-1]:
+                if failure == "returncode":
+                    process.returncode = 1
+                else:
+                    wave = Path(argv[-1]).parent / "dc_down.txt"
+                    wave.write_text("".join(wave.read_text().splitlines(True)[:-1]))
+            return process
+        finally:
+            with lock:
+                running.pop()
+
+    measure = glitch.characterizer(libs, ["c"], "t", "VDD", "VSS", tmp_path / "out", run, 3)
+    margins, _, detail = measure({("bad", "D"), ("good", "D")}, set())
+    assert len(peak) == 8 and 1 < max(peak) <= 3
+    assert margins[("good", "D", "low")] == pytest.approx(0.9875, abs=0.02) and detail["pins"]["good/D"]["curves"] == 8
+    assert (("bad", "D", "low") in margins) == (failure is None)
+    assert list(detail["cell_errors"]) == (["bad"] if failure else [])
 
 
 # Closed-world guards of sensitised() (independent review probes).
@@ -1127,7 +1168,9 @@ def test_wrdata_rejects_incomplete_native_output(tmp_path, damage, target):
 
     directory = tmp_path
     if damage == "stale":
-        (directory / target).write_text("previous attempt\n")
+        stale = directory / ("dc_0" if target.startswith("dc") else "") / target
+        stale.parent.mkdir(exist_ok=True)
+        stale.write_text("previous attempt\n")
     libs = [{"voltage": 5.0, "cells": {"eflop": _enable_flop()}, "time_s": 1e-9}]
     if target == "window_linear.txt":
         case = {"net": "v", "state": "low", "holding_ohm": 1100.0, "wire_ohm": 0.0,
