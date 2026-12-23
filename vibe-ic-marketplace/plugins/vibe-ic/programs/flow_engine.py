@@ -1580,7 +1580,9 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
         elif isinstance(value, list):
             for child in value:
                 yield from missing_targets(child)
+    from flow_ppa_record import row_record
     result = {"name": row["name"], "title": row["title"], "status": status,
+              "produced_by": row_record(),
               "tool_ran": native.ran,
               "tool_exit_code": native.exit_code, "metrics": observed,
               "native_metrics": native.metrics, "native_steps": native.native_steps,
