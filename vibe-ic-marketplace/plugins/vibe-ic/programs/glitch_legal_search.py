@@ -14,10 +14,11 @@ such a case decide() searches the legal alignments with the plugin's own transis
   ascent   from each start whose deck is not more than the alignment guard below the highest level climbed to (what is
            left out is recorded): a sweep moves one aggressor at a time by a step both ways; then the best legal deck
            is taken among the single moves, all improving moves together, and every aggressor at the peak of the
-           parabola through its three levels (whole and half way). While those moves keep the direction of the two
-           sweeps before, the last one's whole move is also tried 2, 4, 8, ... times as long, up to the windows' edges
-           (farther()), and counts as far as each is higher than the one before: a long straight rise does not take a
-           sweep per step. A step past an aggressor's window's edge is made by
+           parabola through its three levels (whole and half way). A climb below the end of
+           an earlier one whose moves keep their direction for two sweeps also tries a row of decks farther that way
+           (farther()) and goes as far as each is higher than the one before, so that a long straight rise does not
+           take a sweep per step; the gaps in the row are no wider than those the moves above leave. Before such a climb
+           ends it tries a row along its whole way once more. A step past an aggressor's window's edge is made by
            all the others the other way (_relative()): only the distances between crossings count. It ends when a whole
            sweep of the finest step raises nothing; the residual is then the largest change of a receiver's level within
            that last sweep. It also ends after a sweep of the coarse step whose own decks leave no room for a peak that
@@ -50,6 +51,8 @@ STEPS_S = (16e-12, 4e-12)
 ACTIVE_SHARE = 0.01
 #: A parabola's peak is trusted this many steps away; a side without one is moved this far (allowance()).
 REACH_STEPS = 4
+#: Decks of farther(): with a sweep's three joint moves they make twelve, which run side by side.
+FARTHER_DECKS = 9
 #: Two linear peaks of one receiver closer in time than this are one start, the higher one.
 START_SEPARATION_S = 0.5e-9
 #: A move counts only when it raises a level by more than this (deck-to-deck numerical noise).
@@ -212,18 +215,25 @@ def _relative(start, targets, aims):
                        if back or a in asked}}
 
 
-def farther(start, targets, last, joint):
-    """Alignments 2, 4, 8, ... times the last sweep's move `last` {aggressor: s} away from `targets`, each aggressor up
-    to its window's edge; the last one has the aggressor that moved most at its edge. None where `last` moved a single
-    aggressor or where `joint` {aggressor: aim}, this sweep's improving moves together, does not go on that way."""
-    last = {a: d for a, d in last.items() if abs(d) > 1e-15}
-    if len(last) < 2 or sum((v - targets[a]) * last.get(a, 0.0) for a, v in joint.items()) <= 0:
+def goes_on(move, last):
+    """Whether two moves {aggressor: s} point the same way: less than a right angle apart."""
+    return sum(d * last.get(a, 0.0) for a, d in move.items()) > 0
+
+
+def farther(start, targets, way, step):
+    """Up to FARTHER_DECKS alignments from `targets` in the direction of the move `way` {aggressor: s}, evenly spaced:
+    from one to the next the aggressor that moves most goes half of REACH_STEPS steps, the widest gap a sweep's own
+    joint moves leave (to the peak and half way), whatever the length of `way`. Each aggressor stops at its window's
+    edge. None where `way` moves a single aggressor."""
+    way = {a: d for a, d in way.items() if abs(d) > 1e-15}
+    if len(way) < 2:
         return []
-    most, found, times = max(last, key=lambda a: abs(last[a])), [], 2
-    while not found or start["range"][most][0] < found[-1][most] < start["range"][most][1]:
-        found.append({a: min(max(targets[a] + times * d, start["range"][a][0]), start["range"][a][1])
-                      for a, d in last.items()})
-        times *= 2
+    most, found = max(way, key=lambda a: abs(way[a])), []
+    unit = REACH_STEPS / 2 * step / abs(way[most])
+    while len(found) < FARTHER_DECKS and (
+            not found or start["range"][most][0] < found[-1][most] < start["range"][most][1]):
+        found.append({a: min(max(targets[a] + (len(found) + 1) * unit * d, start["range"][a][0]), start["range"][a][1])
+                      for a, d in way.items()})
     return found
 
 
@@ -591,11 +601,12 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
 
     def climb(start, at, early=True, reached=0.0):
         """{"why": why it did not converge or "", "change": {receiver: largest level change in the last sweep, or the
-        allowance}, "sweeps", "end": end ratio, "early": within_the_margin()'s facts or None}. `reached`: the highest end
-        ratio of the climbs before. Only below it are farther() moves tried: they may lead to another hill than single
-        steps do, and there the climb matters only if it rises above."""
+        allowance}, "sweeps", "end": end ratio, "early": within_the_margin()'s facts or None}. `reached`: the highest
+        end ratio of the climbs before. Only below it are rows of farther() tried: they may lead to another hill than
+        single steps do, so a climb that is the highest from its start on keeps the path of single steps."""
         targets, sweeps, early = start["targets"], 0, early and band is not None
-        last, onward = dict.fromkeys(targets, 0.0), False  # the last sweep's move; whether it went on the one before
+        last, lately, onward = {}, {}, False  # the last sweep's move, that of the last two, whether the last went on
+        far = False  # a farther() move was taken
 
         def finish(why, change=(), end=None, facts=None):
             return {"why": why, "change": dict(change), "sweeps": sweeps, "end": end or at["ratio"], "early": facts}
@@ -643,7 +654,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                         at = base  # the same alignment, nearer its aim
                 better = [(a, v, d) for (a, v), d in zip(moves, tried) if d["landed"]
                           and d["ratio"] - at["ratio"] > NOISE_V / max(margins.values())]
-                if not better:
+                if not better and not far:
                     break
                 level = {}
                 for (a, v), d in zip(moves, tried):
@@ -662,24 +673,38 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                             peak[a] = targets[a] + step * min(max(shift, wide[a][0]), wide[a][1])
                 together = [joint, peak, {a: (targets[a] + v) / 2 for a, v in peak.items()}]
                 steps = [move for k, move in enumerate(together) if len(move) > 1 and move not in together[:k]]
-                longer = farther(start, targets, last, joint) if onward and at["ratio"] < reached else []
-                options = [({a: v}, d) for a, v, d in better]
+                if better:
+                    ahead = {a: v - targets[a] for a, v in joint.items()}
+                    way = lately if onward and at["ratio"] < reached and goes_on(ahead, lately) else {}
+                else:  # single moves may lose what all gain together: once more along the whole way
+                    steps = []
+                    way = {a: v - start["targets"][a] for a, v in targets.items()}
+                row = farther(start, targets, way, step)
                 ran = each([lambda move=move: deck(start, _relative(start, targets, move), error)
-                            for move in steps + longer])
+                            for move in steps + row])
+                options = [({a: v}, d) for a, v, d in better]
                 options += [(move, d) for move, d in zip(steps, ran) if d["landed"]]
                 rise = at["ratio"]
-                for move, d in zip(longer, ran[len(steps):]):
-                    if not d["landed"] or d["ratio"] <= rise:
+                for move, d in zip(row, ran[len(steps):]):
+                    if not d["landed"] or d["ratio"] - rise <= NOISE_V / max(margins.values()):
                         break  # what lies beyond a fall is another hill: climbed after the climbs where it is higher
                     options.append((move, d))
                     rise = d["ratio"]
                 if ended():
                     return finish(ended())
+                if not options:
+                    break
                 move, best = max(options, key=lambda option: option[1]["ratio"])
                 moved = _relative(start, targets, move)
                 before, last = last, {a: v - targets[a] for a, v in moved.items()}
-                onward = sum(last[a] * before[a] for a in last) > 0
+                onward = goes_on(last, before)
+                lately = {a: d + before.get(a, 0.0) for a, d in last.items()}
                 targets, at = moved, best
+                if move in row:
+                    # Its crossings drifted from the aim by up to the finest step: go on from where they are.
+                    far = True
+                    targets = {**moved, **{a: min(max(best["start"]["targets"][a], low), high)
+                                           for a, (low, high) in start["range"].items()}}
         lost = "" if all(d["landed"] for d in tried) else "a neighbour in a search's last sweep did not land on its aim"
         change = {k: max([abs(d["levels"][k] - at["levels"][k]) for d in tried], default=0.0) for k in margins}
         return finish(lost, change)

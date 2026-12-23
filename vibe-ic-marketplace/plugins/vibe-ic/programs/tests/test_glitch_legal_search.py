@@ -818,7 +818,7 @@ def _long_rise(monkeypatch, peak, edge, longer=True, hill=0.4):
     away, and a narrow hill `hill` V higher near the other end that is climbed first; margin 1 V. Returns the record,
     the decks of the slope and their highest level."""
     if not longer:
-        monkeypatch.setattr(search, "farther", lambda *_: [])
+        monkeypatch.setattr(search, "goes_on", lambda *_: False)
     spans, count = {"a": (5e-9 - edge * 1e-12, 5e-9 + edge * 1e-12), "r": (4.9e-9, 5.1e-9)}, []
     spans["b"], away = spans["a"], math.copysign(edge - 100, -peak)
 
@@ -841,7 +841,7 @@ def _long_rise(monkeypatch, peak, edge, longer=True, hill=0.4):
 
 @pytest.mark.parametrize("peak, edge, top", [
     (1200, 1700, 0.5), (-1200, 1700, 0.5), (1200, 800, 0.25 + 0.25 * math.exp(-(400 / 900) ** 2))])
-def test_a_long_straight_rise_below_an_earlier_climb_is_followed_in_growing_steps(monkeypatch, peak, edge, top):
+def test_a_long_straight_rise_below_an_earlier_climb_is_followed_in_rows_of_decks(monkeypatch, peak, edge, top):
     found, count, level = _long_rise(monkeypatch, peak, edge)
     before, steps, slow = _long_rise(monkeypatch, peak, edge, longer=False)
     assert found["verdict"] == before["verdict"] == "PASS" and found["climbs"] == before["climbs"] == 2
@@ -851,22 +851,97 @@ def test_a_long_straight_rise_below_an_earlier_climb_is_followed_in_growing_step
     assert len(count) < 0.6 * len(steps)
 
 
-def test_a_climb_that_is_the_highest_takes_no_longer_steps(monkeypatch):
-    """Longer steps may lead to another hill, so the highest climb keeps the path of single steps."""
+def test_a_climb_that_is_the_highest_takes_no_rows_of_decks(monkeypatch):
+    """A row of decks may lead to another hill, so the highest climb keeps the path of single steps."""
     found, count, _ = _long_rise(monkeypatch, 1200, 1700, hill=0.0)
     before, steps, _ = _long_rise(monkeypatch, 1200, 1700, longer=False, hill=0.0)
     assert count == steps and found["level_v"] == before["level_v"]
 
 
-def test_longer_steps_need_a_move_of_several_that_goes_on():
+def test_a_row_of_decks_is_evenly_spaced_however_far_the_last_move_went():
     start = {"range": {"a": (-90.0, 90.0), "b": (-90.0, 30.0)}}
-    at, last = {"a": 0.0, "b": 0.0, "still": 0.0}, {"a": 16.0, "b": 8.0, "still": 0.0}
-    assert search.farther(start, at, last, {"a": 4.0}) == [
-        {"a": 32.0, "b": 16.0}, {"a": 64.0, "b": 30.0}, {"a": 90.0, "b": 30.0}]
-    assert not search.farther(start, at, last, {"a": -4.0})  # it turned back
-    assert not search.farther(start, at, last, {})
-    assert not search.farther(start, at, {"a": 16.0, "b": 0.0, "still": 0.0}, {"a": 4.0})  # one alone
-    assert not search.farther(start, at, dict.fromkeys(at, 0.0), {"a": 4.0, "b": 4.0})  # the first sweep
+    at = {"a": 0.0, "b": 0.0, "still": 0.0}
+    for way in ({"a": 16.0, "b": 8.0, "still": 0.0}, {"a": 640.0, "b": 320.0}):  # 16 a step: 32 apart
+        assert search.farther(start, at, way, 16.0) == [{"a": 32.0, "b": 16.0}, {"a": 64.0, "b": 30.0},
+                                                        {"a": 90.0, "b": 30.0}]
+    assert len(search.farther(start, at, {"a": 1.0, "b": 1.0}, 1.0)) == search.FARTHER_DECKS
+    assert not search.farther(start, at, {"a": 16.0, "b": 0.0}, 16.0)  # one alone
+    assert not search.farther(start, at, {}, 16.0)
+    assert search.goes_on({"a": 4.0}, {"a": 16.0, "b": 8.0})
+    assert not search.goes_on({"a": -4.0}, {"a": 16.0, "b": 8.0}) and not search.goes_on({}, {"a": 16.0})
+
+
+@pytest.mark.parametrize("peak, verdict", [(1.03, "FAIL"), (0.96, "NOT_MEASURED")])
+@pytest.mark.parametrize("width", [30, 60, 100, 200])
+def test_a_long_rise_does_not_step_over_a_hill_on_its_way(width, peak, verdict):
+    """A first climb ends at 0.80 V. The second one rises along a slope to 0.70 V, over a hill `width` ps wide."""
+    spans = {"a": (6.3e-9, 9.7e-9), "b": (6.3e-9, 9.7e-9), "r": (7.9e-9, 8.1e-9)}
+    starts = [{"targets": {"a": x * 1e-12, "b": x * 1e-12, "r": 0.0}, "always": True,
+               "range": dict.fromkeys("ab", (-1.7e-9, 1.7e-9))} for x in (-1500, -300)]
+    for place in range(0, 900, 20):
+        def deck(offsets, shifts):
+            a, b, r = (1e12 * offsets[net] for net in "abr")
+            x = (a + b) / 2 - r
+            level = math.exp(-((a - b) / 400) ** 2) * max(
+                0.7 * math.exp(-((x - 1300) / 900) ** 2), 0.8 * math.exp(-((x + 1500) / 100) ** 2),
+                peak * math.exp(-((x - place) / width) ** 2))
+            return {"receivers_level_v": {"u/A": level}, "receivers_v": {}, "passes": [],
+                    "aggressor_crossings_s": {net: 8e-9 + value for net, value in offsets.items()}}
+        found = search.decide({"receivers": [{"inst": "u", "pin": "A", "margin_v": 1.0}]}, spans, PERIOD, starts, deck,
+                              {}, lambda result: glitch._windows_admit(spans, PERIOD, result["aggressor_crossings_s"]),
+                              GUARDS)
+        assert found["verdict"] == verdict, place
+
+
+def _landscape(seed, widths, slip):
+    """decide() on 2, 3 or 5 aggressors whose common alignment has 2 to 4 hills on a slope, from 2 to 4 starts; with
+    `slip` their crossings miss the aim by up to 200 ps. Returns the verdict."""
+    import random
+    draw = random.Random(seed)
+    count = draw.choice([2, 3, 5])
+    nets, edge = [f"a{i}" for i in range(count)], draw.uniform(400, 2500)
+    spans = {**{net: (8e-9 - edge * 1e-12, 8e-9 + edge * 1e-12) for net in nets}, "r": (7.9e-9, 8.1e-9)}
+    hills = [(draw.uniform(-edge, edge), draw.uniform(0.15, 0.75), draw.uniform(*widths))
+             for _ in range(draw.choice([2, 3, 4]))]
+    slope, spread = (draw.uniform(-edge, edge), draw.uniform(0.1, 0.4), draw.uniform(500, 1500)), draw.uniform(150, 600)
+    weight = [draw.uniform(0.3, 1) for _ in nets]
+    late = {net: draw.gauss(0, 10) + (draw.uniform(-200, 200) if draw.random() < 0.2 else 0) if slip else 0
+            for net in nets}
+
+    def level(at):
+        v = [at[net] * 1e12 - at["r"] * 1e12 for net in nets]
+        x = sum(w * u for w, u in zip(weight, v)) / sum(weight)
+        apart = math.sqrt(sum(w * (u - x) ** 2 for w, u in zip(weight, v)) / sum(weight))
+        return (0.15 + slope[1] * math.exp(-((x - slope[0]) / slope[2]) ** 2) + max(
+            h * math.exp(-((x - c) / w) ** 2) for c, h, w in hills)) * math.exp(-(apart / spread) ** 2)
+
+    def deck(offsets, shifts):
+        at = {net: offsets[net] + (late[net] + (3 * math.sin(offsets[net] * 1e12 / 40 + i) if slip else 0)) * 1e-12
+              for i, net in enumerate(nets)}
+        at["r"] = offsets["r"]
+        return {"receivers_level_v": {"u/A": level(at)}, "receivers_v": {}, "passes": [],
+                "aggressor_crossings_s": {net: 8e-9 + value for net, value in at.items()}}
+    places = [draw.uniform(-edge + 2, edge - 2) for _ in range(draw.choice([2, 3, 4]))]
+    starts = [{"targets": {**{net: min(max(place + draw.gauss(0, 20), -edge + 1), edge - 1) * 1e-12 for net in nets},
+                           "r": 0.0}, "always": i == 0,
+               "range": dict.fromkeys(nets, (-(edge - 1) * 1e-12, (edge - 1) * 1e-12))}
+              for i, place in enumerate(places)]
+    margin = max(level({**dict.fromkeys(nets, x * 1e-12), "r": 0.0}) for x in range(int(-edge), int(edge), 5)
+                 ) / draw.uniform(0.6, 1.15)
+    return search.decide({"receivers": [{"inst": "u", "pin": "A", "margin_v": margin}]}, spans, 20e-9, starts, deck, {},
+                         lambda result: glitch._windows_admit(spans, 20e-9, result["aggressor_crossings_s"]),
+                         {**GUARDS, "a_screen_margin_fraction": 0.35},
+                         band=(lambda volts: 0.01 * volts) if seed % 2 else None)["verdict"]
+
+
+@pytest.mark.parametrize("widths, slip, seeds", [
+    ((25, 60), False, (248, 377, 661, 672, 696, 839, 938, 948, 970, 1377, 1822, 2168, 2707, 2834)),
+    ((25, 60), True, (70, 208, 886, 914, 1481, 1507, 1512, 1930, 2354, 2573, 2583)),
+    ((60, 150), False, (184, 661, 938, 948, 1118, 1247)),
+    ((60, 150), True, (642, 1481, 1507, 1512, 2354)), ((150, 400), True, (100, 1512))])
+def test_landscapes_a_growing_step_passed_wrongly_do_not_pass(widths, slip, seeds):
+    """Single sweeps find FAIL or NOT_MEASURED here; steps that doubled each time jumped over the deciding hill."""
+    assert not [seed for seed in seeds if _landscape(seed, widths, slip) == "PASS"]
 
 
 def test_a_move_past_a_window_is_made_by_the_others_the_other_way():
