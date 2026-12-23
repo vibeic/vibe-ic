@@ -28,7 +28,8 @@ def documented_operating_ratings(models, pdk_name, ranges=DEVICE_RANGES):
     PDK documentation gives the voltages over which those device models are valid (flow/device_operating_ranges.json,
     each entry quotes the file and lines). A rating is only raised, never lowered, and only for a model the
     documentation names or that the PDK itself aliases to a named model (the "# PDK alias from <model>.pm3.spice"
-    lines normalize_cdl adds). Every other line is kept byte for byte."""
+    lines normalize_cdl adds). A model the documentation names itself, but for which the table states no Vgs or Vds,
+    gets the documented value; an alias never does. Every other line is kept byte for byte."""
     documented = json.loads(Path(ranges).read_text()).get(pdk_name, {})
     record, out, alias = {}, [], None
     for line in models.splitlines(keepends=True):
@@ -51,6 +52,10 @@ def documented_operating_ratings(models, pdk_name, ranges=DEVICE_RANGES):
                     rest = rest.replace(value[0], f"{name}={limit}")
                     record.setdefault(found[3], {"documented_as": key, "citation": documented[key]["citation"]})[name] = [
                         float(value[1]), limit]
+                elif key == found[3] and not re.search(rf"\b{name}=", rest):
+                    rest = f"{rest.rstrip()} {name}={limit}"
+                    record.setdefault(found[3], {"documented_as": key, "citation": documented[key]["citation"]})[name] = [
+                        None, limit]
         out.append(found[1] + found[2] + found[3] + rest + line[len(line.rstrip("\r\n")):])
         alias = None
     return "".join(out), record

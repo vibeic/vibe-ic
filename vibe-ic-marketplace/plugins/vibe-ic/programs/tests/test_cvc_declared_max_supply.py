@@ -330,6 +330,23 @@ def test_documented_ratings_never_lower_a_rating_or_touch_another_pdk():
     assert _cvc_pdk.documented_operating_ratings(SKY130_TABLE, None) == (SKY130_TABLE, {})
 
 
+def test_an_unrated_model_takes_only_the_range_the_documentation_states_for_it():
+    import _cvc_pdk
+    table = ("MN sky130_fd_pr__esd_nfet_g5v0d10v5 Vth=0.2 R=L/W*7000\n"
+             "MN sky130_fd_pr__esd_nfet_g5v0d10v5_nvt Vth=0.2\n"
+             "MN sky130_fd_bs_flash__special_sonosfet_star Vth=0.2\n"
+             "\n# PDK alias from /pdk/sky130_fd_pr/spice/sky130_fd_pr__esd_nfet_g5v0d10v5.pm3.spice\n"
+             "MN sky130_fd_pr__some_alias Vth=0.2\n")
+    models, record = _cvc_pdk.documented_operating_ratings(table, "sky130A")
+    first, rest = table.split("\n", 1)
+    assert models == f"{first} Vgs=5.0 Vds=11.0\n{rest}"  # every other unrated model stays unrated
+    assert set(record) == {"sky130_fd_pr__esd_nfet_g5v0d10v5"}
+    assert record["sky130_fd_pr__esd_nfet_g5v0d10v5"]["Vgs"] == [None, 5.0]
+    assert _cvc_pdk.documented_operating_ratings(table, "gf180mcuD") == (table, {})
+    stated_rating = "MN sky130_fd_pr__esd_nfet_g5v0d10v5 Vth=0.2 Vgs=5.5 Vds=11.0\n"
+    assert _cvc_pdk.documented_operating_ratings(stated_rating, "sky130A") == (stated_rating, {})
+
+
 def test_every_documented_range_quotes_its_source_lines():
     import json
     import _cvc_pdk
