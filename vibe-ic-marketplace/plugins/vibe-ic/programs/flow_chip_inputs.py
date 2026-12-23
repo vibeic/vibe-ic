@@ -1425,14 +1425,16 @@ def _electrical_sdc(config: dict, declared: set[str]) -> list[str]:
     if not scoped:
         return lines
     libraries = " ".join(_tcl_word(str(path)) for path in _paths(_required(config, "LIB")))
+    # The same PDK sits at another path in every image; a retained SDC names its files below libs.ref.
     lines.extend((
         "set _chip_core_files [dict create]",
         f"foreach _chip_file [list {libraries}] {{",
-        "  dict set _chip_core_files [file normalize $_chip_file] 1",
+        r"  dict set _chip_core_files [regsub {^.*/libs\.ref/} [file normalize $_chip_file] libs.ref/] 1",
         "}",
         "set _chip_core_libraries [dict create]",
         "foreach _chip_library [get_libs *] {",
-        "  if {[dict exists $_chip_core_files [file normalize [get_property $_chip_library filename]]]} {",
+        "  set _chip_file [file normalize [get_property $_chip_library filename]]",
+        r"  if {[dict exists $_chip_core_files [regsub {^.*/libs\.ref/} $_chip_file libs.ref/]]} {",
         "    dict set _chip_core_libraries $_chip_library 1",
         "  }",
         "}",
