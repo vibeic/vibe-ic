@@ -91,3 +91,40 @@ def test_same_die_is_a_fixed_die_not_a_win():
     assert rows["stdcell_area"]["verdict"] == "SUBJECT_BETTER"
     smaller = compare_fields(trial_fields({"metrics": {"design__die__area": 90.0}}), b)
     assert smaller["die_area"]["verdict"] == "SUBJECT_BETTER"
+
+
+def _git(where, *args):
+    import subprocess
+    return subprocess.run(["git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_plugin_commit_is_the_plugins_own_checkout_or_the_named_one_or_unknown(tmp_path, monkeypatch):
+    plugin = tmp_path / "repo/plugin"
+    manifest = plugin / ".claude-plugin/plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"version": "9.8.7"}')
+    _git(tmp_path, "init", "-q", "repo")
+    (tmp_path / "repo/other").write_text("x")
+    _git(tmp_path / "repo", "add", "other")
+    _git(tmp_path / "repo", "commit", "-qm", "someone else's repository")
+    monkeypatch.setattr(record, "PLUGIN", plugin)
+    monkeypatch.delenv("VIBEIC_PLUGIN_COMMIT", raising=False)
+
+    def commit():
+        record.plugin_commit.cache_clear()
+        return record.plugin_commit()
+
+    try:
+        # Untracked in that repository: its commit is not the plugin's.
+        assert commit() is None
+        monkeypatch.setenv("VIBEIC_PLUGIN_COMMIT", "b" * 40)
+        assert commit() == "b" * 40
+        _git(tmp_path / "repo", "add", "plugin")
+        _git(tmp_path / "repo", "commit", "-qm", "plugin")
+        head = _git(tmp_path / "repo", "rev-parse", "HEAD")
+        assert commit() == head
+        manifest.write_text('{"version": "9.8.8"}')
+        assert commit() == head + "-dirty"
+    finally:
+        record.plugin_commit.cache_clear()

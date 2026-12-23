@@ -1,11 +1,11 @@
 """How a PPA result was measured, recorded by name beside its numbers.
 
 `run_record()` goes at the top of every results.json and `trial_record()` on every
-trial row:
+trial row; `row_record()` goes into every flow row's result.json:
   * image: the reference the run was started with (VIBEIC_EDA_IMAGE) and the version
     the image states about itself (VIBEIC_EDA_VERSION);
   * tools: the first line each tool prints for its own version flag, asked once per process;
-  * plugin_version: the plugin's version file;
+  * plugin_version: the plugin's version file; plugin_commit (rows): its commit, when known;
   * corners: for each headline metric, the STA corner(s) whose native per-corner value
     is the headline value;
   * power: the corner and activity of power__total and, when step 77 ran, its activity
@@ -61,10 +61,32 @@ def plugin_version():
         return None
 
 
+@functools.lru_cache(maxsize=1)
+def plugin_commit():
+    """The commit of the checkout this plugin is tracked in ("-dirty" with local edits); for an
+    unpacked copy the commit its launcher names in VIBEIC_PLUGIN_COMMIT; else None."""
+    git = ["git", "-C", str(PLUGIN)]
+    try:
+        # A plugin copied into someone else's repository must not take that repository's commit.
+        subprocess.run([*git, "ls-files", "--error-unmatch", ".claude-plugin/plugin.json"],
+                       stdin=subprocess.DEVNULL, capture_output=True, check=True)
+        return subprocess.run([*git, "describe", "--always", "--dirty", "--abbrev=40", "--exclude=*"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return os.environ.get("VIBEIC_PLUGIN_COMMIT") or None
+
+
+def image_record():
+    return {"reference": os.environ.get("VIBEIC_EDA_IMAGE"), "version": os.environ.get("VIBEIC_EDA_VERSION")}
+
+
+def row_record():
+    """What produced one flow row; an unknown value is None."""
+    return {"plugin_version": plugin_version(), "plugin_commit": plugin_commit(), "image": image_record()}
+
+
 def run_record():
-    return {"image": {"reference": os.environ.get("VIBEIC_EDA_IMAGE"),
-                      "version": os.environ.get("VIBEIC_EDA_VERSION")},
-            "tools": tool_versions(), "plugin_version": plugin_version()}
+    return {"image": image_record(), "tools": tool_versions(), "plugin_version": plugin_version()}
 
 
 def headline_corners(metrics):
