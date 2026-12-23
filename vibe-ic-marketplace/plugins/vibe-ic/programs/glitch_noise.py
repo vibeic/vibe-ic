@@ -640,22 +640,40 @@ def _endpoint_gaps(entry, nets, aggressors, components):
 
 
 def _driver_input_nets(nets):
-    """{instance: {net: [nodes]}} of every extracted load pin: the nets each cell has as its inputs."""
+    """{instance: {net: [sinks]}} of every extracted load pin: the nets each cell has as its inputs."""
     out = {}
     for net, entry in nets.items():
         for sink in entry["sinks"]:
             if sink.get("inst") is not None:
-                out.setdefault(sink["inst"], {}).setdefault(net, []).append(sink["node"])
+                out.setdefault(sink["inst"], {}).setdefault(net, []).append(sink)
     return out
 
 
-def _driver_input_gaps(case, input_nets):
-    """The nets of a coupled case's deck that are inputs of its held driver. Such a net also couples through that
-    cell's transistors: the bounds leave this path out, and only the full-load deck connects the pin and runs every
-    hold state (victim_hold_scenarios)."""
-    pins = input_nets.get(case["driver_inst"], {}) if case["aggressors"] else {}
-    return {net: {"reason": "the net is an input of the held victim's driver", "terminals": sorted(pins[net])}
-            for net in [case["net"]] + [a["net"] for a in case["aggressors"]] if net in pins}
+def _input_can_switch(cell, pin_name, target, port, ties):
+    """Whether some hold state of the cell lets input `port` switch while `pin_name` stays at `target`. True also where
+    its logic does not tell: an unknown cell or function, a sequential or three-state cell, too many inputs to
+    enumerate, or no state that holds the output."""
+    pin = ((cell or {}).get("pins") or {}).get(pin_name) or {}
+    if not pin or pin.get("three_state") or cell["state"].get("_unsupported") or port not in cell["pins"]:
+        return True
+    implicants = _held_implicants(cell, pin_name, target, ties)
+    return not implicants or any(port not in implicant for implicant in implicants)
+
+
+def _driver_input_gaps(case, input_nets, spef, libs):
+    """The nets of a coupled case's deck that are inputs of its held driver and can switch while it holds. Such a net
+    also couples through that cell's transistors: the bounds leave this path out, and only the full-load deck connects
+    the pin and runs every hold state (victim_hold_scenarios)."""
+    inputs = input_nets.get(case["driver_inst"], {}) if case["aggressors"] else {}
+    found = {net: inputs[net] for net in [case["net"]] + [a["net"] for a in case["aggressors"]] if net in inputs}
+    if not found:
+        return {}
+    driver = spef["nets"][case["net"]]["driver"]
+    _, cell = _cell(libs, driver.get("cell"))
+    ties, target = netlist_ties(spef, libs, driver), 0 if case["state"] == "low" else 1
+    return {net: {"reason": "the net is an input of the held victim's driver and can switch while it holds",
+                  "terminals": sorted(sink["node"] for sink in sinks)} for net, sinks in found.items()
+            if any(_input_can_switch(cell, driver["pin"], target, sink["pin"], ties) for sink in sinks)}
 
 
 def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
@@ -739,7 +757,8 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     "port": driver.get("port"), "declared_driver": driver.get("declared"),
                     "annotated": not ((driver.get("port") or _plain(f"{driver.get('inst')}/{driver.get('pin')}"))
                                       in unannotated)}
-            gaps = {**_driver_input_gaps(case, input_nets), **_endpoint_gaps(entry, nets, aggressors, components)}
+            gaps = {**_driver_input_gaps(case, input_nets, spef, libs),
+                    **_endpoint_gaps(entry, nets, aggressors, components)}
             if gaps:
                 case["endpoint_gaps"] = gaps
             pad_nets = [n for n in [net] + [a["net"] for a in aggressors]
@@ -1147,7 +1166,7 @@ def judge(cases, libs, margins=None, design=None, connections=None):
             _set(case, "NOT_MEASURED", "no_margin", "no noise margin at receiver " + ", ".join(sorted(set(missing))))
         elif case.get("endpoint_gaps"):
             _set(case, "NOT_MEASURED", "pending", "native deck required: aggressor endpoint "
-                 "equivalence unproven, or a net of the deck is an input of the held driver")
+                 "equivalence unproven, or a net of the deck reaches the held output through its driver")
         elif (case["rc_bound"].get("error") is None and case["holding_basis"] in (HOLDING_LABEL, DECLARED_LABEL)
               and (case["holding_basis"] == DECLARED_LABEL or case["rc_bound"]["driver_v"] <= reach)
               and all(r["bound_v"] is not None and r["bound_v"] <= r["margin_v"] for r in receivers)):
