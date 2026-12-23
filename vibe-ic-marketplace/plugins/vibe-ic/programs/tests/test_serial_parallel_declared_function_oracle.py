@@ -980,6 +980,28 @@ def test_between_edge_reset_pulse_is_placed_by_the_declared_reset_arrival(tmp_pa
         rows(vcd([(10, 1), (11, 0)]))
 
 
+def test_hard_macro_reset_pulse_uses_the_routed_sdc_arrival(tmp_path):
+    """A hard macro has no bench SDC and no chip preparation. Its routed SDC places the pulse;
+    another top's SDC, another period or a missing arrival keeps the 1-unit pulse."""
+    root = tmp_path / 'p'
+    cases = _declared_scenario_project(root)
+    row = root / 'steps/post_route_timing_repair'
+    row.mkdir(parents=True)
+
+    def pulse(name, text):
+        (row / name).write_text(text)
+        (row / 'state_out.json').write_text(json.dumps({'sdc': str(row / name)}))
+        plan = aotg.arithmetic_scenario_plan(root, 'digital_arithmetic_primitive', cases[2])
+        placed = 'rst <= #(2)' in aotg.emit_arithmetic_scenario_module('reset_case', plan)
+        assert placed == (str((row / name).resolve()) in plan['binding'])
+        return placed
+
+    assert pulse('neutral_serial.sdc', _RESET_ARRIVAL_SDC)
+    assert not pulse('neutral_serial_chip.sdc', _RESET_ARRIVAL_SDC)
+    assert not pulse('neutral_serial.sdc', _RESET_ARRIVAL_SDC.replace('-period 10', '-period 12'))
+    assert not pulse('neutral_serial.sdc', _RESET_ARRIVAL_SDC.splitlines()[0])
+
+
 @pytest.mark.parametrize("mode,expected", [("good", "PASS"), ("async_reset", "FAIL")])
 def test_arrival_placed_reset_pulse_runs_natively(tmp_path, mode, expected):
     root = tmp_path / "neutral"

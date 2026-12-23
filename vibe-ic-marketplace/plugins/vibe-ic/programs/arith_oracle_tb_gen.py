@@ -1766,6 +1766,18 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
                 else:
                     reset_note = (f"chip SDC reset arrival {written} ns is at period {basis.get('period_ns')} ns, "
                                   f"not the bench period {period} ns; the 1-unit pulse is kept")
+        # A hard macro has neither: its arrival is in the routed SDC the tester patterns are
+        # converted with. Only the SDC of the selected top itself counts, not a chip's.
+        if reset_arrival is None and reset_port and not derived and not text:
+            routed = Path(str((_read_json(project / 'steps/post_route_timing_repair/state_out.json') or {}).get('sdc')))
+            if routed.stem == selected and routed.is_file():
+                try:
+                    found = sdc_constraints.bench_input_timing(routed.read_text(), [reset_port], spec['clk'], period)
+                    if found['clock_period_ns'] == period:
+                        reset_arrival = found['input_arrival_ns']
+                        reset_source = f'{routed}#set_input_delay -max'
+                except (ValueError, KeyError, IndexError):
+                    pass
         if reset_arrival is not None:
             if arrivals:
                 reset_note = 'inputs launch at their declared arrivals; the 1-unit pulse is kept'
@@ -1999,6 +2011,8 @@ def arithmetic_scenario_plan(project: Path, ic_class: Optional[str], case: dict,
         files.append(Path(spec['scan_source']))
     if str(observation.get('reset_input_arrival_source', '')).startswith('work/flow/chip/preparation.json'):
         files.append(project / 'work/flow/chip/preparation.json')
+    if str(observation.get('reset_input_arrival_source', '')).endswith('.sdc#set_input_delay -max'):
+        files.append(Path(observation['reset_input_arrival_source'].partition('#')[0]))
     if any(not p.is_file() for p in files):
         defer('current scenario input or DUT file is missing')
         return None
