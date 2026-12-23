@@ -59,6 +59,8 @@ def setup(tmp_path, monkeypatch):
             calls.append((self.config, self.state, toolbox, step_dir, Path.cwd(), kwargs))
             self.run(self.state, **kwargs)
 
+    # `calls` is a list of this process: a corner solved in a forked worker cannot add to it.
+    monkeypatch.setattr("flow_native_adapters.container_cpus", lambda thread_budget=True: 1)
     monkeypatch.setattr(ir.IRDropCorners, "report_class", Native)
     step = object.__new__(ir.IRDropCorners)
     step.config = Config(STA_CORNERS=["min_ss", "max_ss", "max_tt", "max_ff", "nom_tt"],
