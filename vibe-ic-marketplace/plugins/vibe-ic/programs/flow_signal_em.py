@@ -12,7 +12,18 @@ it, each neighbour adds its coupling charge in the same direction, an element al
 capacitance of its near node, a net with several drivers takes the worst one, and an element inside a
 loop carries the whole net. A routed shape carries the largest current of the elements that end inside
 it, and the whole net when none does. This is not a bound for a net that glitches more than once per
-clock period. A net with a pin that may carry DC (analog, supply, or without a digital function in
+clock period.
+
+Where the PDK also publishes an RMS limit for a wire (SKY130 metals), the RMS current is judged too. An
+edge that moves the charge C*V through an element squares to (C*V)^2 * k / t: t is the driver's fastest
+transition at this corner (OpenSTA), and k = ln((1-lo)/(1-hi))/2 is that of an exponential edge crossing
+the Liberty slew thresholds lo and hi in t (0.69 for 20-80 %; a straight ramp has 0.60). A node behind
+wire resistance moves no faster than its driver, so charges add up as amplitudes: every net makes two such
+edges per cycle, and a neighbour's coupling charge counts with the neighbour's own transition. A net whose
+driver has no transition in OpenSTA (a constant) takes the fastest one of the design. The edge shape is an
+approximation, not a bound for a driver whose waveform has a steeper part outside the thresholds.
+
+A net with a pin that may carry DC (analog, supply, or without a digital function in
 Liberty) is not rated: its current does not follow from switched capacitance.
 """
 from __future__ import annotations
@@ -45,7 +56,11 @@ def read_nets(text: str) -> tuple[list[dict], float | None]:
             clocks.append(float(fields[1]))
         elif kind == "NET":
             nets.append({"id": fields[0], "name": fields[1].replace("\\", ""), "special_wires": int(fields[2]), "use": fields[3],
-                         "shapes": [], "elements": [], "pins": []})
+                         "shapes": [], "elements": [], "pins": [], "edge": None})
+        elif kind == "EDGE":  # a driver's fastest transition in ns; OpenSTA gives 0 or its infinity without one
+            edge = float(fields[0]) * 1e-9
+            if 0 < edge < 1e-3:
+                nets[-1]["edge"] = min(edge, nets[-1]["edge"] or edge)
         elif kind in ("WIRE", "VIA"):
             nets[-1]["shapes"].append({"layer": fields[0], "cuts": int(fields[1]), "size": float(fields[2]),
                                        "box": tuple(map(int, fields[3:7]))})
@@ -106,6 +121,27 @@ def external_loads(sdc: str) -> tuple[dict[str, float], set[str]]:
         parts = loads.setdefault(name, {})
         parts[part] = max(parts.get(part, 0.0), value * 1e-12)
     return {port: sum(parts.values()) for port, parts in loads.items()}, nets
+
+
+def edge_shape(libraries: list[str]) -> float:
+    """k of the module text: the square integral of an edge, times its time between the Liberty slew thresholds."""
+    shapes = []
+    for text in libraries:
+        found = dict(re.findall(r"^\s*(slew_(?:lower|upper)_threshold_pct_(?:rise|fall)|slew_derate_from_library)"
+                                r"\s*:\s*\"?([0-9.eE+-]+)", text, re.M))
+        for way in ("rise", "fall"):
+            try:
+                low, high = (float(found[f"slew_{side}_threshold_pct_{way}"]) / 100 for side in ("lower", "upper"))
+                derate = float(found.get("slew_derate_from_library", 1))
+            except (KeyError, ValueError) as exc:
+                raise StepException("NOT_MEASURED: RMS current needs the Liberty slew thresholds") from exc
+            if derate != 1 or not 0 <= low < high < 1:
+                raise StepException("NOT_MEASURED: RMS current needs plain Liberty slew thresholds, got "
+                                    f"{low} to {high} with a slew derate of {derate}")
+            shapes.append(math.log((1 - low) / (1 - high)) / 2)
+    if not shapes:
+        raise StepException("NOT_MEASURED: RMS current needs the Liberty slew thresholds")
+    return max(shapes)
 
 
 def element_currents(net: dict, node_current: dict[str, float]) -> list[float]:
@@ -170,13 +206,16 @@ def shape_currents(net: dict, node_current: dict[str, float]) -> list[tuple[dict
 
 
 def judge(nets: list[dict], rate: float | None, capacitances: dict, loads: tuple[dict[str, float], set[str]],
-          voltage: float, limits: dict) -> tuple[list[dict], list[dict]]:
+          voltage: float, limits: dict, shape_factor: float | None = None) -> tuple[list[dict], list[dict]]:
     """(one row per judged net with its worst segment, the nets left unmeasured with the reason)."""
     port_loads, loaded_nets = loads
     unknown = sorted(port_loads.keys() - {pin["name"] for net in nets for pin in net["pins"]})
     if unknown:
         raise StepException(f"NOT_MEASURED: external load on {', '.join(unknown)}, which is on no signal net")
     rows, unmeasured = [], []
+    with_rms = any("rms_A_per_unit" in limit for limit in limits.values())
+    edges = {net["name"]: net["edge"] for net in nets if net["edge"]}
+    fastest_edge = min(edges.values(), default=None)
     for net in nets:
         name = net["name"]
         try:
@@ -209,40 +248,61 @@ def judge(nets: list[dict], rate: float | None, capacitances: dict, loads: tuple
                     return pins[f"{slash[0]}/{slash[2]}"]
                 return "J" + slash[2] if slash[0] == name else None
 
+            def owner(node):
+                return node if node in edges else node.rpartition(":")[0]
+
             ground, coupling = capacitances[name]
             current: dict[str, float] = {}
+            rms: dict[str, float] = {}
+            if with_rms:
+                if fastest_edge is None or shape_factor is None:
+                    raise ValueError("no driver has a transition time, so the RMS current is not known")
+                if name not in edges and any(pin["driver"] and pin["node"].startswith("B") for pin in net["pins"]):
+                    raise ValueError("the input port has no transition time, so the RMS current is not known")
 
-            def add(node, amount):
-                current[node] = current.get(node, 0.0) + amount * voltage
+            def add(node, amount, mover=name):
+                current[node] = current.get(node, 0.0) + amount * rate * voltage
+                if with_rms:
+                    edge = edges.get(mover, fastest_edge)
+                    rms[node] = rms.get(node, 0.0) + amount * voltage * math.sqrt(2 * rate * shape_factor / edge)
 
             for node, farad in ground.items():
                 if key(node) is None:
                     raise ValueError(f"extraction node {node} is not on the net")
-                add(key(node), farad * rate)
+                add(key(node), farad)
             for first, second, farad in coupling:
-                near = first if key(first) is not None else second
+                near, other = (first, second) if key(first) is not None else (second, first)
                 if key(near) is None:
                     raise ValueError(f"extraction node {first} is not on the net")
-                add(key(near), farad * 2 * rate)  # its own transitions and the neighbour's
+                add(key(near), farad)  # its own transitions and the neighbour's
+                add(key(near), farad, owner(other))
             for pin in net["pins"]:
                 if pin["load"] is None:
                     raise ValueError(f"pin {pin['name']} has no Liberty capacitance")
-                add(pin["node"], (pin["load"] + port_loads.get(pin["name"], 0.0)) * rate)
+                add(pin["node"], (pin["load"] + port_loads.get(pin["name"], 0.0)))
             if not all(map(math.isfinite, current.values())) or not sum(current.values()) > 0:
                 raise ValueError("the net has no finite extracted capacitance")
             worst = None
-            for shape, amount in shape_currents(net, current):
+            squares = [amount for _, amount in shape_currents(net, rms)] if with_rms else []
+            for index, (shape, amount) in enumerate(shape_currents(net, current)):
                 layer, size, cuts = shape["layer"], shape["size"], shape["cuts"]
                 limit = limits.get(layer.lower())
                 if limit is None or not size > 0:
                     raise ValueError(f"the PDK states no average current limit for {layer}")
                 allowed = limit["A_per_cut"] * cuts if "A_per_cut" in limit else limit["A_per_unit"] * size
-                percent = amount / allowed * 100
-                if worst is None or percent > worst["utilization_pct"]:
-                    worst = {"net": name, "segments": len(net["shapes"]), "rate_hz": rate,
-                             "layer": layer, "width_um_or_cut_area_um2": size, "cuts": cuts,
-                             "current_a": amount, "limit_a": allowed, "limit": limit["basis"],
-                             "utilization_pct": percent}
+                judged = [(amount, allowed, limit["basis"])]
+                if "rms_A_per_unit" in limit:
+                    judged.append((squares[index], limit["rms_A_per_unit"] * size, "LEF ACCURRENTDENSITY RMS"))
+                for value, allowed, basis in judged:
+                    percent = value / allowed * 100
+                    if worst is None or percent > worst["utilization_pct"]:
+                        worst = {"net": name, "segments": len(net["shapes"]), "rate_hz": rate,
+                                 "layer": layer, "width_um_or_cut_area_um2": size, "cuts": cuts,
+                                 "current_a": value, "limit_a": allowed, "limit": basis,
+                                 "utilization_pct": percent}
+            if with_rms:
+                worst["edge_s"] = edges.get(name, fastest_edge)
+                worst["edge_from"] = "OpenSTA" if name in edges else "fastest transition of the design"
             rows.append(worst)
         except ValueError as exc:
             unmeasured.append({"net": name, "reason": str(exc)})
@@ -271,24 +331,29 @@ class SignalCurrentReport(OpenROADStep):
         from flow_power_basis import corner_libraries
         from timing_corner_coverage import liberty_pvt
         points = [liberty_pvt(Path(path)) for path in corner_libraries(self.config, corner)]
+        with_rms = any("rms_A_per_unit" in limit for limit in limits.values())
         voltages = [point[0] for point in points if point]
         if not voltages or len(voltages) != len(points) or not all(
                 math.isfinite(value) and value > 0 for value in voltages):
             raise StepException(f"NOT_MEASURED: supply voltage is missing for {corner}")
         kwargs, env = self.extract_env(kwargs)
+        shape_factor = edge_shape([Path(path).read_text() for path in corner_libraries(self.config, corner)]
+                                  ) if with_rms else None
         files = {name: root / name for name in ("signal_nets.tsv", "signal_nets.spef", "signal_nets.sdc")}
         for path in files.values():
             path.unlink(missing_ok=True)
         env.update(RCX_RULESET=str(rules[0]), SIGNAL_EM_NETS=str(files["signal_nets.tsv"]),
-                   SIGNAL_EM_SPEF=str(files["signal_nets.spef"]), SIGNAL_EM_SDC=str(files["signal_nets.sdc"]))
+                   SIGNAL_EM_SPEF=str(files["signal_nets.spef"]), SIGNAL_EM_SDC=str(files["signal_nets.sdc"]),
+                   SIGNAL_EM_EDGES=str(int(with_rms)))
         views, metrics = super().run(state_in, env=env, corners=[corner], **kwargs)
         nets, fastest = read_nets(files["signal_nets.tsv"].read_text())
         rows, unmeasured = judge(nets, fastest, read_capacitances(files["signal_nets.spef"].read_text()),
-                                 external_loads(files["signal_nets.sdc"].read_text()), max(voltages), limits)
+                                 external_loads(files["signal_nets.sdc"].read_text()), max(voltages), limits,
+                                 shape_factor)
         routed = [row for row in rows if row["segments"]]
         routed.sort(key=lambda row: -row["utilization_pct"])
         fields = ["net", "segments", "rate_hz", "layer", "width_um_or_cut_area_um2", "cuts",
-                  "current_a", "limit_a", "limit", "utilization_pct"]
+                  "current_a", "limit_a", "limit", "utilization_pct", *(["edge_s", "edge_from"] if with_rms else [])]
         with (root / "signal_em.csv").open("w", newline="") as stream:
             writer = csv.DictWriter(stream, fields)
             writer.writeheader()
@@ -300,7 +365,10 @@ class SignalCurrentReport(OpenROADStep):
                    "nets_without_routed_metal": [row["net"] for row in rows if not row["segments"]],
                    "unmeasured_nets": unmeasured, "limits": limits, "published_limits_not_judged": unjudged,
                    "limits_not_published": [kind for kind in ("RMS", "PEAK")
-                                            if not any(item.endswith(kind) for item in unjudged)],
+                                            if not any(item.endswith(kind) for item in unjudged)
+                                            and not (kind == "RMS" and with_rms)],
+                   **({"rms_edge_shape_factor": shape_factor, "nets_at_the_fastest_edge": [
+                       row["net"] for row in routed if row["edge_from"] != "OpenSTA"]} if with_rms else {}),
                    "violations": over, "worst": routed[:20]}
         (root / "signal_em.json").write_text(json.dumps(summary, indent=2) + "\n")
         result = {"signal_em_judged_nets": len(routed), "signal_em_judged_segments": summary["judged_segments"],

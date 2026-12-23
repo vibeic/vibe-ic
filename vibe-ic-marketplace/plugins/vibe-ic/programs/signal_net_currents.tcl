@@ -9,6 +9,8 @@ define_process_corner -ext_model_index 0 CURRENT_CORNER
 extract_parasitics -ext_model_file $::env(RCX_RULESET) -lef_res -no_merge_via_res -max_res 0 -coupling_threshold 0
 write_spef $::env(SIGNAL_EM_SPEF)
 set_cmd_units -time ns -capacitance pF
+# The transitions behind an RMS limit are those of the drivers on these same extracted wires.
+if { $::env(SIGNAL_EM_EDGES) } { read_spef $::env(SIGNAL_EM_SPEF) }
 write_sdc -no_timestamp $::env(SIGNAL_EM_SDC)
 
 set block [ord::get_db_block]
@@ -133,6 +135,7 @@ foreach net [$block getNets] {
                 set reason [dc_reason $term $pin $port]
             }
         }
+        if { $::env(SIGNAL_EM_EDGES) && [$pin is_driver] } { puts $out "EDGE\t[get_property $pin slew_min]" }
         puts $out "PIN\t$id\t$name\t[$pin is_driver]\t$load\t$reason"
     }
     $pins finish
