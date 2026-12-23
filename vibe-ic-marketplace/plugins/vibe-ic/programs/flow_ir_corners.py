@@ -224,13 +224,64 @@ def merge_ir_nets(parts, destination, corner, nets):
     return merge_net_metrics([metrics for metrics, _, _ in parts])
 
 
-def every_corner(step, report_class, state_in, kwargs, pad_supply=None, merge_nets=None):
+_solve_corner = None  # the corner solver a forked worker inherits
+
+
+def _corner_worker(solve, threads):
+    global _solve_corner
+    _solve_corner = solve
+    os.environ["_OPENLANE_MAX_CORES"] = str(threads)
+
+
+def _measured_corner(corner):
+    import resource
+
+    row = _solve_corner(corner)
+    # The worker and its native tool can hold their memory at the same time.
+    return row, 1024 * sum(resource.getrusage(kind).ru_maxrss
+                           for kind in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+
+
+def _corners_side_by_side(solve, corners):
+    """Every corner's row, in order. Each corner is solved in a forked process of its own, because the native
+    steps use the working directory. The first corner runs alone and its peak memory sizes the others: as many
+    run at once as the CPU grant and the container's free memory hold. Without a memory limit to admit by, the
+    corners run one after another."""
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+    from multiprocessing import get_context
+    from flow_atpg import _capture_memory_headroom
+    from flow_native_adapters import container_cpus
+
+    cpus = container_cpus(thread_budget=False)
+    if min(cpus, len(corners)) < 2 or _capture_memory_headroom() is None:
+        return [solve(corner) for corner in corners]
+
+    def solved(batch, workers):
+        threads = max(1, min(container_cpus(), cpus // workers))
+        with ProcessPoolExecutor(workers, mp_context=get_context("fork"), initializer=_corner_worker,
+                                 initargs=(solve, threads)) as pool:
+            try:
+                futures = [pool.submit(_measured_corner, corner) for corner in batch]
+                return [future.result() for future in futures]
+            except BrokenProcessPool as exc:
+                raise StepException(f"NOT_MEASURED: a corner's process ended without a result: {exc}") from exc
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+
+    (first, peak), = solved(corners[:1], 1)
+    fit = (_capture_memory_headroom() or 0) // peak
+    return [first, *(row for row, _ in solved(corners[1:], max(1, min(cpus, len(corners) - 1, fit))))]
+
+
+def every_corner(step, report_class, state_in, kwargs, pad_supply=None, merge_nets=None, side_by_side=False):
     """Run one native step at every supply-analysis corner (see supply_analysis_corners) on the same State.
 
     With ``merge_nets``, each power and ground net is solved in its own native
     process (``<corner>/net_<net>``) and ``merge_nets`` combines them. PSM keeps
     every solved grid until the process ends, so one process per net bounds the
-    peak memory to the largest single net instead of the sum."""
+    peak memory to the largest single net instead of the sum. ``side_by_side``
+    solves the corners at the same time where CPUs and memory allow."""
     from timing_corner_coverage import supply_analysis_corners
     corners = supply_analysis_corners(step.config)
     if not corners:
@@ -243,8 +294,8 @@ def every_corner(step, report_class, state_in, kwargs, pad_supply=None, merge_ne
     grounds = step.config.get("GND_NETS")
     if grounds is None:
         grounds = [step.config.get("GND_PIN")]
-    rows = {}
-    for corner in corners:
+
+    def solve(corner):
         config = step.config.copy(DEFAULT_CORNER=corner)
         libraries = step.toolbox.filter_views(config, config["LIB"])
         voltage = step.toolbox.get_lib_voltage(str(libraries[0])) if libraries else None
@@ -281,8 +332,10 @@ def every_corner(step, report_class, state_in, kwargs, pad_supply=None, merge_ne
             emitted = merge_nets(parts, destination, corner, nets)
         else:
             emitted = _run_native(step, report_class, config, state_in, kwargs, destination)[0]
-        rows[corner] = {"voltage": voltage, "metrics": emitted, "directory": destination}
-    return rows
+        return {"voltage": voltage, "metrics": emitted, "directory": destination}
+
+    rows = _corners_side_by_side(solve, corners) if side_by_side else map(solve, corners)
+    return dict(zip(corners, rows))
 
 
 def _run_native(step, report_class, config, state_in, kwargs, destination):
@@ -352,7 +405,7 @@ class TransientIRCorners(TransientIR):
         slow = [corner for corner, item in known.items() if item[0] == lowest]
         minimum, declared = declared_supply_minimum(self.config.get("DESIGN_DIR"))
         pads = {corner: minimum for corner in slow} if minimum is not None else {}
-        rows = every_corner(self, self.report_class, state_in, kwargs, pad_supply=pads)
+        rows = every_corner(self, self.report_class, state_in, kwargs, pad_supply=pads, side_by_side=True)
         sampled = any('vibeic__ir_selected__coverage_complete' in row['metrics'] for row in rows.values())
         complete = all(row['metrics'].get('vibeic__ir_selected__coverage_complete') == 1
                        for row in rows.values()) if sampled else True
