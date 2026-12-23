@@ -240,7 +240,12 @@ def _scan_cli():
 
 @pytest.mark.parametrize("frequency, period, cycles", [
     (None, 40.0, 1), (25, 40.0, 1), (50, 40.0, 1),   # undeclared, the tester clock itself, a faster limit
-    (10, 40.0, 3), (12.5, 40.0, 2), ("slow", 40.0, 1)])
+    (10, 40.0, 3), (12.5, 40.0, 2), ("slow", 40.0, 1),
+    # The tester clock itself, as write_sdc prints its period (4 decimals), and half of it.
+    *((mhz / part, float(f"{1000 / mhz:.4f}"), part) for part in (1, 2)
+      for mhz in (10, 12, 15, 16, 20, 24, 25, 27, 30, 33, 40, 48, 50, 60, 66, 75, 80, 96, 100, 125, 133, 150, 200)),
+    # Both sides of the printed precision: 40.00004 and 40.00006 ns against 40.0000 ns.
+    (24.999975, 40.0, 1), (24.9999625, 40.0, 2), (29.9999, 33.3333, 2), (29, 33.3333, 2), (31, 33.3333, 1)])
 def test_a_slower_declared_shift_clock_spaces_the_shift_edges(tmp_path, frequency, period, cycles):
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
