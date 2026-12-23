@@ -290,9 +290,37 @@ def test_no_linear_peak_is_cleared_where_an_io_pad_cell_keeps_the_screen_from_cl
     box, _ = search.box(case, SPEF, _slews())
     responses = {net: {"r": _response(k)} for k, net in enumerate(NETS)}, DT, LAG
     begin, left_out = search.starts(case, SPEF, *box, responses, GUARDS)
-    assert [s["always"] for s in begin] == [True] and left_out[0]["peaks"] == 3
+    assert [(s["always"], set(s["range"])) for s in begin[:1]] == [(False, {"a", "b", "e"})] and len(begin) == 2
+    assert left_out[0]["peaks"] == 2  # c and d; the highest is a start all the same
     begin, left_out = search.starts(case, SPEF, *box, responses, GUARDS, may_clear=False)
     assert [set(s["range"]) for s in begin if not s["always"]] == [{"a", "b", "e"}, {"c"}, {"d"}] and not left_out
+
+
+@pytest.mark.parametrize("seen", [1.0, 0.7, 0.5])
+def test_a_far_peak_is_searched_although_the_screen_clears_it(seen):
+    """Pulses a and b start together on their own; the legal maximum is with pulse c, 250 ps before them. The screen
+    sees `seen` of the native response: at 0.5 its own limit clears every linear peak, and a search from the
+    edges-together start alone ended early with a PASS."""
+    pulses = {"a": (0.33, 85, 0.0), "b": (0.32, 86, 0.0), "c": (0.44, 84, -250.0)}
+    spans = {"a": (3e-9, 7e-9), "b": (3e-9, 7e-9), "c": (3e-9, 5e-9)}
+
+    def level(at):
+        time = np.arange(-900, 600)
+        return float(sum(v * np.exp(-((time - at[net] * 1e12 - x) / w) ** 2)
+                         for net, (v, w, x) in pulses.items()).max())
+    margin = level(dict.fromkeys(pulses, 0.0)) / 0.84
+    assert level({"a": -250e-12, "b": -250e-12, "c": 0.0}) > margin
+    grid = np.arange(0, 2400) - 1200
+    responses = {net: {"r": seen * v * np.exp(-((grid - x) / w) ** 2)} for net, (v, w, x) in pulses.items()}
+    case = {**_case(margin), "aggressors": [{"net": net, "ramp_s": 50e-12} for net in pulses]}
+    begin, _ = search.starts(case, SPEF, spans, PERIOD, (responses, DT, dict.fromkeys(pulses, 1200e-12)), GUARDS)
+
+    def deck(offsets, shifts):
+        return {"receivers_level_v": {"u1/A": level(offsets)}, "receivers_v": {}, "passes": [],
+                "aggressor_crossings_s": {net: 5e-9 + value for net, value in offsets.items()}}
+    found = search.decide(case, spans, PERIOD, begin, deck, {}, lambda result: glitch._windows_admit(
+        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, band=BAND)
+    assert found["verdict"] == "FAIL"
 
 
 def test_the_box_holds_every_window_the_decision_counts_as_legal():
@@ -634,7 +662,7 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
     # The search's decks are sized by their own peak once one has run, never by the largest child of the process.
     assert set(admitted[-1]) == {230 << 20}
     found = result["standard_b"]["legal_search"]  # with a pad cell the peaks of c and d are searched, not cleared
-    assert (found["starts"], bool(found["peaks_left_out"])) == ((4, False) if pads else (1, True))
+    assert (found["starts"], bool(found["peaks_left_out"])) == ((4, False) if pads else (2, True))
     assert "C2 candidate band" in case["verdict_basis"]
     assert not list((tmp_path / "work").iterdir())
     done = len(circuit.decks)
