@@ -22,7 +22,8 @@ such a case decide() searches the legal alignments with the plugin's own transis
            allowance is within every margin.
 
 A deck stands for the alignment it aims at only when its own crossings land there within the finest step; otherwise it
-runs again with its measured crossing errors removed. An incomplete deck ends the search without a verdict.
+runs again with its measured crossing errors removed; a start that still misses is aimed once more with the errors of a
+start that landed. An incomplete deck ends the search without a verdict.
 
 PASS: every climb ended in one of these ways, and highest legal level + declared alignment guard + residual is within
 every margin. FAIL: a deck the decision's own legality test accepts is above a margin. Otherwise NOT_MEASURED.
@@ -686,6 +687,13 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                                 "one step from a climbed start" if twin else
                                 "more than the alignment guard below a climbed level"})
                 continue
+            aimed = next((d for d in firsts if d["landed"]), None)
+            if not at["landed"] and aimed:
+                # Its own deck may miss the box by more than CORRECT_S only because one net always crosses late: aim it
+                # once more with the crossing errors another start of this case measured.
+                at = deck(start, start["targets"], aimed["error"])
+                if ended():
+                    return None, ended(), {}
             if not at["landed"]:
                 return None, "a start alignment's own crossings stayed off their aim", {}
             if why := again(start, at):

@@ -285,6 +285,18 @@ def test_a_start_that_never_landed_is_not_skipped_as_low():
     assert found["verdict"] == "NOT_MEASURED" and "off their aim" in found["why"]
 
 
+def test_a_start_an_always_late_net_puts_far_off_is_aimed_with_another_starts_errors():
+    """The late net crosses 400 ps late in every deck: a start near its window's edge misses the box by 190 ps."""
+    def run(top, error=lambda offset, number: 400e-12, begin=((0, True), (890, True))):
+        return _on_a_line(lambda x: max(0.6 - 1e-4 * abs(x), top - 1e-3 * abs(x - 890)), error, list(begin))
+    found = run(0.8)
+    assert found["verdict"] == "PASS" and found["climbs"] == 2 and found["level_v"]["u/A"] == pytest.approx(0.8)
+    assert run(1.02)["verdict"] == "FAIL"  # the level at that start decides, not only that it can be reached
+    for lost in (run(0.8, begin=[(890, True)]),  # no start of the case landed: nothing measured to aim with
+                 run(0.8, lambda offset, number: 400e-12 if offset > 3e-10 else 0.0)):  # late there only
+        assert lost["verdict"] == "NOT_MEASURED" and "off their aim" in lost["why"]
+
+
 def test_no_linear_peak_is_cleared_where_an_io_pad_cell_keeps_the_screen_from_clearing():
     case = _case(10.0)
     box, _ = search.box(case, SPEF, _slews())
