@@ -7,9 +7,10 @@ such a case decide() searches the legal alignments with the plugin's own transis
   box      each aggressor's arrival window, joined with its windows from the measured-capacitance OpenSTA runs that the
            decision also counts as legal, widened on both sides by the constraints' clock uncertainty. It contains every
            alignment the decision calls legal, so a PASS over it holds over those;
-  starts   every peak of the linear screen's legal alignments that the screen's own limit does not clear (every peak
-           where an IO pad cell on a screened net keeps the screen from clearing anything), the legal
-           alignment with the most edges together, and what a search under the candidate numerics found highest;
+  starts   every receiver's highest peak of the linear screen's legal alignments and every other one that the screen's
+           own limit does not clear (every peak where an IO pad cell on a screened net keeps the screen from clearing
+           anything), the legal alignment with the most edges together, and what a search under the candidate numerics
+           found highest;
   ascent   from each start whose deck is not more than the alignment guard below the highest level climbed to (what is
            left out is recorded): a sweep moves one aggressor at a time by a step both ways; then the best legal deck
            is taken among the single moves, all improving moves together, and every aggressor at the peak of the
@@ -294,6 +295,9 @@ def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
         kept = (total >= around) & ~clear
         if not may_clear:
             kept[[i for i in tops if total[i] >= max(around[i], ACTIVE_SHARE * total.max())]] = True
+        # Never one start alone: a climb from the edges-together start may end early without a far peak in sight.
+        if total.max() > 0:
+            kept[int(np.argmax(total))] = True
         peaks += [(float(linear[i]), r["node"], int(i)) for i in np.nonzero(kept)[0]]
         name = f"{r['inst']}/{r['pin']}"
         left_out += [{"receiver": name, "instant_s": int(i) * dt, "linear": float(linear[i]),
