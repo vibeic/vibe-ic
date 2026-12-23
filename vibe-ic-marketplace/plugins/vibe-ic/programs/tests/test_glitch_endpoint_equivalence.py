@@ -350,11 +350,11 @@ def _driver(text):
     return next(row for row in text.splitlines() if row.startswith("Xvdrv ")).split()
 
 
-def _stays_on_the_ceiling(case, spef, libs):
+def _stays_on_the_ceiling(case, spef, libs, plan=("vdrv_A", "vdrv_B")):
     assert "endpoint_gaps" not in case
     assert (case["verdict"], case["reason"]) == ("PASS", "bound")
     text = _deck(case, spef, libs)
-    assert _driver(text)[1:3] == ["vdrv_A", "vdrv_B"]  # the plan's constant sources, as before
+    assert _driver(text)[1:1 + len(plan)] == list(plan)  # the plan's constant sources, as before
     assert "Xload" not in text
 
 
@@ -452,3 +452,41 @@ def test_only_a_switching_neighbour_on_a_receiver_counts():
     gaps = glitch._receiver_input_gaps(case, pins)
     assert {net: gap["terminals"] for net, gap in gaps.items()} == {"x": ["u:B", "u:C"]}
     assert glitch._receiver_input_gaps({**case, "aggressors": []}, pins) == {}
+
+
+# The same for a neighbour driven by a cell that receives the victim net (u_agg, an inverter).
+def _feedback_cases(tmp_path, pin):
+    text = SPEF.replace("*1:1 *2:1 0.004", "*1:1 *2:1 0.000004").replace("*2:1 *1:1 0.004", "*2:1 *1:1 0.000004")
+    text = text.replace("*I *6:CLK I *D DFF", f"*I *6:CLK I *D DFF\n*I {pin} I *D INV")
+    text = text.replace("3 *1:1 *6:CLK 400", f"3 *1:1 *6:CLK 400\n4 *1:1 {pin} 1")
+    path = tmp_path / "feedback.spef"
+    path.write_text(text)
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    spef, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100.0))
+    return spef, libs, {c["state"]: c for c in cases if c["net"] == "victim"}
+
+
+def test_a_neighbour_driven_by_the_receiver_never_passes_on_the_ceiling(tmp_path):
+    spef, libs, cases = _feedback_cases(tmp_path, "*5:A")
+    assert set(cases) == {"low", "high"}
+    for case in cases.values():
+        assert list(case["endpoint_gaps"]) == ["aggr"] and case["endpoint_gaps"]["aggr"]["terminals"] == ["u_agg:A"]
+        assert case["bound_v"] < 0.01 * min(r["margin_v"] for r in case["receivers"])
+        assert (case["verdict"], case["reason"]) == ("NOT_MEASURED", "pending")
+        assert glitch.deck_gap(case, spef, libs, PATH_PORTS) is None
+        assert any(r.startswith("Xload") and "n_u_agg_A" in r.split() for r in _deck(case, spef, libs).splitlines())
+
+
+def test_a_neighbour_driven_by_another_instance_keeps_ceiling_and_deck(tmp_path):
+    spef, libs, cases = _feedback_cases(tmp_path, "*7:A")
+    assert set(cases) == {"low", "high"}
+    for case in cases.values():
+        _stays_on_the_ceiling(case, spef, libs, plan=["vdrv_A"])
+
+
+def test_only_a_neighbour_with_a_known_driver_on_a_receiver_counts():
+    nets = {"x": {"driver": {"inst": "u"}}, "far": {"driver": {"inst": "w"}}, "port": {"driver": {"inst": None}}, "none": {}}
+    case = {"sinks": [{"inst": "u", "node": "u:B"}, {"inst": "u", "node": "u:A"}, {"inst": None, "node": "p"}],
+            "aggressors": [{"net": n} for n in ("x", "far", "port", "none", "absent")]}
+    gaps = glitch._receiver_output_gaps(case, nets)
+    assert {net: gap["terminals"] for net, gap in gaps.items()} == {"x": ["u:A", "u:B"]}
