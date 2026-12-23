@@ -61,6 +61,7 @@ def _final(monkeypatch, shipped, errors=0):
     monkeypatch.setattr(flow_atpg, "_final_patterns", lambda *a, **k: {
         "metrics": ({"final_pattern_good_machine_errors": errors} if errors is not None else {}),
         "native_steps": [], "reports": [], "detail": "base."})
+    monkeypatch.setattr(R, "convert", lambda *a, **k: ((None, [], None), None))
     monkeypatch.setattr(R, "run", lambda *a, **k: shipped)
     return flow_atpg.final_patterns(Path("."), Path("."), state={"nl": "n.v"}, config={})
 
@@ -355,3 +356,65 @@ def test_replay_bench_keeps_a_net_for_an_output_that_is_no_pattern_column():
     text, sinks = native.connect_unobserved_outputs(bench, "chip", "dut", netlist)
     assert sinks == {"scan_out": "flow_unobserved_0"}
     assert ".scan_out(flow_unobserved_0)" in text and ".y(" in text
+
+
+def _ordered(monkeypatch, tmp_path, ate, why=None, steps=(), state=None):
+    """The row's result and the order in which conversion, grading and replay ran."""
+    calls = []
+
+    def shipped(*args):
+        calls.append("convert")
+        return ate, list(steps), why
+
+    def grade(*args, **kwargs):
+        calls.append("grade")
+        return {"ran": True, "exit_code": 0, "metrics": {"final_pattern_good_machine_errors": 0},
+                "native_steps": [{"name": "grade", "ran": True, "exit_code": 0, "status": "PASS"}],
+                "reports": [], "detail": "graded."}
+
+    monkeypatch.setattr(R, "_shipped_patterns", shipped)
+    monkeypatch.setattr(flow_atpg, "_final_patterns", grade)
+    result = flow_atpg.final_patterns(tmp_path, tmp_path / "row", state={"nl": "absent.v"} if state is None else state,
+                                      config={"DESIGN_NAME": "chip"})
+    return result, calls
+
+
+GOOD = {"case": "good", "path": "good.json", "vector_count": 1}
+BAD = {"case": "bad", "reason": "an input moves inside the strobe window"}
+
+
+@pytest.mark.parametrize("ate,why,reason", [
+    ({"patterns": [GOOD], "not_converted": [BAD], "excluded": []}, None, "1 seed(s) not converted, so not shipped"),
+    ({"patterns": [], "not_converted": [BAD], "excluded": []}, None, "1 seed(s) not converted, so not shipped"),
+    ({"patterns": [GOOD], "not_converted": [{**BAD, "undriven_input": "a"}], "excluded": []}, None, "1 seed(s) not converted, so not shipped"),
+    (None, "the native State has no signoff SDC", "no signoff SDC"),
+])
+def test_a_pattern_without_vectors_stops_the_row_before_fault_grading(monkeypatch, tmp_path, ate, why, reason):
+    import flow_engine
+
+    result, calls = _ordered(monkeypatch, tmp_path, ate, why)
+    assert calls == ["convert"]
+    assert reason in result["detail"] and "were not started" in result["detail"]
+    assert ate is None or BAD["reason"] in result["detail"]
+    assert "final_pattern_good_machine_errors" not in result["metrics"]
+    native = flow_engine.ToolResult(**result)
+    assert flow_engine.evaluate(native, []) == "NOT_MEASURED"
+
+
+def test_a_failed_functional_case_still_fails_the_row_that_stops_early(monkeypatch, tmp_path):
+    import flow_engine
+
+    failed = {"name": "functional", "ran": True, "exit_code": 1, "status": "FAIL"}
+    result, calls = _ordered(monkeypatch, tmp_path, {"patterns": [], "not_converted": [BAD], "excluded": []},
+                             steps=[failed])
+    assert calls == ["convert"]
+    assert flow_engine.evaluate(flow_engine.ToolResult(**result), []) == "FAIL"
+
+
+def test_converted_or_undeclared_patterns_are_graded_and_converted_once(monkeypatch, tmp_path):
+    result, calls = _ordered(monkeypatch, tmp_path, {"patterns": [GOOD], "not_converted": [], "excluded": []})
+    assert calls == ["convert", "grade"] and "graded." in result["detail"]
+    result, calls = _ordered(monkeypatch, tmp_path, None)
+    assert calls == ["convert", "grade"] and result["metrics"] == {"final_pattern_good_machine_errors": 0}
+    # Without a final netlist there is nothing to convert for: the row's own reason stands.
+    assert _ordered(monkeypatch, tmp_path, None, state={})[1] == ["grade"]
