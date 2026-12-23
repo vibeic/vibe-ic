@@ -2788,3 +2788,34 @@ def test_with_the_pad_layer_setting_the_supplies_are_spread():
     ordered, groups, width = _ring_case(signals, supplies, widths)
     chip._place_supply_pads(ordered, groups, width, spread=True)
     assert ordered["S"] == ["s6", "sup0", "sup1", "s7"]
+
+
+@pytest.mark.parametrize("loaded,found", [
+    ("/image_b/pdks/proc/libs.ref/core/lib/core__tt.lib", True),    # the same PDK file in another image
+    ("/image_a/pdks/proc/libs.ref/core/lib/core__tt.lib", True),
+    ("/image_b/pdks/proc/libs.ref/core/lib/core__ss.lib", False),   # another corner
+    ("/image_b/pdks/proc/libs.ref/pads/lib/core__tt.lib", False),   # another library
+    ("/image_b/core/lib/core__tt.lib", False),                      # not a PDK path
+])
+def test_core_timing_libraries_are_found_in_another_image(tmp_path, loaded, found):
+    import shutil
+    import subprocess
+
+    interpreter = shutil.which("tclsh")
+    command = [interpreter] if interpreter else [shutil.which("openroad"), "-no_init", "-no_splash", "-exit"]
+    if command[0] is None:
+        pytest.skip("A native Tcl interpreter is required")
+    lines = chip._electrical_sdc({"LIB": ["/image_a/pdks/proc/libs.ref/core/lib/core__tt.lib"],
+                                  "MAX_FANOUT_CONSTRAINT": 10}, set())
+    script = tmp_path / "core.tcl"
+    script.write_text(f"""proc get_libs args {{return LIB}}
+proc get_property args {{return {{{loaded}}}}}
+proc get_lib_cells args {{return {{}}}}
+proc get_pins args {{return {{}}}}
+if {{[catch {{
+""" + "\n".join(lines) + """
+} message]} {puts "REFUSED $message"} else {puts "FOUND [dict size $_chip_core_libraries]"}
+""")
+    completed = subprocess.run([*command, str(script)], capture_output=True, text=True, check=True)
+    assert ("FOUND 1" in completed.stdout) is found, completed.stdout
+    assert found or "Selected core timing libraries are not loaded" in completed.stdout
