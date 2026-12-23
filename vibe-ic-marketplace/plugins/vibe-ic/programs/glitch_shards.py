@@ -61,7 +61,8 @@ class GlitchShards:
         self.root.mkdir(parents=True, exist_ok=True)
         # Only the coordinator builds the spot decks. Keep its ordered sources,
         # including generated pad cells, before the preparation directory goes away.
-        if data.get("spice_available"):
+        # A round that is saved again keeps what its preparation read: this host may lack the PDK.
+        if data.get("spice_available") and not {"cell_spice", "cell_spice_error"} & data.keys():
             try:
                 sources = [Path(p).read_bytes() for p in data["settings"]["cell_sources"]]
             except OSError as exc:
@@ -76,7 +77,8 @@ class GlitchShards:
         _publish(self.prepared, write)
 
     def spot_sources(self, prepared):
-        if "cell_spice_error" in prepared:
+        # Rounds saved again without the PDK carry an error beside the cells their preparation read.
+        if "cell_spice_error" in prepared and "cell_spice" not in prepared:
             raise OSError(prepared["cell_spice_error"])
         if "cell_spice" not in prepared:  # path-only rounds
             return prepared["settings"]["cell_sources"]
