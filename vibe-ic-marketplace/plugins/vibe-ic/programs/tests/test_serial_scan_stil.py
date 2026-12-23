@@ -25,7 +25,7 @@ def test_transition_export_selects_original_loc_models_only_when_requested(tmp_p
                         lambda _, __, metadata: (metadata["models"], (), 0, 0))
     monkeypatch.setattr(subject, "expected_two_pattern", lambda _, __, meta: meta["models"])
     monkeypatch.setattr(subject, "build_data", lambda _, rows, *a, **kw: (
-        " ".join(rows), {"chain_patterns": 2, "cells": 2, "parametric_statements": []}))
+        " ".join(rows), {"chain_patterns": 2, "cells": 2, "parametric_statements": [], "period_ns": 24.0}))
     monkeypatch.setattr(subject, "_write", lambda directory, name, data: data)
 
     def measure(expected, data, *args, **kwargs):
@@ -238,8 +238,38 @@ def _scan_cli():
     return (writer, reader) if "--expand" in probe.stdout else None
 
 
+@pytest.mark.parametrize("frequency, period, cycles", [
+    (None, 40.0, 1), (25, 40.0, 1), (50, 40.0, 1),   # undeclared, the tester clock itself, a faster limit
+    (10, 40.0, 3), (12.5, 40.0, 2), ("slow", 40.0, 1)])
+def test_a_slower_declared_shift_clock_spaces_the_shift_edges(tmp_path, frequency, period, cycles):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    chain = {"scan_enable": "se", "clock": "clk", **({"frequency_mhz": frequency} if frequency else {})}
+    (docs / "L20_DFT_SCAN.json").write_text(json.dumps({"fields": {
+        "scan_required": True, "scan_chains": [chain], "test_mode": {"functional_values": {"se": 0}}}}))
+    assert subject.shift_cycles(tmp_path, "clk", period) == cycles
+    assert subject.shift_cycles(tmp_path, "other", period) == 1
+    assert subject.shift_cycles(tmp_path / "no_documents", "clk", period) == 1
+
+
+@pytest.mark.parametrize("cycles", [1, 3])
+def test_the_writer_is_asked_for_more_than_one_shift_cycle_only(tmp_path, monkeypatch, cycles):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    # An image writer without the option refuses it: no program that shifts faster than declared.
+    (tools / "openstil-write").write_text('#!/bin/sh\n[ $# = 5 ] || exit 1\necho STIL > "$5"\n')
+    (tools / "openstil-write").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    if cycles == 1:
+        assert subject._write(tmp_path / "out", "scan", "data", cycles).is_file()
+    else:
+        with pytest.raises(ValueError, match="declared shift clock .3 tester periods per bit"):
+            subject._write(tmp_path / "out", "scan", "data", cycles)
+
+
 @pytest.mark.skipif(_scan_cli() is None, reason="OpenSTIL scan writer/expanding reader not on PATH")
-def test_native_writer_and_reader_round_trip_through_the_plugin_comparison(tmp_path):
+@pytest.mark.parametrize("cycles", [1, 2, 3])
+def test_native_writer_and_reader_round_trip_through_the_plugin_comparison(tmp_path, cycles):
     from atpg_pattern_replay import NativeChain, Port, ReplayContext
 
     ports = tuple(Port(name, direction, 0, 0) for name, direction in (
@@ -259,8 +289,12 @@ def test_native_writer_and_reader_round_trip_through_the_plugin_comparison(tmp_p
     assert (facts["patterns"], facts["cells"], facts["strobe_ns"]) == (1, 2, 19.2)
     (tmp_path / "scan.data").write_text(data)
     writer, reader = _scan_cli()
-    subprocess.run([writer, "--scan", "--input", tmp_path / "scan.data", "--output", tmp_path / "s.stil"],
-                   check=True, capture_output=True)
+    written = subprocess.run([writer, "--scan", "--input", tmp_path / "scan.data", "--output", tmp_path / "s.stil",
+                              *(["--shift-cycles", str(cycles)] if cycles > 1 else [])],
+                             capture_output=True, text=True)
+    if cycles > 1 and "Usage:" in written.stdout + written.stderr:
+        pytest.skip("the image's openstil-write has no --shift-cycles")
+    assert written.returncode == 0, written.stdout + written.stderr
     subprocess.run([reader, "--expand", "--input", tmp_path / "s.stil", "--output", tmp_path / "s.json"],
                    check=True, capture_output=True)
     native = json.loads((tmp_path / "s.json").read_text())
