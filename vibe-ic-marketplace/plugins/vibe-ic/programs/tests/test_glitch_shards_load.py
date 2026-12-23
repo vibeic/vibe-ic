@@ -113,8 +113,12 @@ def _decided(level, verdict="PASS", numerics="C2"):
         "tier": "decision", "verdict": verdict, "decided_by": numerics, "guards": GUARDS, "max_level_v": {"u/A": level}, "samples": []})
 
 
-def _holds(*results, decided=0):
-    records = [{"static": {}, "kept": [], "verdict": "PASS", "tier": None, "levels_v": {},
+#: What victim_hold_scenarios() gives the victims named holds_*.
+HOLDS = [({"static": {"A": 0, "B": 0}, "clock": None}, []), ({"static": {"A": 1, "B": 0}, "clock": None}, ["B"])]
+
+
+def _holds(*results, decided=0, verdict="PASS", holds=HOLDS):
+    records = [{"static": holds[i][0]["static"], "kept": holds[i][1], "verdict": verdict, "tier": None, "levels_v": {},
                 **({"result": r} if i != decided and r else {})} for i, r in enumerate(results)]
     return {**results[decided], "hold_scenarios": records, "hold_scenario_decided": decided}
 
@@ -134,6 +138,10 @@ STORED = {
     "unresolved": (_decided(0.5, "NOT_MEASURED"), 1.1, False), "error": ({"error": "x", "reason": "no_deck"}, 1.1, False),
     "holds": (_holds(_decided(0.8), _screened(0.8, 0.8)), 1.1, True),
     "holds_high": (_holds(_decided(0.8), _screened(0.86, 0.8)), 1.1, False),
+    "holds_one": (_decided(0.8), 1.1, False), "holds_part": (_holds(_decided(0.8)), 1.1, False),
+    "holds_other": (_holds(_decided(0.8), _screened(0.8, 0.8), holds=HOLDS[::-1]), 1.1, False),
+    "holds_fail": (_holds(_decided(1.2, "FAIL"), verdict="FAIL"), 1.1, True),
+    "no_holds": (_holds(_decided(0.8), _screened(0.8, 0.8)), 1.1, False),
     "holds_unknown": (_holds(_decided(0.8), None), 1.1, False),
     "no_record": (None, 1.1, False),
 }
@@ -143,6 +151,8 @@ def _rounds(tmp_path, monkeypatch, *, change=lambda name, case: case, slews=None
     monkeypatch.setattr(glitch_shards.glitch, "declared_guards", lambda: GUARDS)
     monkeypatch.setattr(glitch_shards.glitch, "holding_chords", lambda cases: {})
     monkeypatch.setattr(glitch_shards.glitch, "_receiver_screen_caps", lambda *a: {})
+    monkeypatch.setattr(glitch_shards.glitch, "victim_hold_scenarios",
+                        lambda case, *a: HOLDS if case["net"].startswith("holds") else [])
     rounds = []
     for kind in ("old", "new"):
         shards = glitch_shards.GlitchShards(tmp_path / kind)
@@ -192,7 +202,7 @@ def test_a_new_margin_is_decided_from_the_stored_results_where_they_tell(tmp_pat
     new.merge("tier2", analysed, pending, {}, 1, simulate_missing=simulate)
     assert sorted(seen) == sorted(c["net"] for c in left)
     assert {c["net"]: c["verdict"] for c in cases if c["net"] not in seen} == {
-        name: "FAIL" if name == "fail_stays" else "PASS" for name, (*_, again) in STORED.items() if again}
+        name: "FAIL" if name in ("fail_stays", "holds_fail") else "PASS" for name, (*_, again) in STORED.items() if again}
 
 
 def test_nothing_is_taken_over_from_another_circuit_or_a_damaged_round(tmp_path, monkeypatch):
@@ -215,3 +225,44 @@ def test_a_second_pass_keeps_the_results_already_there(tmp_path, monkeypatch):
     before = {p.name: p.read_text() for p in (new.root / "tier2/results").iterdir()}
     assert new.rejudge(old.root) == (0, left)
     assert before == {p.name: p.read_text() for p in (new.root / "tier2/results").iterdir()}
+
+
+def test_a_record_without_a_hold_state_of_today_is_named(tmp_path, monkeypatch):
+    (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
+    why = {c["net"]: c["why"] for c in new.rejudge(old.root)[1]}
+    assert {name for name, reason in why.items() if reason == "the record's hold states are not today's"} == {
+        "holds_one", "holds_part", "holds_other", "no_holds"}
+
+
+def test_the_loads_of_the_stored_screen_are_those_of_its_own_guard_bands(tmp_path, monkeypatch):
+    (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
+    monkeypatch.setattr(glitch_shards.glitch, "_receiver_screen_caps",
+                        lambda case, spef, libs, ports, guards: guards["a_screen_margin_fraction"])
+    monkeypatch.setattr(glitch_shards.glitch, "declared_guards", lambda: {**GUARDS, "a_screen_margin_fraction": 0.10})
+    why = {c["net"]: c["why"] for c in new.rejudge(old.root)[1]}
+    assert why["screen"] == "the screen's own inputs differ" and "decision" not in why
+
+
+def test_a_screen_keeps_the_guard_it_ran_with_when_taken_over_twice():
+    case, strict, loose = _victim("n", 1.0), {**GUARDS, "g_screen": 0.1}, GUARDS
+
+    def again(result, guards):
+        return glitch_shards.glitch.decided_again(case, case, result, TWO_STAGE, guards, lambda then: True)
+    ran = _screened(0.7, 0.7)
+    ran["standard_b"]["guards"] = strict
+    lower, _ = again(ran, loose)
+    assert lower["standard_b"]["guards"] == loose
+    assert again(lower, strict) == again(ran, strict) and again(ran, strict)[0]
+    assert again(lower, {**GUARDS, "g_screen": 0.11}) == (None, "the screen's own inputs differ")
+
+
+def test_rejudge_prints_which_version_simulated_the_results(tmp_path, monkeypatch, capsys):
+    (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
+    path = old.root / "tier2/results/0.json"
+    data = json.loads(path.read_text())
+    data[5][0][1]["plugin_version"] = "1.2.3"
+    path.write_text(json.dumps(data))
+    monkeypatch.setattr(sys, "argv", ["glitch_shards.py", "rejudge", str(old.root), str(new.root)])
+    glitch_shards.main()
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["simulated_by"] == {"1.2.3": 1, "version not recorded": printed["taken_over"] - 1}

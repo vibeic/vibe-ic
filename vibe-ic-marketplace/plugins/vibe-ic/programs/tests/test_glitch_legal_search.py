@@ -216,7 +216,7 @@ def test_every_linear_peak_the_screen_does_not_clear_is_a_start_and_what_is_left
     begin, left_out, found = run(0.90)
     assert not any("c" in s["range"] for s in begin if not s["always"])
     cleared, = left_out
-    assert cleared["why"] == "cleared by the screen's own limit" and cleared["linear"] == pytest.approx(0.8, abs=2e-3)
+    assert cleared["why"] == "cleared by the screen's own limit" and cleared["linear_v"] == pytest.approx(0.72, abs=2e-3)
     begin, left_out, found = run(0.80)
     assert any("c" in s["range"] for s in begin if not s["always"]) and not left_out
 
@@ -229,7 +229,7 @@ def test_a_start_is_left_out_only_when_its_deck_is_the_guard_below_a_climb_and_t
     assert not [s for s in kept["skipped_starts"] if "guard" in s["why"]]
     left = _on_the_grid(level * 1.2, [low, far])
     skipped, = left["skipped_starts"]
-    assert skipped["start"] == 1 and skipped["ratio"] < 1 / 1.2 - 0.07
+    assert skipped["start"] == 1 and skipped["level_v"]["u1/A"] < level * (1 - 1.2 * 0.07)
 
 
 def _on_a_line(level, error, begin, samples=(), band=None, journal=None):
@@ -936,11 +936,13 @@ def test_a_record_that_does_not_tell_is_searched_again():
     without = [{k: v for k, v in e.items() if k != "edges"} for e in first["climb_ends"]]
     assert again(climb_ends=without) == (None, "the legal search's record does not hold its climbs")
     assert again(climb_ends=[]) == (None, "the legal search's record does not hold its climbs")
-    low = {"start": 1, "ratio": first["level_v"][key] - 0.071, "why": "more than the alignment guard below a climbed level"}
+    low = {"start": 1, "level_v": {key: first["level_v"][key] - 0.071}, "why": "more than the alignment guard below a climbed level"}
     assert again(skipped_starts=[low])[0]
     assert again(1.05, skipped_starts=[low]) == (None, "a start left out as too low is no longer")
-    peak = {"receiver": key, "linear": 0.845, "why": "cleared by the screen's own limit"}
+    peak = {"receiver": key, "linear_v": 0.845, "why": "cleared by the screen's own limit"}
     assert again(peaks_left_out=[peak]) == (None, "a linear peak left out is no longer cleared by the screen's limit")
+    for shares in ({"skipped_starts": [{**low, "level_v": None}]}, {"peaks_left_out": [{**peak, "linear_v": None}]}):
+        assert again(**shares) == (None, "the legal search's record does not hold its climbs")
     two = {key: 1.0, "u2/A": 1.0}
     both = lambda v: {key: v[key], "u2/A": v[key] - 0.01}
     record = {**first, "level_v": both(first["level_v"]), "climb_ends": [
@@ -948,3 +950,29 @@ def test_a_record_that_does_not_tell_is_searched_again():
     assert search.holds_again(record, two, {key: 0.99, "u2/A": 0.985}, GUARDS, BAND)[0]
     assert search.holds_again(record, two, {key: 0.99, "u2/A": 0.95}, GUARDS, BAND) == (
         None, "another receiver is nearest its margin than in the search")
+
+
+@pytest.mark.parametrize("left, margins, told", [
+    ({"peaks_left_out": [{"receiver": "u1/A", "peaks": 2, "linear_v": 0.84, "why": "cleared by the screen's own limit"}]},
+     (1.0, 0.99, 0.982), False),
+    ({"peaks_left_out": [{"receiver": "u1/A", "peaks": 2, "linear_v": 0.83, "why": "cleared by the screen's own limit"}]},
+     (1.0, 0.99, 0.982), True),
+    ({"skipped_starts": [{"start": 1, "level_v": {"u1/A": 0.5460}, "why": "more than the alignment guard below"}]},
+     (1.0, 0.70, 0.80), False),
+    ({"skipped_starts": [{"start": 1, "level_v": {"u1/A": 0.5430}, "why": "more than the alignment guard below"}]},
+     (1.0, 0.70, 0.80), True),
+])
+def test_a_record_taken_over_twice_is_decided_as_when_taken_over_once(left, margins, told):
+    level = {"u1/A": 0.60}
+    found = {"level_v": level, "residual_v": {"u1/A": 0.01}, "skipped_starts": [], "peaks_left_out": [], "climb_ends": [
+        {"rule": "", "level_v": level, "residual_v": {"u1/A": 0.01}}], **left}
+    first, middle, last = (_case(m) for m in margins)
+    record = {"receivers_level_v": level, "receiver_max_v": 0.6, "numerics": "REF-B", "standard_b": {
+        "tier": "decision", "verdict": "PASS", "guards": GUARDS, "max_level_v": level, "legal_search": found}}
+
+    def again(case, before, result):
+        return glitch.decided_again(case, before, result, None, GUARDS, lambda guards: True)
+    once, why = again(last, first, record)
+    assert bool(once) is told and bool(why) is not told
+    between, _ = again(middle, first, record)
+    assert between and again(last, middle, between) == (once, why)

@@ -263,16 +263,20 @@ class GlitchShards:
                 elif _circuit(case) != _circuit(before):
                     why = "the prepared case differs"
                 else:
-                    def same_loads():
-                        ports = inputs[6]
+                    ports = inputs[6]
+
+                    def same_loads(then):
                         return (glitch._receiver_screen_caps(case, spef, libs, ports, guards)
-                                == glitch._receiver_screen_caps(before, spef, libs, ports, guards))
+                                == glitch._receiver_screen_caps(before, spef, libs, ports, then))
                     result, why = glitch.decided_again(case, before, stored[number][1], two_stage, guards, same_loads)
                     if result is not None and any(
                             (r.get("standard_b") or {}).get("legal_search")
                             and r["standard_b"]["legal_search"]["clock_uncertainty_s"] < (uncertainty or 0.0)
                             for r in [result, *(h.get("result") or {} for h in result.get("hold_scenarios", ()))]):
                         result, why = None, "searched under a smaller clock uncertainty"
+                    if result is not None and not glitch.holds_simulated(
+                            result, glitch.victim_hold_scenarios(case, spef, libs, ports)):
+                        result, why = None, "the record's hold states are not today's"
                 if result is None:
                     publish()
                     open_cases.append({"corner": corner, "position": position, "case": index, "net": case["net"],
@@ -347,6 +351,7 @@ class GlitchShards:
         round prepared before Step 70 recorded it (without either, a legal search is NOT_MEASURED): it only widens the
         searched windows, never the legal ones."""
         from flow_native_adapters import Commands, MeasuredProcess, container_cpus
+        from flow_ppa_record import plugin_version
 
         if name != "tier2" and not (name.startswith("tier2_reopen_") and name[13:].isdecimal()):
             raise ValueError(f"Unknown Tier 2 round: {name}")
@@ -366,6 +371,7 @@ class GlitchShards:
         output = Path(output).resolve()
         output.mkdir(parents=True, exist_ok=False)
         workers = container_cpus(thread_budget=False)
+        version = plugin_version()
 
         def deck_run(argv, cwd):
             commands = Commands(Path(str(argv[-1])).parent)
@@ -373,7 +379,7 @@ class GlitchShards:
             return commands.run(argv, cwd=cwd)
 
         def collect(records):
-            native = sorted((indexes[i][1], result, spent, waiting)
+            native = sorted((indexes[i][1], {**result, "plugin_version": version}, spent, waiting)
                             for i, result, spent, waiting in records)
             _publish(output / "result.json",
                      lambda stream: stream.write(json.dumps([name, corner, start, stop, workers, native]).encode()))
@@ -420,7 +426,10 @@ def main():
         from collections import Counter
 
         taken, left = shards.rejudge(args.decided)
-        print(json.dumps({"taken_over": taken, "to_simulate": len(left), "why": Counter(c["why"] for c in left)}))
+        stored, _ = shards._records("tier2", json.loads((shards.root / "tier2/cases.json").read_text()))
+        print(json.dumps({"taken_over": taken, "to_simulate": len(left), "why": Counter(c["why"] for c in left),
+                          "simulated_by": Counter(r[1].get("plugin_version") or "version not recorded"
+                                                  for r in stored.values())}))
         return
     if args.action == "pack":
         shards.pack(args.output, args.corners)

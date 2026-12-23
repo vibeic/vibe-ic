@@ -5496,12 +5496,21 @@ def reference_decides(case, result, base_error_v):
     return any(base_error_v > 0.01 * r["margin_v"] and r["margin_v"] - v < base_error_v for r, v in pairs)
 
 
+def holds_simulated(result, scenarios):
+    """Whether a native record ran the `scenarios` its case has today (victim_hold_scenarios()): all of them in order, or
+    the first ones up to a FAIL. With fewer than two the deck has its default hold and the record lists none."""
+    ran = [(h["static"], list(h["kept"])) for h in result.get("hold_scenarios", ())]
+    today = [(plan["static"], list(kept)) for plan, kept in scenarios] if len(scenarios) > 1 else []
+    return ran == today or bool(ran) and result["hold_scenarios"][-1]["verdict"] == "FAIL" and ran == today[:len(ran)]
+
+
 def decided_again(case, before, result, two_stage, guards, same_loads):
     """(the finished Tier 2 `result` of `before` as a decision of `case`, "") where its own measured levels decide it
     under the receiver margins of `case` and today's guard bands, else (None, why it must be simulated). `case` and
     `before` are the same circuit; only what a level is compared with differs. The sums are the ones settle() decides
     with. A violation stays one while a level is above a margin; an unresolved case is always simulated.
-    same_loads(): the measured screen's receiver loads, chosen by the margin, are the same for both."""
+    same_loads(guards): the measured screen's receiver loads, chosen by the margin and the guard bands, are today's
+    for `before` under the `guards` its screen ran with."""
     margins, old = ({f"{r['inst']}/{r['pin']}": r["margin_v"] for r in c["receivers"]} for c in (case, before))
     if result.get("hold_scenarios"):
         records, decided = [], None
@@ -5551,11 +5560,12 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
                                      + _screen_offset(guards, m) <= m for k, m in margins.items())
         loads = {f"{r['inst']}/{r['pin']}": (measured.get("U_all_v") or {}).get(r["node"]) for r in case["receivers"]}
         # The screen's limit on the driver's own deviation also scales with g_screen.
-        if guards["g_screen"] > standard["guards"]["g_screen"] or not same_loads():
+        ran = standard.get("screen_guards", standard["guards"])  # `guards` decided it last
+        if guards["g_screen"] > ran["g_screen"] or not same_loads(standard["guards"]):
             return None, "the screen's own inputs differ"
         if not within(standard["screen_v"], screen.get("split_band")) or not within(loads, measured.get("split_band")):
             return None, "above the screen's limit"
-        return {**result, "standard_b": {**standard, "guards": guards}}, ""
+        return {**result, "standard_b": {**standard, "guards": guards, "screen_guards": ran}}, ""
     candidate = two_stage is not None and result.get("numerics") == two_stage["candidate"]
     if standard.get("legal_search"):
         import glitch_legal_search

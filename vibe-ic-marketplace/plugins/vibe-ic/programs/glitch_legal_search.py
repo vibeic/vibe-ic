@@ -237,7 +237,8 @@ def holds_again(record, old, margins, guards, band):
     def lead(level, m):
         return max(m, key=lambda k: level[k] / m[k])
     level, ends, residual = record["level_v"], record.get("climb_ends") or (), dict.fromkeys(margins, 0.0)
-    if not ends or any("level_v" not in e or "allowance_v" in e and "edges" not in e for e in ends):
+    left = [s.get("level_v") for s in record["skipped_starts"]] + [p.get("linear_v") for p in record["peaks_left_out"]]
+    if not ends or None in left or any("level_v" not in e or "allowance_v" in e and "edges" not in e for e in ends):
         return None, "the legal search's record does not hold its climbs"
     # A climb raises the receiver nearest its margin: for another receiver its end says nothing.
     if any(lead(v, old) != lead(v, margins) for v in (level, *(e["level_v"] for e in ends))):
@@ -257,12 +258,12 @@ def holds_again(record, old, margins, guards, band):
         return None, "highest legal level + alignment guard + search residual is above a margin"
     top = max(level[k] / m for k, m in margins.items())
     guard = max(glitch._align_guard(guards, m) / m for m in margins.values())
-    if any("guard" in s["why"] and s["ratio"] * max(old[k] / margins[k] for k in margins) >= top - guard
+    if any("guard" in s["why"] and max(s["level_v"][k] / m for k, m in margins.items()) >= top - guard
            for s in record["skipped_starts"]):
         return None, "a start left out as too low is no longer"
     for peak in record["peaks_left_out"]:
         m = margins[peak["receiver"]]
-        if "own limit" in peak["why"] and (peak["linear"] * old[peak["receiver"]] * (1 + guards["g_screen"])
+        if "own limit" in peak["why"] and (peak["linear_v"] * (1 + guards["g_screen"])
                                            + glitch._screen_offset(guards, m) > m):
             return None, "a linear peak left out is no longer cleared by the screen's limit"
     return residual, ""
@@ -348,7 +349,8 @@ def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
     for r in receivers:
         total = totals[r["node"]]
         around = glitch._sliding_window_max(np.roll(total, -apart), 2 * apart)
-        linear = (total + tails[r["node"]]) / r["margin_v"]
+        level = total + tails[r["node"]]
+        linear = level / r["margin_v"]
         clear = linear * (1 + guards["g_screen"]) + glitch._screen_offset(guards, r["margin_v"]) / r["margin_v"] <= 1.0
         turns = np.nonzero(total != np.roll(total, 1))[0]  # one index per run of equal values
         tops = turns[(total[turns] > total[np.roll(turns, 1)]) & (total[turns] > total[np.roll(turns, -1)])]
@@ -360,11 +362,11 @@ def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
             kept[int(np.argmax(total))] = True
         peaks += [(float(linear[i]), r["node"], int(i)) for i in np.nonzero(kept)[0]]
         name = f"{r['inst']}/{r['pin']}"
-        left_out += [{"receiver": name, "instant_s": int(i) * dt, "linear": float(linear[i]),
+        left_out += [{"receiver": name, "instant_s": int(i) * dt, "linear_v": float(level[i]),
                       "why": "within 0.5 ns of a higher peak"} for i in tops if not clear[i] and total[i] < around[i]]
         low = [i for i in tops if clear[i] and not kept[i]]
         if low:
-            left_out.append({"receiver": name, "peaks": len(low), "linear": float(max(linear[i] for i in low)),
+            left_out.append({"receiver": name, "peaks": len(low), "linear_v": float(max(level[i] for i in low)),
                              "why": "cleared by the screen's own limit" if may_clear else
                              "within 0.5 ns of a higher peak, or under 1 % of the highest"})
     out, seen = [], []
@@ -735,7 +737,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
             low = (at["landed"] and not start["always"] and climbed
                    and at["ratio"] < max(end for _, end in climbed) - guard)
             if twin or low:
-                skipped.append({"start": begin.index(start), "ratio": at["ratio"], "why":
+                skipped.append({"start": begin.index(start), "level_v": at["levels"], "why":
                                 "one step from a climbed start" if twin else
                                 "more than the alignment guard below a climbed level"})
                 continue
