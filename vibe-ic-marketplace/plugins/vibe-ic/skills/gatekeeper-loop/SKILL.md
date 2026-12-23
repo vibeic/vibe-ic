@@ -164,3 +164,19 @@ that exercises it:
   Compare shipped copies against their masters. Run path checks on a fresh
   temporary file before and after inserting a personal path
   (`61d82d11`, `2b2d7a57`, `0b17eac1`, `b787e7e7`, `8824718b`).
+- an input form the reader does not recognise that counts as zero. A port load
+  written per edge or per min/max matched no pattern and became 0, so the net
+  passed. Feed every form the writing tool can emit; an unparsed line leaves the
+  object NOT_MEASURED.
+
+## Captured rule — attack what the author's method cannot see
+
+Do not repeat the author's own checks. Name what the new method assumes or skips
+(moves it never tries, a sign or peak it takes for granted, samples it drops),
+then build small cases where only that decides, with a known true answer. Run
+the old rule, the new rule and the exhaustive answer side by side, and count
+wrong PASS results. Then look in the real data for the same condition and say
+whether it occurs. One search passed all its tests, yet gave a wrong PASS on 6 of
+30 constructed circuits because it never moved two aggressors together against
+one held at its window's edge. Recompute a calibration from the raw data with
+your own script, not the author's.

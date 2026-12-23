@@ -421,3 +421,18 @@ If the read latches the pre-edge value, apply the same-edge state update
 after sampling. Use independently predicted values at both checks so a
 missing write cannot pass. Exercise masked writes and wraparound where the
 contract defines them.
+
+## Captured rule — Time an asynchronous reset for the tester as well as the bench
+
+A bench that is also shipped as a tester pattern asserts an asynchronous reset
+a few ns after a rising clock edge (3 ns worked with a 40 ns clock). The pattern
+converter adds the declared input arrival, so check three times from that edge:
+- assertion + input arrival stays before the next clock edge, or the converter
+  refuses the bench (35 + 8 ns in a 40 ns period was refused);
+- adding pad and reset-tree delay at every corner, the reset reaches no flop at
+  a clock edge (one bench had 4 timing violations and 0 mismatches);
+- adding the output delay too, the outputs settle before the strobe (a reset
+  4 ns before the strobe gave mismatches at the slow corner).
+
+Release the reset inside the window the documents give. Then replay the
+converted pattern with SDF at every corner.

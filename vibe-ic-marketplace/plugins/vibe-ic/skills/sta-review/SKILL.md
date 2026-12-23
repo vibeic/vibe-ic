@@ -854,6 +854,28 @@ net is the first to fail at the fast corner (ff, -40 C, margin VDD - VIH about
 waiting for Step 70. A Step 70 that runs without Step 63 in its window leaves the
 rank-1 request (`work/flow/glitch_repair_request.json`); re-enter from Step 63.
 
+## Captured rule — what a glitch PASS by samples or by legal search rests on
+
+- **Margin from a DC sweep.** The unity-gain point lies between two sweep points.
+  Take the point before the first |gain| >= 1, never the one after: rounding up
+  by one step of a 400-point sweep made margins up to 0.9 % too large. When a
+  margin rule changes, decide again every case whose stored numbers no longer fit.
+- **Every hold scenario.** A victim driver can hold its net in several input
+  states. Keep the screen value, level and climb ends of each scenario, not only
+  of the deciding one; otherwise the others cannot be checked or decided again.
+- **An early-ended search.** Judge it on the highest saved deck inside the arrival
+  windows, not only on the level its climb reported. Level, allowance, guard and
+  band must fit the margin with that deck too.
+- **A search used as calibration.** Ask what it moved, and on which grid, before
+  you trust its maximum. An older search that moved 2 or 3 aggressors on a coarse
+  grid was beaten by a plain linear start in 3 of 6 replayed cases. Check a new
+  search against an exhaustive grid on a small case.
+- **What the alignment guard covers.** It is measured from the highest of the four
+  samples, two of which ignore the arrival windows. The legal samples alone can
+  miss far more than the guard (figures: `g_align_coverage` in
+  `flow/rtl_conventions.json#distributed_glitch_guard_bands`). Look first at a
+  PASS whose highest sample is a legal one.
+
 ## Captured rule — OpenSTA black boxes and dropped connections leave corners untimed
 
 Require complete timing and link reports for each required operating point.

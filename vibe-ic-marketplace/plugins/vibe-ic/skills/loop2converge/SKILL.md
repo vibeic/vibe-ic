@@ -138,6 +138,17 @@ The program independently compares the bytes and launches that reader's exact ex
 entry; it does not repeat synthesis, floorplan, or placement merely because the path or
 plugin version changed.
 
+### 1.3 — Use the hours of a long row
+
+While one row runs for hours, find the problems that would otherwise appear after it:
+- **Rehearse the later rows once** on a copy of the project, with the open rows'
+  results stubbed. This finds missing inputs, wrong paths and packaging faults.
+  Label it a rehearsal; a stubbed result is never a verdict or signoff evidence.
+- **Replay each changed pattern or bench alone at every corner**, before the long
+  row starts if possible, else beside it. A mismatch or timing violation there
+  stops the long run. Such short replays found a wrong strobe and two badly timed
+  resets that the full row would have shown only at its end.
+
 **Long runs must survive your turn.** `setsid nohup … &` with a done-file, then poll.
 A turn that ends takes the run's reader with it and the deliverable is never written.
 

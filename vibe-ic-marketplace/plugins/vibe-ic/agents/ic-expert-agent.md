@@ -3663,6 +3663,22 @@ Never move a clock edge, an expected value or a limit to absorb the race. The ga
 [phase-3 backend skill](../skills/phase3-backend-verify/SKILL.md) is the same
 boundary for GLS.
 
+### Skill: read a pattern replay by three numbers, not one
+
+For every pattern and corner read the mismatches, the timing violations and the
+masked compares. Each can hide a problem the others do not show:
+- 96 replays with 0 mismatches still had 4 setup violations, from a reset that
+  reached the flops on a clock edge. The run is not clean.
+- `ate_pattern_gen` masks a compare it cannot place after moving an input, and
+  counts it per output in the pattern header (`moved_input_response`: `held`,
+  `masked`). A masked compare checks nothing; report the count, and treat a
+  large one as lost coverage.
+- A pattern that was not converted has no mismatches either. Compare the number
+  of converted patterns and executed compares with the number expected.
+
+Fix a badly timed reset in the bench: see "Time an asynchronous reset" in the
+[testbench skill](../skills/testbench-gen/SKILL.md).
+
 ### Skill: an attached MBIST is not measured memory-fault coverage
 
 An L20 memory-test request attaches the March controller and test muxes to the
