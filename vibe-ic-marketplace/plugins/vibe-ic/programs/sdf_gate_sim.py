@@ -2287,8 +2287,7 @@ def bench_input_delays(tb_text: str, clocks: dict, sdc_text: str) -> Dict[str, s
         return {}
     unit = float(ts[1]) * _UNIT_S[ts[2]]
     delays = {}
-    from sdc_constraints import without_edge_windows
-    for line in without_edge_windows(sdc_text).splitlines():
+    for line in sdc_text.splitlines():
         delay = re.match(r"\s*set_input_delay\s+([0-9.eE+-]+)\s+", line)
         ports = re.search(r"\[get_ports\s+\{([^}]+)\}\]", line)
         if delay and ports:
@@ -3548,7 +3547,8 @@ def _bound_arithmetic_case(project: Path, case: Dict[str, object], top: str,
     deadline = _postlayout_output_deadline(project, plan, declared, netlist, sdc, sdfs,
                                            sta_step_dir=sta_step_dir)
     clocks = declared_sdc_clocks(sdc, [path.read_text() for path in sdfs])
-    arrivals = bench_input_delays('`timescale 1ns/1ps', clocks, sdc.read_text())
+    from sdc_constraints import without_reset_window
+    arrivals = bench_input_delays('`timescale 1ns/1ps', clocks, without_reset_window(sdc.read_text(), project))
     logical_ports = {chip: core for core, chip in (declared.get('port_map') or {}).items()}
     plan['observation'] = {**plan['observation'],
                            'sample_offset_ns': deadline['sample_offset_ns'],

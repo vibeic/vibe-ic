@@ -2152,6 +2152,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                     clocks = native.declared_sdc_clocks(Path(sdc), [Path(sdf).read_text()])
                     clock = binding["port_map"].get(spec["clk"], spec["clk"]) if binding.get("port_map") else spec["clk"]
                     period = clocks["clocks_s"][clock] / 1e-9
+                    from sdc_constraints import without_reset_window
                     folder = Path(sdf).parent.parent
                     if plan and chip_binding and binding["rebound"]:
                         _, observation = native._bound_arithmetic_case(project,
@@ -2167,7 +2168,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         observation = {**timed_plan["observation"], "top": top,
                             "sample_offset_ns": deadline["sample_offset_ns"], "postlayout_deadline": deadline,
                             "input_delays_ns": {name: float(value) for name, value in
-                                native.bench_input_delays('`timescale 1ns/1ps', clocks, Path(sdc).read_text()).items()}}
+                                native.bench_input_delays('`timescale 1ns/1ps', clocks,
+                                    without_reset_window(Path(sdc).read_text(), project)).items()}}
                         if plan:
                             plan["observation"] = observation
                             if plan.get("reset_observation") and top != logical_top:
@@ -2241,7 +2243,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                                 raise
                             row["clock"] = {**clocks, "drive": "native DUT-port period observation"}
                             clock_trace = work / "flow_clocks.vcd"
-                        sdc_text = Path(sdc).read_text()
+                        from sdc_constraints import without_reset_window
+                        sdc_text = without_reset_window(Path(sdc).read_text(), project)
                         input_delays = native.bench_input_delays(tb_text, clocks, sdc_text)
                         row["input_arrivals"] = input_delays
                         from cpu_datapath_program import bind_gls_reset_launch

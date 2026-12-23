@@ -43,103 +43,59 @@ def _design_input_transition(project: Path) -> Optional[Tuple[str, str]]:
 
 def reset_release_window(project: Path, inputs, clocks, period_ns: float, generic_ns: float) -> dict:
     """When the documents let an asynchronous reset be released, as input delays after the
-    rising clock edge: {"port", "edge", "max_ns" and/or "min_ns", "sources"}, and
-    "looser_than_generic_delay" for each check the window relaxes from `generic_ns`.
+    rising clock edge: {"port", "edge", "max_ns" and/or "min_ns", "sources"}.
 
-    Read only as a whole sentence, "reset release is [stable] at least <time> before and after (or
-    before, or after) a rising clock edge", about the one input the documents call the asynchronous
-    reset with its active level, and the one clock. "Reset" and "clock" without a name bind only in a
-    paragraph that names that reset input and no other reset or clock. Otherwise {"not_written":
-    reason}; the SDC then keeps its generic delay.
+    Read as a whole sentence: "reset release is [stable] at least <time> before and after (or before,
+    or after) a rising clock edge", for the one input the documents call the asynchronous reset with
+    its active level. The window only tightens: a max delay not above, or a min delay not below, the
+    generic input delay `generic_ns` stays generic and is listed in "not_applied". With nothing to
+    write, {"not_written": reason}.
     """
-    from scan_reset_test import _NEGATIVE, _NUMBER, _TEST, _documents, _ns, _quote, _units
+    from scan_reset_test import _NUMBER, _TEST, _documents, _ns, _quote, _units
 
     names = [name for name in inputs if name not in clocks]
-    units, heading, lead = [], "", ""
-    for document, text in _documents(project):
-        heading = lead = ""
-        for block in re.split(r"\n\s*\n|\n(?=\s*[|#*-])", text):
-            block = block.strip()
-            if block.startswith("#"):
-                heading, lead = block, ""
-            elif not re.match(r"[|*-]", block):
-                lead = block if block.endswith(":") else ""
-            units.extend((document, unit, block, heading + " " + lead) for unit in _units(block))
+    units = [(name, unit) for name, text in _documents(project) for unit in _units(text)]
     levels: dict = {}
-    for _, unit, _, _ in units:
+    for _, unit in units:
         level = re.search(r"\bactive[- ](low|high)\b", unit, re.I)
         if not level or not re.search(r"\basynchronous\b|非同步", unit, re.I) or not re.search(r"\breset\b", unit, re.I):
             continue
         # A port-table row describes its first cell; prose must name one input only.
         text = unit.strip().strip("|").split("|")[0] if unit.lstrip().startswith("|") else unit
-        named = [name for name in names if _port_named(name, text)]
+        named = [name for name in names if re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", text)]
         if len(named) == 1:
             levels.setdefault(named[0], set()).add(level[1].lower())
-    # The document may write a port name in another case; two inputs that differ only in case stay unread.
-    spelled = {name.lower(): name for name in levels
-               if sum(other.lower() == name.lower() for other in inputs) == 1}
-    reset = "|".join([r"reset", *(re.escape(name) for name in spelled)])
+    spelled = {name.lower(): name for name in levels}
     clock = "|".join([r"(?:(?:system|functional|main)\s+)?(?:clock|clk)", *map(re.escape, clocks)])
-    # The whole sentence: a lead-in, a qualifier ("software reset") or a trailing "of ..." is not read.
+    # The whole sentence: "software reset", "not required that ..." or "... of the flash clock" does not match.
     pattern = re.compile(
-        rf"\s*(?:[-*]\s+)?(?:the\s+)?(?:active[- ](?:low|high)\s+)?(?:asynchronous\s+)?`?(?P<reset>{reset})`?\s+"
+        rf"(?:[-*]\s+)?(?:the\s+)?`?({'|'.join(['reset', *map(re.escape, spelled)])})`?\s+"
         r"(?:release|de-?assertion|(?:is|must\s+be|shall\s+be)\s+(?:released|de-?asserted))\s+"
-        rf"(?:(?:is|must\s+be|shall\s+be)\s+)?(?:stable\s+)?(?:for\s+)?at\s+least\s+(?P<time>{_NUMBER})\s*"
-        r"(?P<unit>ps|ns|us|µs)\s+(?P<side>before\s+and\s+after|before|after)\s+(?:(?:a|the|any|each|every)\s+)?"
-        rf"(?:next\s+)?rising\s+(?:`?(?P<clock>{clock})`?\s+edges?|edges?\s+of\s+(?:the\s+)?`?(?P<clock2>{clock})`?)"
-        r"\s*[.;]?\s*", re.I)
-    found = [(match, _quote(name, unit), block) for name, unit, block, context in units
-             if not re.search(_TEST, unit + " " + context, re.I)
-             and not re.search(_NEGATIVE + r"|\b(?:not|no|need\s+not)\b", context, re.I)
-             for match in [pattern.fullmatch(unit)] if match]
+        rf"(?:(?:is|must\s+be|shall\s+be)\s+)?(?:stable\s+)?(?:for\s+)?at\s+least\s+{_NUMBER}\s*(ps|ns|us|µs)\s+"
+        r"(before\s+and\s+after|before|after)\s+(?:(?:a|the|any|each|every)\s+)?(?:next\s+)?rising\s+"
+        rf"`?(?:{clock})`?\s+edges?\s*[.;]?", re.I)
+    found = [(match, _quote(name, unit)) for name, unit in units if not re.search(_TEST, unit, re.I)
+             for match in [pattern.fullmatch(unit.strip())] if match]
     if not found:
         return {"not_written": "no input document sentence the program reads states when the reset may be released "
                                "relative to the clock edge; recovery and removal are checked at the generic input delay"}
-    sources = sorted({quote for _, quote, _ in found})
-
-    def refuse(reason):
-        return {"not_written": reason, "sources": sources}
-    ports = {spelled[m["reset"].lower()] for m, _, _ in found if m["reset"].lower() in spelled} or set(levels)
+    sources = sorted({quote for _, quote in found})
+    ports = {spelled[match[1].lower()] for match, _ in found if match[1].lower() in spelled} or set(levels)
     if len(ports) != 1 or len(levels[next(iter(ports))]) != 1:
-        return refuse(f"the documents do not give one asynchronous reset input and its active level ({sorted(ports)})")
+        return {"not_written": f"the documents do not give one asynchronous reset input and its active level "
+                               f"({sorted(ports)})", "sources": sources}
     if len(clocks) != 1:
-        return refuse(f"the release time is not bound to one of the clocks {list(clocks)}")
+        return {"not_written": f"the release time is not bound to one of the clocks {list(clocks)}", "sources": sources}
+    before = [_ns(m[2], m[3], None) for m, _ in found if m[4].lower().startswith("before")]
+    after = [_ns(m[2], m[3], None) for m, _ in found if m[4].lower().endswith("after")]
+    stated = {**({"max_ns": period_ns - max(before)} if before else {}), **({"min_ns": max(after)} if after else {})}
+    tighter = {side: value for side, value in stated.items()
+               if (value > generic_ns if side == "max_ns" else value < generic_ns)}
+    kept = {side: value for side, value in stated.items() if side not in tighter}
     port = ports.pop()
-    for match, _, block in found:
-        if match["reset"].lower() not in spelled and (not _port_named(port, block) or _other_named("reset", block)):
-            return refuse(f"\"reset\" is not stated to be {port}: its paragraph does not name that input, or names another reset")
-        word = (match["clock"] or match["clock2"]).lower()
-        if word in ("clock", "clk") and word != clocks[0].lower() and (
-                _other_named("clock", block) or any(re.search(r"clk|clock|sck", name, re.I) for name in names)):
-            return refuse(f"\"clock\" is not stated to be {clocks[0]}: the paragraph or the ports name another clock")
-    times = [(m["side"].lower(), _ns(m["time"], m["unit"], None)) for m, _, _ in found]
-    before = max((value for side, value in times if side.startswith("before")), default=None)
-    after = max((value for side, value in times if side.endswith("after")), default=None)
-    if (before or 0) + (after or 0) >= period_ns:
-        return refuse(f"the stated release times leave no window in the {period_ns:g} ns clock period")
-    latest = generic_ns if before is None else period_ns - before
-    earliest = generic_ns if after is None else after
-    if earliest > latest:
-        return refuse(f"only one side of the window is stated and the generic {generic_ns:g} ns input delay lies outside it")
-    looser = {check: f"{side} input delay {generic_ns:g} ns -> {value:g} ns" for check, side, value, relaxed in
-              (("recovery", "max", latest, latest < generic_ns), ("removal", "min", earliest, earliest > generic_ns))
-              if relaxed}
-    return {"port": port, "edge": "rise" if levels[port] == {"low"} else "fall",
-            **({} if before is None else {"max_ns": latest}), **({} if after is None else {"min_ns": earliest}),
-            **({"looser_than_generic_delay": looser} if looser else {}), "sources": sources}
-
-
-def _port_named(name: str, text: str) -> bool:
-    return bool(re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", text))
-
-
-def _other_named(noun: str, text: str) -> bool:
-    """A "<qualifier> reset" or "<qualifier> clock" in the text that may be another one than the chip's."""
-    plain = {"a", "an", "the", "this", "that", "each", "every", "any", "one", "next", "and", "or", "of", "on", "to", "at",
-             "in", "by", "from", "with", "for", "is", "if", "rising", "falling", "system", "functional", "main",
-             "asynchronous", "active-low", "active-high", "assert", "asserted", "release", "during", "after", "before",
-             "until", "while", "when", "hold"}
-    return any(word.lower() not in plain for word in re.findall(rf"([\w$-]+)[`\s]+{noun}\b", text, re.I))
+    return {**({"port": port, "edge": "rise" if levels[port] == {"low"} else "fall", **tighter} if tighter else
+               {"not_written": f"the stated window is not tighter than the generic {generic_ns:g} ns input delay"}),
+            **({"not_applied": {**kept, "generic_ns": generic_ns}} if kept else {}), "sources": sources}
 
 
 def _input_delay_coverage(text):

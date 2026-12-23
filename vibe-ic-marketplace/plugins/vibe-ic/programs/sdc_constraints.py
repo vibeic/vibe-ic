@@ -417,26 +417,19 @@ def clock_waveform(text: str, clock_port: str, what: str = 'clock'):
     return period, rise, fall, bool(waveform)
 
 
-def without_edge_windows(text: str) -> str:
-    """The SDC (as OpenSTA write_sdc prints it) less the reset release window of flow_chip_inputs._sdc.
-
-    That SDC gives every input of `core_clock_0` one generic delay, and only the documented reset a
-    range on its release edge; a bench or tester drives the reset at the generic delay. Any other
-    SDC (another clock name, a second window, no common delay) is returned unchanged.
-    """
-    rows, delays = [], {}
-    for line in text.splitlines():
-        row = re.match(r"\s*set_input_delay\s+([0-9.eE+-]+)\s+-clock\s+\[get_clocks\s+\{core_clock_0\}\]"
-                       r"(?:\s+-(rise|fall))?(?:\s+-(min|max))?(?:\s+-add_delay)?\s+\[get_ports\s+\{([^}]+)\}\]", line)
-        rows.append((line, row and (row[4], row[2])))
-        if row:
-            for edge in [row[2]] if row[2] else ["rise", "fall"]:
-                delays.setdefault((row[4], edge), set()).add(float(row[1]))
-    windows = [key for key, values in delays.items() if len(values) == 2]
-    generic = {value for key, values in delays.items() if key not in windows for value in values}
-    if len(windows) != 1 or len(generic) != 1:
+def without_reset_window(text: str, project) -> str:
+    """The SDC (as OpenSTA write_sdc prints it) less the documented reset release delay that chip
+    preparation recorded writing: a bench or tester drives the reset at its generic delay."""
+    import json
+    try:
+        record = json.loads((Path(project) / "work/flow/chip/preparation.json").read_text())["reset_release"]
+        port, edge = record["port"], record["edge"]
+    except (OSError, ValueError, KeyError, TypeError):
         return text
-    return "\n".join(line for line, key in rows if key != windows[0]) + "\n"
+    row = re.compile(r"\s*set_input_delay\s+([0-9.eE+-]+)\s.*\s-" + edge + r"\s+-(min|max)\s.*\[get_ports\s+\{"
+                     + re.escape(port) + r"\}\]")
+    return "".join(line for line in text.splitlines(True) if not (
+        (delay := row.match(line)) and abs(float(delay[1]) - record.get(delay[2] + "_ns", float("inf"))) <= 0.00005))
 
 
 def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns: float,
@@ -449,7 +442,7 @@ def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns:
     Reset rescheduling can require the name of the physical clock object.
     """
     from decimal import Decimal
-    text = without_edge_windows(_substitute_vars(text, _collect_tcl_vars(text)))
+    text = _substitute_vars(text, _collect_tcl_vars(text))
     units = re.findall(r"set_units[^\n]*?-time\s+(?:([\d.]+)\s*)?(ns|ps|us|ms|s)\b", text)
     scale = {'s': 1e9, 'ms': 1e6, 'us': 1e3, 'ns': 1, 'ps': .001}
     factor = float(units[-1][0] or 1) * scale[units[-1][1]] if units else 1

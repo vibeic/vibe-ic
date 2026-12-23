@@ -1722,7 +1722,8 @@ def arithmetic_observation(project: Path, spec: dict, *, top: Optional[str] = No
     def schedule(binding, ports=None, derived=None):
         import sdc_constraints
         paths = sdc_constraints.collect_sdc_files(project, [project / 'phase2/stage2/constraints'])
-        text = Path(sdc).read_text() if sdc is not None else paths[0].read_text() if paths else ''
+        text = sdc_constraints.without_reset_window(
+            Path(sdc).read_text() if sdc is not None else paths[0].read_text() if paths else '', project)
         if ports is None:
             record = _read_json(project / 'reports/phase3/io_pad_chip_top.json') or {}
             ports = record.get('port_map') or {} if selected != spec['top'] else {}
