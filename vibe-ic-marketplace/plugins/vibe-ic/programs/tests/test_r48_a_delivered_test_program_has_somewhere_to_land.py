@@ -123,3 +123,45 @@ def test_a_hand_placed_oracle_still_reads_as_hand_placed(tmp_path):
     prov = T.oracle_provenance(tmp_path)
     row = [c for c in prov["cases"] if c["case"] == "blinky_hex"][0]
     assert row["source"] == T.ORACLE_SOURCE_AUTHORED
+
+
+def _installed_then_corrected(tmp_path, corrected="module delivered_new; endmodule\n"):
+    source = tmp_path / "input" / "sim" / "tb" / "blinky_hex.v"; source.parent.mkdir(parents=True)
+    source.write_text("module delivered_old; endmodule\n")
+    out = tmp_path / "tb"; out.mkdir()
+    copy = T._emit_case_delivered_oracle(tmp_path, _case(), out, {})
+    assert "delivered_old" in copy.read_text()
+    source.write_text(corrected)
+    return source, out, copy
+
+
+def test_an_installed_copy_follows_a_corrected_input(tmp_path):
+    _, out, copy = _installed_then_corrected(tmp_path)
+    report = {}
+    assert T._emit_case_delivered_oracle(tmp_path, _case(), out, report) == copy
+    assert "delivered_new" in copy.read_text() and "delivered_old" not in copy.read_text()
+    assert "preserved_authored" not in report
+
+
+def test_a_refused_corrected_input_does_not_leave_the_old_copy(tmp_path, monkeypatch):
+    _, out, copy = _installed_then_corrected(tmp_path)
+    monkeypatch.setattr(T, "retime_delivered_tb", lambda text, latency: (text, {"reason": "refused"}))
+    assert T._emit_case_delivered_oracle(tmp_path, _case(), out, {}) is None
+    assert not copy.exists()
+
+
+def test_an_installed_copy_stays_when_the_input_no_longer_delivers_it(tmp_path):
+    source, out, copy = _installed_then_corrected(tmp_path)
+    source.unlink()
+    assert T._emit_case_delivered_oracle(tmp_path, _case(), out, {}) == copy
+    assert "delivered_old" in copy.read_text()
+
+
+def test_only_a_copy_that_names_the_delivered_file_is_a_copy(tmp_path):
+    _, _, copy = _installed_then_corrected(tmp_path)
+    assert T.installed_delivered_copy(tmp_path, copy)
+    text = copy.read_text()
+    copy.write_text("// edited by hand\n" + text)
+    assert not T.installed_delivered_copy(tmp_path, copy)
+    copy.write_text(text.replace("input/sim/tb", "input/tb"))
+    assert not T.installed_delivered_copy(tmp_path, copy)

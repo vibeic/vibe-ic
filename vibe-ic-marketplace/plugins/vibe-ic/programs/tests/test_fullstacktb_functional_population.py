@@ -792,6 +792,24 @@ endmodule
     return project
 
 
+@pytest.mark.parametrize('stamped', [True, False])
+def test_a_fullstack_run_takes_a_corrected_delivered_bench_over_its_installed_copy(tmp_path, stamped):
+    project = _binding_project(tmp_path)
+    fs = _fsf()
+    delivered = project / 'input/tb/tb.v'
+    corrected = delivered.read_text()
+    old = '// OLD_COPY\n' + corrected
+    if stamped:
+        old = '// DELIVERED : input/tb/tb.v\n' + old
+    _write(project / 'phase2/stage1/sim/tb/tb.v', old)
+    _write(fs.functional_dir(project) / 'tb.v', old)
+    fs.generate(project, route='DIE', dispatch=lambda *args: (83, 'source-only refusal'),
+                model_resolver=lambda *args: ({'/neutral/unused.v': 'module unused; endmodule\n'},
+                                              'neutral source model'))
+    # An unstamped file is authored work and keeps its precedence.
+    assert ('OLD_COPY' in (fs.functional_dir(project) / 'tb.v').read_text()) is not stamped
+
+
 def test_first_fullstack_run_imports_canonical_authored_sv_before_retarget(
         tmp_path, monkeypatch):
     project = _binding_project(tmp_path)
