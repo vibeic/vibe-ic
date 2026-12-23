@@ -171,8 +171,21 @@ def _shipped_patterns(project: Path, directory: Path, state: dict, config: dict,
     return ate.emit(project, directory / ate.PATTERN_SUBDIR, seeds, **timing), steps, None
 
 
-def run(project, directory, *, state, config, route=None) -> dict:
-    """Replay every shipped pattern at every native SDF corner.
+def convert(project, directory, *, state, config, route=None) -> tuple:
+    """Convert every declared functional pattern to tester vectors, before anything long runs.
+
+    Returns (converted, reason): `converted` goes to `run`; `reason` names each declared pattern
+    that has no vectors, or is None. With one missing, `run` can only end NOT_MEASURED or FAIL."""
+    converted = ate, _, reason = _shipped_patterns(
+        Path(project), Path(directory) / "shipped_patterns", state, config, route)
+    if ate is not None and (ate["not_converted"] or not ate["patterns"]):
+        reason = (f"{len(ate['not_converted'])} seed(s) not converted, so not shipped: "
+                  + "; ".join(f"{r['case']}: {r['reason']}" for r in ate["not_converted"]))
+    return converted, reason
+
+
+def run(project, directory, *, state, config, route=None, converted=None) -> dict:
+    """Replay every shipped pattern at every native SDF corner (`converted`: from `convert`).
 
     Returns {"status": NONE|MEASURED|NOT_MEASURED, "metrics", "native_steps",
     "detail", "reports"}. NONE: the design declares no L10 seed. NOT_MEASURED: a
@@ -188,7 +201,7 @@ def run(project, directory, *, state, config, route=None) -> dict:
     project, directory = Path(project), Path(directory) / "shipped_patterns"
     directory.mkdir(parents=True, exist_ok=True)
     out = {"status": "NONE", "metrics": {}, "native_steps": [], "detail": "", "reports": []}
-    ate, steps, why = _shipped_patterns(project, directory, state, config, route)
+    ate, steps, why = converted or _shipped_patterns(project, directory, state, config, route)
     out["native_steps"] = steps
     if ate is None and why is None:
         out["detail"] = "No L10 seed is declared, so no functional ATE pattern ships."

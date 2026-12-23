@@ -2574,13 +2574,23 @@ def final_patterns(project, directory, *, state, config, route=None):
     """The final test-pattern replay, plus a replay of the functional ATE patterns
     this flow ships (ate_pattern_replay): their good-machine mismatches on the
     final netlist with SDF add to final_pattern_good_machine_errors. A missing
-    replay prevents a measured zero, while observed mismatches still fail."""
-    import ate_pattern_replay
+    replay prevents a measured zero, while observed mismatches still fail.
 
-    result = _final_patterns(project, directory, state=state, config=config)
+    The functional patterns are converted first: one without tester vectors keeps the row from
+    being measured, so it ends there instead of after the hours of replay and fault grading."""
+    import ate_pattern_replay
+    from flow_native_adapters import Commands
+
     if not state or not state.get("nl"):
+        return _final_patterns(project, directory, state=state, config=config)
+    converted, reason = ate_pattern_replay.convert(project, directory, state=state, config=config, route=route)
+    if reason is not None:
+        result = Commands(directory).result(detail=f"Shipped ATE patterns not replayed: {reason}. The manufacturing "
+                                            "pattern replay and the fault grading were not started.")
+        result.update(native_steps=converted[1], ran=any(step.get("ran") for step in converted[1]))
         return result
-    shipped = ate_pattern_replay.run(project, directory, state=state, config=config, route=route)
+    result = _final_patterns(project, directory, state=state, config=config)
+    shipped = ate_pattern_replay.run(project, directory, state=state, config=config, route=route, converted=converted)
     if shipped["status"] == "NONE":
         return result
     metrics = result.setdefault("metrics", {})
