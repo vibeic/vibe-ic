@@ -1549,7 +1549,8 @@ def reset_release(project: Path, config: dict, ports: list[dict]) -> dict:
     clocks = [clocks] if isinstance(clocks, str) else clocks
     period = float(_clock_periods(project, config).get(clocks[0]) or _required(config, "CLOCK_PERIOD"))
     return reset_release_window(project, [bit for port in ports if port["direction"] == "input"
-                                          for bit in _bits(port)], clocks, period)
+                                          for bit in _bits(port)], clocks, period,
+                                _io_budget_ns(period, _io_delay_fraction(project, config)))
 
 
 def _sdc(project: Path, config: dict, ports: list[dict], *, declared: set[str] | None = None) -> str:

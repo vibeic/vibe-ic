@@ -418,25 +418,25 @@ def clock_waveform(text: str, clock_port: str, what: str = 'clock'):
 
 
 def without_edge_windows(text: str) -> str:
-    """The SDC (as OpenSTA write_sdc prints it) less each input's one-edge min/max window.
+    """The SDC (as OpenSTA write_sdc prints it) less the reset release window of flow_chip_inputs._sdc.
 
-    A documented reset release window constrains one edge to a range; a bench or tester drives
-    the input at the single delay of its other edge. Any other nonuniform delay stays.
+    That SDC gives every input of `core_clock_0` one generic delay, and only the documented reset a
+    range on its release edge; a bench or tester drives the reset at the generic delay. Any other
+    SDC (another clock name, a second window, no common delay) is returned unchanged.
     """
     rows, delays = [], {}
     for line in text.splitlines():
-        row = re.match(r"\s*set_input_delay\s+([0-9.eE+-]+)\s.*\s-(rise|fall)\s+-(min|max)\s.*"
-                       r"\[get_ports\s+\{([^}]+)\}\]", line)
+        row = re.match(r"\s*set_input_delay\s+([0-9.eE+-]+)\s+-clock\s+\[get_clocks\s+\{core_clock_0\}\]"
+                       r"(?:\s+-(rise|fall))?(?:\s+-(min|max))?(?:\s+-add_delay)?\s+\[get_ports\s+\{([^}]+)\}\]", line)
         rows.append((line, row and (row[4], row[2])))
         if row:
-            delays.setdefault((row[4], row[2]), {}).setdefault(row[3], set()).add(float(row[1]))
-
-    def values(port, edge):
-        sides = delays.get((port, edge), {})
-        return sides["min"] | sides["max"] if len(sides) == 2 else set()
-    return "\n".join(line for line, key in rows if not (
-        key and len(values(*key)) == 2
-        and len(values(key[0], "fall" if key[1] == "rise" else "rise")) == 1)) + "\n"
+            for edge in [row[2]] if row[2] else ["rise", "fall"]:
+                delays.setdefault((row[4], edge), set()).add(float(row[1]))
+    windows = [key for key, values in delays.items() if len(values) == 2]
+    generic = {value for key, values in delays.items() if key not in windows for value in values}
+    if len(windows) != 1 or len(generic) != 1:
+        return text
+    return "\n".join(line for line, key in rows if key != windows[0]) + "\n"
 
 
 def bench_input_timing(text: str, inputs: List[str], clock_port: str, period_ns: float,
