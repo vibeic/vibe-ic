@@ -8,18 +8,27 @@ gives each victim's driver its rank-th stronger equivalent master
 it keeps its input views and reports ``vibeic__glitch_repair__changed`` 0, so
 the reroute and re-extraction after it are skipped. Otherwise the native
 router reroutes the reopened nets and RCX re-extracts before the row's STA.
+
+Global routing gives up a net's spacing rule where it has no room (GRT-0273) and
+routes the net at the default spacing, but the rule stays on the net and the
+detailed router would enforce it. The global-routing step reports those nets
+(``vibeic__glitch_repair__spacing_dropped``) and the detailed-routing step takes
+the repair's own rule off them first, so both routers route the same request.
 """
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from librelane.state import DesignFormat
-from librelane.steps import Step
+from librelane.steps import Step, StepError
 from librelane.steps.openroad import RCX, DetailedRouting, FillInsertion, GlobalRouting, ResizerStep
 
 CHANGED = "vibeic__glitch_repair__changed"
 REQUEST_REL = "work/flow/glitch_repair_request.json"
+SPACING_DROPPED = "vibeic__glitch_repair__spacing_dropped"
+SPACING_DROPPED_COUNT = "vibeic__glitch_repair__spacing_dropped__count"
 
 
 def _request(design_dir) -> dict:
@@ -42,6 +51,32 @@ def _victims(request):
 def tcl_pairs(victims: dict) -> str:
     """A Tcl list of net/rank pairs; each name braced so escapes reach findNet verbatim."""
     return " ".join(f"{{{net}}} {rank}" for net, rank in sorted(victims.items()))
+
+
+def dropped_spacing(log: str, edits) -> list:
+    """The nets this request spaced whose rule global routing says it disabled, as OpenDB names them."""
+    if re.search(r"GRT-0273\] message limit", log):
+        raise StepError("GRT-0273 reached its message limit: the nets without their spacing rule are not all named")
+    spaced = {edit["target"].replace("\\", "") for edit in edits if edit["method"] == "spacing"}
+    names = re.findall(r"GRT-0273\] Disabled NDR \(to reduce congestion\) for net: (\S+)", log)
+    return sorted({name for name in names if name.replace("\\", "") in spaced})
+
+
+def without_dropped_rules(stock: str, dropped) -> str:
+    """The stock detailed-routing script with the repair's rule taken off the `dropped` nets."""
+    clear = "read_current_odb\nforeach name {" + " ".join(f"{{{name}}}" for name in dropped) + """} {
+    set net [$::block findNet $name]
+    set rule [$net getNonDefaultRule]
+    if {$rule ne "NULL" && [string match vic_glitch_spacing_* [$rule getName]]} {
+        $net setNonDefaultRule NULL
+        puts "GVR: GVR_SPACING_DROPPED net=$name: no room in global routing"
+    }
+}
+"""
+    text, count = re.subn(r"(?m)^read_current_odb$", lambda _: clear, stock)
+    if count != 1:
+        raise StepError(f"drt.tcl reads the database {count} times; the dropped spacing rules cannot be cleared")
+    return text
 
 
 @Step.factory.register()
@@ -87,11 +122,30 @@ class GlobalRoutingAfterGlitchRepair(GlobalRouting):
     id = "Vibeic.GlobalRoutingAfterGlitchRepair"
     name = "Global routing of the nets the glitch repair reopened"
 
+    def run(self, state_in, **kwargs):
+        views, metrics = super().run(state_in, **kwargs)
+        dropped = dropped_spacing(Path(self.get_log_path()).read_text(errors="replace"),
+                                  _request(self.config.get("DESIGN_DIR")).get("edits") or [])
+        return views, {**metrics, SPACING_DROPPED: dropped, SPACING_DROPPED_COUNT: len(dropped)}
+
 
 @Step.factory.register()
 class DetailedRoutingAfterGlitchRepair(DetailedRouting):
     id = "Vibeic.DetailedRoutingAfterGlitchRepair"
     name = "Detailed routing of the nets the glitch repair reopened"
+    dropped = ()
+
+    def run(self, state_in, **kwargs):
+        self.dropped = state_in.metrics.get(SPACING_DROPPED) or []
+        return super().run(state_in, **kwargs)
+
+    def get_script_path(self):
+        stock = super().get_script_path()
+        if not self.dropped:
+            return stock
+        script = Path(self.step_dir) / "drt_without_dropped_spacing.tcl"
+        script.write_text(without_dropped_rules(Path(stock).read_text(), self.dropped))
+        return str(script)
 
 
 @Step.factory.register()
