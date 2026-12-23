@@ -142,6 +142,8 @@ STORED = {
     "holds_other": (_holds(_decided(0.8), _screened(0.8, 0.8), holds=HOLDS[::-1]), 1.1, False),
     "holds_fail": (_holds(_decided(1.2, "FAIL"), verdict="FAIL"), 1.1, True),
     "no_holds": (_holds(_decided(0.8), _screened(0.8, 0.8)), 1.1, False),
+    "holds_fail_single": (_holds(_simulated(1.05, "REF-B"), verdict="FAIL"), 1.01, True),
+    "holds_first_fail": (_holds(_simulated(0.95, "REF-B"), verdict="FAIL"), 0.9, False),
     "holds_unknown": (_holds(_decided(0.8), None), 1.1, False),
     "no_record": (None, 1.1, False),
 }
@@ -202,7 +204,7 @@ def test_a_new_margin_is_decided_from_the_stored_results_where_they_tell(tmp_pat
     new.merge("tier2", analysed, pending, {}, 1, simulate_missing=simulate)
     assert sorted(seen) == sorted(c["net"] for c in left)
     assert {c["net"]: c["verdict"] for c in cases if c["net"] not in seen} == {
-        name: "FAIL" if name in ("fail_stays", "holds_fail") else "PASS" for name, (*_, again) in STORED.items() if again}
+        name: "FAIL" if name in ("fail_stays", "holds_fail", "holds_fail_single") else "PASS" for name, (*_, again) in STORED.items() if again}
 
 
 def test_nothing_is_taken_over_from_another_circuit_or_a_damaged_round(tmp_path, monkeypatch):
@@ -266,3 +268,32 @@ def test_rejudge_prints_which_version_simulated_the_results(tmp_path, monkeypatc
     glitch_shards.main()
     printed = json.loads(capsys.readouterr().out)
     assert printed["simulated_by"] == {"1.2.3": 1, "version not recorded": printed["taken_over"] - 1}
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_fail_of_the_aligned_deck_is_never_a_pass_under_a_larger_margin(windows):
+    """It stopped at the all-aligned deck: none of the samples a PASS needs was simulated, and one of them fails."""
+    import test_glitch_standard_b as standard
+
+    glitch, guards = glitch_shards.glitch, glitch_shards.glitch.declared_guards()
+
+    def flow(margin):
+        case, (spef, slews) = standard._case(margin), standard._windows()
+        decks = iter(standard._level(v, standard.LEGAL) for v in ([1.03, 1.30, 1.30] if windows else [1.30, 1.30]))
+
+        def replay(offsets, shifts):
+            return next(decks)
+        aligned, slews = standard._level(1.02, standard.LEGAL), slews if windows else {}
+        result = glitch.window_resolve(case, aligned, replay, spef, slews, waveforms=lambda _: {})
+        if result.get("reason") == "distributed_window_unresolved":
+            result = glitch.standard_b_decision(case, aligned, result, replay, spef, slews, standard.SCREEN, guards)
+        result = {**result, "numerics": "REF-B"}
+        glitch._decide(case, result)
+        return case["verdict"], result
+    verdict, stored = flow(1.00)
+    assert verdict == "FAIL" and "standard_b" not in stored and flow(1.05)[0] == "FAIL"
+
+    def again(margin):
+        return glitch.decided_again(standard._case(margin), standard._case(1.00), stored, TWO_STAGE, guards, lambda g: True)
+    assert again(1.05) == (None, "a stored FAIL is no longer above a margin")
+    assert again(1.01) == (stored, "")

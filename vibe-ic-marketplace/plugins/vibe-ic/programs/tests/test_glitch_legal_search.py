@@ -967,7 +967,7 @@ def test_a_record_taken_over_twice_is_decided_as_when_taken_over_once(left, marg
     found = {"level_v": level, "residual_v": {"u1/A": 0.01}, "skipped_starts": [], "peaks_left_out": [], "climb_ends": [
         {"rule": "", "level_v": level, "residual_v": {"u1/A": 0.01}}], **left}
     first, middle, last = (_case(m) for m in margins)
-    record = {"receivers_level_v": level, "receiver_max_v": 0.6, "numerics": "REF-B", "standard_b": {
+    record = {"receivers_level_v": level, "receivers_v": level, "receiver_max_v": 0.6, "numerics": "REF-B", "standard_b": {
         "tier": "decision", "verdict": "PASS", "guards": GUARDS, "max_level_v": level, "legal_search": found}}
 
     def again(case, before, result):

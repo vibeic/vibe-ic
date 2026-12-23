@@ -5496,22 +5496,34 @@ def reference_decides(case, result, base_error_v):
     return any(base_error_v > 0.01 * r["margin_v"] and r["margin_v"] - v < base_error_v for r, v in pairs)
 
 
-def holds_simulated(result, scenarios):
-    """Whether a native record ran the `scenarios` its case has today (victim_hold_scenarios()): all of them in order, or
-    the first ones up to a FAIL. With fewer than two the deck has its default hold and the record lists none."""
+def holds_simulated(result, scenarios, failed):
+    """Whether a native record ran the `scenarios` its case has today (victim_hold_scenarios()), in order: all of them, or
+    in a record that still `failed` the first ones, where the run stops. With fewer than two the deck has its default
+    hold and the record lists none."""
     ran = [(h["static"], list(h["kept"])) for h in result.get("hold_scenarios", ())]
     today = [(plan["static"], list(kept)) for plan, kept in scenarios] if len(scenarios) > 1 else []
-    return ran == today or bool(ran) and result["hold_scenarios"][-1]["verdict"] == "FAIL" and ran == today[:len(ran)]
+    return ran == today or failed and bool(ran) and ran == today[:len(ran)]
 
 
 def decided_again(case, before, result, two_stage, guards, same_loads):
     """(the finished Tier 2 `result` of `before` as a decision of `case`, "") where its own measured levels decide it
     under the receiver margins of `case` and today's guard bands, else (None, why it must be simulated). `case` and
     `before` are the same circuit; only what a level is compared with differs. The sums are the ones settle() decides
-    with. A violation stays one while a level is above a margin; an unresolved case is always simulated.
+    with. A stored FAIL is taken only while a level is above a margin, never as a PASS: its run stopped at the violation
+    and left out what a PASS needs. An unresolved case is always simulated.
     same_loads(guards): the measured screen's receiver loads, chosen by the margin and the guard bands, are today's
     for `before` under the `guards` its screen ran with."""
     margins, old = ({f"{r['inst']}/{r['pin']}": r["margin_v"] for r in c["receivers"]} for c in (case, before))
+    if None in margins.values() or None in old.values():
+        return None, "a receiver has no margin"
+    level = result.get("receivers_level_v") or {}
+    above = any(level.get(k, -math.inf) > m for k, m in margins.items())
+    stored = dict(before)
+    _decide(stored, result)
+    if stored["verdict"] == "FAIL":
+        return (result, "") if above else (None, "a stored FAIL is no longer above a margin")
+    if stored["verdict"] != "PASS":
+        return None, "no decision"
     if result.get("hold_scenarios"):
         records, decided = [], None
         for index, record in enumerate(result["hold_scenarios"]):
@@ -5525,21 +5537,15 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
             records.append(record if chosen else {**record, "result": again})
             decided = again if chosen else decided
         return {**decided, "hold_scenarios": records}, ""
-    level = result.get("receivers_level_v") or {}
     standard = result.get("standard_b")
-    if None in margins.values() or None in old.values():
-        return None, "a receiver has no margin"
     screened = standard is not None and standard["tier"] == "screen"
-    if not screened and not margins.keys() <= level.keys():
-        return None, "no complete native result"
-    above = lambda limits: any(level[k] > m for k, m in limits.items())
     if standard is None or guards is None:
         if standard is not None:
             return None, "no declared guard bands"
-        if result.get("receiver_max_v") is None or result.get("reason"):
+        if result.get("reason"):
             return None, "no complete native result"
-        if above(margins):
-            return (result, "") if above(old) else (None, "above the margin")
+        if above:
+            return None, "above the margin"
         if (result.get("alignment") or {}).get("mode") == "timing_window":
             return None, "decided at one alignment of its arrival windows"
         if two_stage and result.get("numerics") == two_stage["candidate"]:
@@ -5549,10 +5555,6 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
                 case, result, two_stage["base_error_v"]):
             return None, "inside the original numerics' band"
         return result, ""
-    if standard["verdict"] == "FAIL":
-        return (result, "") if above(margins) else (None, "a violation is within the margin")
-    if standard["verdict"] != "PASS":
-        return None, "no decision"
     if screened:
         screen = standard["screen"]
         measured = screen.get("measured_screen") or {}
