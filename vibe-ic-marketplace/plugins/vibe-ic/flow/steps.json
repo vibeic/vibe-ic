@@ -4605,7 +4605,7 @@
           "source": {
             "file": "programs/flow_signal_em.py"
           },
-          "reason": "Not judged. The GF180MCU technology LEF and design manual 14.2 publish average limits only, no RMS and no peak limit. A PDK that does publish one leaves signal_em_violations NOT_MEASURED; signal_nets/signal_em.json lists both cases (limits_not_published, published_limits_not_judged)."
+          "reason": "Not judged where the PDK publishes no such limit: the GF180MCU technology LEF and design manual 14.2 state average limits only, and SKY130 states no peak limit. A published RMS limit of a wire layer (SKY130 met1 to met5) is judged inside signal_em_violations. Any other published RMS or peak limit leaves signal_em_violations NOT_MEASURED; signal_nets/signal_em.json lists both cases (limits_not_published, published_limits_not_judged)."
         },
         {
           "metric": "em_contact_and_in_cell_metal_current",
