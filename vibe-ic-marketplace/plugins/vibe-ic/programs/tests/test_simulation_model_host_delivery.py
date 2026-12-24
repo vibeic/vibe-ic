@@ -11,6 +11,7 @@ PROGRAMS = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(PROGRAMS))
 import simulation_model_delivery as native
 import simulation_model_host_integrity as integrity
+import simulation_model_delivery_native_control as control
 
 def test_command_keeps_acceptance_at_actual_host():
     command = (PROGRAMS.parent / "commands/vibe-ic-simulation-model.md").read_text()
@@ -31,6 +32,13 @@ def test_path_symlink_rejected(tmp_path):
     link=tmp_path/"link"; link.symlink_to(real,target_is_directory=True)
     with pytest.raises(ValueError):
         native.deny_link_path(link/"input.txt")
+
+def test_native_control_uses_runtime_resources_without_machine_specific_cores():
+    assert control.resource_options({},affinity={7,9})=={"cpus":"7","memory":None}
+    assert control.resource_options({"VIBEIC_SIMULATION_MODEL_TEST_CPUS":"2-3",
+        "VIBEIC_SIMULATION_MODEL_TEST_MEMORY":"512m"},affinity={7,9})=={
+        "cpus":"2-3","memory":"512m"}
+    assert control.resource_options({},affinity=set())=={"cpus":None,"memory":None}
 
 def test_neutral_own_image_and_integrity(tmp_path):
     image=os.environ.get("VIBEIC_SIMULATION_MODEL_TEST_IMAGE")
