@@ -5,6 +5,12 @@ collect the job's result file under the coordinator's round results directory.
 Case ranges are zero-based, half-open, within the corner occurrence (also
 zero-based in STA_CORNERS). Empty corners need no job.
 
+When only a receiver margin, guard band or search allowance changed, `prepare`
+the round again and run `rejudge <decided round> <new round>` before any job:
+every stored native result that decides its case under the new limits is taken
+over, and tier2/to_simulate.json lists the cases left for `run`, which reads the
+earlier jobs' search decks with --legal-journal. `merge` stays the only verdict.
+
 Use `pack <prepared> <output> <corner> [<corner> ...]` once before dispatch to
 give each worker just its corner's input. Pass <output>/<corner> to `run`
 and keep the full prepared directory on the coordinator for `merge`.
@@ -50,6 +56,14 @@ def _publish(path, write):
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def _circuit(case):
+    """A prepared case without what follows from a receiver margin. A distributed case's bound decides nothing."""
+    judged = [name for name in glitch.JUDGED_AGAINST if name != "bound_v" or case.get("endpoint_gaps")]
+    return {**{k: v for k, v in case.items() if k not in (
+                *glitch.JUDGED_AGAINST, "verdict", "reason", "verdict_basis", "liberty_edge_pass")},
+            "receivers": [{k: v for k, v in r.items() if k not in judged} for r in case["receivers"]]}
 
 
 class GlitchShards:
@@ -174,6 +188,114 @@ class GlitchShards:
             raise IncompleteRound(f"missing prepared SPICE view for corner {position}")
         return {key: (place, cells, models, data["ports"])}
 
+    def _records(self, name, selected):
+        """({case index: its native record}, CPU grants) of a round's range results."""
+        records = {}
+        grants = []
+        for path in sorted((self.root / name / "results").glob("*.json")):
+            round_name, corner, start, stop, grant, native = json.loads(path.read_text())
+            if not (round_name == name and 0 <= corner < len(selected)
+                    and 0 <= start < stop <= len(selected[corner])
+                    and len(native) == stop - start and grant > 0):
+                raise IncompleteRound(f"{name} invalid range in {path.name}")
+            grants.append(grant)
+            for offset, (index, result, spent, waiting) in enumerate(native, start):
+                expected = selected[corner][offset][1]
+                if index != expected or index in records:
+                    raise IncompleteRound(f"{name} duplicate or unexpected case {index} in {path.name}")
+                records[index] = (index, result, spent, waiting)
+        return records, grants
+
+    def _corner_inputs(self, prepared, corner):
+        """What every deck of a corner is built from besides its case, and the clock uncertainty of its searches."""
+        name, spef, cases, libs, key, _, slews = prepared["analysed"][corner]
+        place, *files, ports = (*self._views(prepared["analysed"], key)[key], None, None)[:4]
+        views = [Path(path).read_bytes() for path in files] if place else [files]
+        settings = prepared["settings"]
+        two_stage = {k: v for k, v in (settings["two_stage"] or {}).items()
+                     if k not in ("candidate_error_v", "base_error_v", "evidence")}
+        widening = "_clock_uncertainty_s"  # of a search's windows: it is in no deck
+        uncertainty = (slews or {}).get(widening)
+        slews = {k: {n: x for n, x in v.items() if n != widening} if isinstance(v, dict) else v
+                 for k, v in (slews or {}).items() if k != widening}
+        return uncertainty, (
+            name, spef, libs, slews, glitch.holding_chords(cases), views, ports, two_stage,
+            settings["power"], settings["ground"])
+
+    def rejudge(self, decided, name="tier2"):
+        """Take over from the round `decided` every native record that decides its case under this round's margins and
+        today's guard bands (glitch_noise.decided_again); (cases taken, cases to simulate). Nothing is simulated."""
+        decided = GlitchShards(decided)
+        now, then = self.load(), decided.load()
+        plan, former = (json.loads((s.root / name / "cases.json").read_text()) for s in (self, decided))
+        stored, _ = decided._records(name, former)
+        present, _ = self._records(name, plan)
+        guards, two_stage = glitch.declared_guards(), now["settings"]["two_stage"]
+        taken, open_cases = 0, []
+        for corner, listed in enumerate(plan):
+            if not listed:
+                continue
+            _, spef, cases, libs, _, _, slews = now["analysed"][corner]
+            uncertainty, inputs = self._corner_inputs(now, corner)
+            input_nets = glitch._driver_input_nets(spef["nets"])
+            same, old = False, {}
+            if corner < len(former) and former[corner]:
+                searched, before = decided._corner_inputs(then, corner)
+                same = inputs == before
+                old = {(c["net"], c["state"]): (c, index) for c, index in
+                       ((then["analysed"][corner][2][i], index) for i, index in former[corner])}
+            run = []
+
+            def publish():
+                if run:
+                    start, stop = run[0][0], run[-1][0] + 1
+                    _publish(self.root / name / "results" / f"rejudged-{corner:02d}-{start:06d}-{stop:06d}.json",
+                             lambda stream: stream.write(json.dumps(
+                                 [name, corner, start, stop, 1, [record for _, record in run]]).encode()))
+                    run.clear()
+
+            for position, (case_index, index) in enumerate(listed):
+                if index in present:
+                    publish()
+                    continue
+                case, (before, number) = cases[case_index], old.get(
+                    (cases[case_index]["net"], cases[case_index]["state"]), (None, None))
+                result, why = None, ""
+                if not same or before is None or number not in stored:
+                    why = "the corner's inputs differ" if not same else "no stored result"
+                elif _circuit(case) != _circuit(before):
+                    why = "the prepared case differs"
+                elif not case.get("endpoint_gaps") and glitch.gate_path_gaps(case, input_nets, spef, libs):
+                    why = "the round was prepared without a gate path the case has: prepare it again"
+                else:
+                    ports = inputs[6]
+
+                    def same_loads(then):
+                        return (glitch._receiver_screen_caps(case, spef, libs, ports, guards)
+                                == glitch._receiver_screen_caps(before, spef, libs, ports, then))
+                    result, why = glitch.decided_again(case, before, stored[number][1], two_stage, guards, same_loads)
+                    if result is not None and any(
+                            (r.get("standard_b") or {}).get("legal_search")
+                            and r["standard_b"]["legal_search"]["clock_uncertainty_s"] < (uncertainty or 0.0)
+                            for r in [result, *(h.get("result") or {} for h in result.get("hold_scenarios", ()))]):
+                        result, why = None, "searched under a smaller clock uncertainty"
+                    if result is not None and not glitch.holds_simulated(
+                            result, glitch.victim_hold_scenarios(glitch.simulated_as(case, result), spef, libs, ports),
+                            any((result.get("receivers_level_v") or {}).get(f"{r['inst']}/{r['pin']}", 0.0) > r["margin_v"]
+                                for r in case["receivers"])):
+                        result, why = None, "the record's hold states are not today's"
+                if result is None:
+                    publish()
+                    open_cases.append({"corner": corner, "position": position, "case": index, "net": case["net"],
+                                       "state": case["state"], "why": why})
+                else:
+                    taken += 1
+                    run.append((position, (index, result, *stored[number][2:])))
+            publish()
+        _publish(self.root / name / "to_simulate.json",
+                 lambda stream: stream.write(json.dumps(open_cases, indent=1).encode()))
+        return taken, open_cases
+
     def merge(self, name, analysed, pending, settings, workers, *, on_settled=None,
               simulate_missing=None):
         locations = {id(case): (corner, index) for corner, entry in enumerate(analysed)
@@ -197,20 +319,7 @@ class GlitchShards:
         elif json.loads(plan.read_text()) != selected:
             raise IncompleteRound(f"{name} selection differs from the prepared case list")
 
-        records = {}
-        grants = []
-        for path in sorted(results.glob("*.json")):
-            round_name, corner, start, stop, grant, native = json.loads(path.read_text())
-            if not (round_name == name and 0 <= corner < len(selected)
-                    and 0 <= start < stop <= len(selected[corner])
-                    and len(native) == stop - start and grant > 0):
-                raise IncompleteRound(f"{name} invalid range in {path.name}")
-            grants.append(grant)
-            for offset, (index, result, spent, waiting) in enumerate(native, start):
-                expected = selected[corner][offset][1]
-                if index != expected or index in records:
-                    raise IncompleteRound(f"{name} duplicate or unexpected case {index} in {path.name}")
-                records[index] = (index, result, spent, waiting)
+        records, grants = self._records(name, selected)
         if len(records) != len(pending):
             if simulate_missing is None:
                 raise IncompleteRound(f"{name} has {len(records)}/{len(pending)} case results")
@@ -249,6 +358,7 @@ class GlitchShards:
         round prepared before Step 70 recorded it (without either, a legal search is NOT_MEASURED): it only widens the
         searched windows, never the legal ones."""
         from flow_native_adapters import Commands, MeasuredProcess, container_cpus
+        from flow_ppa_record import plugin_version
 
         if name != "tier2" and not (name.startswith("tier2_reopen_") and name[13:].isdecimal()):
             raise ValueError(f"Unknown Tier 2 round: {name}")
@@ -268,6 +378,7 @@ class GlitchShards:
         output = Path(output).resolve()
         output.mkdir(parents=True, exist_ok=False)
         workers = container_cpus(thread_budget=False)
+        version = plugin_version()
 
         def deck_run(argv, cwd):
             commands = Commands(Path(str(argv[-1])).parent)
@@ -275,7 +386,7 @@ class GlitchShards:
             return commands.run(argv, cwd=cwd)
 
         def collect(records):
-            native = sorted((indexes[i][1], result, spent, waiting)
+            native = sorted((indexes[i][1], {**result, "plugin_version": version}, spent, waiting)
                             for i, result, spent, waiting in records)
             _publish(output / "result.json",
                      lambda stream: stream.write(json.dumps([name, corner, start, stop, workers, native]).encode()))
@@ -306,6 +417,9 @@ def main():
     pack.add_argument("directory", type=Path)
     pack.add_argument("output", type=Path)
     pack.add_argument("corners", type=int, nargs="+")
+    again = commands.add_parser("rejudge", help="Decide a new round from an earlier one's native results where they tell")
+    again.add_argument("decided", type=Path, help="The earlier round, with its range results")
+    again.add_argument("directory", type=Path, help="The round prepared with the new margins")
     merge = commands.add_parser("merge", help="Use Step 70's reducer once the round is complete")
     merge.add_argument("directory", type=Path)
     merge.add_argument("output", type=Path)
@@ -314,6 +428,15 @@ def main():
     if args.action == "run":
         shards.run_range(args.round, args.corner, args.start, args.stop, args.output,
                          journal=args.legal_journal, clock_uncertainty_s=args.clock_uncertainty_s)
+        return
+    if args.action == "rejudge":
+        from collections import Counter
+
+        taken, left = shards.rejudge(args.decided)
+        stored, _ = shards._records("tier2", json.loads((shards.root / "tier2/cases.json").read_text()))
+        print(json.dumps({"taken_over": taken, "to_simulate": len(left), "why": Counter(c["why"] for c in left),
+                          "simulated_by": Counter(r[1].get("plugin_version") or "version not recorded"
+                                                  for r in stored.values())}))
         return
     if args.action == "pack":
         shards.pack(args.output, args.corners)

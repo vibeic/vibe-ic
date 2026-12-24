@@ -704,6 +704,12 @@ def _receiver_output_gaps(case, nets):
             for net, inst in drivers.items() if inst in fed}
 
 
+def gate_path_gaps(case, input_nets, spef, libs):
+    """The neighbours of a case that reach the held net through a cell, so that only the full-load deck decides it."""
+    return {**_receiver_output_gaps(case, spef["nets"]), **_receiver_input_gaps(case, input_nets),
+            **_driver_input_gaps(case, input_nets, spef, libs)}
+
+
 def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
     """Per victim and hold state: the inputs of the SI2 engine for each aggressor, tagged with
     the net's scope. `holding` {(cell, pin, state): ohm} from the PDK cell's DC output
@@ -785,9 +791,7 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     "port": driver.get("port"), "declared_driver": driver.get("declared"),
                     "annotated": not ((driver.get("port") or _plain(f"{driver.get('inst')}/{driver.get('pin')}"))
                                       in unannotated)}
-            gaps = {**_receiver_output_gaps(case, nets),
-                    **_receiver_input_gaps(case, input_nets),
-                    **_driver_input_gaps(case, input_nets, spef, libs),
+            gaps = {**gate_path_gaps(case, input_nets, spef, libs),
                     **_endpoint_gaps(entry, nets, aggressors, components)}
             if gaps:
                 case["endpoint_gaps"] = gaps
@@ -2814,9 +2818,13 @@ def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate, risin
 
 
 
+#: What a receiver's level is compared with; no deck is built from it.
+JUDGED_AGAINST = ("margin_v", "margin_basis", "bound_v")
+
+
 def worst_hold_scenario(case, scenarios, simulate):
     """Run the complete screen and decision path per hold. Keep a definite failure even after a missing result."""
-    records, passes, times = [], [], {}
+    records, natives, passes, times = [], [], [], {}
     selected = None
     for index, (plan, kept) in enumerate(scenarios):
         hold = {"static": plan["static"], "kept": kept}
@@ -2828,6 +2836,7 @@ def worst_hold_scenario(case, scenarios, simulate):
         levels = result.get("receivers_level_v") or {}
         records.append({**hold, "verdict": verdict, "tier": standard.get("tier"),
                         "levels_v": levels, "decks": standard.get("decks")})
+        natives.append({k: v for k, v in result.items() if k not in ("passes", "stage_seconds")})
         passes.extend(result.get("passes", []))
         for name, elapsed in result.get("stage_seconds", {}).items():
             times[name] = times.get(name, 0) + elapsed
@@ -2840,6 +2849,9 @@ def worst_hold_scenario(case, scenarios, simulate):
         if verdict == "FAIL":
             break
     _, chosen, result = selected
+    for index, record in enumerate(records):
+        if index != chosen:  # the chosen one's is this result itself
+            record["result"] = natives[index]
     return {**result, "passes": passes, "stage_seconds": times, "hold_scenarios": records,
             "hold_scenario_decided": chosen}
 
@@ -5086,6 +5098,9 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
                                      "its Liberty pin capacitance is not an upper bound for the linear screen"}
                  if screen.get("io_sink_nets") else {}),
               "screen_v": {key: screen_value(screen, r["node"]) for key, r in keys.items()},
+              # The two values whose largest share of a margin placed the linear samples (_screen_values()).
+              "placed_v": [{key: screen[u][r["node"]] for key, r in keys.items()}
+                           for u in ("U_all_v", "U_win_v") if screen.get(u)],
               "samples": [{"sample": name, "offsets_s": offsets, "legal": legal(result)
                            if result.get("receivers_level_v") is not None else None,
                            "receivers_level_v": result.get("receivers_level_v"),
@@ -5605,6 +5620,17 @@ def simple_deck_lacks_room(case, result, guards):
     return [key for key, margin in pairs if level[key] + _screen_offset(guards, margin) > margin]
 
 
+def full_load_case(case, close=()):
+    """`case` for its full-load deck, where the simple deck leaves the receivers `close` too little room."""
+    return {**case, "endpoint_gaps": {a["net"]: {"reason": "the simple deck leaves less than the declared screen "
+                                                 "allowance", "terminals": close} for a in case["aggressors"]}}
+
+
+def simulated_as(case, result):
+    """`case` as the deck of its `result` had it: settle() ran the full-load deck where the simple one lacked room."""
+    return full_load_case(case) if "simple_deck_level_v" in result and not case.get("endpoint_gaps") else case
+
+
 def reference_decides(case, result, base_error_v):
     """An original PASS closer to a receiver's margin than the original numerics' own error, where that
     error exceeds 1 % of the margin, is decided by REF-B (TWO_STAGE, WP5.7)."""
@@ -5615,6 +5641,112 @@ def reference_decides(case, result, base_error_v):
     if any(v is None or r.get("margin_v") is None or v > r["margin_v"] for r, v in pairs):
         return False
     return any(base_error_v > 0.01 * r["margin_v"] and r["margin_v"] - v < base_error_v for r, v in pairs)
+
+
+def holds_simulated(result, scenarios, failed):
+    """Whether a native record ran the `scenarios` its case has today (victim_hold_scenarios()), in order: all of them, or
+    in a record that still `failed` the first ones, where the run stops. With fewer than two the deck has its default
+    hold and the record lists none."""
+    ran = [(h["static"], list(h["kept"])) for h in result.get("hold_scenarios", ())]
+    today = [(plan["static"], list(kept)) for plan, kept in scenarios] if len(scenarios) > 1 else []
+    return ran == today or failed and bool(ran) and ran == today[:len(ran)]
+
+
+def decided_again(case, before, result, two_stage, guards, same_loads):
+    """(the finished Tier 2 `result` of `before` as a decision of `case`, "") where its own measured levels decide it
+    under the receiver margins of `case` and today's guard bands, else (None, why it must be simulated). `case` and
+    `before` are the same circuit; only what a level is compared with differs. The sums are the ones settle() decides
+    with. A stored FAIL is taken only while a level is above a margin, never as a PASS: its run stopped at the violation
+    and left out what a PASS needs. An unresolved case is always simulated.
+    same_loads(guards): the measured screen's receiver loads, chosen by the margin and the guard bands, are today's
+    for `before` under the `guards` its screen ran with."""
+    margins, old = ({f"{r['inst']}/{r['pin']}": r["margin_v"] for r in c["receivers"]} for c in (case, before))
+    if None in margins.values() or None in old.values():
+        return None, "a receiver has no margin"
+    level = result.get("receivers_level_v") or {}
+    above = any(level.get(k, -math.inf) > m for k, m in margins.items())
+    simple = result.get("simple_deck_level_v")
+    if simple and not case.get("endpoint_gaps"):
+        # Today's simple deck must again leave too little room, and pass outside the error of every numerics it can have.
+        errors = (2 * two_stage["candidate_error_v"], two_stage["base_error_v"]) if two_stage else ()
+        if (not simple_deck_lacks_room(case, {"receivers_level_v": simple, "receiver_max_v": max(simple.values())}, guards)
+                or any(simple[k] + max(0.01 * m, *errors) >= m for k, m in margins.items())):
+            return None, "the simple deck may decide it now"
+        case, before = simulated_as(case, result), simulated_as(before, result)
+    stored = dict(before)
+    _decide(stored, result)
+    if stored["verdict"] == "FAIL":
+        return (result, "") if above else (None, "a stored FAIL is no longer above a margin")
+    if stored["verdict"] != "PASS":
+        return None, "no decision"
+    if result.get("hold_scenarios"):
+        records, decided = [], None
+        for index, record in enumerate(result["hold_scenarios"]):
+            chosen = index == result["hold_scenario_decided"]
+            native = {k: v for k, v in result.items() if k != "hold_scenarios"} if chosen else record.get("result")
+            if native is None:
+                return None, "the levels of a hold scenario are not in the record"
+            again, why = decided_again(case, before, native, two_stage, guards, same_loads)
+            if again is None:
+                return None, why
+            records.append(record if chosen else {**record, "result": again})
+            decided = again if chosen else decided
+        return {**decided, "hold_scenarios": records}, ""
+    standard = result.get("standard_b")
+    screened = standard is not None and standard["tier"] == "screen"
+    if standard is None or guards is None:
+        if standard is not None:
+            return None, "no declared guard bands"
+        if result.get("reason"):
+            return None, "no complete native result"
+        if above:
+            return None, "above the margin"
+        if (result.get("alignment") or {}).get("mode") == "timing_window":
+            return None, "decided at one alignment of its arrival windows"
+        if two_stage and result.get("numerics") == two_stage["candidate"]:
+            if not candidate_decides(case, result, two_stage):
+                return None, "inside the candidate numerics' band"
+        elif two_stage and result.get("numerics") == "original" and reference_decides(
+                case, result, two_stage["base_error_v"]):
+            return None, "inside the original numerics' band"
+        if simple_deck_lacks_room(case, result, guards):
+            return None, "the simple deck leaves less than the declared screen allowance"
+        return result, ""
+    if screened:
+        screen = standard["screen"]
+        measured = screen.get("measured_screen") or {}
+        within = lambda u, band: all(u.get(k) is not None and u[k] * (1 + (band or 0)) * (1 + guards["g_screen"])
+                                     + _screen_offset(guards, m) <= m for k, m in margins.items())
+        loads = {f"{r['inst']}/{r['pin']}": (measured.get("U_all_v") or {}).get(r["node"]) for r in case["receivers"]}
+        # The screen's limit on the driver's own deviation also scales with g_screen.
+        ran = standard.get("screen_guards", standard["guards"])  # `guards` decided it last
+        if guards["g_screen"] > ran["g_screen"] or not same_loads(standard["guards"]):
+            return None, "the screen's own inputs differ"
+        if not within(standard["screen_v"], screen.get("split_band")) or not within(loads, measured.get("split_band")):
+            return None, "above the screen's limit"
+        return {**result, "standard_b": {**standard, "guards": guards, "screen_guards": ran}}, ""
+    candidate = two_stage is not None and result.get("numerics") == two_stage["candidate"]
+    if standard.get("legal_search"):
+        import glitch_legal_search
+        band = lambda m: max(2 * two_stage["candidate_error_v"], 0.01 * m) if two_stage else 0.0
+        residual, why = glitch_legal_search.holds_again(standard["legal_search"], old, margins, guards, band)
+        if residual is None:
+            return None, why
+        standard = {**standard, "legal_search": {**standard["legal_search"], "residual_v": residual}}
+    else:
+        # The samples sit where the linear model is worst for the receiver nearest its margin.
+        worst = lambda u, limits: max(limits, key=lambda k: u[k] / limits[k])
+        if len(margins) > 1 and ("placed_v" not in standard or any(
+                worst(u, old) != worst(u, margins) for u in standard["placed_v"])):
+            return None, "the samples were not placed for the receiver now nearest its margin"
+        if any(standard["max_level_v"][k] + _align_guard(guards, m) > m for k, m in margins.items()):
+            return None, "highest sampled level + alignment guard is above the margin"
+    result = {**result, "standard_b": {**standard, "guards": guards}}
+    if candidate:
+        if not candidate_standard_b_decides(case, result, two_stage, guards):
+            return None, "inside the candidate numerics' band"
+        result["standard_b"]["candidate"] = candidate_standard_b_clearance(case, result, two_stage, guards)
+    return result, ""
 
 
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
@@ -5688,9 +5820,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         close = simple_deck_lacks_room(case, result, guards)
         if not close:
             return result
-        full = {**case, "endpoint_gaps": {a["net"]: {"reason": "the simple deck leaves less than the declared screen "
-                                                     "allowance", "terminals": close} for a in case["aggressors"]}}
-        return {**simulate_deck(full, context, number, deck_dir / "full_load", submit_idle),
+        return {**simulate_deck(full_load_case(case, close), context, number, deck_dir / "full_load", submit_idle),
                 "simple_deck_level_v": result["receivers_level_v"]}
 
     def run_scenario(case, context, number, deck_dir, submit_idle, deadline, found, view_seconds, shadow_enabled):

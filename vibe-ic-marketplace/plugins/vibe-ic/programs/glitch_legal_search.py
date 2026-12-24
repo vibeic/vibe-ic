@@ -211,6 +211,67 @@ def _relative(start, targets, aims):
                        if back or a in asked}}
 
 
+def allowed(level, sweep, edges, wide, charged, lead, reach=math.inf):
+    """{receiver: allowance() of a complete coarse sweep around `level` {receiver: V}}, or None where it does not point to a
+    near peak. sweep: [(aggressor, move in steps, {receiver: V})]; edges, wide: _reaches(); `charged`: droops() of the
+    aggressors without own decks, added; `lead`: the receiver the climb raises. The sweep is read with and without the
+    moves past a window's edge, and the larger allowance counts."""
+    views = []
+    # A peak just beyond REACH_STEPS must not allow less than one just inside, which bounds the others' moves too.
+    for limits, reach in ((edges, reach), (wide, reach), (edges, REACH_STEPS), (wide, REACH_STEPS)):
+        found = {}
+        for a, move, levels in sweep:
+            if limits[a][0] - 1e-3 <= move <= limits[a][1] + 1e-3:
+                found.setdefault(a, {})[move] = levels
+        limits = {a: (max(low, -reach), min(high, reach)) for a, (low, high) in limits.items()}
+        views.append({k: allowance(level[k], {a: {move: levels[k] for move, levels in sides.items()}
+                                              for a, sides in found.items()}, limits, k == lead)
+                      for k in level})
+    if not all(all(view.values()) for view in views):
+        return None
+    return {k: {"volts": max(view[k]["volts"] for view in views) + sum(volts[k] for volts in charged.values()),
+                "moves": views[1][k]["moves"], "open": views[0][k]["open"] | views[1][k]["open"]}
+            for k in level}
+
+
+def holds_again(record, old, margins, guards, band):
+    """(residual_v, "") where a finished PASS of decide() also holds under other receiver margins, guard bands or
+    another allowance(), from its record alone; else (None, why it does not tell). `old`, `margins`: {receiver: V}."""
+    def lead(level, m):
+        return max(m, key=lambda k: level[k] / m[k])
+    level, ends, residual = record["level_v"], record.get("climb_ends") or (), dict.fromkeys(margins, 0.0)
+    left = [s.get("level_v") for s in record["skipped_starts"]] + [p.get("linear_v") for p in record["peaks_left_out"]]
+    if not ends or None in left or any("level_v" not in e or "allowance_v" in e and "edges" not in e for e in ends):
+        return None, "the legal search's record does not hold its climbs"
+    # A climb raises the receiver nearest its margin: for another receiver its end says nothing.
+    if any(lead(v, old) != lead(v, margins) for v in (level, *(e["level_v"] for e in ends))):
+        return None, "another receiver is nearest its margin than in the search"
+    for e in ends:
+        change = e.get("residual_v")
+        if change is None:
+            found = allowed(e["level_v"], [(d["aggressor"], d["move_s"] / STEPS_S[0], d["level_v"]) for d in e["sweep"]],
+                            e["edges"], e["wide"], e["charged_v"], lead(e["level_v"], margins))
+            change = found and {k: v["volts"] for k, v in found.items()}
+            if not change or any(e["joint"]["level_v"][k] > e["level_v"][k] + change[k]
+                                 or level[k] + glitch._align_guard(guards, m) + band(m) + change[k] > m
+                                 for k, m in margins.items()):
+                return None, "a climb's early end leaves room above the margin"
+        residual = {k: max(residual[k], change[k]) for k in margins}
+    if any(level[k] + glitch._align_guard(guards, m) + residual[k] > m for k, m in margins.items()):
+        return None, "highest legal level + alignment guard + search residual is above a margin"
+    top = max(level[k] / m for k, m in margins.items())
+    guard = max(glitch._align_guard(guards, m) / m for m in margins.values())
+    if any("guard" in s["why"] and max(s["level_v"][k] / m for k, m in margins.items()) >= top - guard
+           for s in record["skipped_starts"]):
+        return None, "a start left out as too low is no longer"
+    for peak in record["peaks_left_out"]:
+        m = margins[peak["receiver"]]
+        if "own limit" in peak["why"] and (peak["linear_v"] * (1 + guards["g_screen"])
+                                           + glitch._screen_offset(guards, m) > m):
+            return None, "a linear peak left out is no longer cleared by the screen's limit"
+    return residual, ""
+
+
 def droops(start, targets, responses, receivers, unbounded=()):
     """{moved aggressor: {receiver: volts}}: the most of its linear response that a native peak displaced from the
     linear one by up to REACH_STEPS can cost it, thus the most moving it can win back. The linear peak is that of the
@@ -291,7 +352,8 @@ def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
     for r in receivers:
         total = totals[r["node"]]
         around = glitch._sliding_window_max(np.roll(total, -apart), 2 * apart)
-        linear = (total + tails[r["node"]]) / r["margin_v"]
+        level = total + tails[r["node"]]
+        linear = level / r["margin_v"]
         clear = linear * (1 + guards["g_screen"]) + glitch._screen_offset(guards, r["margin_v"]) / r["margin_v"] <= 1.0
         turns = np.nonzero(total != np.roll(total, 1))[0]  # one index per run of equal values
         tops = turns[(total[turns] > total[np.roll(turns, 1)]) & (total[turns] > total[np.roll(turns, -1)])]
@@ -303,11 +365,11 @@ def starts(case, spef, spans, period, responses, guards, *, may_clear=True):
             kept[int(np.argmax(total))] = True
         peaks += [(float(linear[i]), r["node"], int(i)) for i in np.nonzero(kept)[0]]
         name = f"{r['inst']}/{r['pin']}"
-        left_out += [{"receiver": name, "instant_s": int(i) * dt, "linear": float(linear[i]),
+        left_out += [{"receiver": name, "instant_s": int(i) * dt, "linear_v": float(level[i]),
                       "why": "within 0.5 ns of a higher peak"} for i in tops if not clear[i] and total[i] < around[i]]
         low = [i for i in tops if clear[i] and not kept[i]]
         if low:
-            left_out.append({"receiver": name, "peaks": len(low), "linear": float(max(linear[i] for i in low)),
+            left_out.append({"receiver": name, "peaks": len(low), "linear_v": float(max(level[i] for i in low)),
                              "why": "cleared by the screen's own limit" if may_clear else
                              "within 0.5 ns of a higher peak, or under 1 % of the highest"})
     out, seen = [], []
@@ -377,10 +439,16 @@ class Journal:
                 except ValueError:  # the line an interrupted run was writing
                     continue
                 if "inputs" in entry:
-                    ours = entry["inputs"] == self.inputs
+                    ours = self._circuit(entry["inputs"]) == self._circuit(self.inputs)
                 elif ours:
                     self.decks[self.key(entry["offsets_s"])] = entry
         self._append({"inputs": self.inputs})
+
+    @staticmethod
+    def _circuit(inputs):
+        """The inputs without the receiver margins: a deck's levels are compared with them, no deck contains them."""
+        receivers = [{k: v for k, v in r.items() if k not in glitch.JUDGED_AGAINST} for r in inputs["case"]["receivers"]]
+        return {**inputs, "case": {**inputs["case"], "receivers": receivers}}
 
     @staticmethod
     def key(offsets):
@@ -521,31 +589,16 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
             own = {a: v for a, v in moved.items() if a != TOGETHER}
             return {**own, **(common(start, targets, charged, moved[TOGETHER]) if TOGETHER in moved else {})}
 
-        def allowed(reach):
-            views = []
-            # A peak just beyond REACH_STEPS must not allow less than one just inside, which bounds the others' moves too.
-            for limits, reach in ((edges, reach), (wide, reach), (edges, REACH_STEPS), (wide, REACH_STEPS)):
-                sweep = {}
-                for (a, v), d in zip(moves, tried):
-                    move = (v - origin[a]) / step
-                    if limits[a][0] - 1e-3 <= move <= limits[a][1] + 1e-3:
-                        sweep.setdefault(a, {})[move] = d["levels"]
-                limits = {a: (max(low, -reach), min(high, reach)) for a, (low, high) in limits.items()}
-                views.append({k: allowance(base["levels"][k], {a: {move: levels[k] for move, levels in sides.items()}
-                                                               for a, sides in sweep.items()}, limits, k == lead)
-                              for k in margins})
-            if not all(all(view.values()) for view in views):
-                return None
-            return {k: {"volts": max(view[k]["volts"] for view in views) + sum(volts[k] for volts in charged.values()),
-                        "moves": views[1][k]["moves"], "open": views[0][k]["open"] | views[1][k]["open"]}
-                    for k in margins}
+        def around(reach=math.inf):
+            return allowed(base["levels"], [(a, (v - origin[a]) / step, d["levels"]) for (a, v), d in zip(moves, tried)],
+                           edges, wide, charged, lead, reach)
 
         def fits(found):
             return found and room({k: v["volts"] for k, v in found.items()}) >= 0
         if not all(d["landed"] for d in [base, *tried]):
             return None
-        found = allowed(math.inf)
-        if found and not fits(found) and fits(allowed(REACH_STEPS)):
+        found = around()
+        if found and not fits(found) and fits(around(REACH_STEPS)):
             more = [(a, origin[a] + min(max(side * REACH_STEPS, wide[a][0]), wide[a][1]) * step) for a, side in sorted(
                 set().union(*(v["open"] for v in found.values())))]
             moves = moves + more
@@ -553,7 +606,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                                   for a, v in more])
             if ended() or not all(d["landed"] for d in tried):
                 return None
-            found = allowed(math.inf)
+            found = around()
         if not fits(found):
             return None
         change = {k: v["volts"] for k, v in found.items()}
@@ -571,6 +624,8 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 "sweep": [{"aggressor": a, "move_s": v - origin[a], "level_v": d["levels"], "past_window_s":
                            0.0 if a == TOGETHER else v - min(max(v, start["range"][a][0]), start["range"][a][1])}
                           for (a, v), d in zip(moves, tried)],
+                # _reaches() of the sweep: with them holds_again() can take the allowance again.
+                "edges": edges, "wide": wide,
                 # No decks of their own: the linear droop each was charged, part of allowance_v.
                 "charged_v": dict(charged)}
 
@@ -580,7 +635,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         targets, sweeps, early = start["targets"], 0, early and band is not None
 
         def finish(why, change=(), end=None, facts=None):
-            return {"why": why, "change": dict(change), "sweeps": sweeps, "end": end or at["ratio"], "early": facts}
+            return {"why": why, "level_v": at.get("levels"), "change": dict(change), "sweeps": sweeps, "end": end or at["ratio"], "early": facts}
         for step in STEPS_S:
             while True:
                 moves = []
@@ -686,7 +741,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
             low = (at["landed"] and not start["always"] and climbed
                    and at["ratio"] < max(end for _, end in climbed) - guard)
             if twin or low:
-                skipped.append({"start": begin.index(start), "ratio": at["ratio"], "why":
+                skipped.append({"start": begin.index(start), "level_v": at["levels"], "why":
                                 "one step from a climbed start" if twin else
                                 "more than the alignment guard below a climbed level"})
                 continue
@@ -730,7 +785,8 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         return residual, "", {"sweeps": sweeps, "climbs": len(climbed), "climb_ends": [
             {"rule": "within the margin after a coarse sweep",
              **{k: v for k, v in e["early"].items() if k not in ("top", "end")}} if e["early"] else
-            {"rule": "a sweep of the finest step raised nothing", "residual_v": e["change"]} for e in ends]}
+            {"rule": "a sweep of the finest step raised nothing", "residual_v": e["change"],
+             "level_v": e["level_v"]} for e in ends]}
 
     for offsets, result in samples:
         graded(offsets, result)
