@@ -715,6 +715,25 @@ def _matrix_compiler(*roots: Optional[Path]) -> Optional[str]:
     return None
 
 
+def _container_compiler(candidate_path: Path, location: Path, timeout: int
+                        ) -> Tuple[Optional[List[str]], str, str]:
+    """(argv prefix, image, reason) for iverilog in the selected EDA image."""
+    import librelane_contract as launch
+    image, reason = _structural_image(location, timeout)
+    if image is None:
+        return None, "", reason or "no EDA image is selected"
+    argv = [str(Path(shutil.which("docker") or "docker").resolve()), "run",
+            *_vtmp.docker_mounts(), "--rm", "--pull=never", "--cpus=2", "--memory=2g",
+            "--pids-limit=128", "--network=none", "--read-only",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+            "-v", f"{candidate_path}:{candidate_path}:ro",
+            image, "--skip", "iverilog"]
+    try:
+        return launch._image_tool_argv(argv, image=image), image, ""
+    except (OSError, launch.Refusal) as exc:
+        return None, image, str(exc)
+
+
 def run_elaboration_matrix(
     candidate_path: Path,
     top: str,
@@ -750,25 +769,32 @@ def run_elaboration_matrix(
         report["findings"].append({"code": "COMPILER_IDENTITY_UNTRUSTED", "message": str(exc)})
         return report
 
+    compiler_sha256 = None
     try:
         compiler = _matrix_compiler(candidate_path.parent, runtime_root, run_root)
         if compiler is not None:
             compiler_sha256 = hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
     except (OSError, RuntimeError, ValueError) as exc:
         return refuse_compiler(exc)
-    if compiler is None:
-        report["verdict"] = "NOT_MEASURED"
-        report["findings"].append({"code": "TOOL_UNAVAILABLE", "message": "iverilog is unavailable"})
-        return report
     rows = _matrix_rows(declaration)
     macro_bindings = declaration.get("macro_bindings", {})
     parameter_bindings = declaration.get("parameter_bindings", {})
     aggregate = "PASS"
     with tempfile.TemporaryDirectory(prefix="rtl_matrix_") as td:
+        launcher, image = [compiler], None
+        if compiler is None:  # no compiler on this host: use the EDA image
+            launcher, image, reason = _container_compiler(
+                candidate_path, run_root or runtime_root or candidate_path, timeout)
+            if launcher is None:
+                report["verdict"] = "NOT_MEASURED"
+                report["findings"].append({"code": "TOOL_UNAVAILABLE",
+                                           "message": f"iverilog is unavailable: {reason}"})
+                return report
+            compiler = "iverilog"
         for row in rows:
             name = str(row.get("name", row.get("id")))
             params = _parameter_values(row)
-            command = [compiler, "-g2012"]
+            command = [*launcher, "-g2012"]
             command.extend(_macro_flags(row, macro_bindings))
             for param, value in params.items():
                 command.extend([f"-P{top}.{parameter_bindings.get(param, param)}={value}"])
@@ -794,11 +820,22 @@ def run_elaboration_matrix(
                 report["verdict"] = "REFUSED"
                 report["findings"].append({"code": "CANDIDATE_CHANGED_DURING_EXECUTION", "configuration": name})
                 continue
+            if image and rc in (125, 126, 127, 137):  # the container, not iverilog
+                if aggregate == "PASS":
+                    aggregate = "NOT_MEASURED"
+                report["findings"].append({"code": "TOOL_UNAVAILABLE", "configuration": name,
+                                           "message": (stderr or stdout).strip()[-800:]})
+                report["configurations"].append({"name": name, "command": command, "image": image,
+                                                 "returncode": rc, "stdout": stdout, "stderr": stderr,
+                                                 "verdict": "NOT_MEASURED"})
+                continue
             row_report = {"name": name, "command": command, "compiler": compiler,
                           "compiler_sha256": compiler_sha256, "name": name, "returncode": rc,
                           "stdout": stdout, "stderr": stderr,
                           "candidate_sha256": sha256_text(candidate_source),
                           "verdict": "PASS" if rc == 0 else "FAIL"}
+            if image:
+                row_report["image"] = image
             report["configurations"].append(row_report)
             if rc != 0:
                 aggregate = "FAIL"
