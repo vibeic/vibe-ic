@@ -157,16 +157,21 @@ def test_parameterized_child_is_not_an_additional_root(authored):
     assert top == "chip_top"
 
 
-def test_present_authored_top_is_reused(authored, monkeypatch):
+def test_present_derived_top_is_reverified_without_rewriting_unchanged_docs(authored, monkeypatch):
     project, path = authored
     resolve_rtl_inputs(project)
     before = path.read_bytes()
+    import flow_config
+    original = flow_config._authored_rtl_top
+    calls = []
 
-    def unexpected_resolution(rtl):
-        pytest.fail("A present cached top does not need hierarchy resolution")
+    def observed_resolution(rtl, container=None):
+        calls.append(tuple(rtl))
+        return original(rtl, container)
 
-    monkeypatch.setattr("flow_config._authored_rtl_top", unexpected_resolution)
+    monkeypatch.setattr("flow_config._authored_rtl_top", observed_resolution)
     assert resolve_rtl_inputs(project).top == "chip_top"
+    assert len(calls) == 1
     assert path.read_bytes() == before
 
 

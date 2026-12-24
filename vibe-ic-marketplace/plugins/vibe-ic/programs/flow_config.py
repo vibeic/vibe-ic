@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -305,7 +306,14 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None) -> str:
             include = " ".join("-I" + shlex.quote(str(parent)) for parent in
                                {path.parent, *(p.parent for p in rtl)})
             reads.append("read_verilog -sv " + include + " " + shlex.quote(str(path)))
-        analysis = [*reads, "hierarchy -check", "proc"]
+        # The hierarchy cells and module attributes already exist after
+        # hierarchy -check. A process conversion can reject a real RTL
+        # defect (e.g. latch inferred in always_comb) before even identifying
+        # the root. Strip only process objects in this disposable Yosys
+        # identity projection so JSON can serialize; never write or reuse the
+        # projection as synthesized/validated RTL. Downstream tools read the
+        # untouched input files and enforce their actual lint/synthesis rules.
+        analysis = [*reads, "hierarchy -check", "delete */p:*"]
         if in_container:
             # The container reads the RTL at the paths native lint already
             # hands it; the hierarchy comes back on stdout, so no scratch
@@ -353,15 +361,49 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None) -> str:
                             + listed)
 
 
-def _record_authored_top(l9_path: Path, l9: dict, top: str) -> None:
-    l9["top_module"] = top
-    l9["top_module_status"] = "resolved_from_rtl_authoring"
-    l9["top_module_extraction_strategy"] = "rtl_authoring_yosys_hierarchy"
-    l9["top_module_source"] = {
-        "step": "RTL authoring",
-        "artifact": "phase2/stage1/rtl",
-        "method": "yosys hierarchy -check",
+# A derived top in a generated L9 document is a historical observation, not
+# an explicit source declaration. Do not cache native identity: a stable
+# executable wrapper, include dependency or selected runtime can change the
+# actual hierarchy result without changing the selected RTL file bytes.
+def _authored_source_digest(rtl: list[Path]) -> str:
+    rows = []
+    for path in rtl:
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise FileNotFoundError(f"Native hierarchy input is unavailable: {path}: {exc}") from exc
+        rows.append((str(path.resolve()), hashlib.sha256(raw).hexdigest()))
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=True).encode()).hexdigest()
+
+
+def _current_authored_top(rtl: list[Path], container: str | None) -> tuple[str, str]:
+    digest = _authored_source_digest(rtl)
+    top = _authored_rtl_top(rtl, container)
+    if _authored_source_digest(rtl) != digest:
+        raise FileNotFoundError("RTL inputs changed during native hierarchy analysis")
+    return top, digest
+
+
+def _record_authored_top(l9_path: Path, l9: dict, top: str,
+                         source_digest: str) -> None:
+    observed = {
+        "top_module": top,
+        "top_module_status": "resolved_from_rtl_authoring",
+        "top_module_extraction_strategy": "rtl_authoring_yosys_hierarchy",
+        "top_module_source": {
+            "step": "RTL authoring",
+            "artifact": "phase2/stage1/rtl",
+            "method": "yosys hierarchy -check",
+        },
+        "top_module_authored_identity": {
+            "rtl_source_sha256": source_digest,
+            "scope": "hierarchy_identity_only",
+            "cache_policy": "fresh_native_query_no_cache",
+        },
     }
+    if all(l9.get(k) == v for k, v in observed.items()):
+        return
+    l9.update(observed)
     l9_path.parent.mkdir(parents=True, exist_ok=True)
     l9_path.write_text(json.dumps(l9, indent=2, ensure_ascii=False) + "\n")
 
@@ -688,14 +730,15 @@ def _select_rtl_inputs(project: Path, sources: dict,
                             for path in rtl))
     l9_top = l9.get("top_module")
     strategy = l9.get("top_module_extraction_strategy")
-    if (strategy == "l1_ic_name_fallback"
-            or (strategy == "rtl_authoring_yosys_hierarchy" and l9_top not in modules)):
+    if strategy in ("l1_ic_name_fallback", "rtl_authoring_yosys_hierarchy"):
+        # A derived L9 top is not a source declaration and may be stale even
+        # if the old module still exists in the new hierarchy.
         l9_top = None
     top = (_load(project / "plugin_output/declaration.json").get("top_module")
            or l9_top or tapeout_metadata.get("top_cell"))
     if not top:
-        top = _authored_rtl_top(rtl, container)
-        _record_authored_top(l9_path, l9, top)
+        top, source_digest = _current_authored_top(rtl, container)
+        _record_authored_top(l9_path, l9, top, source_digest)
         sources["DESIGN_NAME"] = "phase2/stage1/rtl (RTL authoring step)"
     if not top or top not in modules:
         raise FileNotFoundError(f"Declared top module {top} is absent from produced RTL")
