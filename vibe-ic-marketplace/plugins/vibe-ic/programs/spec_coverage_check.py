@@ -537,6 +537,11 @@ _RESET_PORT_NAME_RE = re.compile(
     r"(?:^|_)(?:a?rst|s?rst|reset|sclr|clr|clear|por)(?:_|n|ni|[0-9]|$)"
     r"|(?:^|_)[a-z]{1,4}(?:reset_?n|rst_?n)(?:_|[0-9]|$)"
     r"|(?:^|_)[a-z]{1,4}(?:reset_?n|rst_?n)$", re.I)
+# A terminal "b" (bar) also conventionally denotes an active-low reset.
+# Require an identifier boundary so rstbuffer/resetbus/rstbypass remain data
+# names, not reset controls.
+_RESET_BAR_NAME_RE = re.compile(
+    r"(?:^|_)(?:a?rst|s?rst|reset|sclr|clr|clear|por)b(?:_|$)", re.I)
 _RESET_PORT_EXACT = {
     "rst", "reset", "clr", "clear", "por", "srst", "sclr", "arst", "areset",
     "aresetn", "nrst", "nreset", "resetn", "rstn", "rst_n", "reset_n",
@@ -547,7 +552,8 @@ _RESET_PORT_EXACT = {
 
 def _is_reset_port_name(name: str) -> bool:
     n = name.lower()
-    return n in _RESET_PORT_EXACT or bool(_RESET_PORT_NAME_RE.search(n))
+    return (n in _RESET_PORT_EXACT or bool(_RESET_PORT_NAME_RE.search(n))
+            or bool(_RESET_BAR_NAME_RE.search(n)))
 
 
 # Verilog keywords the (best-effort) RTL port parser can leak as "port" names
@@ -584,7 +590,8 @@ def _rtl_reset_ports(rtl_text: Optional[str],
         for p in ports:
             nm = p.name
             if (nm.lower() not in _RTL_PORT_NOISE
-                    and _is_reset_port_name(nm) and nm not in seen):
+                    and _is_reset_port_name(nm) and nm not in seen
+                    and (not _RESET_BAR_NAME_RE.search(nm) or p.direction == "input")):
                 seen.add(nm)
                 out.append(nm)
     return out
