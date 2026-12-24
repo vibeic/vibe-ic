@@ -7,14 +7,16 @@ implementation and checks again; so does the flow:
 1. After the check row, the victims it failed are written as a repair request
    (``work/flow/glitch_repair_request.json``, ``{"victims": {net: rank}}``).
 2. The engine re-runs ``post_route_timing_repair`` and every selected row up to the check.
-   Inside that row ``Vibeic.GlitchVictimRepair`` gives each victim's driver its rank-th
-   stronger equivalent master; the native router reroutes the nets the edit reopened and RCX
+   Inside that row ``Vibeic.GlitchVictimRepair`` gives each victim one extra routing track of
+   spacing, then two where one was not enough, then its driver's rank-th stronger equivalent
+   master; the native router reroutes the nets the edit reopened and RCX
    re-extracts before STA. Routing DRC, antenna, adopted-netlist equivalence, extraction and the
    check row (setup/hold and glitch) all measure the repaired design.
 3. The loop adopts an improvement only while every previous passing check
    and every other victim remains at least as good. Each still-failing victim
-   goes one rank further, as before. When an upsize reduced a victim's excess
-   by less than 10 %, that victim first gets native buffer, spacing, then
+   goes one spacing attempt further, or one rank further once both are used.
+   When an upsize reduced a victim's excess
+   by less than 10 %, that victim first gets native buffer, then
    slower-aggressor trials (up to two per method); when those are used up it
    is upsized again. A single stalled victim thus still reaches every rank
    main reaches; with several victims the stalled one no longer rides along
@@ -45,13 +47,13 @@ implementation and checks again; so does the flow:
 
 The loop ends: a request is never measured twice; a rank past the strongest
 master gives the adopted design again (no improvement, not adopted); each
-victim has at most six edit trials; and every fresh check either ends the
+victim has at most two spacing attempts and four other edit trials; and every fresh check either ends the
 loop, becomes the adopted measurement (no cached deck, so it needs no further
 check), or goes back one adopted design (each roll-back removes one entry of
 the adoption history).
 A run whose window holds the check but not the producer (a re-entry at the check, the sharded official
-merge) cannot loop. A sharded check adds the next ranks to the commands consumed on this route.
-Without such commands the request starts at rank one. The next run starting at the producer applies it.
+merge) cannot loop. A sharded check adds the next spacing attempts and ranks to the commands consumed on
+this route. Without such commands the request starts at one extra track. The next run starting at the producer applies it.
 A victim standard B leaves inside its guard band (reason distributed_guard_band; not a FAIL, no PASS
 either) is repaired the same way: upsizing a holder only adds margin, and the next measurement decides it. It is
 listed at zero excess; it counts as improved when it leaves the guard-band list and every other case of it is
@@ -78,8 +80,12 @@ LEDGER_DIR_REL = "reports/glitch_repair"
 CHANGED = "vibeic__glitch_repair__changed"
 GLITCH_METRIC = "glitch__margin_violation__count"
 PASSING = {"PASS", "PASS_WITH_WAIVERS"}
-FALLBACKS = ("buffer", "spacing", "weaken")
+FALLBACKS = ("buffer", "weaken")
+#: Extra routing tracks a victim may ask for: one, then two when one was not enough.
+SPACING_ATTEMPTS = 2
 EDIT_ERRORS = "vibeic__glitch_repair__edit_errors"
+#: Nets whose spacing rule global routing gave up; the detailed router then routed them without it.
+SPACING_DROPPED = "vibeic__glitch_repair__spacing_dropped"
 
 
 def _read(path: Path) -> dict:
@@ -112,10 +118,10 @@ def _reentry_work(project, window, work):
         metrics = result["native_metrics"]
         repair = next(call for call in result["native_steps"] if call["name"] == "Vibeic.GlitchVictimRepair")
         if (result["status"] != "PASS" or repair["status"] != "PASS" or repair["ran"] is not True
-                or metrics[CHANGED] != 1 or repair.get("metrics", metrics)[CHANGED] != 1
+                # 0: every command was refused, so the route is the original one. That counts as tried.
+                or metrics[CHANGED] not in (0, 1) or repair.get("metrics", metrics)[CHANGED] != metrics[CHANGED]
                 or metrics[EDIT_ERRORS] != 0
-                or metrics["vibeic__glitch_repair__fallback_edits"] != len(applied["edits"])
-                or _read(producer / "state_out.json")["metrics"][CHANGED] != 1
+                or _read(producer / "state_out.json")["metrics"][CHANGED] != metrics[CHANGED]
                 or not route["odb"] or route != _read(producer / "vibeic_rcxbeforerepair/state_in.json")):
             return None
     except (KeyError, TypeError, StopIteration):
@@ -125,8 +131,13 @@ def _reentry_work(project, window, work):
     pending = {key: work[key] for key in ("victims", "edits") if key in work}
     if (pending and (CHECK not in window or os.environ.get("VIBEIC_GLITCH_SHARDS"))
             and pending == _read(project / LEDGER_DIR_REL / "reentry_request.json")):
-        return {"applied": applied, **pending}
-    return {"applied": applied}
+        return {"applied": applied, **pending, **_carried(work)}
+    return {"applied": applied, **_carried(work)}
+
+
+def _carried(saved) -> dict:
+    """The nets that lost a spacing rule in any earlier request on this route: they ask for none again."""
+    return {key: saved[key] for key in ("spacing_dropped",) if saved.get(key)}
 
 
 def begin(project: Path, window: list[str]) -> None:
@@ -138,7 +149,7 @@ def begin(project: Path, window: list[str]) -> None:
     if request.is_file():
         saved = _read(request)
         if window and window[0] == PRODUCER:
-            work = {key: saved[key] for key in ("victims", "edits") if key in saved}
+            work = {**{key: saved[key] for key in ("victims", "edits") if key in saved}, **_carried(saved)}
         else:
             work = _reentry_work(project, window, saved)
         if work is None:
@@ -226,6 +237,8 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
             "final": bool(request.get("final")),
             "changed": (producer.get("native_metrics") or {}).get(CHANGED),
             "edit_errors": (producer.get("native_metrics") or {}).get(EDIT_ERRORS) or 0,
+            "spacing_dropped_before": list(request.get("spacing_dropped") or []),
+            "spacing_dropped": list((producer.get("native_metrics") or {}).get(SPACING_DROPPED) or []),
             "netlist_sha256": producer.get("power_netlist_sha256"),
             "corners": sorted(corners),
             "input_ports": sorted({port for c in corners.values() for port in c.get("input_drivers", {})}),
@@ -329,14 +342,16 @@ def _main_order(ledger):
 
 
 def _partial_progress(base: dict, now: dict) -> bool:
-    """A spacing pass the strict adoption rule rejected for one victim (worse, or newly unresolved)
-    but that lowers the total violations, with no new failing net and no other row worse. Its edits are
-    kept as the base of the next request, so that only the victims still failing go to the next
-    spacing attempt. It never becomes the adopted pass by this."""
+    """A spacing pass the strict adoption rule rejected for a victim (worse, new, or newly unresolved)
+    but that lowers the total violations, with no other row worse. A reroute changes neighbours, so new
+    victims are expected. Its edits are kept as the base of the next request: a victim still failing goes to
+    the next spacing attempt, a new one starts at the first. The total falls with every kept pass, so this
+    ends. It never becomes the adopted pass by this."""
     return (not now["final"] and not now["edit_errors"] and now["corners"] == base["corners"]
             and any(edit["method"] == "spacing" for edit in now["edits"])
+            # Without a failing victim there is nothing to go on from (its unresolved cases rejected it).
+            and now["excess_v"]
             and now["violations"] < base["violations"]
-            and now["excess_v"].keys() <= base["excess_v"].keys()
             and not [item for item in regressions(base, now) if not item.startswith(("victim ", "unresolved"))])
 
 
@@ -376,27 +391,45 @@ def _fallback(ledger, adopted, net, record):
     return None
 
 
-def _port_spacing(adopted, passes, only_failing=False):
-    """Replay one NDR per failing input, using the existing two spacing attempts. Past a kept pass
-    (_partial_progress) only a FAIL goes to the next attempt: a guard-band victim keeps the one it has."""
-    ports = {net for net, value in adopted["excess_v"].items() if value > 0 or not only_failing}
-    ports &= set(adopted.get("input_ports", []))
-    edits = list(adopted["edits"])
-    for net in sorted(ports):
-        previous = max((edit["attempt"] for item in passes for edit in item["edits"]
+def _dropped(item, net) -> bool:
+    return net.replace("\\", "") in {name.replace("\\", "") for name in item.get("spacing_dropped") or ()}
+
+
+def _spacing(adopted, passes, only_failing=False):
+    """(the adopted pass's edits that took effect, those edits with every failing victim one spacing attempt
+    further, the victims without an attempt left). An attempt of any pass counts, adopted or not. A rule
+    global routing dropped had no room: that attempt goes, and the victim asks for no wider one. Past a kept
+    pass (_partial_progress) a guard-band victim keeps the attempt it has; only a FAIL goes to the next."""
+    base = []
+    for edit in adopted["edits"]:
+        if edit["method"] == "spacing" and _dropped(adopted, edit["target"]):
+            if edit["attempt"] == 1:
+                continue
+            edit = {**edit, "attempt": edit["attempt"] - 1}
+        base.append(edit)
+    edits, spent = list(base), set()
+    for net, value in sorted(adopted["excess_v"].items()):
+        previous = max((SPACING_ATTEMPTS if _dropped(item, net) else edit["attempt"]
+                        for item in passes for edit in item["edits"]
                         if edit["method"] == "spacing" and edit["target"] == net), default=0)
-        if previous < 2:
+        if previous >= SPACING_ATTEMPTS or any(net in item.get("spacing_dropped_before", ()) for item in passes):
+            spent.add(net)
+        elif not previous or value > 0 or not only_failing:
             edits = [e for e in edits if not (e["method"] == "spacing" and e["target"] == net)]
             edits.append({"victim": net, "target": net, "method": "spacing", "attempt": previous + 1})
-    return edits
+    return base, edits, spent
 
 
 def _next_request(ledger, now, adopted=None):
     """The next request from the adopted pass (or from the pass whose spacing edits are kept, see
     _partial_progress), never one already measured.
 
-    Upsizing is main's search: every failing victim one rank above its adopted rank. A victim
-    whose last upsize gained under 10 % is first given its native edits (buffer, spacing, weaken,
+    Spacing comes first: every failing victim one extra track, then two where one was not enough. It
+    reopens only the victim's own net; an upsize moves cells and reopens every net on them, and hardly
+    lowers a peak that is a capacitor divider. A victim without a spacing attempt left is upsized.
+
+    Upsizing is main's search: every such victim one rank above its adopted rank. A victim
+    whose last upsize gained under 10 % is first given its native edits (buffer, weaken,
     at most two each); once those are used up it is upsized again. Before the loop would end with
     a victim still failing, main's own search order is tried from the baseline (_main_order)."""
     kept = adopted is not None
@@ -405,15 +438,15 @@ def _next_request(ledger, now, adopted=None):
         return None
     tried = {_request_key(item["victims_requested"], item["edits"]): item for item in ledger["passes"]}
     victims = dict(adopted["victims_requested"])
-    edits = list(adopted["edits"])
     stopped = ledger.get("upsizing_stopped", {})
-    spaced = _port_spacing(adopted, ledger["passes"], only_failing=kept)
+    edits, spaced, spent = _spacing(adopted, ledger["passes"], only_failing=kept)
     failing = sorted(adopted["excess_v"].keys() - set(adopted.get("input_ports", [])))
     upsize = {net: int(victims.get(net, 0)) + 1 for net in failing
               if net not in stopped or _fallback(ledger, adopted, net, record=False) is None}
-    request = {**victims, **upsize}
     if spaced != edits:
-        return {"victims": request, "edits": spaced}
+        return {"victims": {**victims, **{net: rank for net, rank in upsize.items() if net in spent}},
+                "edits": spaced}
+    request = {**victims, **upsize}
     measured = tried.get(_request_key(request, edits))
     if upsize and measured is None:
         return {"victims": request, **({"edits": edits} if edits else {})}
@@ -447,7 +480,7 @@ def _explain(project: Path, results: dict, text: str) -> None:
 def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     """The check ran in a window that does not contain the producer: a re-entry at the check row, or the
     sharded official merge. The loop above cannot re-run the producer from there, so the victims the check
-    failed (or left in its guard band) go one rank further; a later run that starts at the
+    failed (or left in its guard band) go one spacing attempt further, or one rank when none is left; a later run that starts at the
     producer keeps it (begin) and Vibeic.GlitchVictimRepair applies it. The row's verdict is unchanged. True when
     a request was written; a victim judged on a margin the repair may not chase writes none, as in the loop."""
     project = Path(project)
@@ -462,19 +495,26 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     now = measure(project, results, [CHECK], baseline or {})
     if now is None:
         return False
+    if baseline:  # begin() kept it only beside the published result of the producer that applied it
+        published = _read(project / "steps" / PRODUCER / "result.json").get("native_metrics") or {}
+        now["spacing_dropped"] = list(published.get(SPACING_DROPPED) or [])
+    now["spacing_dropped_before"] = list(saved.get("spacing_dropped") or [])
+    dropped = sorted({*now["spacing_dropped_before"], *(
+        edit["target"] for edit in now["edits"] if edit["method"] == "spacing" and _dropped(now, edit["target"]))})
+    kept = {"applied": applied, **({"spacing_dropped": dropped} if dropped else {})} if applied else {}
     if not now["excess_v"] or now["unrepairable"]:
-        if applied and saved != {"applied": applied}:
-            write_json(project / REQUEST_REL, {"applied": applied})
+        if applied and saved != kept:
+            write_json(project / REQUEST_REL, kept)
         return False
     victims = now["victims_requested"]
-    edits = _port_spacing(now, [now])
-    cells = now["excess_v"].keys() - set(now["input_ports"])
-    if not cells and edits == now["edits"]:
+    base, edits, spent = _spacing(now, [now])
+    cells = spent - set(now["input_ports"])
+    if not cells and edits == base:
         return False
     for net in sorted(cells):
         victims[net] = victims.get(net, 0) + 1
     request = {"victims": victims, **({"edits": edits} if edits else {})}
-    work = {**request, "applied": applied} if applied else request
+    work = {**request, **kept}
     if work != saved:
         write_json(project / REQUEST_REL, work)
     write_json(project / LEDGER_DIR_REL / "reentry_request.json", request)

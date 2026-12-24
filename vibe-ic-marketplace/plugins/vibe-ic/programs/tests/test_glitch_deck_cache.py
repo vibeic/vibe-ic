@@ -204,6 +204,11 @@ def test_first_official_and_final_rounds_never_read(tmp_path):
     assert cache_mod.for_project(project).read  # intermediate repair round
     request(project, {"victims": {"n1": 1}, "final": True})
     assert cache_mod.for_project(project) is None  # final judgement round: neither
+    edits = [{"victim": "n1", "target": "n1", "method": "spacing", "attempt": 1}]
+    request(project, {"victims": {}, "edits": edits})
+    assert cache_mod.for_project(project).read  # a round of spacing edits alone is a repair round too
+    request(project, {"victims": {}, "edits": edits, "final": True})
+    assert cache_mod.for_project(project) is None
     loop.begin(project, [loop.CHECK])  # a check-only (official) run without the loop
     assert cache_mod.for_project(project) is None
 
@@ -228,13 +233,15 @@ def test_a_cached_round_is_judged_and_the_loop_ends_only_on_a_fresh_check(tmp_pa
     loop.begin(tmp_path, rows)
     assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.6)], 0), rows)  # round 0: repair
     assert cache_mod.for_project(tmp_path).read
+    asked = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
+    assert asked["edits"] and not asked.get("final")
     # Round 1 reused decks and found no violation left: adopted on that evidence ...
     assert loop.after_check(tmp_path, _result(tmp_path, [], 120), rows)
     ledger_path = tmp_path / loop.LEDGER_DIR_REL / "ledger.json"
     trial = json.loads(ledger_path.read_text())
     assert trial["adopted"] == 1 and trial["passes"][1]["cache_hits"] == 120
-    # ... and since the loop would end there, one more round, final, with every deck simulated.
-    assert json.loads((tmp_path / cache_mod.REQUEST_REL).read_text()) == {"victims": {"n1": 1}, "final": True}
+    # ... and since the loop would end there, one more round of the same design, final, every deck simulated.
+    assert json.loads((tmp_path / cache_mod.REQUEST_REL).read_text()) == {**asked, "final": True}
     assert cache_mod.for_project(tmp_path) is None
     assert not loop.after_check(tmp_path, _result(tmp_path, [], 0), rows)  # the fresh check agrees: it ends
     assert not (tmp_path / cache_mod.CACHE_REL).exists()
@@ -254,7 +261,8 @@ def test_a_fresh_check_that_is_still_an_improvement_continues_from_the_fresh_res
     ledger = json.loads((tmp_path / loop.LEDGER_DIR_REL / "ledger.json").read_text())
     assert ledger["adopted"] == 2 and "continue from it" in ledger["passes"][2]["decision"]
     following = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
-    assert following["victims"] == {"n1": 2} and not following.get("final")
+    assert following == {"victims": {}, "edits": [
+        {"victim": "n1", "target": "n1", "method": "spacing", "attempt": 2}]}
 
 
 def test_a_fresh_check_worse_than_the_replaced_design_goes_back_to_it(tmp_path):
@@ -264,6 +272,7 @@ def test_a_fresh_check_worse_than_the_replaced_design_goes_back_to_it(tmp_path):
     rows = [loop.PRODUCER, loop.CHECK]
     loop.begin(tmp_path, rows)
     assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.45)], 0, netlist="base"), rows)
+    regressed = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
     assert loop.after_check(tmp_path, _result(tmp_path, [], 100, netlist="up1"), rows)
     assert loop.after_check(tmp_path, _result(tmp_path, [("n1", 1.7), ("n2", 1.6)], 0, netlist="up1"), rows)
     back = json.loads((tmp_path / cache_mod.REQUEST_REL).read_text())
@@ -275,7 +284,7 @@ def test_a_fresh_check_worse_than_the_replaced_design_goes_back_to_it(tmp_path):
     assert ledger["passes"][ledger["adopted"]]["excess_v"] == {"n1": pytest.approx(0.05)}
     assert ledger["passes"][ledger["adopted"]]["cache_hits"] == 0
     if again:  # whatever the search tries next starts from the baseline design, never the regressed one
-        assert json.loads((tmp_path / cache_mod.REQUEST_REL).read_text()).get("victims") != {"n1": 1}
+        assert json.loads((tmp_path / cache_mod.REQUEST_REL).read_text()) != regressed
 
 
 def test_a_last_round_with_cached_decks_is_never_the_published_one(tmp_path):

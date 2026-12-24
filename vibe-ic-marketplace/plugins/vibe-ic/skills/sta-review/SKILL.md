@@ -852,7 +852,13 @@ output stage) on a core net coupled to many neighbours or an input pad's core-si
 net is the first to fail at the fast corner (ff, -40 C, margin VDD - VIH about
 0.39 V on sky130): give such a net a 2x driver at implementation instead of
 waiting for Step 70. A Step 70 that runs without Step 63 in its window leaves the
-rank-1 request (`work/flow/glitch_repair_request.json`); re-enter from Step 63.
+next request (`work/flow/glitch_repair_request.json`); re-enter from Step 63.
+
+The loop asks for one extra routing track per victim first, for two where one was
+not enough, then for a stronger driver. When you write a request by hand, keep
+that order, and do not leave a victim out because its neighbour is spaced: the
+reroute changes neighbours. `vibeic__glitch_repair__spacing_dropped` names the
+nets that had no room for their rule; more spacing there cannot help.
 
 After a repair, read `glitch_linear_peaks.json` of the row before its simulations
 end: it names every net's linear peak over its margin on the new route. A reroute
