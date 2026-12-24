@@ -1872,14 +1872,29 @@ def test_a_candidate_deck_that_decided_nothing_does_not_void_the_decks_that_did(
     ([("probe", 90), ("probe", 900), ("probe", 90), ("aligned", 900)] + [("window", 900)] * 3, 0, 4, True),
     ([("probe", 90), ("aligned", 900)] + [("window", 900)] * 4, 0, 4, True),
     ([("probe", 90), ("aligned", 900), ("window", 900)] * 2, 2, 4, False),
-    ([("probe", 90), ("aligned", 900)] * 3, 2, 4, True)])
-@pytest.mark.parametrize("numerics", ["original", "REF-B"])
+    ([("probe", 90), ("aligned", 900)] * 3, 2, 4, True),
+    # a complete probe in which the pad did not switch, then the model's stopped one: the first is not the shorter
+    ([("probe", 900), ("probe", 90), ("aligned", 900)] + [("window", 900)] * 3, 0, 4, True),
+    ([("probe", 900), ("probe", 900), ("aligned", 900)] + [("window", 900)] * 3, 0, 4, True),
+    ([("probe", None), ("probe", 900), ("aligned", 900)] + [("window", 900)] * 3, 0, 4, False)])
+@pytest.mark.parametrize("numerics", ["original", "REF-B", "C2"])
 def test_a_deck_repeated_after_a_waveform_counts_as_a_given_up_circuit(passes, holds, samples, repeated, numerics):
     """The decks after it took their shifts from the library model, with no mark of their own."""
-    prefix = "reference_" if numerics == "REF-B" and samples else ""
-    result = {"numerics": numerics, **({"hold_scenarios": [{}] * holds} if holds else {}),
+    prefix = "candidate_" if numerics == "C2" else "reference_" if numerics == "REF-B" and samples else ""
+    result = {"numerics": numerics, "shifts": {"a": 0.0, "b": 0.0}, **({"hold_scenarios": [{}] * holds} if holds else {}),
               **({"standard_b": {"samples": [{}] * samples}} if samples else {}),
               "passes": [{"attempt": prefix + a, "retry": False, "reused_probe": False, "rows": rows} for a, rows in passes]}
+    assert glitch.pad_circuit_given_up(result) == repeated
+
+
+@pytest.mark.parametrize("shifts, samples, first, repeated", [
+    ({"a": 0.0, "b": 0.0}, 4, 90, False), ({"a": 0.0, "b": 0.0}, 4, None, False),
+    ({"a": 0.0}, 4, 90, True), ({"a": 0.0}, 4, None, True),  # one aggressor: its probe is never stopped early
+    ({"a": 0.0, "b": 0.0}, 0, 90, True), ({"a": 0.0, "b": 0.0}, 0, None, True)])
+def test_a_second_candidate_probe_is_a_repeat_unless_the_first_was_stopped(shifts, samples, first, repeated):
+    result = {"numerics": "C2", "shifts": shifts, **({"standard_b": {"samples": [{}] * samples}} if samples else {}),
+              "passes": [{"attempt": attempt, "retry": False, "reused_probe": False, "rows": rows}
+                         for attempt, rows in (("candidate_probe", first), ("candidate_probe", 900), ("candidate_aligned", 900))]}
     assert glitch.pad_circuit_given_up(result) == repeated
 
 
