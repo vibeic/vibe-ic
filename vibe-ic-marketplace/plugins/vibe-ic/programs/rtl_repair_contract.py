@@ -639,6 +639,131 @@ def _matrix_compiler(*roots: Optional[Path]) -> Optional[str]:
     return None
 
 
+def _matrix_docker() -> str:
+    launcher = shutil.which("docker")
+    if not launcher or not Path(launcher).is_absolute():
+        raise ValueError("selected native runtime requires a protected docker executable")
+    return str(_protected_compiler(Path(launcher),
+               tuple(p.resolve() for p in (Path.home(), _vtmp.root(), Path("/tmp"),
+                                            Path("/var/tmp"), Path("/dev/shm")))))
+
+
+def _matrix_runtime_selection(run_root: Optional[Path], timeout: int) -> Tuple[Optional[str], Optional[str]]:
+    """Use operator-selected native runtime, never a candidate-provided image."""
+    if os.environ.get("VIBEIC_CHALLENGE_BACKEND") == "host":
+        return None, None
+    container = os.environ.get("VIBEIC_EDA_CONTAINER", "").strip()
+    if not container and run_root is not None:
+        config_path = Path(run_root).resolve() / ".bench_config.json"
+        if config_path.is_symlink():
+            return None, "recorded native runtime configuration is a symlink"
+        if config_path.is_file():
+            try:
+                config = json.loads(config_path.read_text())
+                container = str(config.get("tool_container") or "").strip()
+            except (OSError, ValueError, AttributeError) as exc:
+                return None, f"native runtime configuration is unreadable: {exc}"
+    configured = (os.environ.get("VIBEIC_EDA_IMAGE", "").strip()
+                  or os.environ.get("IIC_EDA_IMAGE", "").strip())
+    if not container and not configured:
+        return None, None
+    try:
+        docker = _matrix_docker()
+    except (OSError, ValueError, RuntimeError) as exc:
+        return None, str(exc)
+
+    def inspect(args: List[str]) -> str:
+        out = subprocess.run([docker, *args], capture_output=True, text=True,
+                             timeout=min(max(timeout, 1), 30))
+        image = out.stdout.strip()
+        if out.returncode or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            raise ValueError(out.stderr.strip() or "selected image identity is unavailable")
+        return image
+    try:
+        image = inspect(["inspect", "--format", "{{.Image}}", container]) if container else None
+        expected = inspect(["image", "inspect", "--format", "{{.Id}}", configured]) if configured else None
+        if image and expected and image != expected:
+            return None, "selected container and requested EDA image identities differ"
+        return image or expected, None
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+
+
+def _matrix_in_native_image(candidate_path: Path, candidate_source: str, top: str,
+                            declaration: Any, original_source: Any, timeout: int,
+                            image: str, report: Dict[str, Any]) -> Dict[str, Any]:
+    """Replay the existing protected compiler check inside an immutable image.
+
+    Only frozen input and the four trusted Python modules are mounted, read-only;
+    no project, scorer, host PATH or candidate-controlled executable is exposed.
+    """
+    def unavailable(message: str) -> Dict[str, Any]:
+        report["verdict"] = "NOT_MEASURED"
+        report["findings"].append({"code": "TOOL_UNAVAILABLE", "message": message})
+        return report
+    import librelane_contract as launch
+    try:
+        docker = _matrix_docker()
+    except (OSError, ValueError, RuntimeError) as exc:
+        return unavailable(str(exc))
+    base = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory(prefix="rtl_matrix_native_") as td:
+        root = Path(td)
+        frozen = root / "candidate.sv"
+        frozen.write_text(candidate_source)
+        request = root / "request.json"
+        request.write_text(json.dumps({"top": top, "declaration": declaration,
+                                       "original_source": original_source, "timeout": timeout}))
+        modules = []
+        for name in ("rtl_repair_contract.py", "vibeic_temp.py", "_progress_run.py", "_watchdog.py"):
+            modules += ["-v", f"{base / name}:/proof/{name}:ro"]
+        script = (
+            "import json,sys; from pathlib import Path; sys.path.insert(0,'/proof'); "
+            "import rtl_repair_contract as r; q=json.loads(Path('/input/request.json').read_text()); "
+            "print(json.dumps(r.run_elaboration_matrix(Path('/input/candidate.sv'), "
+            "q['top'],q['declaration'],original_source=q['original_source'],"
+            "timeout=q['timeout'],_inside_selected_runtime=True)))"
+        )
+        command = [docker, "run", "--rm", "--pull=never", "--user",
+                   f"{os.getuid()}:{os.getgid()}", "--cpus=2", "--memory=2g",
+                   "--pids-limit=128", "--network=none", "--read-only",
+                   "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                   "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+                   "-e", "VIBEIC_TMP=/tmp/vibeic-matrix", "-e", "PYTHONDONTWRITEBYTECODE=1",
+                   *modules, "-v", f"{frozen}:/input/candidate.sv:ro",
+                   "-v", f"{request}:/input/request.json:ro",
+                   image, "--skip", "python3", "-c", script]
+        try:
+            command = launch._image_tool_argv(command, image=image)
+            completed = _pr.run(command, capture_output=True, text=True,
+                                hard_ceiling_s=float(max(timeout, 1)*max(len(_matrix_rows(declaration)), 1)+30))
+        except (OSError, subprocess.SubprocessError, _pr.Stalled, launch.Refusal) as exc:
+            return unavailable(str(exc))
+        report["native_runtime"] = {"image_id": image, "command": command,
+                                    "returncode": completed.returncode,
+                                    "stdout": completed.stdout, "stderr": completed.stderr}
+        if completed.returncode:
+            return unavailable((completed.stderr or completed.stdout or "native execution failed")[-1200:])
+        try:
+            native = json.loads(completed.stdout)
+            if native["schema"] != SCHEMA_MATRIX or native["verdict"] not in ("PASS", "FAIL", "REFUSED", "NOT_MEASURED"):
+                raise ValueError("invalid native matrix response")
+            if native["verdict"] == "PASS" and (len(native["configurations"]) != len(_matrix_rows(declaration))
+                    or any(row.get("candidate_sha256") != sha256_text(candidate_source)
+                           or row.get("returncode") != 0 or not row.get("compiler_sha256")
+                           for row in native["configurations"])):
+                raise ValueError("incomplete native compiler evidence")
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            return unavailable(str(exc))
+        if (sha256_text(candidate_path.read_text(errors="replace")) != sha256_text(candidate_source)
+                or sha256_text(frozen.read_text(errors="replace")) != sha256_text(candidate_source)):
+            report["verdict"] = "REFUSED"
+            report["findings"].append({"code": "CANDIDATE_CHANGED_DURING_EXECUTION"})
+            return report
+        native["native_runtime"] = report["native_runtime"]
+        return native
+
+
 def run_elaboration_matrix(
     candidate_path: Path,
     top: str,
@@ -648,6 +773,7 @@ def run_elaboration_matrix(
     timeout: int = 30,
     runtime_root: Optional[Path] = None,
     run_root: Optional[Path] = None,
+    _inside_selected_runtime: bool = False,
 ) -> Dict[str, Any]:
     candidate_path = Path(candidate_path).resolve()
     candidate_source = candidate_path.read_text(errors="replace")
@@ -669,6 +795,16 @@ def run_elaboration_matrix(
         # A deleted supported branch is a candidate finding. Keep the declared
         # matrix rows visible, but do not pretend to have run invalid evidence.
         return report
+    if not _inside_selected_runtime:
+        image, error = _matrix_runtime_selection(run_root, timeout)
+        if error:
+            report["verdict"] = "NOT_MEASURED"
+            report["findings"].append({"code": "TOOL_UNAVAILABLE", "message": error})
+            return report
+        if image:
+            return _matrix_in_native_image(candidate_path, candidate_source, top,
+                                           declaration, original_source, timeout, image, report)
+
     def refuse_compiler(exc: Exception) -> Dict[str, Any]:
         report["verdict"] = "REFUSED"
         report["findings"].append({"code": "COMPILER_IDENTITY_UNTRUSTED", "message": str(exc)})
