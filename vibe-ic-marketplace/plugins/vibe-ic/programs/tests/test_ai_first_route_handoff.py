@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -91,6 +92,10 @@ def _typed_d1_runner(calls):
         calls.append(argv)
         if argv[argv.index("--exit-step") + 1] != "D1":
             return SimpleNamespace(returncode=1, stdout="", stderr="")
+        # A real runner needs several milliseconds to start. File times advance
+        # once per kernel tick (at most 10 ms), so an instant in-process write
+        # can be stamped before the invocation's start time.
+        time.sleep(0.02)
         project = Path(argv[2])
         generated_docs = project / "phase1" / "generated_docs"
         generated_docs.mkdir(parents=True, exist_ok=True)
@@ -109,6 +114,19 @@ def _typed_d1_runner(calls):
         report_path.write_text(json.dumps(report, sort_keys=True))
         return SimpleNamespace(returncode=1, stdout="", stderr="")
     return run
+
+
+def test_typed_d1_runner_report_is_never_stamped_before_its_start(tmp_path):
+    runner = _typed_d1_runner([])
+    argv = ["python", "runner", str(tmp_path), "--exit-step", "D1"]
+    report = path_layout.report_path(tmp_path, "phase1_one_shot.json")
+    early = []
+    for _ in range(50):
+        started_ns = time.time_ns()
+        runner(argv)
+        written = report.stat()
+        early.append(min(written.st_mtime_ns, written.st_ctime_ns) < started_ns)
+    assert not any(early)
 
 
 def _record_canonical_frontdoor(monkeypatch, calls):
