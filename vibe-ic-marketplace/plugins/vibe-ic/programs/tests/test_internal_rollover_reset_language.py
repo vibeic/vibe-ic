@@ -25,3 +25,27 @@ def test_explicit_self_rollover_not_external_reset(text):
 ])
 def test_actual_or_ambiguous_reset_requirement_not_dropped(text):
     assert cov._has_reset(text)
+
+
+ROLLOVER = "When count reaches 9, count is reset to 0."
+
+
+def test_rollover_alone_lists_no_reset():
+    assert not [i for i in cov.extract_checklist(ROLLOVER) if i.kind == "reset"]
+
+
+@pytest.mark.parametrize("text", [
+    "The module has input rst_n. rst_n is active low and asynchronous. " + ROLLOVER,
+    "The arst_n input clears all registers. " + ROLLOVER,
+    "init_n is active low and asynchronous. " + ROLLOVER,
+    "When count reaches 9 or rst_n is low, count is reset to 0.",
+    "When count reaches 9 or areset is high, count is reset to 0.",
+    "When count reaches 9 or the button is pressed, count is reset to 0.",
+])
+def test_design_with_a_reset_port_keeps_its_reset_item(text):
+    assert [i for i in cov.extract_checklist(text) if i.kind == "reset"]
+
+
+def test_reset_port_named_only_in_the_initial_state_clause_counts():
+    assert not cov._has_reset(ROLLOVER)
+    assert cov._has_reset(ROLLOVER, "rst_n is low before operation. " + ROLLOVER)

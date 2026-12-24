@@ -1462,7 +1462,23 @@ def _mention_present_unnegated(text: str, keyword_re: str,
     return False
 
 
-def _has_reset(text: str) -> bool:
+_ROLLOVER_RE = re.compile(
+    r"(\b(?:when|if|once)\s+(?:the\s+)?(?P<counter>[A-Za-z_]\w*)\s+reaches?\b"
+    r"(?:(?!\b(?:or|and|while|unless)\b)[^.;,\n])+,\s*(?:the\s+)?(?P=counter)\s+(?:is\s+)?)"
+    r"reset(?=\s+to\b)", re.I)
+_RESET_QUALIFIER_RE = re.compile(r"\basync|\bactive[- ](?:low|high)\b", re.I)
+
+
+def _has_reset(text: str, spec_text: Optional[str] = None) -> bool:
+    # "When count reaches 9, count is reset to 0" is a rollover of the counter,
+    # not a reset input. Read the verb so only when nothing else in the whole
+    # specification names or describes a reset port.
+    masked = _ROLLOVER_RE.sub(r"\1cleared", text)
+    if masked != text:
+        whole = _ROLLOVER_RE.sub(r"\1cleared", text if spec_text is None else spec_text)
+        if not (_RESET_QUALIFIER_RE.search(whole) or any(
+                _is_reset_port_name(n) for n in re.findall(r"[A-Za-z_]\w*", whole))):
+            text = masked
     # #743: only an UN-negated reset mention derives the reset requirement.
     return _mention_present_unnegated(text, r"\breset\b|\brst\b|\bpor\b")
 
@@ -1917,7 +1933,7 @@ def extract_checklist(spec_text: str) -> List[ChecklistItem]:
             kind="initial_state", requirement="initial state before operation: " + clause,
             evidence=clause))
         reset_text = reset_text.replace(clause, "")
-    if _has_reset(reset_text):
+    if _has_reset(reset_text, spec_text):
         mode, polarity = _detect_reset_mode_polarity(reset_text)
         qual = " ".join(x for x in (polarity, mode) if x) or "reset"
         items.append(ChecklistItem(
