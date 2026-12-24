@@ -87,8 +87,8 @@ set path [odb::dbWirePath]
 set step [odb::dbWirePathShape]
 foreach net [$block getNets] {
     if { [$net getSigType] in {POWER GROUND} } { continue }
-    puts $out "NET\t[$net getId]\t[$net getName]\t[llength [$net getSWires]]\t[$net getSigType]"
     set wire [$net getWire]
+    puts $out "NET\t[$net getId]\t[$net getName]\t[llength [$net getSWires]]\t[$net getSigType]\t[expr {$wire ne "NULL"}]"
     if { $wire ne "NULL" } {
         set walk [odb::dbWirePathItr]
         $walk begin $wire
