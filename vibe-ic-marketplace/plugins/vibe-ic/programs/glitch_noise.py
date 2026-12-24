@@ -5450,6 +5450,30 @@ def deck_includes(text, directory):
     return f"{found[1]}.include {files[0]}\n.include {files[1]}\n{rest}"
 
 
+def ordered_cell_sources(sources):
+    """The cell SPICE files in an order set by their content. A PDK lists them in file-system order, which differs
+    between hosts, and one circuit then gives another deck text. Kept as listed when the order can matter: a cell
+    defined twice (the first one counts), or anything but comments outside the cells."""
+    order, seen = [], set()
+    for source in sources:
+        cells, inside = [], False
+        for statement in _spice_statements(Path(source).read_text(errors="replace")):
+            words = statement[0].split()
+            head = words[0].lower() if words else ""
+            if head == ".subckt" and len(words) > 1 and not inside:
+                cells.append(words[1].lower())
+                inside = True
+            elif head == ".ends":
+                inside = False
+            elif not inside and head and not head.startswith("*"):
+                return list(sources)
+        if not cells or inside or len(set(cells)) != len(cells) or seen & set(cells):
+            return list(sources)
+        seen |= set(cells)
+        order.append((min(cells), source))
+    return [source for _, source in sorted(order, key=lambda item: item[0])]
+
+
 def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
     """Folded PDK cell subcircuits and the corner's device models (the step-30 helpers)."""
     from path_spice_tool import device_names, fold_subckts, model_file, subckt_ports
@@ -5457,7 +5481,7 @@ def spice_views(libs, cell_sources, tech_dir, power, ground, directory):
     for lib in libs:
         for name, volts in lib["supplies"].items():
             voltages.setdefault(name, volts)
-    cells = fold_subckts([Path(p) for p in cell_sources], voltages, power, ground,
+    cells = fold_subckts([Path(p) for p in ordered_cell_sources(cell_sources)], voltages, power, ground,
                          Path(directory) / "cells_folded.spice")
     text = Path(cells["path"]).read_text()
     models = model_file(Path(tech_dir), str(tech_dir), "ngspice", Path(libs[0]["path"]).name,

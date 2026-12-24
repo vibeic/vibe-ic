@@ -192,6 +192,21 @@ def test_the_store_needs_a_named_folder_and_a_final_round_does_not_use_it(tmp_pa
     assert cache_mod.named(tmp_path) is None
 
 
+def test_the_order_a_host_lists_the_cell_files_in_does_not_change_the_decks(tmp_path):
+    bodies = {"b.spice": "* b\n.subckt bb A VDD\nR1 A VDD 1\n.ends\n", "a.spice": ".subckt zz A VDD\nR1 A VDD 2\n.ends\n",
+              "c.spice": ".subckt aa A VDD\n.param x=1\nR1 A VDD 3\n.ends aa\n\n.subckt cc A VDD\n+ B\n.ends\n"}
+    for name, text in bodies.items():
+        (tmp_path / name).write_text(text)
+    files = [tmp_path / name for name in bodies]
+    expected = [tmp_path / name for name in ("c.spice", "b.spice", "a.spice")]
+    assert all(glitch.ordered_cell_sources(order) == expected for order in itertools.permutations(files))
+    for extra in (".subckt BB A VDD\n.ends\n",  # defined twice: the first one counts
+                  ".param w=1\n.subckt dd A VDD\n.ends\n", "* no cell\n", ".subckt dd A VDD\n"):
+        (tmp_path / "d.spice").write_text(extra)
+        listed = [*files, tmp_path / "d.spice"]
+        assert glitch.ordered_cell_sources(listed) == listed
+
+
 PLACES = ("deck", "SPICE_USERINIT_DIR", "cwd", "HOME", "USERPROFILE")  # ngspice's search order
 
 
