@@ -154,15 +154,41 @@ def native_lint(project, top_name=None, container=None):
     files = list(silicon_rtl_selection(owner._pl.rtl_dir(project)))
     metrics, outputs, runs = {}, [], []
     measured_inputs = None
+    measured_paths = []
     status, detail, code = "NOT_MEASURED", "No RTL input for native lint.", None
     top = None
     if files:
         detail = "Native lint cannot resolve the selected RTL top."
-        from flow_config import resolve_rtl_inputs, parameter_args
+        from flow_config import resolve_rtl_inputs, parameter_args, NativeRTLCompileRejection
+        # Capture the actual source tree before native hierarchy resolution.
+        # A completed compiler diagnostic can justify a native FAIL for this
+        # gate, but cannot stand in for the unrun Verilator/hygiene tools.
+        measured_paths = [p for p in owner._pl.rtl_dir(project).rglob("*") if p.is_file()]
+        try:
+            before = bound_files(project, measured_paths)
+        except (OSError, ValueError):
+            before = None
+        t0 = time.monotonic()
         try:
             # The top is resolved by the same runtime that lints the files.
             files, top, parameters = (resolve_rtl_inputs(project, container)
                                       if container else resolve_rtl_inputs(project))
+        except NativeRTLCompileRejection as exc:
+            detail = str(exc)
+            try:
+                current = bound_files(project, [p for p in owner._pl.rtl_dir(project).rglob("*") if p.is_file()])
+            except (OSError, ValueError):
+                current = None
+            if before and current == before:
+                measured_inputs = before
+                code = exc.evidence["exit_code"]
+                status = "FAIL"
+                evidence_path = output / "native-yosys-top-rejection.json"
+                evidence_path.write_text(json.dumps({**exc.evidence, "measured_inputs": before}, indent=2) + "\n")
+                outputs.append(str(evidence_path))
+                runs.append({"name": "Yosys.AuthoredTop", "ran": True, "exit_code": code,
+                             "status": "FAIL", "tool_seconds": time.monotonic()-t0,
+                             "source_diagnostics": exc.evidence["source_diagnostics"]})
         except FileNotFoundError as exc:
             detail = str(exc)
     if files and top:
@@ -256,7 +282,7 @@ def native_lint(project, top_name=None, container=None):
             detail += f" Selected container: {container}."
     report_path = output / "native_lint.json"
     try:
-        if measured_inputs != bound_files(project, measured_paths if files and top else []):
+        if measured_inputs != bound_files(project, measured_paths):
             measured_inputs = None
         artifacts = bound_files(project, outputs)
     except (OSError, ValueError):
@@ -584,10 +610,10 @@ def native_diagnostics(process, argv, project, require_phase2=True, *, parser, a
     try:
         options = parser.parse_args(argv[argv_start:])
     except (Exception, SystemExit):
-        return {"status": "NOT_MEASURED", "reason": "Could not parse the invoked runner arguments.",
+        return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED", "reason": "Could not parse the invoked runner arguments.",
                 "argv": argv, "rc": process.rc}
     if options.known_fails is not None or diagnostic_path(project):
-        return {"status": "NOT_MEASURED", "reason": "No diagnostic engine report was supplied.",
+        return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED", "reason": "No diagnostic engine report was supplied.",
                 "argv": argv, "rc": process.rc}
     engine_path = Path(project) / "reports/flow_engine.json"
     if engine_path.is_file():
@@ -597,7 +623,7 @@ def native_diagnostics(process, argv, project, require_phase2=True, *, parser, a
             engine = {}
         rows = engine.get("steps") if isinstance(engine, dict) else None
         if not isinstance(rows, list) or not rows:
-            return {"status": "NOT_MEASURED", "reason": "The native engine reported no tool results.",
+            return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED", "reason": "The native engine reported no tool results.",
                     "argv": argv, "rc": process.rc}
         diagnostic = diagnostic_report(engine)
         statuses = ([acceptance_status(row, diagnostic=True) for row in rows if isinstance(row, dict)]
@@ -609,7 +635,7 @@ def native_diagnostics(process, argv, project, require_phase2=True, *, parser, a
     name = "phase2_one_shot.json" if require_phase2 else "phase1_one_shot.json"
     path = Path(project) / "reports/orchestrator" / name
     if not path.is_file():
-        return {"status": "NOT_MEASURED", "reason": "The native owner produced no report.",
+        return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED", "reason": "The native owner produced no report.",
                 "argv": argv, "rc": process.rc}
     try:
         report = json.loads(path.read_text())
@@ -617,7 +643,7 @@ def native_diagnostics(process, argv, project, require_phase2=True, *, parser, a
         report = {}
     rows = report.get("steps") if isinstance(report, dict) else None
     if not isinstance(rows, list) or not rows:
-        return {"status": "NOT_MEASURED", "reason": "The native owner reported no tool results.",
+        return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED", "reason": "The native owner reported no tool results.",
                 "argv": argv, "rc": process.rc}
     return {"status": "REPORTS_AVAILABLE", "fresh_reports": [name],
             "argv": argv, "rc": process.rc, "native_verdict": report.get("verdict", "NOT_MEASURED")}

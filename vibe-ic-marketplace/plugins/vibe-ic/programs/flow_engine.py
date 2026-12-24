@@ -25,7 +25,7 @@ import vibeic_temp
 from flow_engine_timing import timing_summary
 from _progress_run import Stalled
 from flow_engine_evidence import (
-    acceptance_status, bound_files, diagnostic_path, diagnostic_report, diagnostic_row, diagnostic_rows, evidence_summary,
+    acceptance_status, bound_files, capture_report_bindings, validate_report_publication, diagnostic_path, diagnostic_report, diagnostic_row, diagnostic_rows, evidence_summary,
     milestone_readiness, rtl_inputs,
 )
 
@@ -1774,11 +1774,27 @@ def run(project: Path | str, *, table: dict | None = None, route: dict | None = 
                                    destination=project / "reports/native") as work:
             try:
                 result = _run(project, table=table, route=route,
-                              from_name=from_name, to_name=to_name, pdk=pdk, registered=registered)
+                              from_name=from_name, to_name=to_name, pdk=pdk, registered=registered,
+                              report_execution=work)
             finally:
                 if work.publish() is not None:
                     vibeic_temp.relocate_project(project, work.mapping)
-            return vibeic_temp.relocate(result, work.mapping)
+            result = vibeic_temp.relocate(result, work.mapping)
+            # A report may have been changed or omitted during publication.
+            # Never rebind by hashing whatever now exists: compare to the
+            # pre-publication receipt and remove only the invalid authority.
+            failures = validate_report_publication(project, (row for row in result["steps"]
+                if row["name"] in result["selected_names"]))
+            if failures:
+                notes = dict(failures)
+                for row in result["steps"]:
+                    if row["name"] not in notes:
+                        continue
+                    row.pop("gate_evidence", None)
+                    row["gate_evidence_error"] = notes[row["name"]]
+                    write_json(project / "steps" / row["name"] / "result.json", row)
+                write_json(project / "reports/flow_engine.json", result)
+            return result
     finally:
         if lock is not None:
             lock.release()
@@ -1794,7 +1810,8 @@ class ConcurrentRunRefused(RuntimeError):
 
 def _run(project: Path | str, *, table: dict | None = None, route: dict | None = None,
         from_name: str | None = None, to_name: str | None = None,
-        pdk: str | None = None, registered: dict | None = None) -> dict:
+        pdk: str | None = None, registered: dict | None = None,
+        report_execution=None) -> dict:
     project = Path(project).resolve()
     memory_budget_stop()  # kills before this run belong to no row of it
     table = table or read_json(TABLE)
@@ -1983,17 +2000,19 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                     prior = context["previous"].get("gate_evidence", {})
                     measured_rtl = prior.get("rtl")
                     inherited = prior.get("reports", {})
-                artifacts = bound_files(project, result["reports"])
+                artifacts, source_artifacts, custody = capture_report_bindings(
+                    project, result["reports"], report_execution)
                 if (measured_rtl is not None and measured_rtl == current_rtl
                         and all(artifacts.get(path) == digest for path, digest in inherited.items())
                         and (native.measured_inputs is None or all(
                             current_rtl.get(path) == digest
                             for path, digest in native.measured_inputs.items()))
                         and (native.measured_reports is None or all(
-                            artifacts.get(path) == digest
+                            source_artifacts.get(path) == digest
                             for path, digest in native.measured_reports.items()))):
                     result["gate_evidence"] = {"rtl": measured_rtl, "reports": artifacts,
-                                               "tool_inputs": native.measured_inputs}
+                                               "tool_inputs": native.measured_inputs,
+                                               **({"report_publication": custody} if custody is not None else {})}
             except (OSError, ValueError, TypeError):
                 pass  # Keep the native result; no unbound row can authorize export.
         result_path = step_root / row["name"] / "result.json"

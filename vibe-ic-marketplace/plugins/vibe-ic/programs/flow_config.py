@@ -283,6 +283,36 @@ def _load(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+class NativeRTLCompileRejection(FileNotFoundError):
+    """A completed native compiler rejected an identified source location."""
+    def __init__(self, evidence):
+        self.evidence = evidence
+        first = evidence["source_diagnostics"][0]
+        super().__init__(f"Native Yosys rejected authored RTL: {first['source']}:{first['line']}: {first['message']}")
+
+
+def _source_compile_diagnostics(rtl, completed):
+    # Do not infer a design defect from a generic child exit, tool absence,
+    # timeout, or daemon error. Yosys's location-bearing frontend diagnostic
+    # is attributable to an admitted input file even when no top was produced.
+    if completed.returncode != 1:
+        return []
+    sources = {str(path.resolve()): path.resolve() for path in rtl}
+    diagnostics = []
+    for line in completed.stderr.splitlines():
+        match = re.fullmatch(r"(.+):(\d+): ERROR: (.+)", line.strip())
+        if not match:
+            continue
+        source, line_number, message = match.groups()
+        if source not in sources:
+            continue
+        number = int(line_number)
+        if not 1 <= number <= len(sources[source].read_text(errors="replace").splitlines()):
+            continue
+        diagnostics.append({"source": source, "line": number, "message": message})
+    return diagnostics
+
+
 def _authored_rtl_top(rtl: list[Path], container: str | None = None) -> str:
     """Return the unique root selected by native Yosys hierarchy analysis.
 
@@ -326,6 +356,12 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None) -> str:
             raise FileNotFoundError("Native Yosys top resolution is unavailable in the "
                                     f"selected container {selected}: "
                                     + completed.stderr.strip()[-600:])
+        diagnostics = _source_compile_diagnostics(rtl, completed)
+        if diagnostics:
+            raise NativeRTLCompileRejection({
+                "tool": "yosys", "argv": command, "exit_code": completed.returncode,
+                "stdout": completed.stdout, "stderr": completed.stderr,
+                "source_diagnostics": diagnostics})
         if completed.returncode or not (in_container or output.is_file()):
             detail = (completed.stderr or completed.stdout).strip()[-1200:]
             raise FileNotFoundError("Native Yosys could not resolve the RTL-authored top"

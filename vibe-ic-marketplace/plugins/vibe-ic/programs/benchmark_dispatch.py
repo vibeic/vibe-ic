@@ -7366,33 +7366,51 @@ def _retained_program_rtl_reason(project: Path, route_task: dict,
 
 def _current_program_produced_rtl(project: Path, invocation: dict | None,
                                   *, require_generator: bool = True) -> bool:
-    """Only the current bound authoring row can attest a Program emission."""
-    import flow_phase_attribution as fpa
+    """Attest only Program authorship, never the later acceptance gate.
+
+    A real authoring emission must remain reviewable when a later required
+    native measurement is missing or fails. The separate complete-window
+    acceptance validator still requires ALL current native gate evidence.
+    """
+    from flow_engine_evidence import bound_files, rtl_inputs
 
     if not invocation:
         return False
     try:
-        window = _read_json_regular(project / "reports/flow_engine.json")
-        if not any(step.get("name") == "rtl_output" and step.get("status") == "PASS"
-                   and step.get("reused") is not True
-                   for row in window["steps"] if row["name"] == "rtl_authoring"
-                   for step in row["native_steps"]):
+        expected = _require_current_native_gate_evidence(project, invocation)
+        rows = _complete_native_window_rows(project)
+        authoring = [row for row in rows if row.get("name") == "rtl_authoring"]
+        if len(authoring) != 1 or authoring[0].get("status") != "PASS":
+            return False
+        row = authoring[0]
+        emitted = [step for step in row.get("native_steps", [])
+                   if step.get("name") == "rtl_output" and step.get("status") == "PASS"
+                   and step.get("ran") is True and step.get("reused") is not True]
+        if len(emitted) != 1:
+            return False
+        current = rtl_inputs(project)
+        evidence = row["gate_evidence"]
+        references = {Path(p).relative_to(project).as_posix() for p in row["reports"]}
+        if (not current or evidence.get("rtl") != current
+                or references != evidence["reports"].keys()
+                or bound_files(project, evidence["reports"]) != evidence["reports"]
+                or expected["rtl_sha256"] != _sha256_text(_candidate_text(_rtl_files(project)))):
             return False
         if require_generator:
-            # OwnerSession's displayed source may come from the author's
-            # sidecar. Only the invocation-bound native owner's generator
-            # result can attest that an executable producer actually ran.
-            owner = _read_json_regular(project / "reports/orchestrator/phase2_one_shot.json")
-            if not any(row.get("name") == "rtl_gen" and row.get("status") == "PASS"
-                       and isinstance(row.get("extras", {}).get("deterministic_generator"), str)
-                       and row["extras"]["deterministic_generator"]
-                       for row in owner["steps"]):
+            owner_path = project / "reports/orchestrator/phase2_one_shot.json"
+            owner = _read_json_regular(owner_path)
+            generated = [item["extras"]["deterministic_generator"]
+                         for item in owner["steps"]
+                         if item.get("name") == "rtl_gen" and item.get("status") == "PASS"
+                         and isinstance(item.get("extras", {}).get("deterministic_generator"), str)
+                         and item["extras"]["deterministic_generator"]]
+            source = emitted[0].get("source") or {}
+            author = source.get("author") or {}
+            if (len(generated) != 1 or author.get("kind") != "PROGRAM"
+                    or author.get("program") != generated[0]
+                    or source.get("record") != str(owner_path)):
                 return False
-        task = {"project": str(project),
-                "rtl_sha256": invocation["native_gate_evidence"]["rtl_sha256"],
-                "program_verification": {"runner_invocation": invocation}}
-        phases = {"phase3_verifying": fpa.phase3_verifying(*fpa.step_report(project))}
-        return _current_native_gate_reason(task, {"phases": phases}) is None
+        return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -9790,7 +9808,33 @@ def _apply_review_correction(run_p: Path, request_path: Path) -> None:
         _correction_path(raw_test.get("path") or "", run_p)
         challenge, reasons = _challenge_from_review(task, review, prompt_text)
         if reasons or not challenge:
-            raise ValueError("REVIEW_CORRECTION_REFUSED: " + "; ".join(reasons))
+            # A submitted test rejected solely for documentary metadata has
+            # never become a contracted executable proof. Preserve its bytes
+            # and rejection, but require a completely new review/test. This is
+            # NOT a way to retire an admitted, measured or failing challenge.
+            metadata_rejections = {
+                "verification_test.rationale must explain the test in at least 80 characters",
+                "verification_test.expected_behavior must state the checked behavior",
+                "verification_test needs prompt-bound evidence",
+            }
+            retry = request.get("retry_uncontracted_metadata") is True
+            if (not retry or challenge is not None or not reasons
+                    or not set(reasons) <= metadata_rejections
+                    or Path(raw_test["path"]).resolve() != challenge_path
+                    or not challenge_path.is_file()):
+                raise ValueError("REVIEW_CORRECTION_REFUSED: " + "; ".join(reasons))
+            if transition is None:
+                admission, _ = _correction_object(
+                    _correction_path(run_p / _ACCEPTANCE_REPORT, run_p))
+                matches = [item for item in admission.get("review_outcomes", [])
+                           if isinstance(item, dict) and item.get("id") == pid]
+                if (len(matches) != 1 or matches[0].get("status") != "REJECTED"
+                        or matches[0].get("review_path") != str(review_path)
+                        or matches[0].get("verified_challenge") is not None
+                        or matches[0].get("challenge_result") is not None
+                        or set(matches[0].get("reasons") or []) != set(reasons)):
+                    raise ValueError("REVIEW_CORRECTION_REFUSED: no recorded uncontracted metadata rejection")
+            prior_challenge_status = "PRESERVED_REJECTED_METADATA_NOT_PROMOTED"
     prior_challenge_bytes = (challenge_path.read_bytes()
                              if challenge_path.is_file() else None)
     prior_challenge_sha256 = (
@@ -10832,6 +10876,15 @@ def main():
                   threads=a.threads)
         return
     if a.resume or a.solve:
+        # Validate an explicitly selected (or recorded) runtime before any
+        # project worker. Host-native workflows without a selection are unchanged.
+        if a.run and a.dataset:
+            selected = _recorded_benchmark_container(Path(a.run))
+            if selected:
+                try:
+                    print(json.dumps(_setup.preflight_selected_runtime(selected, Path(a.run))))
+                except ValueError as exc:
+                    raise SystemExit(str(exc)) from exc
         # Main thread, before any worker exists: see `_install_orphan_guard`.
         _install_orphan_guard()
     if a.resume:

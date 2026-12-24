@@ -189,3 +189,59 @@ def test_tapeout_declaration_wins_over_stale_authored_top(authored, declared):
     else:
         assert resolve_rtl_inputs(project).top == declared
     assert path.read_bytes() == before
+
+
+def test_source_bound_native_compiler_rejection_is_measured_not_functional_verdict(tmp_path):
+    from flow_engine_frontend import native_lint
+    from hashlib import sha256
+    path = emit(tmp_path)
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    source = rtl / "invalid_source.sv"
+    source.write_text("module invalid_source(input a, output y);\nassign y = ;\nendmodule\n")
+    before = source.read_bytes()
+    result = native_lint(tmp_path)
+    assert result.status == "FAIL", result
+    report_path = tmp_path / "reports/phase2/lint/native_lint.json"
+    report = json.loads(report_path.read_text())
+    tool, = report["tools"]
+    assert tool["name"] == "Yosys.AuthoredTop"
+    assert tool["exit_code"] == 1 and tool["ran"] and tool["status"] == "FAIL"
+    assert tool["source_diagnostics"][0]["source"] == str(source)
+    assert report["measured_inputs"][str(source.relative_to(tmp_path))] == sha256(before).hexdigest()
+    proof = report_path.with_name("native-yosys-top-rejection.json")
+    assert report["artifacts"][str(proof.relative_to(tmp_path))] == sha256(proof.read_bytes()).hexdigest()
+    # Do not invent any Verilator/hygiene metrics or a functional verdict.
+    assert report["metrics"] == {}
+    assert source.read_bytes() == before
+    assert json.loads(path.read_text())["top_module"] is None
+
+
+@pytest.mark.parametrize("case", ["daemon", "foreign", "killed", "no_source_location", "line_outside_source"])
+def test_uncertain_native_top_errors_do_not_establish_product_failure(tmp_path, case):
+    from flow_config import _source_compile_diagnostics
+    source = tmp_path / "rtl.sv"
+    source.write_text("module x; endmodule\n")
+    err = {"daemon":"Error response from daemon: container unavailable",
+           "foreign":"/tmp/foreign.sv:1: ERROR: parse failed",
+           "killed":f"{source}:1: ERROR: killed",
+           "no_source_location":"ERROR: resource not found",
+           "line_outside_source":f"{source}:99: ERROR: parser error"}[case]
+    completed = SimpleNamespace(returncode=137 if case=="killed" else 1, stderr=err)
+    assert _source_compile_diagnostics([source], completed) == []
+
+
+def test_missing_native_hierarchy_runtime_still_unmeasured(tmp_path, monkeypatch):
+    import flow_config
+    from flow_engine_frontend import native_lint
+    emit(tmp_path)
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "valid.sv").write_text("module valid(input a, output y); assign y=a; endmodule\n")
+    def absent(*args, **kw):
+        raise FileNotFoundError("native Yosys absent in runtime")
+    monkeypatch.setattr(flow_config, "_authored_rtl_top", absent)
+    result = native_lint(tmp_path)
+    assert result.status == "NOT_MEASURED"
+    report = json.loads((tmp_path / "reports/phase2/lint/native_lint.json").read_text())
+    assert report["tools"] == [] and report["measured_inputs"] is None

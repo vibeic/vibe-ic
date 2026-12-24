@@ -186,3 +186,74 @@ def test_physical_milestones_require_the_routes_own_release():
             for stage in ('shuttle', 'volume'):
                 assert stages[stage]['required_rows'] == [required]
                 assert stages[stage]['not_measured'] == ([] if present == required else [required])
+
+
+def test_owned_native_report_publication_binds_before_copy(tmp_path, monkeypatch):
+    import hashlib
+    import vibeic_temp
+    from flow_engine_evidence import capture_report_bindings, validate_report_publication
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("VIBEIC_TMP", str(tmp_path / "scratch"))
+    with vibeic_temp.execution("test", "report", destination=project / "reports/native") as work:
+        report = work.run / "native.log"
+        report.write_bytes(b"actual native output\n")
+        structured = work.run / "native.json"
+        structured.write_text(json.dumps({"native_path": str(report), "unicode": "測試"}, ensure_ascii=False))
+        project_report = project / "report.json"
+        project_report.write_text(json.dumps({"native_path": str(report), "unicode": "測試"}, ensure_ascii=False))
+        script = work.run / "native.tcl"
+        script.write_text("read " + str(report) + "\n")
+        paths = list(map(str, (report, structured, project_report, script)))
+        binding, raw, custody = capture_report_bindings(project, paths, work)
+        final_relative = (work.destination / work.run.name / report.name).relative_to(project).as_posix()
+        assert raw[final_relative] == hashlib.sha256(report.read_bytes()).hexdigest()
+        assert custody[final_relative]["source_scope"] == "owned_execution"
+        assert not (project / final_relative).exists()
+        row = {"name": "native", "reports": paths,
+               "gate_evidence": {"reports": binding, "report_publication": custody}}
+        assert work.publish() is not None
+        vibeic_temp.relocate_project(project, work.mapping)
+        row = vibeic_temp.relocate(row, work.mapping)
+        assert validate_report_publication(project, [row]) == []
+        (project / final_relative).write_bytes(b"modified after publication\n")
+        assert validate_report_publication(project, [row])[0][0] == "native"
+
+
+def test_native_evidence_refuses_foreign_or_missing_report(tmp_path, monkeypatch):
+    import pytest
+    import vibeic_temp
+    from flow_engine_evidence import capture_report_bindings
+    project = tmp_path / "project"
+    project.mkdir()
+    foreign = tmp_path / "foreign.log"
+    foreign.write_text("unowned file")
+    monkeypatch.setenv("VIBEIC_TMP", str(tmp_path / "scratch"))
+    with vibeic_temp.execution("test", "report", destination=project / "reports/native") as work:
+        with pytest.raises(ValueError):
+            capture_report_bindings(project, [str(foreign)], work)
+        with pytest.raises(ValueError):
+            capture_report_bindings(project, [str(work.run / "absent.log")], work)
+        link = work.run / "link.log"
+        link.symlink_to(foreign)
+        with pytest.raises(ValueError):
+            capture_report_bindings(project, [str(link)], work)
+
+
+def test_native_report_changed_between_capture_and_publication_is_not_bound(tmp_path, monkeypatch):
+    import vibeic_temp
+    from flow_engine_evidence import capture_report_bindings, validate_report_publication
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("VIBEIC_TMP", str(tmp_path / "scratch"))
+    with vibeic_temp.execution("test", "report", destination=project / "reports/native") as work:
+        report = work.run / "native.json"
+        report.write_text(json.dumps({"verdict": "FAIL", "owner": str(work.run)}))
+        binding, _, custody = capture_report_bindings(project, [str(report)], work)
+        row = {"name": "native", "reports": [str(report)],
+               "gate_evidence": {"reports": binding, "report_publication": custody}}
+        # Same pathname, different result after the measurement: never bind it.
+        report.write_text(json.dumps({"verdict": "PASS", "owner": str(work.run)}))
+        work.publish()
+        row = vibeic_temp.relocate(row, work.mapping)
+        assert validate_report_publication(project, [row])[0][0] == "native"

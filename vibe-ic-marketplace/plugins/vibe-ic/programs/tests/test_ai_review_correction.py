@@ -699,3 +699,73 @@ def test_question_supplemental_drift_between_snapshot_and_hash_is_refused(tmp_pa
     assert changed
     assert "REVIEW_CORRECTION_REFUSED" in capsys.readouterr().err
     assert (run / bd._REVIEW_WORKLIST).read_bytes() == before
+
+
+@pytest.mark.parametrize("defect", ["rationale", "prompt_evidence"])
+@pytest.mark.parametrize("fresh_pass", [True, False])
+@fixtures._NEEDS_SIMULATOR
+def test_uncontracted_metadata_can_retry_only_with_fresh_native_review(tmp_path, defect, fresh_pass):
+    run, old, path, request = _case(tmp_path)
+    review = fixtures._valid_review(old)
+    if defect == "rationale":
+        review["verification_test"]["rationale"] = "short"
+    else:
+        review["verification_test"]["prompt_evidence"] = [
+            {"excerpt": "invented text", "supports": "not in prompt"}]
+    fixtures._write_review(old, review)
+    path, request = _request(run, old)
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
+    outcome = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())["review_outcomes"][0]
+    assert outcome["status"] == "REJECTED"
+    assert outcome.get("challenge_result") is None
+    assert outcome.get("verified_challenge") is None
+    before = _protected(old)
+    # Existing default still refuses malformed proof.
+    assert _resume(run, path) == 2
+    assert bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0] == old
+    request["retry_uncontracted_metadata"] = True
+    path.write_text(json.dumps(request))
+    assert _resume(run, path) == 2
+    new = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
+    assert new["candidate_snapshot"] == old["candidate_snapshot"]
+    assert new["verification_challenges"] == old["verification_challenges"]
+    assert new["review_correction"]["prior_challenge_status"] == "PRESERVED_REJECTED_METADATA_NOT_PROMOTED"
+    assert not Path(new["review_path"]).exists()
+    assert not Path(new["response_path"]).exists()
+    assert _protected(old) == before
+    # A fresh native proof must pass; a failing replacement cannot accept.
+    corrected = fixtures._valid_review(new)
+    p = Path(new["challenge_path"])
+    if not fresh_pass:
+        p.write_text(p.read_text().replace("if (y !== 1'b1)", "if (y !== 1'b0)"))
+    corrected["verification_test"]["sha256"] = _digest(p)
+    fixtures._write_review(new, corrected)
+    verdict = bd._validate_ai_review(new)
+    assert verdict["status"] == ("ACCEPTED" if fresh_pass else "REJECTED"), verdict
+    assert verdict["challenge_result"]["status"] == ("PASS" if fresh_pass else "FAIL")
+    assert not Path(new["response_path"]).exists()
+
+
+def test_uncontracted_metadata_retry_cannot_discard_unrecorded_test(tmp_path):
+    run, old, path, request = _case(tmp_path)
+    review = json.loads(Path(old["review_path"]).read_text())
+    review["verification_test"]["rationale"] = "short"
+    fixtures._write_review(old, review)
+    path, request = _request(run, old)
+    request["retry_uncontracted_metadata"] = True
+    path.write_text(json.dumps(request))
+    before = _protected(old)
+    assert _resume(run, path) == 2
+    assert bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0] == old
+    assert _protected(old) == before
+
+
+@fixtures._NEEDS_SIMULATOR
+def test_metadata_retry_flag_never_discards_admitted_old_failing_challenge(tmp_path):
+    run, old, path, request = _case(tmp_path)
+    request["retry_uncontracted_metadata"] = True
+    path.write_text(json.dumps(request))
+    assert _resume(run, path) == 2
+    new = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
+    assert new["verification_challenges"][-1]["sha256"] == request["challenge_sha256"]
+    assert new["review_correction"].get("prior_challenge_status") is None

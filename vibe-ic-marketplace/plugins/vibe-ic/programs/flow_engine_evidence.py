@@ -23,6 +23,111 @@ def bound_files(project, paths):
     return result
 
 
+def capture_report_bindings(project, paths, execution):
+    """Capture native report bytes before their owned execution is published.
+
+    The destination is determined by this actual Execution, not a report's
+    claimed path or an arbitrary external file. Compute the exact permitted
+    JSON/TCL relocation. No later hash alone can authorize a native result.
+    """
+    import hashlib
+    import vibeic_temp
+    from rtl_provenance import sha256_file
+
+    project = Path(project).resolve()
+    if execution is None:
+        raw = bound_files(project, paths)
+        return raw, raw, None
+    source_root = execution.run.resolve()
+    destination = (execution.destination / execution.run.name).resolve()
+    if not destination.is_relative_to(project / "reports/native"):
+        raise ValueError("native publication is not in the project")
+    mapping = {str(execution.run): str(destination),
+               str(source_root): str(destination)}
+    # This is the same authorized mapping Execution._publish constructs for
+    # explicitly registered scratch outputs; unknown/future mappings cannot
+    # grant evidence because the final byte checks below must still match.
+    for path in list(vibeic_temp._outputs):
+        if path.is_file() and path.resolve().is_relative_to(execution.tmp.resolve()):
+            rel = path.resolve().relative_to(execution.tmp.resolve())
+            target = destination / "scratch" / rel
+            mapping.update({str(path): str(target), str(path.resolve()): str(target),
+                            str(execution.tmp / rel): str(target)})
+    if execution.keep:
+        mapping.update({str(execution.tmp): str(destination / "scratch"),
+                        str(execution.tmp.resolve()): str(destination / "scratch")})
+    final, original, custody = {}, {}, {}
+    for value in paths:
+        path = project / value
+        resolved = path.resolve()
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("native evidence is not a regular file")
+        owned = resolved.is_relative_to(source_root)
+        if owned:
+            target = destination / resolved.relative_to(source_root)
+        elif resolved.is_relative_to(project):
+            target = resolved
+        else:
+            raise ValueError("native evidence is outside project and owned execution")
+        key = target.relative_to(project).as_posix()
+        suffix = resolved.suffix.casefold()
+        # Hash and parse the identical captured bytes for relocatable text.
+        # Binary/log reports can use the streaming hash without loading them.
+        captured = resolved.read_bytes() if suffix in {".json", ".tcl"} else None
+        initial = (hashlib.sha256(captured).hexdigest() if captured is not None
+                   else sha256_file(resolved))
+        expected = initial
+        if suffix == ".json":
+            try:
+                before = json.loads(captured.decode("utf-8"))
+            except (ValueError, UnicodeError):
+                before = None
+            if before is not None:
+                after = vibeic_temp.relocate(before, mapping)
+                if after != before:
+                    # Execution._publish rewrites JSON inside the published
+                    # run first; relocate_project rewrites project JSON.
+                    raw = (json.dumps(after, indent=2, ensure_ascii=owned) + "\n").encode()
+                    expected = hashlib.sha256(raw).hexdigest()
+        elif suffix == ".tcl":
+            try:
+                before = captured.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            except UnicodeDecodeError:
+                before = None
+            if before is not None:
+                after = vibeic_temp.relocate(before, mapping)
+                if after != before:
+                    expected = hashlib.sha256(after.encode()).hexdigest()
+        if key in final and (final[key] != expected or original[key] != initial):
+            raise ValueError("conflicting native report publication identity")
+        final[key], original[key] = expected, initial
+        custody[key] = {"source_sha256": initial, "published_sha256": expected,
+                        "source_scope": "owned_execution" if owned else "project"}
+    return final, original, custody
+
+
+def validate_report_publication(project, rows):
+    """Refuse stale/changed output publication; preserve original native verdict."""
+    project = Path(project).resolve()
+    failures = []
+    for row in rows:
+        gate = row.get("gate_evidence") or {}
+        custody = gate.get("report_publication")
+        if custody is None:
+            continue
+        try:
+            references = {(project / p).resolve().relative_to(project).as_posix()
+                          for p in row["reports"]}
+            expected = gate["reports"]
+            if (references != expected.keys() or expected.keys() != custody.keys()
+                    or bound_files(project, row["reports"]) != expected
+                    or any(custody[key]["published_sha256"] != expected[key] for key in expected)):
+                raise ValueError("published reports differ from captured bytes")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            failures.append((row["name"], str(exc)))
+    return failures
+
+
 def rtl_inputs(project):
     """Bind the RTL tree including headers and memories used by native tools."""
     project = Path(project).resolve()
