@@ -237,6 +237,7 @@ class GlitchShards:
                 continue
             _, spef, cases, libs, _, _, slews = now["analysed"][corner]
             uncertainty, inputs = self._corner_inputs(now, corner)
+            input_nets = glitch._driver_input_nets(spef["nets"])
             same, old = False, {}
             if corner < len(former) and former[corner]:
                 searched, before = decided._corner_inputs(then, corner)
@@ -264,6 +265,8 @@ class GlitchShards:
                     why = "the corner's inputs differ" if not same else "no stored result"
                 elif _circuit(case) != _circuit(before):
                     why = "the prepared case differs"
+                elif not case.get("endpoint_gaps") and glitch.gate_path_gaps(case, input_nets, spef, libs):
+                    why = "the round was prepared without a gate path the case has: prepare it again"
                 else:
                     ports = inputs[6]
 
@@ -277,7 +280,7 @@ class GlitchShards:
                             for r in [result, *(h.get("result") or {} for h in result.get("hold_scenarios", ()))]):
                         result, why = None, "searched under a smaller clock uncertainty"
                     if result is not None and not glitch.holds_simulated(
-                            result, glitch.victim_hold_scenarios(case, spef, libs, ports),
+                            result, glitch.victim_hold_scenarios(glitch.simulated_as(case, result), spef, libs, ports),
                             any((result.get("receivers_level_v") or {}).get(f"{r['inst']}/{r['pin']}", 0.0) > r["margin_v"]
                                 for r in case["receivers"])):
                         result, why = None, "the record's hold states are not today's"

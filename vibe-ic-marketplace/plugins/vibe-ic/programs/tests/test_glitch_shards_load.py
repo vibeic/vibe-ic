@@ -181,7 +181,7 @@ TWO_STAGE = {"candidate": "C2", "tmax": "50p", "options": "", "candidate_error_v
 
 def _victim(net, margin, **more):
     return {"net": net, "state": "low", "aggressors": [{"net": "a"}], "verdict": "NOT_MEASURED", "reason": "pending",
-            "margin_v": margin, "receivers": [{"inst": "u", "pin": "A", "node": "n", "cell": "INV", "margin_v": margin,
+            "driver_inst": "d", "sinks": [], "margin_v": margin, "receivers": [{"inst": "u", "pin": "A", "node": "n", "cell": "INV", "margin_v": margin,
                                                "bound_v": 2.0, "state_changing_input": True}], **more}
 
 
@@ -216,6 +216,16 @@ STORED = {
     "fail_stays": (_simulated(1.2, "original"), 1.1, True), "fail_no_more": (_simulated(0.98, "original"), 0.97, False),
     "new_fail": (_simulated(1.05, "original"), 1.2, False),
     "window": (_simulated(0.5, "original", alignment={"mode": "timing_window"}), 1.1, False),
+    "simple_close": (_simulated(0.86), 1.1, False), "simple_room": (_simulated(0.84), 1.1, True),
+    # Full-load records of a simple deck without room: only while today's simple deck lacks it too, and still passes.
+    "full": (_simulated(0.9, "REF-B", simple_deck_level_v={"u/A": 0.88}), 1.02, True),
+    "full_fail": (_simulated(1.05, "REF-B", simple_deck_level_v={"u/A": 0.88}), 1.02, True),
+    "full_not_needed": (_simulated(0.9, "REF-B", simple_deck_level_v={"u/A": 0.84}), 0.98, False),
+    "full_simple_fails": (_simulated(0.9, "REF-B", simple_deck_level_v={"u/A": 1.01}), 1.1, False),
+    "full_simple_band": (_simulated(0.9, "REF-B", simple_deck_level_v={"u/A": 0.94}), 1.1, False),
+    "full_decision": (_decided(0.925, numerics="REF-B") | {"simple_deck_level_v": {"u/A": 0.88}}, 1.02, True),
+    "full_holds": (_holds(_decided(0.8), _screened(0.8, 0.8)) | {"simple_deck_level_v": {"u/A": 0.88}}, 1.02, True),
+    "full_holds_one": (_decided(0.8) | {"simple_deck_level_v": {"u/A": 0.88}}, 1.02, False),
     "original": (_simulated(0.5, "original"), 1.1, True), "original_band": (_simulated(0.95, "original"), 1.1, False),
     "screen": (_screened(0.84, 0.80), 1.1, True), "screen_high": (_screened(0.86, 0.80), 1.1, False),
     "measured_high": (_screened(0.80, 0.86), 1.1, False),
@@ -241,7 +251,8 @@ def _rounds(tmp_path, monkeypatch, *, change=lambda name, case: case, slews=None
     monkeypatch.setattr(glitch_shards.glitch, "holding_chords", lambda cases: {})
     monkeypatch.setattr(glitch_shards.glitch, "_receiver_screen_caps", lambda *a: {})
     monkeypatch.setattr(glitch_shards.glitch, "victim_hold_scenarios",
-                        lambda case, *a: HOLDS if case["net"].startswith("holds") else [])
+                        lambda case, *a: HOLDS if case["net"].startswith("holds") or (
+                            case["net"].startswith("full_holds") and case.get("endpoint_gaps")) else [])
     rounds = []
     for kind in ("old", "new"):
         shards = glitch_shards.GlitchShards(tmp_path / kind)
@@ -291,7 +302,7 @@ def test_a_new_margin_is_decided_from_the_stored_results_where_they_tell(tmp_pat
     new.merge("tier2", analysed, pending, {}, 1, simulate_missing=simulate)
     assert sorted(seen) == sorted(c["net"] for c in left)
     assert {c["net"]: c["verdict"] for c in cases if c["net"] not in seen} == {
-        name: "FAIL" if name in ("fail_stays", "holds_fail", "holds_fail_single") else "PASS" for name, (*_, again) in STORED.items() if again}
+        name: "FAIL" if name in ("fail_stays", "full_fail", "holds_fail", "holds_fail_single") else "PASS" for name, (*_, again) in STORED.items() if again}
 
 
 def test_nothing_is_taken_over_from_another_circuit_or_a_damaged_round(tmp_path, monkeypatch):
@@ -308,6 +319,31 @@ def test_nothing_is_taken_over_from_another_circuit_or_a_damaged_round(tmp_path,
     assert not any((new.root / "tier2/results").iterdir())
 
 
+@pytest.mark.parametrize("nets", [
+    {"a": {"driver": {"inst": "u"}, "sinks": []}},                                      # driven by a receiver of the victim
+    {"a": {"driver": {"inst": "x"}, "sinks": [{"inst": "u", "pin": "B", "node": "u:B"}]}},  # another input of a receiver
+    {"a": {"driver": {"inst": "x"}, "sinks": [{"inst": "d", "pin": "B", "node": "d:B"}]}},  # an input of the held driver
+])
+@pytest.mark.parametrize("prepared_today", [True, False])
+def test_a_simple_deck_is_not_taken_where_a_neighbour_has_a_gate_path(tmp_path, monkeypatch, nets, prepared_today):
+    """Such a case gets the full-load deck today: a new round has the gap, and one prepared earlier is named."""
+    gate = [{"inst": "u", "node": "u:A"}]
+    (old, _), (new, _) = _rounds(tmp_path, monkeypatch, change=lambda name, case: {**case, "endpoint_gaps": {"a": {}}}
+                                 if name == "clear" and prepared_today else case)
+    spef = {"nets": {**nets, "clear": {"driver": {"inst": "d", "pin": "Y", "cell": "UNKNOWN"}, "sinks": gate}}}
+    for shards in (old, new):
+        data = shards.load()
+        for case in data["analysed"][0][2]:
+            case["sinks"] = gate if case["net"] == "clear" else []
+            case["driver_inst"] = "d" if case["net"] == "clear" else None
+        data["analysed"][0][1].update(spef)
+        shards.save(data)
+    why = {c["net"]: c["why"] for c in new.rejudge(old.root)[1]}
+    assert why["clear"] == ("the prepared case differs" if prepared_today else
+                            "the round was prepared without a gate path the case has: prepare it again")
+    assert "simple_room" not in why
+
+
 def test_a_second_pass_keeps_the_results_already_there(tmp_path, monkeypatch):
     (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
     _, left = new.rejudge(old.root)
@@ -320,7 +356,7 @@ def test_a_record_without_a_hold_state_of_today_is_named(tmp_path, monkeypatch):
     (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
     why = {c["net"]: c["why"] for c in new.rejudge(old.root)[1]}
     assert {name for name, reason in why.items() if reason == "the record's hold states are not today's"} == {
-        "holds_one", "holds_part", "holds_other", "no_holds"}
+        "holds_one", "holds_part", "holds_other", "no_holds", "full_holds_one"}
 
 
 def test_the_loads_of_the_stored_screen_are_those_of_its_own_guard_bands(tmp_path, monkeypatch):

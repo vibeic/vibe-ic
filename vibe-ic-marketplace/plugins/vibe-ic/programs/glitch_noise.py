@@ -704,6 +704,12 @@ def _receiver_output_gaps(case, nets):
             for net, inst in drivers.items() if inst in fed}
 
 
+def gate_path_gaps(case, input_nets, spef, libs):
+    """The neighbours of a case that reach the held net through a cell, so that only the full-load deck decides it."""
+    return {**_receiver_output_gaps(case, spef["nets"]), **_receiver_input_gaps(case, input_nets),
+            **_driver_input_gaps(case, input_nets, spef, libs)}
+
+
 def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
     """Per victim and hold state: the inputs of the SI2 engine for each aggressor, tagged with
     the net's scope. `holding` {(cell, pin, state): ohm} from the PDK cell's DC output
@@ -785,9 +791,7 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     "port": driver.get("port"), "declared_driver": driver.get("declared"),
                     "annotated": not ((driver.get("port") or _plain(f"{driver.get('inst')}/{driver.get('pin')}"))
                                       in unannotated)}
-            gaps = {**_receiver_output_gaps(case, nets),
-                    **_receiver_input_gaps(case, input_nets),
-                    **_driver_input_gaps(case, input_nets, spef, libs),
+            gaps = {**gate_path_gaps(case, input_nets, spef, libs),
                     **_endpoint_gaps(entry, nets, aggressors, components)}
             if gaps:
                 case["endpoint_gaps"] = gaps
@@ -5616,6 +5620,17 @@ def simple_deck_lacks_room(case, result, guards):
     return [key for key, margin in pairs if level[key] + _screen_offset(guards, margin) > margin]
 
 
+def full_load_case(case, close=()):
+    """`case` for its full-load deck, where the simple deck leaves the receivers `close` too little room."""
+    return {**case, "endpoint_gaps": {a["net"]: {"reason": "the simple deck leaves less than the declared screen "
+                                                 "allowance", "terminals": close} for a in case["aggressors"]}}
+
+
+def simulated_as(case, result):
+    """`case` as the deck of its `result` had it: settle() ran the full-load deck where the simple one lacked room."""
+    return full_load_case(case) if "simple_deck_level_v" in result and not case.get("endpoint_gaps") else case
+
+
 def reference_decides(case, result, base_error_v):
     """An original PASS closer to a receiver's margin than the original numerics' own error, where that
     error exceeds 1 % of the margin, is decided by REF-B (TWO_STAGE, WP5.7)."""
@@ -5650,6 +5665,14 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
         return None, "a receiver has no margin"
     level = result.get("receivers_level_v") or {}
     above = any(level.get(k, -math.inf) > m for k, m in margins.items())
+    simple = result.get("simple_deck_level_v")
+    if simple and not case.get("endpoint_gaps"):
+        # Today's simple deck must again leave too little room, and pass outside the error of every numerics it can have.
+        errors = (2 * two_stage["candidate_error_v"], two_stage["base_error_v"]) if two_stage else ()
+        if (not simple_deck_lacks_room(case, {"receivers_level_v": simple, "receiver_max_v": max(simple.values())}, guards)
+                or any(simple[k] + max(0.01 * m, *errors) >= m for k, m in margins.items())):
+            return None, "the simple deck may decide it now"
+        case, before = simulated_as(case, result), simulated_as(before, result)
     stored = dict(before)
     _decide(stored, result)
     if stored["verdict"] == "FAIL":
@@ -5681,11 +5704,13 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
         if (result.get("alignment") or {}).get("mode") == "timing_window":
             return None, "decided at one alignment of its arrival windows"
         if two_stage and result.get("numerics") == two_stage["candidate"]:
-            return (result, "") if candidate_decides(case, result, two_stage) else (
-                None, "inside the candidate numerics' band")
-        if two_stage and result.get("numerics") == "original" and reference_decides(
+            if not candidate_decides(case, result, two_stage):
+                return None, "inside the candidate numerics' band"
+        elif two_stage and result.get("numerics") == "original" and reference_decides(
                 case, result, two_stage["base_error_v"]):
             return None, "inside the original numerics' band"
+        if simple_deck_lacks_room(case, result, guards):
+            return None, "the simple deck leaves less than the declared screen allowance"
         return result, ""
     if screened:
         screen = standard["screen"]
@@ -5795,9 +5820,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         close = simple_deck_lacks_room(case, result, guards)
         if not close:
             return result
-        full = {**case, "endpoint_gaps": {a["net"]: {"reason": "the simple deck leaves less than the declared screen "
-                                                     "allowance", "terminals": close} for a in case["aggressors"]}}
-        return {**simulate_deck(full, context, number, deck_dir / "full_load", submit_idle),
+        return {**simulate_deck(full_load_case(case, close), context, number, deck_dir / "full_load", submit_idle),
                 "simple_deck_level_v": result["receivers_level_v"]}
 
     def run_scenario(case, context, number, deck_dir, submit_idle, deadline, found, view_seconds, shadow_enabled):
