@@ -89,7 +89,10 @@ proc vic_buffer_victim {net driver attempt serial} {
     if {[llength $pins] != $take} {return 0}
     set master [lindex [split $::env(SYNTH_BUFFER_CELL) /] 0]
     set name "vic_glitch_buffer_$serial"
-    if {[$::block findInst $name] ne "NULL" || [$::block findNet "${name}_net"] ne "NULL"} {return 0}
+    if {[$::block findInst $name] ne "NULL" || [$::block findNet "${name}_net"] ne "NULL"} {
+        vic_say "GVR_REFUSED buffer: $name or ${name}_net exists already, from an earlier repair of this route"
+        return 0
+    }
     lassign [lindex $loads 0] distance pin sink_x sink_y
     lassign $driver_xy driver_x driver_y
     set location [list [ord::dbu_to_microns [expr {($sink_x + $driver_x) / 2}]] \

@@ -1043,3 +1043,18 @@ def test_a_request_on_a_repaired_route_keeps_its_route_flag(tmp_path):
     request.write_text(json.dumps({**saved, "trial": {}}))
     loop.begin(tmp_path, ["post_route_timing_repair", "routed_candidate_physical_checks"])
     assert json.loads(request.read_text()) == saved
+
+
+def test_every_later_request_keeps_the_route_flag(tmp_path):
+    path = tmp_path / loop.REQUEST_REL
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"victims": {}, "keep_route": True}))
+    assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS) is True
+    assert request(tmp_path)["keep_route"] is True
+    # The trial left no measurement: the request that regenerates the adopted design.
+    assert loop.after_check(tmp_path, {}, ROWS) is True
+    assert request(tmp_path)["final"] is True and request(tmp_path)["keep_route"] is True
+    # A check that runs without the row that routes.
+    path.write_text(json.dumps({"victims": {}, "keep_route": True}))
+    assert loop.request_for_reentry(tmp_path, results(tmp_path, [("n1", 1.455)]), [loop.CHECK]) is True
+    assert request(tmp_path)["keep_route"] is True
