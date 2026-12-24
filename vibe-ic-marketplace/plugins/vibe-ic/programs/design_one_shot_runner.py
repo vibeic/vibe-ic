@@ -2995,9 +2995,11 @@ def _v661_instantiation_re(child: str) -> "re.Pattern":
     read as never instantiated, i.e. as a second graph root, and every root
     search below refused as ambiguous. One definition for the three root
     searches in this file, so they cannot disagree about what an instantiation
-    is."""
+    is. A parameter marker is its own lexical delimiter: the legal spelling
+    child#(...) must not require whitespace before #. Without parameters,
+    whitespace is still needed between module and instance identifiers."""
     return re.compile(
-        rf"\b{re.escape(child)}\s+(?:#\s*\([^;]*?\)\s*)?"
+        rf"\b{re.escape(child)}(?:\s*#\s*\([^;]*?\)\s*|\s+)"
         rf"[A-Za-z_]\w*\s*(?:\[[^\]\[;]*\]\s*)?\(")
 
 
