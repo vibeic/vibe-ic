@@ -3012,20 +3012,25 @@ def pad_circuit_given_up(result):
     if result.get("numerics") in ("original", "REF-B", "reference_retry") and holds == 1:
         passes = [item for item in passes if not (item.get("attempt") or "").startswith("candidate_")]
     samples = (result.get("standard_b") or {}).get("samples")
-    decks = [(item.get("attempt") or "").split("_")[-1] for item in passes
-             if not item.get("retry") and not (item.get("attempt") or "").startswith("candidate_")]
-    probes = [len(list(group)) for name, group in itertools.groupby(decks) if name == "probe"]
-    if (any(item.get("rows") == 0 for item in passes) or len(probes) > holds
-            or max(probes, default=0) > (2 if samples else 1)  # standard B stops a first probe at the crossings
-            or holds == 1 and decks.count("window") > (len(samples) - 1 if samples else 1)):
+    # Only standard B with several aggressors stops a first probe at the crossings; the complete one after it is longer.
+    stopped = bool(samples) and len(result.get("shifts") or (0, 0)) > 1
+    if any(item.get("rows") == 0 for item in passes):
         return True
+    for candidates in (False, True):  # the candidate decks of a case and those of the original or REF-B, each on their own
+        decks = [((item.get("attempt") or "").split("_")[-1], item.get("rows")) for item in passes if not item.get("retry")
+                 and (item.get("attempt") or "").startswith("candidate_") == candidates]
+        probes = [[rows for _, rows in group] for name, group in itertools.groupby(decks, lambda deck: deck[0]) if name == "probe"]
+        if (len(probes) > holds or any(len(rows) > (2 if stopped else 1) for rows in probes)
+                or any(len(rows) == 2 and None not in rows and rows[0] >= rows[1] for rows in probes)
+                or holds == 1 and [name for name, _ in decks].count("window") > (len(samples) - 1 if samples else 1)):
+            return True
     empty = [item.get("rows") is None for item in passes]
     for k, item in enumerate(passes):
         if not empty[k]:
             continue
         follows = k + 1 < len(passes) and passes[k + 1].get("attempt") == item.get("attempt")
         if (item.get("attempt") or "").startswith("candidate_"):  # a stopped probe is followed by the complete one
-            if not (item["attempt"].endswith("probe") and follows and not empty[k + 1]):
+            if not (stopped and item["attempt"].endswith("probe") and follows and not empty[k + 1]):
                 return True
         elif item.get("retry") and k and passes[k - 1].get("retry") and empty[k - 1]:
             return True
