@@ -178,9 +178,9 @@ _OUTPUT_LABEL_RE = re.compile(
 # an "Example of Usage" block (it scopes which outputs apply at cycle k); starting
 # a new block there would split the example's Inputs from its Outputs.
 _EXAMPLE_HEADING_RE = re.compile(
-    r"^\s*(?:[#*\-\s]*)?(?:\*{0,2})\s*"
+    r"^[ \t]*(?:[#*\- \t]*)?(?:\*{0,2})[ \t]*"
     r"(?:example(?:\s+(?:of\s+usage|operations?))?|"
-    r"worked\s+example|clock\s+cycle|"
+    r"(?:worked|illustrative|concrete)\s+example|clock\s+cycle|"
     r"initial\s+state)\b",
     re.IGNORECASE | re.MULTILINE)
 
@@ -197,7 +197,9 @@ def _block_body_end(seg: str) -> int:
     ends at:
       * the first ``` code-fence line (a partial-code / answer block); OR
       * a markdown heading at a level <= the block's OWN heading level (a sibling
-        or parent section) that is NOT itself an Example / Initial-state heading.
+        or parent section), or the next unrelated ATX heading for an inline or
+        non-ATX example. Explicit input/output/parameter sub-labels remain part
+        of a non-ATX example.
     A DEEPER sub-heading (`#### Parameters`, `#### Inputs`, `#### Outputs` under a
     `### Example of Usage`) is PART of the example and never terminates it.
     chip-AGNOSTIC: pure markdown-structure grammar."""
@@ -209,9 +211,12 @@ def _block_body_end(seg: str) -> int:
         if idx > 0 and s.startswith("```"):
             return pos
         lvl = _heading_level(line)
-        if idx > 0 and lvl and own_level and lvl <= own_level:
-            head = s.lstrip("#").strip().lower()
-            if not re.search(r"\bexample|clock\s+cycle|initial\s+state", head):
+        if idx > 0 and lvl:
+            head = s.lstrip("#").strip().strip("*").strip().lower()
+            if own_level:
+                if lvl <= own_level:
+                    return pos
+            elif not re.match(r"(?:inputs?|outputs?|stimulus|operands?|results?|expected(?:\s+outputs?|\s+results?)?|parameters?)\b", head):
                 return pos
         pos += len(line)
     return len(seg)
