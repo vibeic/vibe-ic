@@ -3528,10 +3528,11 @@ RECEIVER_CAP_VERSION = "receiver_capacitance v5 (a rail refused for DC current i
 def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, ground, directory, run, workers=1):
     """{(cell, pin): {"min_f", "max_f", "swing_min_f", "swing_max_f", "vectors", "key"}} for the requested input pins
     (see RECEIVER_CAP_SLOW_S); a pin whose cell has no transistor view, a port that is neither a Liberty signal pin
-    nor the core rails (another supply domain), more than 8 other inputs, an incomplete deck or a DC current that
-    a settled start does not end is left out (its Liberty value stays and the screen keeps excluding it). Cached under
-    `directory` by the sha256 of the method, the corner, the ngspice identity, the models, the cell's subcircuit with every subcircuit it instantiates
-    and the measured vector set; with no ngspice identity nothing is cached."""
+    nor the core rails (another supply domain), more than 8 other inputs, an incomplete deck or a DC current is left
+    out (its Liberty value stays and the screen keeps excluding it). Cached under `directory` by the sha256 of the
+    method, the corner, the ngspice identity, the models, the cell's subcircuit with every subcircuit it instantiates
+    and the measured vector set; with no ngspice identity nothing is cached. The DC check
+    counts after a settled start (RECEIVER_CAP_SETTLED_S)."""
     from concurrent.futures import ThreadPoolExecutor
     import glitch_deck_cache
     directory = Path(directory)
