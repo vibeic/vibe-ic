@@ -715,6 +715,25 @@ def _matrix_compiler(*roots: Optional[Path]) -> Optional[str]:
     return None
 
 
+def _container_compiler(candidate_path: Path, location: Path, timeout: int
+                        ) -> Tuple[Optional[List[str]], str, str]:
+    """(argv prefix, image, reason) for iverilog in the selected EDA image."""
+    import librelane_contract as launch
+    image, reason = _structural_image(location, timeout)
+    if image is None:
+        return None, "", reason or "no EDA image is selected"
+    argv = [str(Path(shutil.which("docker") or "docker").resolve()), "run",
+            *_vtmp.docker_mounts(), "--rm", "--pull=never", "--cpus=2", "--memory=2g",
+            "--pids-limit=128", "--network=none", "--read-only",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+            "-v", f"{candidate_path}:{candidate_path}:ro",
+            image, "--skip", "iverilog"]
+    try:
+        return launch._image_tool_argv(argv, image=image), image, ""
+    except (OSError, launch.Refusal) as exc:
+        return None, image, str(exc)
+
+
 def run_elaboration_matrix(
     candidate_path: Path,
     top: str,
@@ -750,25 +769,32 @@ def run_elaboration_matrix(
         report["findings"].append({"code": "COMPILER_IDENTITY_UNTRUSTED", "message": str(exc)})
         return report
 
+    compiler_sha256 = None
     try:
         compiler = _matrix_compiler(candidate_path.parent, runtime_root, run_root)
         if compiler is not None:
             compiler_sha256 = hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
     except (OSError, RuntimeError, ValueError) as exc:
         return refuse_compiler(exc)
-    if compiler is None:
-        report["verdict"] = "NOT_MEASURED"
-        report["findings"].append({"code": "TOOL_UNAVAILABLE", "message": "iverilog is unavailable"})
-        return report
     rows = _matrix_rows(declaration)
     macro_bindings = declaration.get("macro_bindings", {})
     parameter_bindings = declaration.get("parameter_bindings", {})
     aggregate = "PASS"
     with tempfile.TemporaryDirectory(prefix="rtl_matrix_") as td:
+        launcher, image = [compiler], None
+        if compiler is None:  # no compiler on this host: use the EDA image
+            launcher, image, reason = _container_compiler(
+                candidate_path, run_root or runtime_root or candidate_path, timeout)
+            if launcher is None:
+                report["verdict"] = "NOT_MEASURED"
+                report["findings"].append({"code": "TOOL_UNAVAILABLE",
+                                           "message": f"iverilog is unavailable: {reason}"})
+                return report
+            compiler = "iverilog"
         for row in rows:
             name = str(row.get("name", row.get("id")))
             params = _parameter_values(row)
-            command = [compiler, "-g2012"]
+            command = [*launcher, "-g2012"]
             command.extend(_macro_flags(row, macro_bindings))
             for param, value in params.items():
                 command.extend([f"-P{top}.{parameter_bindings.get(param, param)}={value}"])
@@ -794,11 +820,22 @@ def run_elaboration_matrix(
                 report["verdict"] = "REFUSED"
                 report["findings"].append({"code": "CANDIDATE_CHANGED_DURING_EXECUTION", "configuration": name})
                 continue
+            if image and rc in (125, 126, 127, 137):  # the container, not iverilog
+                if aggregate == "PASS":
+                    aggregate = "NOT_MEASURED"
+                report["findings"].append({"code": "TOOL_UNAVAILABLE", "configuration": name,
+                                           "message": (stderr or stdout).strip()[-800:]})
+                report["configurations"].append({"name": name, "command": command, "image": image,
+                                                 "returncode": rc, "stdout": stdout, "stderr": stderr,
+                                                 "verdict": "NOT_MEASURED"})
+                continue
             row_report = {"name": name, "command": command, "compiler": compiler,
                           "compiler_sha256": compiler_sha256, "name": name, "returncode": rc,
                           "stdout": stdout, "stderr": stderr,
                           "candidate_sha256": sha256_text(candidate_source),
                           "verdict": "PASS" if rc == 0 else "FAIL"}
+            if image:
+                row_report["image"] = image
             report["configurations"].append(row_report)
             if rc != 0:
                 aggregate = "FAIL"
@@ -849,13 +886,23 @@ def _structural_image(location: Path, timeout: int) -> Tuple[Optional[str], Opti
         return None, str(exc)
 
 
-def prompt_rtl_source_facts(prompt: str) -> Dict[str, Any]:
+# One enum type and variables of that type: declarations only, no behaviour.
+_ENUM_VALUE = r"(?:\d+'[sS]?[bBoOdDhH][0-9a-fA-F_xXzZ]+|\d+)"
+_ENUM_MEMBER = rf"[A-Za-z_]\w*(?:\s*=\s*{_ENUM_VALUE})?"
+_ENUM_DECLARATIONS = re.compile(
+    r"\s*(typedef\s+enum\s+(?:logic|bit|reg)\s*(?:\[\s*\d+\s*:\s*\d+\s*\]\s*)?"
+    rf"\{{\s*{_ENUM_MEMBER}(?:\s*,\s*{_ENUM_MEMBER})*\s*\}}\s*(?P<type>[A-Za-z_]\w*)\s*;"
+    r"\s*(?P=type)\s+[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*;)\s*(?:endmodule\s*)?")
+
+
+def prompt_rtl_source_facts(prompt: str, *, allow_declarations: bool = False) -> Dict[str, Any]:
     """Classify visible source conservatively, without manufacturing an RTL file.
 
     A header is a distinct supplied-source fragment, never a complete module.
     The existing module lexer parses only its framing; the temporary endmodule
     is not included in the source quote or hash. Bodies/ambiguous scopes remain
-    unsupported instead of being discarded as prose.
+    unsupported instead of being discarded as prose. With `allow_declarations`
+    enum declarations after a fenced header are returned as supplied source.
     """
     import module_port_audit as audit
     import task_nature_route as routing
@@ -920,13 +967,16 @@ def prompt_rtl_source_facts(prompt: str) -> Dict[str, Any]:
         # Other code blocks might carry source not represented by this header.
         if len(fences) > 2:
             return unsupported("multiple code blocks around supplied source")
-    if mask[end + 1:tail_end].strip():
+    declared = (_ENUM_DECLARATIONS.fullmatch(mask, end + 1, tail_end)
+                if allow_declarations and len(preceding) % 2 else None)
+    if mask[end + 1:tail_end].strip() and declared is None:
         return unsupported("supplied module body or unbounded trailing source")
     outside = before + mask[tail_end:]
     if unscoped_source(outside):
         return unsupported("additional supplied HDL outside header")
     return {"kind": "HEADER_ONLY", "module": regions[0][0], "header": quote,
-            "header_sha256": sha256_text(quote), "prompt_sha256": sha256_text(prompt)}
+            "header_sha256": sha256_text(quote), "prompt_sha256": sha256_text(prompt),
+            **({"declarations": prompt[declared.start(1):declared.end(1)]} if declared else {})}
 
 
 def _header_tokens(source: str) -> List[str]:
@@ -953,7 +1003,7 @@ def validate_prompt_header(candidate_source: str, prompt: str, binding: Any,
     def stop(verdict, code, message):
         report.update(verdict=verdict, findings=[{"code": code, "message": message}])
         return report
-    facts = prompt_rtl_source_facts(prompt)
+    facts = prompt_rtl_source_facts(prompt, allow_declarations=require_header)
     if facts["kind"] == "UNSUPPORTED":
         return stop("NOT_MEASURED", "STRUCTURAL_PROMPT_SOURCE_UNSUPPORTED", facts["reason"])
     if facts["kind"] != "HEADER_ONLY":
@@ -967,12 +1017,15 @@ def validate_prompt_header(candidate_source: str, prompt: str, binding: Any,
     import module_port_audit as audit
     issues: List[str] = []
     regions = list(audit.module_regions(candidate_source, issues))
-    headers = [candidate_source[start:body] for name, start, body, _end in regions
-               if name == facts["module"]]
-    if (issues or top is not None and top != facts["module"] or len(headers) != 1
-            or _header_tokens(headers[0]) != _header_tokens(facts["header"])):
+    parts = [(candidate_source[start:body], candidate_source[body:end])
+             for name, start, body, end in regions if name == facts["module"]]
+    declared = _header_tokens(facts.get("declarations", ""))
+    if (issues or top is not None and top != facts["module"] or len(parts) != 1
+            or _header_tokens(parts[0][0]) != _header_tokens(facts["header"])
+            or _header_tokens(parts[0][1])[:len(declared)] != declared):
         return stop("REFUSED", "STRUCTURAL_PROMPT_HEADER_CHANGED",
-                    "candidate changed or removed the supplied header's significant tokens")
+                    "candidate changed or removed the supplied header's significant tokens"
+                    + (" or the declarations that follow it: " + facts["declarations"] if declared else ""))
     return {**report, **prompt_header_preservation(facts)}
 
 

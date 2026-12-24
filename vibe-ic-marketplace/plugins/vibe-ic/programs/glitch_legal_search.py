@@ -425,7 +425,8 @@ class Journal:
 
     def __init__(self, directory, case, libs, numerics, name, pads=None):
         self.inputs = json.loads(json.dumps(
-            {"case": {key: case.get(key) for key in _CASE_INPUTS},
+            {"case": {**{key: case.get(key) for key in _CASE_INPUTS},
+                      **({"settling_s": case["settling_s"]} if case.get("settling_s") else {})},
              "corner": [[lib.get("voltage"), lib.get("temperature")] for lib in libs],
              "numerics": {key: (numerics or {}).get(key) for key in ("tmax", "options", "no_retry")},
              **({"pads": pads} if pads else {})},

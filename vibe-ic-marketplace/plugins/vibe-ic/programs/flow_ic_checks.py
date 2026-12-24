@@ -397,6 +397,10 @@ class GlitchNoise(Step):
             for path in libs:
                 if str(path) not in parsed:
                     parsed[str(path)] = glitch.read_liberty(path)
+            try:
+                glitch.core_supply([parsed[str(path)] for path in libs])
+            except ValueError as exc:
+                raise StepException(f"NOT_MEASURED: corner {corner}: {exc}") from exc
             groups.setdefault(tuple(map(str, libs)), []).append((position, corner))
 
         def analyze_group(item):
@@ -703,7 +707,7 @@ class GlitchNoise(Step):
         if judgement_shadow:
             report["judgement_shadow"] = {"evidence_class": "diagnostic", "corners": {}}
         for corner, spef, cases, libraries, key, first, _ in analysed:
-            result = glitch.summary(cases, max(lib["voltage"] for lib in libraries))
+            result = glitch.summary(cases, glitch.core_supply(libraries))
             for name in ("input_drivers", "characterization", "aggressor_edges", "annotation", "non_receiver_loads",
                                  "zero_couplings", "linear", "measured_edges"):
                 if name in first:

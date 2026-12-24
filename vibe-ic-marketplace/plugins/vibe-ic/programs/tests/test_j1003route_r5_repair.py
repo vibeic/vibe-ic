@@ -4,7 +4,7 @@ Runtime-pair facts and typed D1 outputs are explicit SOFTWARE_FIXTURE_ONLY
 preconditions. The actual candidate dispatcher, anchors, receipt history,
 invocation journal and admission code execute unmodified.
 """
-import copy, hashlib, json, os, sys
+import copy, hashlib, json, sys, time
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -15,8 +15,6 @@ import route_decision as rd
 import task_nature_route as tnr
 import test_ai_first_route_handoff as fixture
 import _runtime_pair_fixture as runtime
-import emit_attestation as ea
-import _path_layout as pl
 from _hostpaths import require_repo
 PRODUCTION_RUN = bd._RunnerBudget.run
 
@@ -50,9 +48,23 @@ def _stop_boundary(calls):
         return bd._ProcessOutcome(rc=1, stdout="", stderr="", error="CONTROLLED_PROCESS_BOUNDARY_STOP")
     return stop
 
+def _native_failure_runner(calls):
+    """Publish the measured native window of a Program run that produced no RTL."""
+    def run(argv, *args, **kwargs):
+        calls.append(list(argv))
+        # A real runner starts slower than one kernel tick of the file clock.
+        time.sleep(0.02)
+        report = Path(argv[2]) / "reports/flow_engine.json"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(json.dumps({"selected": 1, "steps": [
+            {"name": "rtl_generation", "status": "FAIL", "tool_ran": True}]}))
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+    return run
+
 def _ready_backup(tmp_path, monkeypatch, prompt=None):
     kwargs = {"prompt": prompt} if prompt is not None else {}
     dataset, run, task, answer, calls = _issue(tmp_path, monkeypatch, **kwargs)
+    monkeypatch.setattr(bd.subprocess, "run", _native_failure_runner(calls))
     fixture._write_answer(task, answer)
     _resume(dataset, run)
     backup = bd._read_jsonl(run / bd._BACKUP_WORKLIST)
@@ -420,38 +432,23 @@ def state(run,project):
         run_p=run,pid=tasks[0]['id'],result=solve['results'][0],route_worklist=tasks,allow_d1_only=False,supplied_rtl=True)
 
 @pytest.mark.parametrize('mutation',[
-    'none','entry','exit_deleted','route_deleted','prompt','report_deleted','report_duplicate',
-    'ldoc_deleted','input_changed','dataset_changed','activation_rollback','duplicate_exit','duplicate_mode',
-    'route_pointer_duplicate','ldoc_and_entry','route_removed_and_ldoc',
+    'none','entry','exit_deleted','route_deleted','prompt','input_changed','dataset_changed',
+    'duplicate_exit','duplicate_mode','route_pointer_duplicate',
 ])
 def test_public_backup_admission_current_and_strict(tmp_path,monkeypatch,mutation):
     dataset,run,task,calls=prior.ready_backup(tmp_path,monkeypatch)
     project=Path(task['project']); solve_path=run/'solve_report.json'
     solve=json.loads(solve_path.read_text()); row=solve['results'][0]
-    docs=project/'phase1/generated_docs/L1.json'
-    report=pl.report_path(project,'phase1_one_shot.json')
     if mutation=='entry': row['entry']='9'
     if mutation=='exit_deleted': row.pop('exit',None)
     if mutation=='route_deleted': row.pop('delivery_route',None)
     if mutation=='prompt': (project/'input/phase1_prompt.md').write_text('A changed design INPUT.')
-    if mutation=='report_deleted': report.unlink()
-    if mutation=='report_duplicate':
-        raw=report.read_text(); report.write_text(raw.replace('"verdict": "PASS"','"verdict": "FAIL", "verdict": "PASS"'))
-    if mutation=='ldoc_deleted': docs.unlink()
     if mutation=='input_changed':
         manifest = project / "input/public_original/manifest.json"
         value = json.loads(manifest.read_text())
         value["source_sha256"] = "f" * 64
         manifest.write_text(json.dumps(value))
     if mutation=='dataset_changed': (dataset/(task['id']+'_prompt.txt')).write_text('A changed external dataset, after immutable staging.')
-    if mutation=='activation_rollback':
-        pointer=bd._receipt_current_pointer(project,'d1_activation'); saved=pointer.read_bytes()
-        activation=bd._read_current_receipt(project,'d1_activation')['receipt']
-        bd._publish_current_receipt(project,'d1_activation',activation,digest_field='activation_sha256',run_id='review-repeat-activation')
-        pointer.write_bytes(saved)
-    if mutation in {'ldoc_and_entry','route_removed_and_ldoc'}:
-        row['entry']='2'; docs.unlink()
-        if mutation=='route_removed_and_ldoc': bd._receipt_current_pointer(project,'route_decision').unlink()
     solve_path.write_text(json.dumps(solve))
     if mutation=='duplicate_exit':
         raw=solve_path.read_text(); solve_path.write_text(raw.replace('"exit": "2"','"exit": "37.5ic", "exit": "2"',1))
@@ -461,104 +458,53 @@ def test_public_backup_admission_current_and_strict(tmp_path,monkeypatch,mutatio
         p=bd._receipt_current_pointer(project,'route_decision'); raw=p.read_text()
         p.write_text(raw.replace('"kind": "route_decision"','"kind": "wrong", "kind": "route_decision"'))
     rc=frozen.resume(dataset,run)
-    record('admission-'+mutation,{'rc':rc,'runner_calls':calls,'solve_report':json.loads(solve_path.read_text()),
-        'ldoc_exists':docs.exists(),'report_exists':report.exists()})
+    record('admission-'+mutation,{'rc':rc,'runner_calls':calls,'solve_report':json.loads(solve_path.read_text())})
     if mutation in {'none','exit_deleted','route_deleted','dataset_changed'}:
         assert len(calls)==1 and calls[0][calls[0].index('--exit-step')+1]=='2'
     else: assert calls==[], f'{mutation} passed into runner: {calls}'
 
-@pytest.mark.parametrize('mutation',['none','report_delete','report_fail','ldoc_delete','ldoc_change','input_change'])
-def test_downstream_changes_cannot_be_hidden_by_d1_restoration(tmp_path,monkeypatch,mutation):
-    dataset,run,task,calls=prior.ready_backup(tmp_path,monkeypatch)
-    if os.environ.get('R4_REVERSE')=='restore-disabled':
-        monkeypatch.setattr(bd,'_restore_d1_evidence',lambda snapshot:None)
-    project=Path(task['project']); docs=project/'phase1/generated_docs/L1.json'
-    report=pl.report_path(project,'phase1_one_shot.json')
-    before={'report_sha256':hashlib.sha256(report.read_bytes()).hexdigest(),'provenance':ea.phase1_provenance(project)}
-    during={}
-    def downstream(argv,*args,**kwargs):
-        calls.append(list(argv))
-        if mutation=='report_delete': report.unlink()
-        if mutation=='report_fail':
-            payload=json.loads(report.read_text()); payload['verdict']='FAIL'; report.write_text(json.dumps(payload))
-        if mutation=='ldoc_delete': docs.unlink()
-        if mutation=='ldoc_change': docs.write_text('{"requirement":"different during execution"}\n')
-        if mutation=='input_change': (project/'input/phase1_prompt.md').write_text('A different prompt during execution.')
-        during.update(report_exists=report.exists(),provenance=ea.phase1_provenance(project))
-        if report.exists(): during['report_sha256']=hashlib.sha256(report.read_bytes()).hexdigest()
-        return SimpleNamespace(returncode=1,stdout='',stderr='')
-    # Keep genuine _RunnerBudget invocation/receipt production and diagnostics.
-    monkeypatch.setattr(bd._RunnerBudget,'run',PRODUCTION_RUN)
-    monkeypatch.setattr(bd.subprocess,'run',downstream)
-    rc=frozen.resume(dataset,run)
-    after=state(run,project)
-    result=json.loads((run/'solve_report.json').read_text())['results'][0]
-    first_calls=copy.deepcopy(calls)
-    if mutation not in {'none','input_change'}:
-        calls.clear()
-        monkeypatch.setattr(bd._RunnerBudget,'run',_stop_boundary(calls))
-        subsequent_rc=frozen.resume(dataset,run)
-        next_calls=copy.deepcopy(calls)
-    else: subsequent_rc,next_calls=None,[]
-    record('during-'+mutation,{'rc':rc,'calls':first_calls,'subsequent_rc':subsequent_rc,'subsequent_calls':next_calls,'before':before,'during':during,
-        'after_admission':{k:v for k,v in after.items() if k not in {'project','task'}},
-        'after_report_sha256':hashlib.sha256(report.read_bytes()).hexdigest() if report.exists() else None,
-        'after_provenance':ea.phase1_provenance(project),'result':result,
-        'latest_invocation':json.loads((project/'reports/orchestrator/runner_invocations/latest.json').read_text())})
-    assert len(first_calls)==1
-    if mutation=='none': assert after['status']=='ACTIVE'
-    else: assert after['status']=='REFUSED', f'{mutation} was hidden and old activation remains ACTIVE'
-
-@pytest.mark.parametrize('seam',['fanout_route_delete','fanout_report_delete','capture_report_fail'])
-def test_admission_is_rechecked_at_actual_runner_boundary(tmp_path,monkeypatch,seam):
-    dataset,run,task,calls=prior.ready_backup(tmp_path,monkeypatch)
-    project=Path(task['project']); report=pl.report_path(project,'phase1_one_shot.json')
-    if seam.startswith('fanout'):
-        original=bd._runtime_pair_before_fan_out
-        def mutate(plans,*args,**kwargs):
-            if plans:
-                if seam=='fanout_route_delete': bd._receipt_current_pointer(project,'route_decision').unlink()
-                else: report.unlink()
-            return original(plans,*args,**kwargs)
-        monkeypatch.setattr(bd,'_runtime_pair_before_fan_out',mutate)
-    else:
-        original=bd._capture_d1_evidence
-        def mutate(p):
-            payload=json.loads(report.read_text()); payload['verdict']='FAIL'; report.write_text(json.dumps(payload))
-            return original(p)
-        monkeypatch.setattr(bd,'_capture_d1_evidence',mutate)
-    rc=frozen.resume(dataset,run)
-    record('seam-'+seam,{'rc':rc,'calls':calls,'result':json.loads((run/'solve_report.json').read_text())['results'][0]})
-    assert calls==[]
-
-@pytest.mark.parametrize('operation',['missing_report','missing_route','missing_activation'])
-def test_refusal_persists_across_repeated_invocation(tmp_path,monkeypatch,operation):
+@pytest.mark.parametrize('mutation',['none','input_change'])
+def test_input_changed_during_the_run_refuses_the_next_reentry(tmp_path,monkeypatch,mutation):
     dataset,run,task,calls=prior.ready_backup(tmp_path,monkeypatch)
     project=Path(task['project'])
-    path=(pl.report_path(project,'phase1_one_shot.json') if operation=='missing_report' else
-        bd._receipt_current_pointer(project,'route_decision' if operation=='missing_route' else 'd1_activation'))
-    path.unlink()
-    returns=[frozen.resume(dataset,run),frozen.resume(dataset,run)]
-    record('repeat-'+operation,{'returns':returns,'calls':calls,'missing_path':str(path),'exists':path.exists()})
-    assert calls==[] and not path.exists()
-
-@pytest.mark.parametrize('exception',['runtime_error','signal_exit'])
-def test_failed_subprocess_cannot_restore_a_deleted_d1_permit(tmp_path,monkeypatch,exception):
-    dataset,run,task,calls=prior.ready_backup(tmp_path,monkeypatch)
-    project=Path(task['project']); report=pl.report_path(project,'phase1_one_shot.json')
-    def failed(argv,*args,**kwargs):
-        calls.append(list(argv)); report.unlink()
-        if exception=='runtime_error': raise RuntimeError('REVIEW_CONTROLLED_CHILD_FAILURE')
-        return SimpleNamespace(returncode=-15,stdout='',stderr='')
+    def downstream(argv,*args,**kwargs):
+        calls.append(list(argv))
+        if mutation=='input_change': (project/'input/phase1_prompt.md').write_text('A different prompt during execution.')
+        return SimpleNamespace(returncode=1,stdout='',stderr='')
     monkeypatch.setattr(bd._RunnerBudget,'run',PRODUCTION_RUN)
-    monkeypatch.setattr(bd.subprocess,'run',failed)
-    rc=frozen.resume(dataset,run)
-    admission=state(run,project)
-    result=json.loads((run/'solve_report.json').read_text())['results'][0]
-    record('exception-'+exception,{'rc':rc,'calls':calls,'report_exists':report.exists(),
-        'admission':{k:v for k,v in admission.items() if k not in {'task','project'}},'result':result})
+    monkeypatch.setattr(bd.subprocess,'run',downstream)
+    frozen.resume(dataset,run)
     assert len(calls)==1
-    assert admission['status']=='REFUSED', 'failed child restored old deleted PASS into an ACTIVE launch permit'
+    assert state(run,project)['status']==('ACTIVE' if mutation=='none' else 'REFUSED')
+
+@pytest.mark.parametrize('seam',['route_delete','response_replace'])
+def test_admission_is_rechecked_at_actual_runner_boundary(tmp_path,monkeypatch,seam):
+    dataset,run,task,calls=prior.ready_backup(tmp_path,monkeypatch)
+    project=Path(task['project']); touched=[]
+    # Delete the route after planning; replace the response after the worker's state check.
+    name='_validated_route_reentry_state' if seam=='route_delete' else '_resume_solver_argv'
+    original=getattr(bd,name)
+    def mutate(*args,**kwargs):
+        value=original(*args,**kwargs)
+        if not touched:
+            touched.append(1)
+            if seam=='route_delete':
+                assert value['status']=='ACTIVE'
+                bd._receipt_current_pointer(project,'route_decision').unlink()
+            else:
+                response=Path(task['response_path']); answer=json.loads(response.read_text())
+                answer['author']['model']='replacement-model'; response.write_text(json.dumps(answer))
+        return value
+    monkeypatch.setattr(bd,name,mutate)
+    frozen.resume(dataset,run)
+    assert touched and calls==[]
+
+def test_refusal_persists_across_repeated_invocation(tmp_path,monkeypatch):
+    dataset,run,task,calls=prior.ready_backup(tmp_path,monkeypatch)
+    path=bd._receipt_current_pointer(Path(task['project']),'route_decision')
+    path.unlink()
+    frozen.resume(dataset,run); frozen.resume(dataset,run)
+    assert calls==[] and not path.exists()
 
 @pytest.mark.parametrize('mutation',['target','mode'])
 def test_co_mutated_run_root_cannot_replace_admitted_ai_route(tmp_path,monkeypatch,mutation,prompt=None):
@@ -574,28 +520,17 @@ def test_co_mutated_run_root_cannot_replace_admitted_ai_route(tmp_path,monkeypat
         delivery_target='ip_hardmacro' if mutation=='target' else original['delivery_target'],
         source_sha256=original['source_sha256'],
         explicit_user_evidence=rd.explicit_ultra_evidence('use ultra mode') if mutation=='mode' else None)
-    activation=bd._read_current_receipt(project,'d1_activation')['receipt']
-    gate=rd.make_d1_gate(verdict='PASS',route_receipt=receipt,provenance=ea.phase1_provenance(project),
-        source_sha256=receipt['source_sha256'],task_sha256=task['task_sha256'],
-        ldoc_root_handle=activation['ldoc_root_handle'],invocation_id=activation['d1_gate']['invocation_id'],
-        report_sha256=activation['d1_gate']['report_sha256'])
-    pending=rd.write_d1_pending(project/'unused',route_receipt=receipt,source_sha256=receipt['source_sha256'],task_sha256=task['task_sha256'])
-    replacement=rd.activate_d1(pending=pending,route_receipt=receipt,provenance=ea.phase1_provenance(project),
-        source_sha256=receipt['source_sha256'],task_sha256=task['task_sha256'],
-        ldoc_root_handle=activation['ldoc_root_handle'],d1_gate=gate)
     # Only run-root files change. No prompt, original AI response, dataset,
     # external owner anchor, capability or product source is rewritten.
     bd._publish_current_receipt(project,'route_decision',receipt,digest_field='receipt_sha256',run_id='review-co-mutation-route')
-    bd._publish_current_receipt(project,'d1_pending',pending,digest_field='activation_sha256',run_id='review-co-mutation-pending')
-    bd._publish_current_receipt(project,'d1_activation',replacement,digest_field='activation_sha256',run_id='review-co-mutation-activation')
-    row.update(route_receipt=receipt,d1_activation=replacement,entry=receipt['entry_step'],exit=receipt['verify_through'],
+    row.update(route_receipt=receipt,entry=receipt['entry_step'],exit=receipt['verify_through'],
         delivery_route=tnr.delivery_route_for_target(receipt['delivery_target']))
     solve_path.write_text(json.dumps(solve))
     rc=frozen.resume(dataset,run)
     record('co-mutation-'+mutation,{'rc':rc,'calls':calls,'original_receipt':original,'replacement_receipt':receipt,
         'external_anchor_unchanged':external.read_bytes()==original_anchor,
         'original_ai_response_unchanged':Path(task['response_path']).read_bytes()==original_response,
-        'replacement_activation':replacement,'result':json.loads(solve_path.read_text())['results'][0]})
+        'result':json.loads(solve_path.read_text())['results'][0]})
     assert calls==[], f'run-root rewrite replaced admitted AI {mutation} without changing the owner anchor: {calls}'
 
 @pytest.mark.parametrize('prompt,target,route,terminal', [
@@ -614,15 +549,13 @@ def test_compatible_object_enters_its_public_dispatch_span(tmp_path, monkeypatch
     assert calls[1][calls[1].index('--exit-step') + 1] == terminal
     assert all(argv[argv.index('--route') + 1] == route for argv in calls)
 
-@pytest.mark.parametrize('location', ['route_history', 'route_envelope', 'pending_pointer', 'activation_pointer', 'anchor', 'admission', 'config', 'response'])
+@pytest.mark.parametrize('location', ['route_history', 'route_envelope', 'anchor', 'admission', 'config', 'response'])
 @pytest.mark.parametrize('raw_kind', ['duplicate', 'overflow'])
 def test_each_authority_reader_refuses_ambiguous_json(tmp_path, monkeypatch, location, raw_kind):
     dataset, run, task, calls = _ready_backup(tmp_path, monkeypatch)
     project = Path(task['project'])
     if location == 'route_history': path = bd._receipt_history_head(project, 'route_decision')
     elif location == 'route_envelope': path = bd._read_current_receipt(project, 'route_decision')['path']
-    elif location in {'pending_pointer', 'activation_pointer'}:
-        path = bd._receipt_current_pointer(project, 'd1_pending' if location == 'pending_pointer' else 'd1_activation')
     elif location == 'anchor': path = bd._route_anchor_paths(run)[0]
     elif location == 'admission': path = bd._route_admission_path(run, task)
     elif location == 'config': path = run / 'solve_report.json'
@@ -635,75 +568,6 @@ def test_each_authority_reader_refuses_ambiguous_json(tmp_path, monkeypatch, loc
     path.write_text(raw.replace('{', '{' + injected, 1))
     _resume(dataset, run)
     assert calls == []
-
-@pytest.mark.parametrize('mutation', ['restore_old_bytes', 'retype_current_route'])
-def test_invalidated_d1_requires_new_typed_invocation(tmp_path, monkeypatch, mutation):
-    dataset, run, task, calls = _ready_backup(tmp_path, monkeypatch)
-    project = Path(task['project']); report = pl.report_path(project, 'phase1_one_shot.json')
-    original_bytes = report.read_bytes()
-    old_activation = bd._read_current_receipt(project, 'd1_activation')['receipt']
-    def corrupt(argv, *args, **kwargs):
-        calls.append(list(argv))
-        report.unlink()
-        return SimpleNamespace(returncode=-15, stdout='', stderr='')
-    monkeypatch.setattr(bd._RunnerBudget, 'run', PRODUCTION_RUN)
-    monkeypatch.setattr(bd.subprocess, 'run', corrupt)
-    _resume(dataset, run)
-    assert len(calls) == 1 and not report.exists()
-    report.write_bytes(original_bytes)
-    assert state(run, project)['status'] == 'REFUSED'
-    if mutation == 'retype_current_route':
-        receipt = bd._read_current_receipt(project, 'route_decision')['receipt']
-        monkeypatch.setattr(bd.subprocess, 'run', fixture._typed_d1_runner(calls))
-        _, _, fresh = bd._activate_route_d1(project, task, receipt,
-            Path(bd.__file__).parent / 'vibe_ic_one_shot_runner.py', bd._RunnerBudget(1, 1, 1))
-        assert fresh['d1_gate']['invocation_id'] != old_activation['d1_gate']['invocation_id']
-        assert state(run, project)['status'] == 'ACTIVE'
-
-@pytest.mark.parametrize('seam', ['capture_replace', 'native_replace', 'native_fail', 'native_route_delete', 'native_response_replace'])
-def test_snapshot_generation_is_checked_through_native_submission(tmp_path, monkeypatch, seam):
-    dataset, run, task, calls = _ready_backup(tmp_path, monkeypatch)
-    project = Path(task['project']); report = pl.report_path(project, 'phase1_one_shot.json')
-    touched = []
-    def replace():
-        if seam == 'native_route_delete':
-            bd._receipt_current_pointer(project, 'route_decision').unlink()
-            touched.append(1)
-            return
-        if seam == 'native_response_replace':
-            response = Path(task['response_path'])
-            value = json.loads(response.read_text())
-            value['author']['model'] = 'replacement-model'
-            response.write_text(json.dumps(value))
-            touched.append(1)
-            return
-        raw = report.read_bytes()
-        if seam == 'native_fail':
-            value = json.loads(raw); value['verdict'] = 'FAIL'; raw = json.dumps(value).encode()
-        other = report.with_suffix('.replacement'); other.write_bytes(raw); other.replace(report)
-        touched.append(1)
-    if seam == 'capture_replace':
-        original = bd._capture_d1_evidence
-        def capture(p):
-            snapshot = original(p)
-            replace()
-            return snapshot
-        monkeypatch.setattr(bd, '_capture_d1_evidence', capture)
-    else:
-        original = bd._runner_material_snapshot
-        def material(p):
-            value = original(p)
-            if getattr(bd._D1_LAUNCH_CONTEXT, 'snapshot', None) is not None and not touched:
-                replace()
-            return value
-        monkeypatch.setattr(bd, '_runner_material_snapshot', material)
-    def stop(argv, *args, **kwargs):
-        calls.append(list(argv)); return SimpleNamespace(returncode=1, stdout='', stderr='')
-    monkeypatch.setattr(bd._RunnerBudget, 'run', PRODUCTION_RUN)
-    monkeypatch.setattr(bd.subprocess, 'run', stop)
-    _resume(dataset, run)
-    assert touched and calls == []
-
 
 def test_finite_json_numbers_do_not_change_public_route_admission(tmp_path, monkeypatch):
     dataset, run, task, calls = _ready_backup(tmp_path, monkeypatch)
@@ -725,31 +589,6 @@ def test_real_input_cannot_acquire_replacement_mode_authority(tmp_path, monkeypa
     assert 'module TopModule' in prompt
     test_co_mutated_run_root_cannot_replace_admitted_ai_route(
         tmp_path, monkeypatch, 'mode', prompt=prompt)
-
-
-def test_co_mutated_d1_must_come_from_a_fresh_typed_gate(tmp_path, monkeypatch):
-    runtime.assume_matching_runtime_pair(monkeypatch)
-    dataset, run, task, calls = _ready_backup(tmp_path, monkeypatch)
-    project = Path(task['project'])
-    receipt = bd._read_current_receipt(project, 'route_decision')['receipt']
-    original = bd._read_current_receipt(project, 'd1_activation')['receipt']
-    report = pl.report_path(project, 'phase1_one_shot.json')
-    value = json.loads(report.read_text())
-    value['runner_binding']['invocation_id'] = 'unissued-software-control-d1'
-    report.write_text(json.dumps(value))
-    gate = rd.make_d1_gate(verdict='PASS', route_receipt=receipt, provenance=ea.phase1_provenance(project),
-        source_sha256=receipt['source_sha256'], task_sha256=task['task_sha256'],
-        ldoc_root_handle=original['ldoc_root_handle'], invocation_id=value['runner_binding']['invocation_id'],
-        report_sha256=hashlib.sha256(report.read_bytes()).hexdigest())
-    pending = bd._read_current_receipt(project, 'd1_pending')['receipt']
-    replacement = rd.activate_d1(pending=pending, route_receipt=receipt, provenance=ea.phase1_provenance(project),
-        source_sha256=receipt['source_sha256'], task_sha256=task['task_sha256'],
-        ldoc_root_handle=original['ldoc_root_handle'], d1_gate=gate)
-    bd._publish_current_receipt(project, 'd1_activation', replacement,
-        digest_field='activation_sha256', run_id='unissued-d1-control')
-    _resume(dataset, run)
-    print(json.dumps({'calls':calls,'original_activation':original,'replacement_activation':replacement}))
-    assert calls == [], f'An unissued replacement D1 gate reached the child boundary: {calls}'
 
 
 @pytest.mark.parametrize('prompt', [

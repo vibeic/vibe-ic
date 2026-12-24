@@ -2095,3 +2095,125 @@ def test_macro_output_deck_requires_unique_internal_driver(tmp_path, macro_deck,
     assert glitch.deck_gap(case, parsed, libs, ports) is None
     text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
     assert any(line.endswith(" BUF") and line.split()[2] == glitch._node(node) for line in text.splitlines())
+
+
+def _slow_corner_libraries(rails):
+    """A 1.6 V core library and a pad library that states nom_voltage 1.8 beside `rails` (sky130's clamp pads)."""
+    pad = lambda **pin: {"three_state": None, "capacitance_f": 1e-15, "clock": False, "input_voltage": None,
+                         "output_voltage": None, "related_power": "VCCD", "function": None, "arcs": [], **pin}
+    common = {"temperature": 100.0, "time_s": 1e-9, "cap_f": 1e-12,
+              "slew": {"lower": 0.2, "upper": 0.8, "derate": 1.0}}
+    levels = {"input_voltage": {"default": {"vil": 0.4, "vih": 1.2}}, "output_voltage": {}}
+    core = {**common, "path": "core_ss_1v60.lib", "voltage": 1.6, "levels": levels,
+            "supplies": {"VPWR": 1.6, "VGND": 0.0},
+            "cells": {"INV": {"state": {}, "pins": {"A": pad(direction="input"),
+                                                    "Y": pad(direction="output", function="!A")}}}}
+    io = {**common, "path": "pad_ss_1v60_3v00.lib", "voltage": 1.8, "levels": levels, "supplies": rails,
+          "cells": {"PAD": {"state": {}, "pins": {"IN": pad(direction="input")}}}}
+    stubs = {**common, "path": "stubs.lib", "voltage": 0.0, "supplies": {"VCCD": 1.95, "VDDIO": 5.5},
+             "levels": {"input_voltage": {}, "output_voltage": {}}, "cells": {}}
+    return [core, io, stubs]
+
+
+def test_the_core_supply_is_the_core_librarys_not_the_highest_nom_voltage(tmp_path):
+    libs = _slow_corner_libraries({"VCCD": 1.6, "VDDIO": 3.0, "VSSD": 0.0})
+    assert glitch.core_supply(libs) == 1.6
+    case = {"net": "v", "state": "high", "scope": "core", "driver": "INV", "driver_inst": "d", "driver_pin": "Y",
+            "holding_ohm": 1.0, "holding_basis": "x", "aggressors": [], "spef_complete": True, "peak_v": 0.0,
+            "rc_bound": {}, "ground_f": 0.0, "total_f": 0.0, "wire_ohm": 0.0, "static_neighbours": [],
+            "sinks": [{"cell": "PAD", "inst": "p", "pin": "IN", "node": "p:IN"},
+                      {"cell": "INV", "inst": "u", "pin": "A", "node": "u:A"}]}
+    glitch.judge([case], libs)
+    assert [r["margin_v"] for r in case["receivers"]] == pytest.approx([0.4, 0.4])  # 1.6 - 1.2 at both
+    decks = []
+    with pytest.raises(RuntimeError):  # no simulator here: only the deck is read
+        glitch.hold_resistance(libs, "cells.sp", "models.sp", {"inv": (["A", "Y", "VPWR", "VGND"], [])},
+                               {("INV", "Y", "low")}, "VPWR", "VGND", tmp_path,
+                               lambda argv, cwd: decks.append(Path(argv[-1]).read_text()), tmp_path)
+    assert decks and "VSUP vdd 0 1.6\n" in decks[0]
+
+
+@pytest.mark.parametrize("rails", [{"VCCD": 1.8, "VDDIO": 3.0},                 # no rail at the core supply
+                                   {"VPWR": 1.8, "VCCD": 1.6, "VDDIO": 3.0}])  # the core rail at another voltage
+def test_a_library_that_contradicts_the_core_supply_is_refused(rails):
+    with pytest.raises(ValueError, match="core supply contradiction.*pad_ss_1v60_3v00.lib"):
+        glitch.core_supply(_slow_corner_libraries(rails))
+
+
+def _late_net_ngspice(late, ready, ends, rest=5.0):
+    """ngspice standing in: every net rests at `rest`, the nets whose vector holds `late` only from `ready` on; the
+    aggressor crosses at the edge (14 ns before the end) and gives the victim a 0.3 V bump."""
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        wave = re.search(r"wrdata (\S+) (.*)", deck)
+        *columns, _ = wave[2].split()
+        end = float(re.search(r"tran 2p (\S+)", deck)[1])
+        ends.append(end)
+        edge, rows = end - 14e-9, []
+        for i in range(401):
+            t = end * i / 400
+            values = []
+            for name in columns:
+                away = 5.0 if "adrv" in name or "n_u_agg" in name else 0.3 if t < edge + 1e-9 else 0.0
+                value = rest if t <= edge else abs(rest - away)
+                values.append(5.0 - rest if late in name and t < ready else value)
+            rows.append(" ".join(f"{x:.6g}" for x in [t, *values, i]))
+        Path(wave[1]).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=0, stdout=f"No. of Data Rows : {len(rows)}\n", stderr="")
+    return run
+
+
+@pytest.mark.parametrize("late, ready, verdict", [("rcv", 2e-9, "PASS"), ("rcv", 12e-9, "PASS"), ("rcv", 1.0, "NOT_MEASURED"),
+                                                  ("agg", 12e-9, "PASS"), ("agg", 1.0, "NOT_MEASURED")])
+def test_a_net_that_starts_late_gets_later_edges_or_stays_not_measured(tmp_path, late, ready, verdict):
+    # The victim is held high; its own net (a pad holds it) or its aggressor (a pad drives it) comes up at `ready`.
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "high")
+    inverter = libs[0]["cells"]["INV"]
+    if late == "agg":  # an IO cell: an input on another rail than the core's
+        pad = {**inverter, "pins": {**inverter["pins"], "A": {**inverter["pins"]["A"], "related_power": "VDDIO"}}}
+        libs[0]["cells"]["PAD"] = pad
+        parsed["nets"]["aggr"]["driver"]["cell"] = "PAD"
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"], "pad": ["A", "Y", "VDD", "VSS"]}
+    ends = []
+    glitch.settle([(case, ("corner", parsed, libs, {}))], cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                  folder=tmp_path / "settle", run=_late_net_ngspice(late, ready, ends), seconds=None, workers=1,
+                  prepared_views={"corner": (tmp_path, tmp_path / "cells.sp", tmp_path / "models.sp", ports)})
+    assert case["verdict"] == verdict, (case["reason"], case.get("simulation"))
+    if ready < 5e-9:
+        assert "settling_s" not in case and set(ends) == {20e-9}
+        return
+    assert case["settling_s"] == case["simulation"]["settling_s"] == glitch.SETTLING_S
+    first = ends.index(40e-9)
+    assert first == 1 and set(ends[first:]) == {40e-9}  # one deck finds it, then every deck of the case moves
+    if verdict == "NOT_MEASURED":
+        assert case["reason"] == "not_settled"
+
+
+def test_a_core_library_without_nom_voltage_is_refused():
+    libs = _slow_corner_libraries({"VCCD": 1.6, "VDDIO": 3.0, "VSSD": 0.0})
+    libs[0]["voltage"] = 0.0  # what read_liberty() gives for a missing nom_voltage; the grounds would confirm it
+    with pytest.raises(ValueError, match="no core supply: core_ss_1v60.lib"):
+        glitch.core_supply(libs)
+
+
+def test_a_pad_that_has_not_settled_is_no_incomplete_pad_circuit(tmp_path):
+    # NotSettled passes through one_pad_model(): the later edges, never the near step, answer a late pad.
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "high")
+    inverter = libs[0]["cells"]["INV"]
+    libs[0]["cells"]["PAD"] = {**inverter, "pins": {**inverter["pins"], "A": {**inverter["pins"]["A"],
+                                                                              "related_power": "VDDIO"}}}
+    parsed["nets"]["aggr"]["driver"]["cell"] = "PAD"
+    ports = {"dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"], **dict.fromkeys(("inv", "pad"), ["A", "Y", "VDD", "VSS"])}
+    ends = []
+    glitch.settle([(case, ("corner", parsed, libs, {}))], cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                  folder=tmp_path / "settle", run=_late_net_ngspice("agg", 12e-9, ends), seconds=None, workers=1,
+                  prepared_views={"corner": (tmp_path, tmp_path / "cells.sp", tmp_path / "models.sp", ports)})
+    simulation = case["simulation"]
+    assert case["verdict"] == "PASS" and simulation["settling_s"] == glitch.SETTLING_S and ends[-1] == 40e-9
+    assert "aggressor_model" not in simulation and not glitch.modelled_pads(simulation)
