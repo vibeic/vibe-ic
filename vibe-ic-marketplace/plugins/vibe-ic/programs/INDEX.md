@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 766
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 766)
+- **Total programs (excluding helpers / shims):** 769
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 769)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 765 |
+| `any` | 768 |
 
 ## Alphabetical listing
 
@@ -679,6 +679,9 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `signoff_waivers` | any | — | Match owner-approved DRC waivers while preserving native tool verdicts. |
 | `sim_activity_dump` | any | — | a DUT-scoped VCD for vector power, with its scope. |
 | `sim_hang_detect` | any | — | emit-side hang-predict heuristics (v1.2.45→v1.2.46). |
+| `simulation_model_delivery` | any | — | Separate finite behavioral model development diagnostic. |
+| `simulation_model_delivery_native_control` | any | — | Portable neutral native control: resources are selected by the caller. |
+| `simulation_model_host_integrity` | any | — | Check exact current host-orchestrated evidence. Never grants product acceptance. |
 | `slot_pad_budget_check` | any | — | does this design's interface FIT the purchased slot? |
 | `smbus_pmbus_protocol_synth` | any | v0.1.91 | System Management Bus (SMBus 3.x) + Power Management Bus (PMBus 1.3) protocol synth helper. |
 | `sort_synth` | any | — | DETERMINISTIC solver for the CVDP bubble-sort engine family. |
@@ -818,7 +821,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (765 programs)
+### `any` (768 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1473,6 +1476,9 @@ _(no programs in this group)_
 - `signoff_waivers` — Match owner-approved DRC waivers while preserving native tool verdicts.
 - `sim_activity_dump` — a DUT-scoped VCD for vector power, with its scope.
 - `sim_hang_detect` — emit-side hang-predict heuristics (v1.2.45→v1.2.46).
+- `simulation_model_delivery` — Separate finite behavioral model development diagnostic.
+- `simulation_model_delivery_native_control` — Portable neutral native control: resources are selected by the caller.
+- `simulation_model_host_integrity` — Check exact current host-orchestrated evidence. Never grants product acceptance.
 - `slot_pad_budget_check` — does this design's interface FIT the purchased slot?
 - `smbus_pmbus_protocol_synth` — System Management Bus (SMBus 3.x) + Power Management Bus (PMBus 1.3) protocol synth helper.  _[v0.1.91]_
 - `sort_synth` — DETERMINISTIC solver for the CVDP bubble-sort engine family.
