@@ -1839,7 +1839,7 @@ def test_an_unmarked_record_whose_pad_circuit_was_given_up_in_another_sample_dec
 
 @pytest.mark.parametrize("numerics, holds, given_up", [
     ("original", 0, False), ("REF-B", 0, False), ("reference_retry", 0, False), ("C2", 0, True), (None, 0, True),
-    ("original", 2, True)])  # the passes of every hold are in one list, the numerics are those of the deciding one
+    ("original", 2, False)])  # the original decks after candidate ones are the same hold's
 def test_a_candidate_deck_that_decided_nothing_does_not_void_the_decks_that_did(tmp_path, numerics, holds, given_up):
     """A candidate deck with a retry never decides (candidate_decides): the original or REF-B decks after it do, and
     their own passes and mark say whether they stand on a pad's circuit."""
@@ -1896,6 +1896,38 @@ def test_a_second_candidate_probe_is_a_repeat_unless_the_first_was_stopped(shift
               "passes": [{"attempt": attempt, "retry": False, "reused_probe": False, "rows": rows}
                          for attempt, rows in (("candidate_probe", first), ("candidate_probe", 900), ("candidate_aligned", 900))]}
     assert glitch.pad_circuit_given_up(result) == repeated
+
+
+_CLEAN = [("probe", 90), ("aligned", 200)] + [("window", 200)] * 3
+
+
+@pytest.mark.parametrize("holds, samples, repeated", [
+    ([_CLEAN, _CLEAN], 4, False), ([_CLEAN, [], _CLEAN], 4, False),
+    ([_CLEAN + [("window", 200)], _CLEAN], 4, True), ([_CLEAN, _CLEAN + [("window", 200)]], 4, True),
+    # candidate decks decided one hold and REF-B the other: a repeat of the first is not hidden by the second
+    ([_CLEAN, [("candidate_" + name, rows) for name, rows in _CLEAN[:2] + _CLEAN]], 4, True),
+    ([_CLEAN, [("candidate_" + name, rows) for name, rows in _CLEAN]], 4, False),
+    # one pad aggressor: its aligned deck is its probe, read again
+    ([[("probe", 200), ("aligned", None)]] * 2, 0, False),
+    ([[("probe", 200), ("probe", 200), ("aligned", None)], [("probe", 200), ("aligned", None)]], 0, True),
+    ([[("candidate_probe", 200), ("candidate_aligned", None), ("probe", 200), ("aligned", None)]] * 2, 0, False),
+    ([[("probe", 90), ("probe", 200), ("aligned", None)] + _CLEAN[2:]] * 2, 4, False),
+    ([[("probe", 200), ("aligned", 200)]] * 3, 0, False)])
+@pytest.mark.parametrize("counted", [True, False])
+def test_a_repeated_deck_is_looked_for_in_each_hold_scenario(holds, samples, repeated, counted):
+    passes = [[{"attempt": attempt, "retry": False, "reused_probe": rows is None, "rows": rows or 200} for attempt, rows in hold]
+              for hold in holds]
+    records = [{"decks": sum(not item["reused_probe"] for item in hold) if counted else None} for hold in passes]
+    result = {"numerics": "REF-B", "shifts": {"a": 0.0, "b": 0.0}, "hold_scenarios": records, "hold_scenario_decided": 0,
+              **({"standard_b": {"samples": [{}] * samples}} if samples else {}), "passes": sum(passes, [])}
+    assert glitch.pad_circuit_given_up(result) == repeated
+
+
+def test_a_repeat_is_not_taken_for_the_decks_of_a_hold_that_the_screen_passed():
+    passes = [{"attempt": attempt, "retry": False, "reused_probe": False, "rows": rows} for attempt, rows in _CLEAN[:2] + _CLEAN * 2]
+    result = {"numerics": "REF-B", "shifts": {"a": 0.0, "b": 0.0}, "standard_b": {"samples": [{}] * 4}, "passes": passes,
+              "hold_scenarios": [{"decks": 7}, {"decks": 0}, {"decks": 5}], "hold_scenario_decided": 2}
+    assert glitch.pad_circuit_given_up(result)
 
 
 @pytest.mark.parametrize("given_up_at", [1, 2, None])

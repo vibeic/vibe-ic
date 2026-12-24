@@ -3057,30 +3057,68 @@ def modelled_pads(result):
     return sorted({net for item in (result or {}).get("passes") or () for net in item.get("pad_models", ())})
 
 
+def _hold_passes(result):
+    """The passes of a record, one list per hold scenario with decks: by the deck count each hold's record states, or,
+    where one states none, a new hold at each probe after another kind of deck. The original or REF-B decks after
+    candidate ones are the same hold's: every hold starts with the candidate numerics (settle())."""
+    passes, holds = list(result.get("passes") or ()), result.get("hold_scenarios") or ()
+    if len(holds) < 2:
+        return [passes]
+    counts = [hold.get("decks") for hold in holds]
+    parts = []
+    if None not in counts and sum(counts) == sum(not item.get("reused_probe") for item in passes):
+        rest = iter(passes)
+        for count in counts:
+            parts.append(part := [])
+            while count and (item := next(rest, None)) is not None:
+                part.append(item)
+                count -= not item.get("reused_probe")
+        return parts
+    before = None
+    for item in passes:
+        attempt = item.get("attempt") or ""
+        if before is None or attempt.endswith("probe") and not before.endswith("probe") and (
+                attempt.startswith("candidate_") or not before.startswith("candidate_")):
+            parts.append([])
+        parts[-1].append(item)
+        before = attempt
+    return parts
+
+
 def pad_circuit_given_up(result):
     """Whether a deck of this record was given up and repeated on something else: neither the stock run nor its retry
     nor the extra convergence aids of a deck with IO rails left a waveform, or a deck of the candidate numerics, which
     are not retried, left none; or a deck with a waveform was repeated, because an aggressor did not switch in it or it
     was unreadable. Decks of the candidate numerics count only where these decided: otherwise the original or REF-B
-    decks after them did, on their own (settle()). With several hold scenarios the passes do not say whose they are."""
+    decks after them did, on their own (settle()). Every hold scenario is judged on its own decks."""
     result = result or {}
-    passes = [item for item in result.get("passes") or () if not item.get("reused_probe")]
+    parts = _hold_passes(result)
     holds = len(result.get("hold_scenarios") or ()) or 1
-    if result.get("numerics") in ("original", "REF-B", "reference_retry") and holds == 1:
-        passes = [item for item in passes if not (item.get("attempt") or "").startswith("candidate_")]
     samples = (result.get("standard_b") or {}).get("samples")
     # Only standard B with several aggressors stops a first probe at the crossings; the complete one after it is longer.
     stopped = bool(samples) and len(result.get("shifts") or (0, 0)) > 1
+    for index, part in enumerate(parts):
+        passes = [item for item in part if not item.get("reused_probe")]
+        candidate = [(item.get("attempt") or "").startswith("candidate_") for item in passes]
+        if (not all(candidate) if holds > 1 else result.get("numerics") in ("original", "REF-B", "reference_retry")):
+            passes = [item for item, tried in zip(passes, candidate) if not tried]
+        # The samples of the deciding hold are recorded; another hold has at most the four of standard B.
+        windows = (len(samples) if holds == 1 or index == result.get("hold_scenario_decided") else 4) - 1 if samples else 1
+        if _repeated_deck(passes, stopped, windows):
+            return True
+    return len(parts) > holds
+
+
+def _repeated_deck(passes, stopped, windows):
+    """pad_circuit_given_up() for the decks of one hold scenario under one numerics."""
     if any(item.get("rows") == 0 for item in passes):
         return True
-    for candidates in (False, True):  # the candidate decks of a case and those of the original or REF-B, each on their own
-        decks = [((item.get("attempt") or "").split("_")[-1], item.get("rows")) for item in passes if not item.get("retry")
-                 and (item.get("attempt") or "").startswith("candidate_") == candidates]
-        probes = [[rows for _, rows in group] for name, group in itertools.groupby(decks, lambda deck: deck[0]) if name == "probe"]
-        if (len(probes) > holds or any(len(rows) > (2 if stopped else 1) for rows in probes)
-                or any(len(rows) == 2 and None not in rows and rows[0] >= rows[1] for rows in probes)
-                or holds == 1 and [name for name, _ in decks].count("window") > (len(samples) - 1 if samples else 1)):
-            return True
+    decks = [((item.get("attempt") or "").split("_")[-1], item.get("rows")) for item in passes if not item.get("retry")]
+    probes = [[rows for _, rows in group] for name, group in itertools.groupby(decks, lambda deck: deck[0]) if name == "probe"]
+    if (len(probes) > 1 or any(len(rows) > (2 if stopped else 1) for rows in probes)
+            or any(len(rows) == 2 and None not in rows and rows[0] >= rows[1] for rows in probes)
+            or [name for name, _ in decks].count("window") > windows):
+        return True
     empty = [item.get("rows") is None for item in passes]
     for k, item in enumerate(passes):
         if not empty[k]:
