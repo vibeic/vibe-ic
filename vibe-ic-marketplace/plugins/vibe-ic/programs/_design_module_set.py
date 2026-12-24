@@ -86,11 +86,22 @@ _MAX_SOURCE_BYTES = 32 * 1024 * 1024
 _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 # Module keywords are lexical tokens, not start-of-line declarations.
-# Mask comments, strings and escaped identifiers before matching simple
-# identifiers; this also prevents diagnostic strings from inventing modules.
-_NON_CODE_RE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\\\S+', re.DOTALL)
-_MODULE_DECL = r"(?<![\w$`\\])module\s+([A-Za-z_]\w*)\b"
-_MODULE_END = r"(?<![\w$`\\])endmodule\b"
+# Mask comments, strings, escaped identifiers and macro replacement text in
+# one left-to-right pass. A macro definition is not an instantiated declaration;
+# consume its continued logical lines too. This is a source namespace scan, not
+# a preprocessor/elaborator: conditional declarations and expanded macros need
+# native tool evidence, and escaped module names are outside this simple scan.
+_NON_CODE_RE = re.compile(
+    r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\\\S+'
+    r'|`define(?![\w$])(?:\\\r?\n|[^\r\n])*', re.DOTALL)
+_SIMPLE_ID = r"[A-Za-z_][A-Za-z0-9_$]*"
+_TOKEN_START = r"(?<![\w$`\\])"
+_TOKEN_END = r"(?![\w$])"
+_MODULE_DECL = (_TOKEN_START + r"module\s+"
+                r"(?:(?:automatic|static)\s+)?"
+                r"(?!(?:automatic|static)" + _TOKEN_END + r")"
+                r"(" + _SIMPLE_ID + r")" + _TOKEN_END)
+_MODULE_END = _TOKEN_START + r"endmodule" + _TOKEN_END
 _MODULE_DECL_RE = re.compile(_MODULE_DECL)
 _MODULE_BLOCK_RE = re.compile(_MODULE_DECL + r"(.*?)" + _MODULE_END, re.DOTALL)
 
@@ -191,8 +202,9 @@ def _instantiates(body: str, name: str) -> bool:
     ``body`` is already comment-stripped by the block parser.
     """
     pat = re.compile(
-        rf"\b{re.escape(name)}\s+(?:#\s*\((?:[^;]*?)\)\s*)?[A-Za-z_]\w*\s*"
-        rf"(?:\[[^\]]*\]\s*)?\(")
+        _TOKEN_START + re.escape(name) + _TOKEN_END
+        + r"\s+(?:#\s*\((?:[^;]*?)\)\s*)?" + _SIMPLE_ID
+        + _TOKEN_END + r"\s*(?:\[[^\]]*\]\s*)?\(")
     return bool(pat.search(body))
 
 

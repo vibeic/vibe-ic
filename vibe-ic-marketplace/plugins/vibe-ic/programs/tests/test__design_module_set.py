@@ -148,3 +148,26 @@ def test_inline_comments_strings_and_prefixes_do_not_invent_modules():
 def test_inline_truncated_module_still_counted():
     assert dms.module_names_in_text("module leaf; endmodule module root;") == {"leaf", "root"}
     assert set(dms.module_bodies_in_text("module leaf; endmodule module root;")) == {"leaf"}
+
+
+def test_dollar_identifier_does_not_end_module_or_invent_root():
+    text = ("module leaf$cell; endmodule\n"
+            "module root; wire endmodule$flag; leaf$cell u$leaf(); endmodule")
+    assert dms.module_names_in_text(text) == {"leaf$cell", "root"}
+    bodies = dms.module_bodies_in_text(text)
+    assert "leaf$cell u$leaf" in bodies["root"]
+    assert dms.instantiation_roots(bodies) == {"root"}
+
+
+def test_unused_macro_replacement_is_not_module_declaration():
+    text = ("\x60define UNUSED module ghost; endmodule\n"
+            "\x60define UNUSED2 \\\n module hidden; endmodule\n"
+            "module root; endmodule\n")
+    assert dms.module_names_in_text(text) == {"root"}
+    assert dms.reconcile_declared_top("ghost", dms.module_names_in_text(text))["verdict"] == dms.ABSENT
+
+
+def test_module_lifetime_modifier_is_not_module_name():
+    text = "module automatic worker; endmodule module static root; worker u(); endmodule"
+    assert dms.module_names_in_text(text) == {"worker", "root"}
+    assert dms.instantiation_roots(dms.module_bodies_in_text(text)) == {"root"}
