@@ -3060,8 +3060,22 @@ def modelled_pads(result):
 def pad_circuit_given_up(result):
     """Whether a deck of this record was given up and repeated on something else: neither the stock run nor its retry
     nor the extra convergence aids of a deck with IO rails left a waveform, or a deck of the candidate numerics, which
-    are not retried, left none."""
-    passes = [item for item in (result or {}).get("passes") or () if not item.get("reused_probe")]
+    are not retried, left none; or a deck with a waveform was repeated, because an aggressor did not switch in it or it
+    was unreadable. Decks of the candidate numerics count only where these decided: otherwise the original or REF-B
+    decks after them did, on their own (settle()). With several hold scenarios the passes do not say whose they are."""
+    result = result or {}
+    passes = [item for item in result.get("passes") or () if not item.get("reused_probe")]
+    holds = len(result.get("hold_scenarios") or ()) or 1
+    if result.get("numerics") in ("original", "REF-B", "reference_retry") and holds == 1:
+        passes = [item for item in passes if not (item.get("attempt") or "").startswith("candidate_")]
+    samples = (result.get("standard_b") or {}).get("samples")
+    decks = [(item.get("attempt") or "").split("_")[-1] for item in passes
+             if not item.get("retry") and not (item.get("attempt") or "").startswith("candidate_")]
+    probes = [len(list(group)) for name, group in itertools.groupby(decks) if name == "probe"]
+    if (any(item.get("rows") == 0 for item in passes) or len(probes) > holds
+            or max(probes, default=0) > (2 if samples else 1)  # standard B stops a first probe at the crossings
+            or holds == 1 and decks.count("window") > (len(samples) - 1 if samples else 1)):
+        return True
     empty = [item.get("rows") is None for item in passes]
     for k, item in enumerate(passes):
         if not empty[k]:

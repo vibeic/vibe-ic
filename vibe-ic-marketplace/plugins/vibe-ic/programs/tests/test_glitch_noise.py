@@ -1837,6 +1837,52 @@ def test_an_unmarked_record_whose_pad_circuit_was_given_up_in_another_sample_dec
     assert not glitch.pad_circuit_given_up({"passes": [run(None, False), run(None, True), run(900, True)]})
 
 
+@pytest.mark.parametrize("numerics, holds, given_up", [
+    ("original", 0, False), ("REF-B", 0, False), ("reference_retry", 0, False), ("C2", 0, True), (None, 0, True),
+    ("original", 2, True)])  # the passes of every hold are in one list, the numerics are those of the deciding one
+def test_a_candidate_deck_that_decided_nothing_does_not_void_the_decks_that_did(tmp_path, numerics, holds, given_up):
+    """A candidate deck with a retry never decides (candidate_decides): the original or REF-B decks after it do, and
+    their own passes and mark say whether they stand on a pad's circuit."""
+    case, _, _ = _io_aggressor_fixture(tmp_path)
+    case.update(receivers=[{**r, "margin_v": 1.5} for r in case["receivers"]], pad_aggressors=["aggr"])
+    pins = {f"{r['inst']}/{r['pin']}": 0.3 for r in case["receivers"]}
+    run = lambda attempt, rows, retry: {"attempt": attempt, "retry": retry, "reused_probe": False, "rows": rows}  # noqa: E731
+    result = {"receivers_v": pins, "receivers_level_v": pins, "receiver_max_v": 0.3, **({"numerics": numerics} if numerics else {}),
+              **({"hold_scenarios": [{"tier": None}] * holds} if holds else {}),
+              "passes": [run("candidate_probe", 900, False), run("candidate_aligned", None, False),
+                         run("candidate_aligned", None, True), run("candidate_aligned", None, True),
+                         run("candidate_aligned", 900, False), run("probe", 900, False), run("aligned", 900, False)]}
+    assert glitch.pad_circuit_given_up(result) == given_up
+    glitch._decide(case, result)
+    assert case["verdict"] == ("NOT_MEASURED" if given_up else "PASS")
+    decided = {**result, "passes": [*result["passes"][:5], run("aligned", None, False), run("aligned", None, True),
+                                    run("aligned", None, True), run("aligned", 900, False)]}
+    assert glitch.pad_circuit_given_up(decided)  # a deck of the deciding numerics was
+
+
+@pytest.mark.parametrize("passes, holds, samples, repeated", [
+    # (attempt, rows); a circuit that ran but did not switch, or whose waveform was unreadable, was repeated as well
+    ([("probe", 900), ("aligned", 900)], 0, 0, False), ([("probe", 900), ("probe", 900), ("aligned", 900)], 0, 0, True),
+    ([("probe", 900), ("aligned", 900), ("probe", 900), ("aligned", 900)], 0, 0, True),
+    ([("probe", 900), ("aligned", 900), ("window", 900)], 0, 0, False),
+    ([("probe", 900), ("aligned", 900), ("window", 900), ("window", 900)], 0, 0, True),
+    ([("probe", 900), ("aligned", 0), ("window", 900)], 0, 0, True),
+    # standard B: a stopped probe before the complete one, and as many window decks as samples after the first
+    ([("probe", 90), ("probe", 900), ("aligned", 900)] + [("window", 900)] * 3, 0, 4, False),
+    ([("probe", 90), ("probe", 900), ("probe", 90), ("aligned", 900)] + [("window", 900)] * 3, 0, 4, True),
+    ([("probe", 90), ("aligned", 900)] + [("window", 900)] * 4, 0, 4, True),
+    ([("probe", 90), ("aligned", 900), ("window", 900)] * 2, 2, 4, False),
+    ([("probe", 90), ("aligned", 900)] * 3, 2, 4, True)])
+@pytest.mark.parametrize("numerics", ["original", "REF-B"])
+def test_a_deck_repeated_after_a_waveform_counts_as_a_given_up_circuit(passes, holds, samples, repeated, numerics):
+    """The decks after it took their shifts from the library model, with no mark of their own."""
+    prefix = "reference_" if numerics == "REF-B" and samples else ""
+    result = {"numerics": numerics, **({"hold_scenarios": [{}] * holds} if holds else {}),
+              **({"standard_b": {"samples": [{}] * samples}} if samples else {}),
+              "passes": [{"attempt": prefix + a, "retry": False, "reused_probe": False, "rows": rows} for a, rows in passes]}
+    assert glitch.pad_circuit_given_up(result) == repeated
+
+
 @pytest.mark.parametrize("given_up_at", [1, 2, None])
 def test_every_sample_of_a_case_has_one_pad_model_with_shifts_of_its_own(tmp_path, monkeypatch, given_up_at):
     """A shift contains the pad's delay: the samples on the near step never get one of a circuit deck."""
