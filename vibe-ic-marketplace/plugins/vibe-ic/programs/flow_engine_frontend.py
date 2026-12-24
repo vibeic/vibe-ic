@@ -584,10 +584,12 @@ def native_diagnostics(process, argv, project, require_phase2=True, *, parser, a
     try:
         options = parser.parse_args(argv[argv_start:])
     except (Exception, SystemExit):
-        return {"status": "NOT_MEASURED", "reason": "Could not parse the invoked runner arguments.",
+        return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED",
+                "reason": "Could not parse the invoked runner arguments.",
                 "argv": argv, "rc": process.rc}
     if options.known_fails is not None or diagnostic_path(project):
-        return {"status": "NOT_MEASURED", "reason": "No diagnostic engine report was supplied.",
+        return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED",
+                "reason": "No diagnostic engine report was supplied.",
                 "argv": argv, "rc": process.rc}
     engine_path = Path(project) / "reports/flow_engine.json"
     if engine_path.is_file():
@@ -597,7 +599,8 @@ def native_diagnostics(process, argv, project, require_phase2=True, *, parser, a
             engine = {}
         rows = engine.get("steps") if isinstance(engine, dict) else None
         if not isinstance(rows, list) or not rows:
-            return {"status": "NOT_MEASURED", "reason": "The native engine reported no tool results.",
+            return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED",
+                "reason": "The native engine reported no tool results.",
                     "argv": argv, "rc": process.rc}
         diagnostic = diagnostic_report(engine)
         statuses = ([acceptance_status(row, diagnostic=True) for row in rows if isinstance(row, dict)]
@@ -609,7 +612,8 @@ def native_diagnostics(process, argv, project, require_phase2=True, *, parser, a
     name = "phase2_one_shot.json" if require_phase2 else "phase1_one_shot.json"
     path = Path(project) / "reports/orchestrator" / name
     if not path.is_file():
-        return {"status": "NOT_MEASURED", "reason": "The native owner produced no report.",
+        return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED",
+                "reason": "The native owner produced no report.",
                 "argv": argv, "rc": process.rc}
     try:
         report = json.loads(path.read_text())
@@ -617,7 +621,8 @@ def native_diagnostics(process, argv, project, require_phase2=True, *, parser, a
         report = {}
     rows = report.get("steps") if isinstance(report, dict) else None
     if not isinstance(rows, list) or not rows:
-        return {"status": "NOT_MEASURED", "reason": "The native owner reported no tool results.",
+        return {"status": "NOT_MEASURED", "reason_class": "NOT_MEASURED",
+                "reason": "The native owner reported no tool results.",
                 "argv": argv, "rc": process.rc}
     return {"status": "REPORTS_AVAILABLE", "fresh_reports": [name],
             "argv": argv, "rc": process.rc, "native_verdict": report.get("verdict", "NOT_MEASURED")}

@@ -8,15 +8,21 @@ import json
 from pathlib import Path
 
 
-def bound_files(project, paths):
-    """Hash the files a native result names, using project-relative identities."""
+def bound_files(project, paths, unpublished=()):
+    """Hash the files a native result names, using project-relative identities.
+
+    A file under an `unpublished` folder keeps its full path as its identity
+    until the run publishes that folder into the project.
+    """
     from rtl_provenance import sha256_file
 
     project = Path(project).resolve()
     result = {}
     for value in paths:
         path = project / value
-        relative = path.resolve().relative_to(project).as_posix()
+        resolved = path.resolve()
+        relative = (str(resolved) if any(resolved.is_relative_to(folder) for folder in unpublished)
+                    else resolved.relative_to(project).as_posix())
         if not path.is_file():
             raise ValueError(f"native evidence is not a file: {relative}")
         result[relative] = sha256_file(path)

@@ -1772,13 +1772,18 @@ def run(project: Path | str, *, table: dict | None = None, route: dict | None = 
     try:
         with vibeic_temp.execution("flow", project.name, keep=keep_temp,
                                    destination=project / "reports/native") as work:
+            unchanged = set()
             try:
                 result = _run(project, table=table, route=route,
                               from_name=from_name, to_name=to_name, pdk=pdk, registered=registered)
+                unchanged = {row["name"] for row in result["steps"] if row_reports_unchanged(project, row)}
             finally:
                 if work.publish() is not None:
                     vibeic_temp.relocate_project(project, work.mapping)
-            return vibeic_temp.relocate(result, work.mapping)
+            result = vibeic_temp.relocate(result, work.mapping)
+            if work.mapping and unchanged:
+                rebind_published_reports(project, result, unchanged)
+            return result
     finally:
         if lock is not None:
             lock.release()
@@ -1786,6 +1791,31 @@ def run(project: Path | str, *, table: dict | None = None, route: dict | None = 
             os.environ.pop(_runner_lock.REENTRANCY_ENV, None)
         else:
             os.environ[_runner_lock.REENTRANCY_ENV] = token
+
+
+def run_folders():
+    """This execution's own folders, which it publishes under reports/native when it ends."""
+    return vibeic_temp.current_run().resolve(), vibeic_temp.scratch().resolve()
+
+
+def row_reports_unchanged(project, row):
+    """True when every report the row bound still has the bytes the row measured."""
+    try:
+        return bound_files(project, row["reports"], run_folders()) == row["gate_evidence"]["reports"]
+    except (KeyError, OSError, ValueError):
+        return False
+
+
+def rebind_published_reports(project, result, names):
+    """Name the published copies: publication moves the files and rewrites the run folder's path in them."""
+    for row in result["steps"]:
+        if row["name"] in names:
+            try:
+                row["gate_evidence"]["reports"] = bound_files(project, row["reports"])
+            except (OSError, ValueError):
+                row.pop("gate_evidence")  # a report was not published
+            write_json(project / "steps" / row["name"] / "result.json", row)
+    write_json(project / "reports/flow_engine.json", result)
 
 
 class ConcurrentRunRefused(RuntimeError):
@@ -1983,7 +2013,7 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                     prior = context["previous"].get("gate_evidence", {})
                     measured_rtl = prior.get("rtl")
                     inherited = prior.get("reports", {})
-                artifacts = bound_files(project, result["reports"])
+                artifacts = bound_files(project, result["reports"], run_folders())
                 if (measured_rtl is not None and measured_rtl == current_rtl
                         and all(artifacts.get(path) == digest for path, digest in inherited.items())
                         and (native.measured_inputs is None or all(

@@ -219,6 +219,46 @@ def test_public_runner_copies_native_reports_and_rewrites_paths_before_cleanup(r
     assert all(not path.exists() for path in temporary)
 
 
+@pytest.mark.parametrize("fault", [None, "changed", "unpublished"])
+def test_published_native_reports_keep_their_row_binding(root, tmp_path, monkeypatch, fault):
+    """The row binds the reports it measured; publication must not lose or renew that binding."""
+    import flow_engine as engine
+    from flow_engine_evidence import bound_files
+    project = tmp_path / "project"
+    rtl = project / "phase2/stage1/rtl/unit.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module unit; endmodule\n")
+    owned = []
+    def command(current_project, directory, tool):
+        work = temp.current_run()
+        if not owned:
+            (work / "native.json").write_text(json.dumps({"log": str(work / "native.log")}))
+            (work / "native.log").write_text("native tool output\n")
+            (project / "summary.json").write_text(json.dumps({"log": str(work / "native.log")}))
+            owned.extend([work / "native.json", work / "native.log", project / "summary.json"])
+            return engine.ToolResult(True, 0, reports=list(map(str, owned)))
+        if fault == "changed":
+            owned[0].write_text(json.dumps({"log": "another result"}))
+        if fault == "unpublished":
+            owned[1].unlink()
+        return engine.ToolResult(True, 0)
+    monkeypatch.setattr(engine, "command_tool", command)
+    rows = [{"name": name, "title": name, "when": "always", "legacy_id": {},
+             "tool": {"kind": "command", "argv": ["neutral"]}, "checks": []} for name in ("unit", "later")]
+    route = {"entry_step": "unit", "verify_through": "later", "delivery_target": "rtl", "input_contract": "structured"}
+    result = engine.run(project, table={"steps": rows}, route=route)
+    row = json.loads((project / "steps/unit/result.json").read_text())
+    window = json.loads((project / "reports/flow_engine.json").read_text())
+    assert row["gate_evidence"] == window["steps"][0]["gate_evidence"] == result["steps"][0]["gate_evidence"]
+    references = {Path(path).relative_to(project).as_posix() for path in row["reports"]}
+    bound = row["gate_evidence"]["reports"]
+    if fault:
+        assert references != bound.keys()  # the consumer refuses a row that is not bound to its reports
+    else:
+        assert references == bound.keys()
+        assert bound_files(project, bound) == bound
+
+
 def test_published_tcl_script_names_the_published_files(root, tmp_path, monkeypatch):
     import flow_engine as engine
     project = tmp_path / "project"
