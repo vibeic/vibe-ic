@@ -780,6 +780,33 @@ def test_every_sample_beside_a_pad_that_was_given_up_is_a_near_step(tmp_path, mo
     assert case["verdict"] == "PASS" and result["aggressor_model"]["model"] == glitch.PAD_STEP
 
 
+@pytest.mark.parametrize("pdk", ["sky130A", "gf180mcuD"])
+def test_ref_b_has_a_relaxed_setting_only_where_its_error_was_measured(tmp_path, monkeypatch, pdk):
+    case, spef, libs, slews = _pad_neighbour()
+    seen = []
+
+    def simulate(case, *args, numerics=None, **options):
+        seen.append(numerics)
+        item = {"attempt": "aligned", "retry": True, "reused_probe": False, "rows": 9, "ngspice_seconds": 1.0}
+        return {**_level(0.1, LEGAL), "passes": [{**item, "relaxed": numerics["relaxed"]} if numerics.get("relaxed") else item]}
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: True)
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "victim_hold_scenarios", lambda *args: [])
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    monkeypatch.setattr(glitch, "screen_tier", lambda *args: ({**SCREEN, "io_sink_nets": ["b"]}, False))
+    monkeypatch.setattr(glitch, "_simulate_case", simulate)
+    (_, result, _, _), = glitch.settle([(case, ("key", spef, libs, slews))], cell_sources=[],
+                                       tech_dir=tmp_path / pdk / "libs.tech" / "ngspice", power="VDD", ground="VSS",
+                                       folder=tmp_path, run=None, seconds=None, workers=1,
+                                       prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list)
+    assert len(seen) == 4 and {numerics["options"] for numerics in seen} == {glitch.REFERENCE_OPTIONS}
+    assert [numerics.get("relaxed") for numerics in seen] == [glitch.PAD_RELAXED.get(pdk)] * 4
+    glitch._decide(case := {**case, "pad_aggressors": ["b"]}, result)
+    assert case["verdict"] == "PASS" and glitch.relaxed_decks(result) == (4 if pdk == "sky130A" else 0)
+    assert ("relaxed_decks" in case) == (pdk == "sky130A")
+
+
 def test_a_legal_search_clears_no_peak_of_a_pad_on_its_library_edge(tmp_path, monkeypatch):
     """Its starts left out what the linear limit cleared, and its climbs charged a pad's droop, at the library edge."""
     import glitch_legal_search as search

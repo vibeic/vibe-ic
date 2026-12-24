@@ -827,6 +827,13 @@ step: such a deck can clear a case, never fail one (`pad_model`). Do not use the
 library's edge instead: the `gpiov2` circuit is steeper than its own Liberty at
 the smallest load. `pad_model_list` names these cases.
 
+Before that, a REF-B deck with the pad's circuit that aborted runs once at the
+relaxed setting of `PAD_RELAXED`, only for a PDK whose entry states the measured
+error. The abort there is the truncation error test (`trtol=1`) on the pad's
+rails, not the spacing of PWL corners above. Such a case passes only with level,
+guard and that error within the margin; otherwise it is NOT_MEASURED
+(`pad_accuracy`), never FAIL. `relaxed_list` names these cases.
+
 ## Captured rule — Qualify transient solver speedups on unchanged signal-integrity cases
 
 Use native transient accounting to identify the solver work that dominates

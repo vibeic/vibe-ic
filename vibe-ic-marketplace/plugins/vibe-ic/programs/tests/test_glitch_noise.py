@@ -1951,6 +1951,86 @@ def test_a_deck_with_io_rails_gets_ngspices_extra_convergence_aids_before_the_mo
     assert "VR_adrv0_VIO" in aids and result["aggressor_model"]["model"] == glitch.PAD_STEP
 
 
+def _pad_circuit(aborts):
+    """A runner whose decks with a pad's rails abort while `aborts`(deck text) says so."""
+    good, failing = _fake_ngspice(), _fake_ngspice(aborted=True)
+
+    def run(argv, cwd):
+        text = Path(argv[-1]).read_text()
+        return (failing if "VR_adrv0_VIO" in text and aborts(text) else good)(argv, cwd)
+    return run
+
+
+RELAXED = glitch.PAD_RELAXED["sky130A"]
+REF_B = {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS, "relaxed": RELAXED}
+
+
+@pytest.mark.parametrize("numerics, aborts, attempts, relaxed", [
+    (REF_B, lambda text: False, ["probe.sp"], False),
+    (REF_B, lambda text: "chgtol=1e-17" in text, ["probe.sp", "probe_relaxed.sp"], True),
+    # the relaxed deck aborts too: the convergence aids under the REF-B tolerances, as before
+    (REF_B, lambda text: "gminsteps=100" not in text, ["probe.sp", "probe_relaxed.sp", "probe_retry.sp", "probe_aids.sp"], False),
+    # a PDK without a measured error, and other numerics, have no relaxed retry: the REF-B decks after them decide
+    ({"tmax": "50p", "options": "trtol=1 reltol=1e-4 chgtol=1e-16"}, lambda text: "itl4" not in text, ["probe.sp", "probe_retry.sp"], False),
+    ({**REF_B, "relaxed": None}, lambda text: "itl4" not in text, ["probe.sp", "probe_retry.sp"], False),
+    (None, lambda text: "itl4" not in text, ["probe.sp", "probe_retry.sp"], False)])
+def test_a_pad_circuit_that_aborts_under_ref_b_runs_once_at_the_relaxed_setting(tmp_path, numerics, aborts, attempts, relaxed):
+    case, args, _ = _io_aggressor_fixture(tmp_path)
+    args[1][0].setdefault("supplies", {})["VIO"] = 5.5
+    args[-1]["inv"].append("VIO")
+    ran, inner = [], _pad_circuit(aborts)
+    result = glitch.simulate_case(case, *args, tmp_path / "d", lambda argv, cwd: ran.append(Path(argv[-1]).name) or inner(argv, cwd),
+                                  tmp_path, numerics=numerics)
+    assert [name for name in ran if name.startswith("probe")] == attempts and "aggressor_model" not in result
+    assert bool(glitch.relaxed_decks(result)) == bool(result.get("relaxed")) == relaxed
+    if relaxed:
+        deck = (tmp_path / "d" / "probe_relaxed.sp").read_text()
+        stock = (tmp_path / "d" / "probe.sp").read_text()
+        assert deck == stock.replace(glitch.REFERENCE_OPTIONS, RELAXED["options"]) != stock
+        assert "trtol" not in deck and "chgtol" not in deck and " 0 2p" in deck
+        first, second = result["passes"][:2]
+        assert (first["rows"], first.get("relaxed"), second["retry"], second["relaxed"]) == (
+            None, None, True, {"options": RELAXED["options"], "error_v": RELAXED["error_v"]})
+
+
+@pytest.mark.parametrize("room_mv, sample, verdict, reason", [
+    (5.1, True, "PASS", "simulated"), (4.9, True, "NOT_MEASURED", "pad_accuracy"),
+    (4.9, False, "NOT_MEASURED", "pad_accuracy"),  # another sample or hold was relaxed
+    (-100, True, "NOT_MEASURED", "pad_accuracy"),  # above the margin: it cannot fail either
+    (-100, False, "FAIL", "simulated")])  # the failing deck itself ran at REF-B
+def test_a_relaxed_deck_clears_only_with_its_error_below_the_margin(tmp_path, room_mv, sample, verdict, reason):
+    case, _, _ = _io_aggressor_fixture(tmp_path)
+    case["receivers"] = [{**r, "margin_v": 1.5} for r in case["receivers"]]
+    case["pad_aggressors"] = ["aggr"]
+    pins = {f"{r['inst']}/{r['pin']}": 1.5 - room_mv * 1e-3 for r in case["receivers"]}
+    result = {"receivers_v": {key: 0.1 for key in pins}, "receivers_level_v": pins, "receiver_max_v": 0.1,
+              "pads_marked": glitch.PADS_STRICT, **({"relaxed": True} if sample else {}),
+              "passes": [{"attempt": "aligned", "retry": True, "reused_probe": False, "rows": 9,
+                          "relaxed": {"options": "x", "error_v": 5e-3}}]}
+    glitch._decide(case, result)
+    assert (case["verdict"], case["reason"]) == (verdict, reason)
+    if verdict != "FAIL":
+        assert glitch.summary([case], 5.0)["relaxed_list"][0]["decks"] == 1
+
+
+def test_a_relaxed_standard_b_decision_keeps_its_guard_and_the_error(tmp_path):
+    from test_glitch_standard_b import TEST_ONLY
+    case, _, _ = _io_aggressor_fixture(tmp_path)
+    case["receivers"] = [{**r, "margin_v": 1.0} for r in case["receivers"]]
+    case["pad_aggressors"] = ["aggr"]
+    guard = glitch._align_guard(TEST_ONLY, 1.0)
+    for level, residual, verdict in [(1 - guard - 6e-3, 0.0, "PASS"), (1 - guard - 4e-3, 0.0, "NOT_MEASURED"),
+                                     (1 - guard - 6e-3, 2e-3, "NOT_MEASURED")]:
+        pins = {f"{r['inst']}/{r['pin']}": level for r in case["receivers"]}
+        standard = {"tier": "decision", "verdict": "PASS", "guards": TEST_ONLY, "samples": [{}],
+                    **({"legal_search": {"residual_v": {key: residual for key in pins}}} if residual else {})}
+        glitch._decide(judged := dict(case), {
+            "receivers_v": pins, "receivers_level_v": pins, "receiver_max_v": level, "pads_marked": glitch.PADS_STRICT,
+            "standard_b": standard, "passes": [{"attempt": "reference_aligned", "retry": True, "reused_probe": False,
+                                                "rows": 9, "relaxed": {"options": "x", "error_v": 5e-3}}]})
+        assert (judged["verdict"], judged["standard_b"]["verdict"]) == (verdict, verdict), level
+
+
 @pytest.mark.parametrize("view,second,expected", [
     ("nl", "", 1.2), ("pnl", "NAND2 n(.B(alias_wire));", 0.7),
     ("missing", "", None), ("unused", "", "mixed"), ("nl", "UNKNOWN u(.A(alias_wire));", None),
