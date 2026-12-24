@@ -149,7 +149,7 @@ def begin(project: Path, window: list[str]) -> None:
     if request.is_file():
         saved = _read(request)
         if window and window[0] == PRODUCER:
-            work = {**{key: saved[key] for key in ("victims", "edits") if key in saved}, **_carried(saved)}
+            work = {**{key: saved[key] for key in ("victims", "edits", "keep_route") if key in saved}, **_carried(saved)}
         else:
             work = _reentry_work(project, window, saved)
         if work is None:
