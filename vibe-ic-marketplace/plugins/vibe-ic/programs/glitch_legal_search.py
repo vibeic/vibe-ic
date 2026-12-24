@@ -359,7 +359,7 @@ _CASE_INPUTS = ("net", "state", "driver", "driver_inst", "driver_pin", "holding_
 class Journal:
     """Finished decks of one case under one numerics, in `directory`/*.jsonl. A line {"inputs": ...} states what the
     deck lines after it belong to; only decks under inputs equal to this case's are read. `pads`: the model of the
-    switching IO pads in these decks, for a case that has any (journals from before that line do not match it)."""
+    switching IO pads in these decks and the relaxed setting offered to them, for a case that has any (journals from before that line do not match it)."""
 
     def __init__(self, directory, case, libs, numerics, name, pads=None):
         self.inputs = json.loads(json.dumps(
@@ -397,16 +397,19 @@ class Journal:
         entry = self.decks.get(self.key(offsets))
         if entry is None or (entry.get("shifts") is not None and self.key(entry["shifts"]) != self.key(shifts or {})):
             return None
-        pads = entry.get("pad_models")  # the mark of glitch_noise.simulate_case, kept for a deck that is not run again
+        # the marks of glitch_noise.simulate_case, kept for a deck that is not run again
+        marks = {key: entry[key] for key in ("pad_models", "relaxed") if entry.get(key)}
         return {"receivers_level_v": entry["levels_v"], "aggressor_crossings_s": entry["crossings_s"],
                 "passes": [{"attempt": "journal", "retry": False, "reused_probe": True, "ngspice_seconds": None,
                             "parse_seconds": None, "rows": None, "columns": None, "waveform_bytes": None,
-                            "pad_models": pads}] if pads else []}
+                            **marks}] if marks else [],
+                **({"relaxed": True} if "relaxed" in marks else {})}
 
     def add(self, offsets, shifts, result):
         self._append({"offsets_s": offsets, "shifts": shifts, "levels_v": result["receivers_level_v"],
                       "crossings_s": result["aggressor_crossings_s"],
-                      **({"pad_models": pads} if (pads := glitch.modelled_pads(result)) else {})})
+                      **({"pad_models": pads} if (pads := glitch.modelled_pads(result)) else {}),
+                      **({"relaxed": mark} if (mark := glitch.relaxed_mark(result)) else {})})
 
 
 def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=(), journal=None, each=None,

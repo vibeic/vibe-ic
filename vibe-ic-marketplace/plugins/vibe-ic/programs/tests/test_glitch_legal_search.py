@@ -513,6 +513,20 @@ def test_a_finished_search_is_replayed_from_its_journal_and_the_deciding_deck_si
     assert len(fourth.decks) == 1
 
 
+def test_a_journal_keeps_the_mark_of_a_deck_at_the_relaxed_setting(tmp_path):
+    import glitch_noise as glitch
+    mark = {"options": "x", "error_v": 5e-3}
+    deck = {"receivers_level_v": {"r": 0.1}, "aggressor_crossings_s": {"a": 1e-9},
+            "passes": [{"attempt": "aligned", "rows": 9, "relaxed": mark}]}
+    journal = _journal(tmp_path)
+    journal.add({"a": 0.0}, {}, deck)
+    journal.add({"a": 1e-9}, {}, {**deck, "passes": [{"attempt": "aligned", "rows": 9}]})
+    again = _journal(tmp_path)
+    read = again.find({"a": 0.0}, {})
+    assert (glitch.relaxed_mark(read), glitch.relaxed_decks(read), read["relaxed"]) == (mark, 1, True)
+    assert "relaxed" not in (tight := again.find({"a": 1e-9}, {})) and tight["passes"] == []
+
+
 def test_a_journal_is_read_only_for_the_same_pad_model(tmp_path):
     make = lambda place, pads: search.Journal(place, _case(10.0), [{"voltage": 5.5, "temperature": 125}],  # noqa: E731
                                               {"tmax": "50p"}, "0000", pads)

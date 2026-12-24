@@ -2013,6 +2013,32 @@ def test_a_relaxed_deck_clears_only_with_its_error_below_the_margin(tmp_path, ro
         assert glitch.summary([case], 5.0)["relaxed_list"][0]["decks"] == 1
 
 
+def test_an_io_cell_anywhere_in_a_deck_is_offered_the_relaxed_setting(tmp_path):
+    case, (parsed, libs, *_), driver = _io_aggressor_fixture(tmp_path)
+    assert glitch._has_io_rails(case, parsed, libs, "VDD", "VSS")
+    victim = parsed["nets"][case["net"]]
+    for pin in libs[0]["cells"][driver["cell"]]["pins"].values():
+        pin["related_power"] = None
+    assert not glitch._has_io_rails(case, parsed, libs, "VDD", "VSS")
+    load = next(s["cell"] for s in victim["sinks"] if s["cell"] != driver["cell"])
+    for pin in libs[0]["cells"][load]["pins"].values():
+        pin["related_power"] = "VIO"
+    assert glitch._has_io_rails(case, parsed, libs, "VDD", "VSS")
+
+
+def test_a_retry_after_an_aborted_relaxed_deck_is_still_named_a_retry():
+    run = lambda rows, retry, **more: {"attempt": "reference_aligned", "retry": retry, "reused_probe": False, "rows": rows, **more}  # noqa: E731
+    assert glitch._reference_retry({"passes": [run(None, False), run(None, True, options="x"), run(9, True)]})
+    assert not glitch._reference_retry({"passes": [run(None, False), run(None, True, options="x"), run(None, True), run(9, True)]})
+
+
+@pytest.mark.parametrize("level, relaxed, status", [(0.9, False, "PASS"), (1.1, False, "FAIL"), (0.9, True, "PASS"),
+                                                    (0.997, True, "NOT_MEASURED"), (1.1, True, "NOT_MEASURED")])
+def test_a_diagnostic_grades_a_relaxed_level_as_the_verdict_does(level, relaxed, status):
+    deck = {"passes": [{"attempt": "aligned", "rows": 9, **({"relaxed": {"options": "x", "error_v": 5e-3}} if relaxed else {})}]}
+    assert glitch.relaxed_grade(level, 1.0, {}, deck) == status
+
+
 def test_a_relaxed_standard_b_decision_keeps_its_guard_and_the_error(tmp_path):
     from test_glitch_standard_b import TEST_ONLY
     case, _, _ = _io_aggressor_fixture(tmp_path)

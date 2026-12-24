@@ -193,7 +193,7 @@ def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, 
     rows = {}
     for receiver, margin in passing.items():
         plan = plans[receiver]
-        level = levels[receiver]
+        level, measuring = levels[receiver], [aligned]
         estimate = level * plan["ratio"] * glitch.LINEAR_ALLOWANCE
         line = margin - (trigger_band(margin) if trigger_band else 0.0)
         row = {**plan, "original_level_v": level, "margin_v": margin, "estimate_v": estimate,
@@ -204,13 +204,13 @@ def alignment(case, aligned, spef, slews, waveforms, replay, trigger_band=None, 
                 measured = (result.get("receivers_level_v") or {}).get(receiver)
                 if measured is None or not math.isfinite(measured):
                     raise ValueError(result.get("error", "missing replay receiver"))
-                level = max(level, measured)
+                level, measuring = max(level, measured), [aligned, result]
                 row["replayed_level_v"] = measured
                 row["replay_numerics"] = result.get("shadow_numerics")
             except Exception as exc:
                 rows[receiver] = {**row, "status": "NOT_MEASURED", "reason": repr(exc)}
                 continue
-        rows[receiver] = {**row, "worst_level_v": level, "status": "FAIL" if level > margin else "PASS"}
+        rows[receiver] = {**row, "worst_level_v": level, "status": glitch.relaxed_grade(level, margin, *measuring)}
     statuses = {row["status"] for row in rows.values()}
     status = ("FAIL" if "FAIL" in statuses else "NOT_MEASURED" if "NOT_MEASURED" in statuses else
               "PASS" if statuses else "NOT_APPLICABLE")
@@ -419,11 +419,12 @@ def _replay_upstream(case, matches, missing, by_net, replays):
                 results.append({"upstream_receiver": pin, "receiver": target, "injected_level_v": level,
                                 "worst_level_v": worst, "margin_v": r["margin_v"],
                                 "replay_numerics": result.get("shadow_numerics"),
-                                "status": "FAIL" if worst > r["margin_v"] else "PASS"})
+                                "status": glitch.relaxed_grade(worst, r["margin_v"], case["simulation"], actual, result)})
         except Exception as exc:
             errors.append({"receiver": pin, "reason": repr(exc)})
     status = ("FAIL" if any(r["status"] == "FAIL" for r in results) else
-              "NOT_MEASURED" if missing or errors else "PASS" if results else "MONITOR")
+              "NOT_MEASURED" if missing or errors or any(r["status"] == "NOT_MEASURED" for r in results) else
+              "PASS" if results else "MONITOR")
     return {"replays": results, "replay_errors": errors, "status": status}
 
 
