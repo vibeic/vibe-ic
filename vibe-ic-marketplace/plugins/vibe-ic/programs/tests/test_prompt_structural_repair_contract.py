@@ -418,7 +418,9 @@ def test_body_or_incomplete_source_cannot_be_reclassified_as_text(tmp_path, monk
     monkeypatch.setitem(globals(), "PROMPT", prompt)
     monkeypatch.setattr(existing, "PROMPT", prompt)
     task, _ = task_and_review(tmp_path, {"backend": "host"})
-    assert bd._requires_source_repair_contract(task) is True
+    # No supplied file exists to compare; the rationale must explain the repair.
+    assert bd._requires_source_repair_contract(task) is False
+    assert set(bd._repair_contract_requirements(task, {})) == {"rationale"}
     assert rc.prompt_rtl_source_facts(prompt)["kind"] == "UNSUPPORTED"
     assert bd._allows_prompt_structural_binding(task) is False
 

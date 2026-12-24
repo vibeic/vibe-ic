@@ -2627,16 +2627,17 @@ def _original_prompt_without_context(task: dict) -> str | None:
     """Read the existing authoritative original contract, never a nature claim.
 
     Whether RTL was supplied is a fact of the input, the same on every route.
-    Both generation and completion may be text-only. An absent/malformed public
+    Generation and completion may be text-only; a task of any other nature names
+    RTL to work on, so its prompt must quote that RTL. An absent/malformed public
     manifest, drifted prompt or real context is not evidence that source is absent.
     """
-    if ((task.get("program_routing") or {}).get("nature") not in {"spec_generation", "completion"}
-            or (task.get("public_original_input") or {}).get("status") != "NOT_PROVIDED"):
+    if (task.get("public_original_input") or {}).get("status") != "NOT_PROVIDED":
         return None
     try:
         _task_rtl_input(task)          # a malformed invocation proves nothing
         import _path_layout as layout
         import benchmark_io_adapter as bio
+        import task_nature_route as tnr
         project = Path(str(task["project"]))
         sources = layout.original_input_sources(project)
         prompt = sources[0].read_text()
@@ -2644,21 +2645,24 @@ def _original_prompt_without_context(task: dict) -> str | None:
             str(task["prompt_sha256"]), expected=task.get("public_original_input"))
         if (len(sources) != 1 or actual != task.get("public_original_input")
                 or actual.get("status") != "NOT_PROVIDED" or actual.get("files")
-                or _sha256_text(prompt) != task["prompt_sha256"]):
+                or _sha256_text(prompt) != task["prompt_sha256"]
+                or (task.get("program_routing") or {}).get("nature") not in {"spec_generation", "completion"}
+                and not tnr.prompt_embeds_rtl(prompt) and not tnr.prompt_embeds_partial_rtl(prompt)):
             return None
         return prompt
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
 
 
 def _requires_source_repair_contract(task: dict) -> bool:
-    """Only measured source absence permits a contract-free functional repair.
+    """Only a verified absence of supplied files permits a contract-free repair.
 
-    Embedded headers still carry preservation obligations. Their narrow prompt
-    structural binding is independent of this strict source-bound default.
+    The contract compares the repair with a supplied file. RTL that the prompt
+    quotes is no such file; its repair is explained in the rationale instead.
+    A header without a body keeps its own header preservation contract.
     """
-    prompt = _original_prompt_without_context(task)
-    return prompt is None or prompt_rtl_source_facts(prompt)["kind"] != "NONE"
+    return (_original_prompt_without_context(task) is None
+            or _header_completion_facts(task) is not None)
 
 
 def _allows_prompt_structural_binding(task: dict) -> bool:
@@ -2715,7 +2719,10 @@ def _header_completion_facts(task: dict):
 
 
 def _repair_contract_requirements(task: dict, verdict: dict) -> dict:
-    """Emit the normal discriminated repair contract without dropping old proofs."""
+    """Emit the normal discriminated repair contract without dropping old proofs.
+
+    RTL that only the prompt quotes has no contract; the rationale explains it.
+    """
     inherited = _inherited_structural_contract(task, {
         "structural_verification": verdict.get("verified_structural_contract")})
     common = {
@@ -2746,6 +2753,9 @@ def _repair_contract_requirements(task: dict, verdict: dict) -> dict:
                 "candidate_sha256": "sha256 of corrected exact selected RTL file"}
                 if isinstance(inherited, dict) else inherited)
         return {"repair_contract": contract}
+    if prompt_rtl_source_facts(_original_prompt_without_context(task))["kind"] != "NONE":
+        return {"rationale": "required; keep the RTL that the prompt quotes, and quote here each "
+                             "statement of it that the repair changes or drops, with the reason"}
     return {}
 
 

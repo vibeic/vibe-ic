@@ -19,7 +19,10 @@ GOOD = "module dut(input wire a, output wire y); assign y = a; endmodule\n"
 BAD = GOOD.replace("= a", "= ~a")
 
 
-def _task(tmp_path, route, prompt=PROSE, supplied=None):
+WORKING_ON_RTL = ["debug", "functional_modification", "optimization"]
+
+
+def _task(tmp_path, route, prompt=PROSE, supplied=None, nature="spec_generation"):
     run = tmp_path / "run"
     (run / "responses").mkdir(parents=True)
     project = fx._project(tmp_path)
@@ -27,7 +30,7 @@ def _task(tmp_path, route, prompt=PROSE, supplied=None):
     (project / "phase2/stage1/rtl/dut.v").write_text(BAD)
     bio._stage_public_original("p1", prompt, supplied or {}, project)
     task = bd._make_ai_review_task(
-        "p1", project, bio.collect("rtllm", "p1", project), fx.ROUTING, 0, run, "PROGRAM")
+        "p1", project, bio.collect("rtllm", "p1", project), {**fx.ROUTING, "nature": nature}, 0, run, "PROGRAM")
     task["program_verification"]["runner_invocation"] = {
         "argv": ["python", "runner", str(project), "--rtl-input", route]}
     return run, task
@@ -54,10 +57,43 @@ def test_prompt_only_task_accepts_a_repair_without_a_source_contract(tmp_path, r
 
 @pytest.mark.parametrize("route", ["original", "structured"])
 @pytest.mark.parametrize("prompt,supplied", [
-    (PROSE, {"dut.v": BAD}), (HEADER, None), (BODY, None)],
-    ids=["file", "prompt-header", "prompt-body"])
+    (PROSE, {"dut.v": BAD}), (BODY, {"dut.v": BAD}), (HEADER, None)],
+    ids=["file", "file-and-prompt-body", "prompt-header"])
 def test_supplied_rtl_still_needs_its_contract(tmp_path, route, prompt, supplied):
     run, task = _task(tmp_path, route, prompt, supplied)
+    assert "repair_contract" in bd._repair_contract_requirements(task, {})
+    accepted, reasons = _repair(run, task)
+    assert accepted is None
+    assert any("lacks repair_contract" in reason for reason in reasons), reasons
+
+
+@pytest.mark.parametrize("route", ["original", "structured"])
+@pytest.mark.parametrize("nature", ["spec_generation", "completion", *WORKING_ON_RTL])
+@pytest.mark.parametrize("prompt", [BODY, BODY.replace("endmodule\n", "")], ids=["module", "unfinished-module"])
+def test_rtl_quoted_in_the_prompt_needs_a_rationale_and_no_contract(tmp_path, route, nature, prompt):
+    run, task = _task(tmp_path, route, prompt, nature=nature)
+    requirements = bd._repair_contract_requirements(task, {})
+    assert set(requirements) == {"rationale"}
+    assert "RTL that the prompt quotes" in requirements["rationale"]
+    accepted, reasons = _repair(run, task)
+    assert reasons == [] and accepted
+    path = bd._repair_record_path(run, task)
+    record = bd._strict_json_loads(path.read_text())
+    record["rationale"] = "Fixed."
+    bd._atomic_write_json(path, record)
+    accepted, reasons = bd._validate_repair_record(
+        path, task, record["repaired_rtl_sha256"], {"sha256": "c" * 64})
+    assert accepted is None
+    assert reasons == ["AI repair record rationale must explain the repair"]
+
+
+@pytest.mark.parametrize("route", ["original", "structured"])
+@pytest.mark.parametrize("nature", WORKING_ON_RTL)
+@pytest.mark.parametrize("prompt,supplied", [(PROSE, None), (HEADER, None), (BODY, {"dut.v": BAD})],
+                         ids=["no-module", "header-only", "file"])
+def test_work_on_rtl_that_the_prompt_does_not_quote_keeps_its_contract(
+        tmp_path, route, nature, prompt, supplied):
+    run, task = _task(tmp_path, route, prompt, supplied, nature)
     assert "repair_contract" in bd._repair_contract_requirements(task, {})
     accepted, reasons = _repair(run, task)
     assert accepted is None
