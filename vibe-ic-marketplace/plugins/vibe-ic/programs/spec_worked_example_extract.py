@@ -456,7 +456,14 @@ def extract(prompt_text: str) -> List[Dict]:
             continue
         _add_we([m.group(1)], [m.group(2)],
                 _line_of(prompt_text, m.start()), source="inline_arrow")
-    for m in _WORDED_IO_RE.finditer(prompt_text):
+    # A selector is an HDL address/bit position, not a scalar example
+    # stimulus or expected output. Mask only bracket expressions attached to
+    # an identifier in this prose scan; keep width/list data and any actual
+    # assigned value outside the select, and preserve exact evidence offsets.
+    worded_text = re.sub(
+        r"(?<=[A-Za-z0-9_$])\[[A-Za-z0-9_$' +*/%:&|^~<>()\t-]+\]",
+        lambda match: " " * len(match[0]), prompt_text)
+    for m in _WORDED_IO_RE.finditer(worded_text):
         _add_we([m.group(1)], [m.group(2)],
                 _line_of(prompt_text, m.start()), source="worded_io")
     for m in _ARITH_EXAMPLE_RE.finditer(prompt_text):
