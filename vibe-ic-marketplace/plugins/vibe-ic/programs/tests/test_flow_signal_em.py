@@ -357,3 +357,57 @@ def test_one_corner_decides_the_row(tmp_path, monkeypatch, emitted, expected):
                 "em_derated_worst_utilization_pct": 5.0}
     observed = engine.measure(row["checks"], {**supplies, **metrics}, {}, {"ic": True, "hard_ip": False})
     assert engine.evaluate(engine.ToolResult(True, 0), observed) == expected
+
+
+IO_LIBRARY = """library ("io") {
+  %s
+  voltage_map("VCCD", 1.95); voltage_map("VDDIO", 5.5); voltage_map("VSSD", 0.0);
+  cell ("pad") {
+    pg_pin (VCCD) { voltage_name : "VCCD"; } pg_pin (VDDIO) { voltage_name : "VDDIO"; }
+    bus (DM) { related_power_pin : "VCCD"; pin ("DM[2]") { direction : "input"; } }
+    pin (OUT) { related_power_pin : "VCCD"; }
+    pin (PAD) { related_power_pin : "VDDIO"; }
+    pin (BARE) { direction : "inout"; }
+  }
+}
+"""
+
+
+def _supplies(text, tmp_path):
+    parser = pytest.importorskip("libparse").LibertyParser
+    path = tmp_path / "io.lib"
+    path.write_text(text)
+    with path.open() as stream:
+        return em.pin_supplies(parser(stream).ast)
+
+
+def test_each_io_pin_has_the_supply_of_its_own_rail(tmp_path):
+    found = _supplies(IO_LIBRARY % "nom_voltage : 1.95;", tmp_path)
+    assert found["pad/OUT"] == found["pad/DM[2]"] == found["pad/BARE"] == 1.95 and found["pad/PAD"] == 5.5
+
+
+def test_a_library_without_nom_voltage_uses_its_supply_map_and_one_without_both_has_no_supply(tmp_path):
+    found = _supplies(IO_LIBRARY % "", tmp_path)
+    assert found["pad/OUT"] == 1.95 and found["pad/PAD"] == found["pad/BARE"] == 5.5
+    bare = "\n".join(line for line in (IO_LIBRARY % "").splitlines() if "voltage_map" not in line)
+    assert _supplies(bare, tmp_path) == {}
+
+
+def test_a_net_swings_to_the_highest_supply_of_its_pins_and_an_unknown_pin_leaves_it_unmeasured():
+    nets = NETS.replace("PIN\tI10\tdrv/Z\t1\t0\t", "PIN\tI10\tdrv/Z\t1\t0\t\tbuf/Z").replace(
+        "3e-15\t", "3e-15\t\tpad/PAD").replace("5e-15\t", "5e-15\t\tpad/DM[1]")
+    parsed, fastest = em.read_nets(nets)
+    supplies = {"buf/Z": 1.95, "pad/PAD": 5.5, "pad/DM": 1.95}
+    assert em.net_swings(parsed, supplies) == {"n1": 5.5}
+    assert em.net_swings(parsed, {k: v for k, v in supplies.items() if k != "pad/PAD"}) == {}
+    rows, unmeasured = em.judge(parsed, fastest, em.read_capacitances(SPEF), ({}, set()), {}, LIMITS)
+    assert rows == [] and "no supply voltage" in unmeasured[0]["reason"]
+
+
+def test_a_neighbour_couples_with_its_own_swing():
+    parsed, fastest = em.read_nets(NETS)
+    current = lambda swings: em.judge(parsed, fastest, em.read_capacitances(SPEF), ({}, set()), swings,
+                                      LIMITS)[0][0]["current_a"]
+    # 51 fF move with this net, 6 fF of coupling with the neighbour.
+    assert current({"n1": 2.0, "other": 5.5}) == pytest.approx((51e-15 * 2.0 + 6e-15 * 5.5) / PERIOD)
+    assert current({"n1": 2.0, "third": 5.5}) == current({"n1": 2.0, "other": 5.5})  # unknown: the highest

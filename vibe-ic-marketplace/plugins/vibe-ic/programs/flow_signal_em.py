@@ -2,9 +2,9 @@
 
 Every signal, clock and IO net is judged, wire segment by wire segment and via by via. The charge that
 one transition moves through an element of the extracted RC network is fixed by charge conservation: the
-supply voltage times the capacitance on its far side from the driver, whatever the waveform. The current averaged over
-one direction, the quantity the foundry limits for a bi-directional current (GF180MCU DRM 14.2.1), is
-that charge times the number of full cycles per second.
+voltage swing of the net (the highest Liberty supply of its cell pins) times the capacitance on its far side
+from the driver, whatever the waveform. The current averaged over one direction, the quantity the foundry limits
+for a bi-directional current (GF180MCU DRM 14.2.1), is that charge times the number of full cycles per second.
 
 What is not known exactly is taken on the high side: every net completes one full cycle in every period
 of the design's fastest clock (a glitch-free data net does at most half of that), whatever clock reaches
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 import csv
+import gzip
 import json
 import math
 import re
@@ -68,7 +69,8 @@ def read_nets(text: str) -> tuple[list[dict], float | None]:
             nets[-1]["elements"].append((fields[0], fields[1], int(fields[2]), int(fields[3])))
         elif kind == "PIN":
             nets[-1]["pins"].append({"node": fields[0], "name": fields[1].replace("\\", ""), "driver": fields[2] == "1",
-                                     "load": None if fields[3] == "none" else float(fields[3]), "dc": fields[4]})
+                                     "load": None if fields[3] == "none" else float(fields[3]), "dc": fields[4],
+                                     "cell_pin": fields[5].replace("\\", "") if len(fields) > 5 else ""})
         else:
             raise StepException(f"NOT_MEASURED: unknown signal-net record {kind}")
     clocks = [period for period in clocks if math.isfinite(period) and period > 0]
@@ -121,6 +123,46 @@ def external_loads(sdc: str) -> tuple[dict[str, float], set[str]]:
         parts = loads.setdefault(name, {})
         parts[part] = max(parts.get(part, 0.0), value * 1e-12)
     return {port: sum(parts.values()) for port, parts in loads.items()}, nets
+
+
+def pin_supplies(library) -> dict[str, float]:
+    """{"cell/pin": V} of one parsed Liberty library: the higher of its nom_voltage and the voltage_map value of the
+    pin's related_power_pin. nom_voltage names one supply only: an IO library states its core voltage there. Where the
+    library has no nom_voltage and the pin names no supply, the highest supply counts. A pin without any is left out."""
+    def attrs(group):
+        return {node.id: node.value.strip('" ') for node in group.children if node.value}
+
+    nominal = float(attrs(library).get("nom_voltage", 0))
+    supplies = {node.args[0].strip('" '): float(node.args[1].strip('" '))
+                for node in library.children if node.id == "voltage_map"}
+    found = {}
+    for cell in library.children:
+        if cell.id != "cell":
+            continue
+        rails = {node.args[0].strip('" '): supplies.get(attrs(node).get("voltage_name"))
+                 for node in cell.children if node.id == "pg_pin"}
+        groups = [(node, None) for node in cell.children]
+        for node, parent in groups:
+            if node.id not in ("pin", "bus", "bundle"):
+                continue
+            rail = attrs(node).get("related_power_pin", parent)
+            groups.extend((child, rail) for child in node.children)
+            value = max(nominal, rails.get(rail) or 0.0) or max(supplies.values(), default=0.0)
+            if math.isfinite(value) and value > 0:
+                for name in ",".join(node.args).split(","):
+                    found[f"{cell.args[0].strip(chr(34))}/{name.strip(chr(34) + ' ')}"] = value
+    return found
+
+
+def net_swings(nets: list[dict], supplies: dict[str, float]) -> dict[str, float]:
+    """The highest supply of the cell pins of each net. A net with a pin of unknown supply is left out."""
+    swings = {}
+    for net in nets:
+        values = [supplies.get(pin["cell_pin"], supplies.get(pin["cell_pin"].partition("[")[0]))
+                  for pin in net["pins"] if pin["cell_pin"]]
+        if values and None not in values:
+            swings[net["name"]] = max(values)
+    return swings
 
 
 def edge_shape(libraries: list[str]) -> float:
@@ -206,8 +248,10 @@ def shape_currents(net: dict, node_current: dict[str, float]) -> list[tuple[dict
 
 
 def judge(nets: list[dict], rate: float | None, capacitances: dict, loads: tuple[dict[str, float], set[str]],
-          voltage: float, limits: dict, shape_factor: float | None = None) -> tuple[list[dict], list[dict]]:
-    """(one row per judged net with its worst segment, the nets left unmeasured with the reason)."""
+          voltage: float | dict[str, float], limits: dict,
+          shape_factor: float | None = None) -> tuple[list[dict], list[dict]]:
+    """(one row per judged net with its worst segment, the nets left unmeasured with the reason).
+    `voltage`: the swing of every net, or {net: swing}; a neighbour without one counts with the highest swing."""
     port_loads, loaded_nets = loads
     unknown = sorted(port_loads.keys() - {pin["name"] for net in nets for pin in net["pins"]})
     if unknown:
@@ -216,6 +260,9 @@ def judge(nets: list[dict], rate: float | None, capacitances: dict, loads: tuple
     with_rms = any("rms_A_per_unit" in limit for limit in limits.values())
     edges = {net["name"]: net["edge"] for net in nets if net["edge"]}
     fastest_edge = min(edges.values(), default=None)
+    swings = voltage if isinstance(voltage, dict) else {net["name"]: voltage for net in nets}
+    highest = max(swings.values(), default=0.0)
+    pin_nets = {pin["name"]: net["name"] for net in nets for pin in net["pins"]}
     for net in nets:
         name = net["name"]
         try:
@@ -236,6 +283,8 @@ def judge(nets: list[dict], rate: float | None, capacitances: dict, loads: tuple
                 raise ValueError("the constraints set a load on the net itself, which is not modelled")
             if rate is None:
                 raise ValueError("no clock is defined, so the net has no switching rate")
+            if name not in swings:
+                raise ValueError("a cell pin of the net has no supply voltage in Liberty")
             if name not in capacitances:
                 raise ValueError("the net has routed metal and no extraction")
             pins = {pin["name"]: pin["node"] for pin in net["pins"]}
@@ -260,11 +309,17 @@ def judge(nets: list[dict], rate: float | None, capacitances: dict, loads: tuple
                 if name not in edges and any(pin["driver"] and pin["node"].startswith("B") for pin in net["pins"]):
                     raise ValueError("the input port has no transition time, so the RMS current is not known")
 
-            def add(node, amount, mover=name):
-                current[node] = current.get(node, 0.0) + amount * rate * voltage
+            def swing(node):
+                slash = node.rpartition(":")
+                return next((swings[other] for other in (node, slash[0], pin_nets.get(f"{slash[0]}/{slash[2]}"))
+                             if other in swings), highest)
+
+            def add(node, amount, mover=name, volts=swings[name]):
+                charge = amount * volts
+                current[node] = current.get(node, 0.0) + charge * rate
                 if with_rms:
                     edge = edges.get(mover, fastest_edge)
-                    rms[node] = rms.get(node, 0.0) + amount * voltage * math.sqrt(2 * rate * shape_factor / edge)
+                    rms[node] = rms.get(node, 0.0) + charge * math.sqrt(2 * rate * shape_factor / edge)
 
             for node, farad in ground.items():
                 if key(node) is None:
@@ -275,7 +330,7 @@ def judge(nets: list[dict], rate: float | None, capacitances: dict, loads: tuple
                 if key(near) is None:
                     raise ValueError(f"extraction node {first} is not on the net")
                 add(key(near), farad)  # its own transitions and the neighbour's
-                add(key(near), farad, owner(other))
+                add(key(near), farad, owner(other), swing(other))
             for pin in net["pins"]:
                 if pin["load"] is None:
                     raise ValueError(f"pin {pin['name']} has no Liberty capacitance")
@@ -297,6 +352,7 @@ def judge(nets: list[dict], rate: float | None, capacitances: dict, loads: tuple
                     percent = value / allowed * 100
                     if worst is None or percent > worst["utilization_pct"]:
                         worst = {"net": name, "segments": len(net["shapes"]), "rate_hz": rate,
+                                 "voltage_v": swings[name],
                                  "layer": layer, "width_um_or_cut_area_um2": size, "cuts": cuts,
                                  "current_a": value, "limit_a": allowed, "limit": basis,
                                  "utilization_pct": percent}
@@ -329,12 +385,14 @@ class SignalCurrentReport(OpenROADStep):
                                 "and the nominal PDK technology LEF")
         limits, unjudged = current_limits_by_kind(Path(lefs[0]).read_text(), self.config["PDK"])
         from flow_power_basis import corner_libraries
-        from timing_corner_coverage import liberty_pvt
-        points = [liberty_pvt(Path(path)) for path in corner_libraries(self.config, corner)]
+        from libparse import LibertyParser
+        supplies: dict[str, float] = {}
+        for path in corner_libraries(self.config, corner):
+            with (gzip.open if str(path).endswith(".gz") else open)(path, "rt") as stream:
+                for pin, value in pin_supplies(LibertyParser(stream).ast).items():
+                    supplies[pin] = max(value, supplies.get(pin, 0.0))
         with_rms = any("rms_A_per_unit" in limit for limit in limits.values())
-        voltages = [point[0] for point in points if point]
-        if not voltages or len(voltages) != len(points) or not all(
-                math.isfinite(value) and value > 0 for value in voltages):
+        if not supplies:
             raise StepException(f"NOT_MEASURED: supply voltage is missing for {corner}")
         kwargs, env = self.extract_env(kwargs)
         shape_factor = edge_shape([Path(path).read_text() for path in corner_libraries(self.config, corner)]
@@ -347,19 +405,20 @@ class SignalCurrentReport(OpenROADStep):
                    SIGNAL_EM_EDGES=str(int(with_rms)))
         views, metrics = super().run(state_in, env=env, corners=[corner], **kwargs)
         nets, fastest = read_nets(files["signal_nets.tsv"].read_text())
+        swings = net_swings(nets, supplies)
         rows, unmeasured = judge(nets, fastest, read_capacitances(files["signal_nets.spef"].read_text()),
-                                 external_loads(files["signal_nets.sdc"].read_text()), max(voltages), limits,
+                                 external_loads(files["signal_nets.sdc"].read_text()), swings, limits,
                                  shape_factor)
         routed = [row for row in rows if row["segments"]]
         routed.sort(key=lambda row: -row["utilization_pct"])
-        fields = ["net", "segments", "rate_hz", "layer", "width_um_or_cut_area_um2", "cuts",
+        fields = ["net", "segments", "rate_hz", "voltage_v", "layer", "width_um_or_cut_area_um2", "cuts",
                   "current_a", "limit_a", "limit", "utilization_pct", *(["edge_s", "edge_from"] if with_rms else [])]
         with (root / "signal_em.csv").open("w", newline="") as stream:
             writer = csv.DictWriter(stream, fields)
             writer.writeheader()
             writer.writerows(routed)
         over = [row for row in routed if row["utilization_pct"] > 100]
-        summary = {"corner": corner, "voltage_v": max(voltages), "fastest_clock_hz": fastest,
+        summary = {"corner": corner, "voltages_v": sorted(set(swings.values())), "fastest_clock_hz": fastest,
                    "signal_nets": len(nets), "judged_nets": len(routed),
                    "judged_segments": sum(row["segments"] for row in routed),
                    "nets_without_routed_metal": [row["net"] for row in rows if not row["segments"]],

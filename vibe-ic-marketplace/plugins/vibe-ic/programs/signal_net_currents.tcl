@@ -118,6 +118,7 @@ foreach net [$block getNets] {
         if { [$pin is_hierarchical] } { continue }
         set load 0
         set reason ""
+        set cell ""
         if { [$pin is_top_level_port] } {
             set term [sta::sta_to_db_port [sta::sta_pin_to_port $pin]]
             set id "B[$term getId]"
@@ -127,6 +128,7 @@ foreach net [$block getNets] {
             set term [sta::sta_to_db_pin $pin]
             set id "I[$term getId]"
             set name "[[$term getInst] getName]/[[$term getMTerm] getName]"
+            set cell "[[[$term getInst] getMaster] getName]/[[$term getMTerm] getName]"
             set port [$pin liberty_port]
             if { $port eq "NULL" } {
                 set load "none"
@@ -136,7 +138,7 @@ foreach net [$block getNets] {
             }
         }
         if { $::env(SIGNAL_EM_EDGES) && [$pin is_driver] } { puts $out "EDGE\t[get_property $pin slew_min]" }
-        puts $out "PIN\t$id\t$name\t[$pin is_driver]\t$load\t$reason"
+        puts $out "PIN\t$id\t$name\t[$pin is_driver]\t$load\t$reason\t$cell"
     }
     $pins finish
 }
