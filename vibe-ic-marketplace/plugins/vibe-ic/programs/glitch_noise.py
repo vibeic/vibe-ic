@@ -3020,7 +3020,13 @@ def _hold_passes(result):
     before = None
     for item in passes:
         attempt = item.get("attempt") or ""
-        if before is None or attempt.endswith("probe") and not before.endswith("probe") and (
+        # candidate decks with a retry decided nothing (candidate_decides): the next decks are still the same hold's
+        undecided = parts and any(tried.get("retry") for tried in parts[-1]) and all(
+            (tried.get("attempt") or "").startswith("candidate_") for tried in parts[-1])
+        # ideal aggressors have an aligned deck without a probe
+        again = not parts or (attempt == "aligned" and not item.get("retry")
+                              and {tried.get("attempt") for tried in parts[-1]} == {"aligned"})
+        if again or attempt.endswith("probe") and not before.endswith("probe") and not undecided and (
                 attempt.startswith("candidate_") or not before.startswith("candidate_")):
             parts.append([])
         parts[-1].append(item)
@@ -3032,47 +3038,52 @@ def pad_circuit_given_up(result):
     """Whether a deck of this record was given up and repeated on something else: neither the stock run nor its retry
     nor the extra convergence aids of a deck with IO rails left a waveform, or a deck of the candidate numerics, which
     are not retried, left none; or a deck with a waveform was repeated, because an aggressor did not switch in it or it
-    was unreadable. Decks of the candidate numerics count only where these decided: otherwise the original or REF-B
-    decks after them did, on their own (settle()). Every hold scenario is judged on its own decks."""
+    was unreadable. A record is cleared only when its decks are exactly those of a run without a repeat (_run_once).
+    Decks of the candidate numerics count only where these decided: otherwise the original or REF-B decks after them
+    did, on their own (settle()). Every hold scenario is judged on its own decks."""
     result = result or {}
     parts = _hold_passes(result)
     holds = len(result.get("hold_scenarios") or ()) or 1
     samples = (result.get("standard_b") or {}).get("samples")
     # Only standard B with several aggressors stops a first probe at the crossings; the complete one after it is longer.
     stopped = bool(samples) and len(result.get("shifts") or (0, 0)) > 1
+    planned = len(samples) - 1 if samples else 1  # window decks of the deciding hold
+    decided = result.get("hold_scenario_decided") if len(parts) == holds else None
     for index, part in enumerate(parts):
         passes = [item for item in part if not item.get("reused_probe")]
         candidate = [(item.get("attempt") or "").startswith("candidate_") for item in passes]
         if (not all(candidate) if holds > 1 else result.get("numerics") in ("original", "REF-B", "reference_retry")):
             passes = [item for item, tried in zip(passes, candidate) if not tried]
-        # The samples of the deciding hold are recorded; another hold has at most the four of standard B.
-        windows = (len(samples) if holds == 1 or index == result.get("hold_scenario_decided") else 4) - 1 if samples else 1
-        if _repeated_deck(passes, stopped, windows):
+        # The record does not state how many window decks another hold planned: at most the three of standard B, and one without
+        # arrival windows, as the deciding one. A repeat within that number shows in its time: the pad's circuit is most
+        # of a deck, the model of the pad next to nothing.
+        other = samples and decided is not None and index != decided
+        timed = [(item.get("ngspice_seconds") or 0, item["rows"]) for item in passes
+                 if item.get("rows") and not (item.get("attempt") or "").endswith("probe")]
+        paces = [seconds / rows for seconds, rows in timed]  # per row: a late edge makes a longer deck
+        if (not _run_once(passes, stopped, 3 if other and planned > 1 else planned)
+                or other and max(timed, default=(0,))[0] > 1 and min(paces) < max(paces) / 3):
             return True
     return len(parts) > holds
 
 
-def _repeated_deck(passes, stopped, windows):
-    """pad_circuit_given_up() for the decks of one hold scenario under one numerics."""
-    if any(item.get("rows") == 0 for item in passes):
-        return True
-    decks = [((item.get("attempt") or "").split("_")[-1], item.get("rows")) for item in passes if not item.get("retry")]
-    probes = [[rows for _, rows in group] for name, group in itertools.groupby(decks, lambda deck: deck[0]) if name == "probe"]
-    if (len(probes) > 1 or any(len(rows) > (2 if stopped else 1) for rows in probes)
-            or any(len(rows) == 2 and None not in rows and rows[0] >= rows[1] for rows in probes)
-            or [name for name, _ in decks].count("window") > windows):
-        return True
-    empty = [item.get("rows") is None for item in passes]
-    for k, item in enumerate(passes):
-        if not empty[k]:
-            continue
-        follows = k + 1 < len(passes) and passes[k + 1].get("attempt") == item.get("attempt")
-        if (item.get("attempt") or "").startswith("candidate_"):  # a stopped probe is followed by the complete one
-            if not (stopped and item["attempt"].endswith("probe") and follows and not empty[k + 1]):
-                return True
-        elif item.get("retry") and k and passes[k - 1].get("retry") and empty[k - 1]:
-            return True
-    return False
+def _run_once(passes, stopped, windows):
+    """Whether these passes, one hold scenario under one numerics, are a probe (after a `stopped` one), the aligned
+    decks and at most `windows` window decks, each run once: with a waveform, at once or from the last of its retries."""
+    decks = []  # (attempt, the rows of its run and retries)
+    for item in passes:
+        if not item.get("retry") or not decks or decks[-1][0] != item.get("attempt"):
+            decks.append((item.get("attempt") or "", []))
+        decks[-1][1].append(item.get("rows", 1))  # every deck run by _simulate_case() states its rows
+    if (stopped and len(decks) > 1 and decks[0][0] == decks[1][0] and decks[0][0].endswith("probe")
+            and len(decks[0][1]) == 1 and decks[0][1][0] != 0 and (decks[0][1][0] or 0) < (decks[1][1][-1] or 0)):
+        decks = decks[1:]
+    names = [name for name, _ in decks]
+    kinds = [name.split("_")[-1] for name in names]
+    return (all(rows[-1] and not any(row is not None for row in rows[:-1]) for _, rows in decks)
+            and all(kind in ("probe", "aligned", "window") for kind in kinds) and "probe" not in kinds[1:]
+            and all(names.count(name) == 1 for name, kind in zip(names, kinds) if kind == "aligned")
+            and kinds.count("window") <= windows)
 
 
 def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,

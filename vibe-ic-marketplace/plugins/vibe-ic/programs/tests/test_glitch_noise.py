@@ -1705,7 +1705,7 @@ def test_an_unmarked_record_whose_pad_circuit_was_given_up_in_another_sample_dec
     result = {"receivers_v": pins, "receivers_level_v": pins, "receiver_max_v": 0.3,
               "passes": [run(None, False), run(None, True), run(None, True), run(900, False)],
               **({"pads_marked": True} if marked else {})}
-    assert glitch.pad_circuit_given_up(result) and not glitch.pad_circuit_given_up({"passes": result["passes"][2:]})
+    assert glitch.pad_circuit_given_up(result) and not glitch.pad_circuit_given_up({"passes": result["passes"][3:]})
     glitch._decide(case, result)
     assert (case["verdict"], case["reason"]) == (verdict, "pad_model" if verdict == "NOT_MEASURED" else "simulated")
     assert not glitch.pad_circuit_given_up({"passes": [run(None, False), run(None, True), run(900, True)]})
@@ -1794,6 +1794,49 @@ def test_a_repeated_deck_is_looked_for_in_each_hold_scenario(holds, samples, rep
     records = [{"decks": sum(not item["reused_probe"] for item in hold) if counted else None} for hold in passes]
     result = {"numerics": "REF-B", "shifts": {"a": 0.0, "b": 0.0}, "hold_scenarios": records, "hold_scenario_decided": 0,
               **({"standard_b": {"samples": [{}] * samples}} if samples else {}), "passes": sum(passes, [])}
+    assert glitch.pad_circuit_given_up(result) == repeated
+
+
+@pytest.mark.parametrize("holds, samples, repeated", [
+    # (attempt, retry, rows). The REF-B deck after the original ones, once and twice
+    ([[("probe", 0, 200), ("aligned", 0, 200), ("reference_aligned", 0, 200)]] * 2, 0, False),
+    ([[("probe", 0, 200), ("aligned", 0, 200)] + [("reference_aligned", 0, 200)] * 2, [("probe", 0, 200), ("aligned", 0, 200)]], 0, True),
+    # a deck without rails of an IO cell has one retry only: it may have the waveform, or a repeat follows
+    ([[("probe", 0, 200), ("aligned", 0, None), ("aligned", 1, 200)]] * 2, 0, False),
+    ([[("probe", 0, 200), ("aligned", 0, 200), ("reference_aligned", 0, None), ("reference_aligned", 1, None),
+       ("reference_aligned", 0, 200)]] * 2, 0, True),
+    ([[("probe", 0, 200), ("aligned", 0, 200), ("window", 0, None), ("window", 1, None), ("window", 0, 200)]] * 2, 4, True),
+    # no arrival windows: every hold plans one window deck
+    ([[("probe", 0, 90), ("aligned", 0, 200), ("window", 0, 200)]] * 2, 2, False),
+    ([[("probe", 0, 90), ("aligned", 0, 200), ("window", 0, 200), ("window", 0, 200)],
+      [("probe", 0, 90), ("aligned", 0, 200), ("window", 0, 200)]], 2, True),
+    # two edge plans coincide in the deciding hold only
+    ([[("probe", 0, 90), ("aligned", 0, 200)] + [("window", 0, 200)] * 3, [("probe", 0, 90), ("aligned", 0, 200)] + [("window", 0, 200)] * 2],
+     3, False),
+    ([[("probe", 0, 90), ("aligned", 0, 200)] + [("window", 0, 200)] * n for n in (2, 3)], 3, True),
+    # candidate decks that were given up, then the original ones, which decided
+    ([[("candidate_probe", 0, 200), ("candidate_aligned", 0, None), ("candidate_aligned", 1, None),
+       ("candidate_probe", 0, 200), ("candidate_aligned", 0, 200), ("probe", 0, 200), ("aligned", 0, 200)],
+      [("candidate_probe", 0, 200), ("candidate_aligned", 0, 200)]], 0, False),
+    ([[("probe", 0, 200), ("aligned", 0, 200), ("unknown", 0, 200)]], 0, True)])
+def test_only_the_decks_of_a_run_without_a_repeat_clear_a_record(holds, samples, repeated):
+    passes = [{"attempt": attempt, "retry": bool(retry), "reused_probe": False, "rows": rows}
+              for hold in holds for attempt, retry, rows in hold]
+    result = {"numerics": "REF-B", "shifts": {"a": 0.0, "b": 0.0}, "hold_scenarios": [{"decks": None}] * len(holds),
+              "hold_scenario_decided": len(holds) - 1, **({"standard_b": {"samples": [{}] * samples}} if samples else {}),
+              "passes": passes}
+    assert glitch.pad_circuit_given_up(result) == repeated
+
+
+@pytest.mark.parametrize("seconds, repeated", [((120, 130, 140, 90), False), ((120, 130, 140, 2), True), ((60, 60, 60, 15), True), ((5, 5, 5, .3), True), ((.5, .5, .5, .1), False),
+                                               ((120, 120, 372, 120), False)])  # that deck has three times the rows
+def test_a_repeat_among_as_many_decks_as_planned_shows_in_its_time(seconds, repeated):
+    """The other hold planned one window deck less than the deciding one; the last of its three is the repeat."""
+    decks = [{"attempt": attempt, "retry": False, "reused_probe": False, "rows": rows} for attempt, rows in _CLEAN]
+    timed = [decks[0], *({**item, "ngspice_seconds": time, "rows": 600 if time > 300 else 200}
+                         for item, time in zip(decks[1:], seconds))]
+    result = {"numerics": "REF-B", "shifts": {"a": 0.0, "b": 0.0}, "standard_b": {"samples": [{}] * 4},
+              "hold_scenarios": [{"decks": 5}] * 2, "hold_scenario_decided": 1, "passes": timed + decks}
     assert glitch.pad_circuit_given_up(result) == repeated
 
 
