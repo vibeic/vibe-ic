@@ -1506,10 +1506,22 @@ def _detect_latency(text: str) -> Optional[str]:
     # explicit absence, not a "keep looking". (#758)
     if lat is False:
         return None
-    m = _LATENCY_RE.search(text)
-    if m:
+    for m in _LATENCY_RE.finditer(text):
         n = m.group(1) or m.group(2)
         if n:
+            # A recurring period/count range is not an input-to-output delay.
+            # Do not invent a latency obligation from an explicitly different
+            # quantity. The original period/range stays in the full spec for
+            # semantic verification; a separately stated latency still binds.
+            before = re.split(r"[.;\n]", text[:m.start()])[-1]
+            periodic = re.search(
+                r"\b(?:period\s*(?:(?:of|is)\s*|[:=]\s*)?"
+                r"|cycles?\s+through\s+"
+                r"|count(?:s|ed|ing)?\s+from\s+(?:the\s+)?\d+\s*[-–]\s*)$",
+                before, re.I)
+            if (periodic and not re.search(r"\blatency\b",
+                                           before + m.group(0), re.I)):
+                continue
             return f"{n}-cycle latency"
         return "registered latency"
     return None
