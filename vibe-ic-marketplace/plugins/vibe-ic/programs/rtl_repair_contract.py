@@ -177,6 +177,80 @@ def _inside_any(span: Tuple[int, int], regions: Iterable[Tuple[int, int]]) -> bo
     return any(start <= span[0] and span[1] <= end for start, end in regions)
 
 
+def _preserved_after_authorized_edits(
+    source: str, candidate: str, span: Tuple[int, int],
+    regions: Sequence[Tuple[int, int]],
+) -> bool:
+    """Prove a shifted fragment using all unchanged source intervals as anchors.
+
+    This is deliberately stricter than a text search. Every token outside the
+    declared edit regions must be retained in order, with anchored prefix and
+    suffix. Reject ambiguous placements and new duplicate fragments. Token
+    boundaries must survive splitting the source at the authorized bounds.
+    """
+    if not regions:
+        return False
+    merged: List[Tuple[int, int]] = []
+    for a, b in sorted(regions):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
+        else:
+            merged.append((a, b))
+    pieces = []
+    cursor = 0
+    for a, b in merged:
+        pieces.append((cursor, a, False))
+        pieces.append((a, b, True))
+        cursor = b
+    pieces.append((cursor, len(source), False))
+    tokenized = [(a, b, edit, _normalised_tokens(source[a:b]))
+                 for a, b, edit in pieces]
+    if [t for _, _, _, chunk in tokenized for t in chunk] != _normalised_tokens(source):
+        return False
+    anchors = [(a, b, chunk) for a, b, edit, chunk in tokenized if not edit and chunk]
+    selected = next((i for i, (a, b, _) in enumerate(anchors)
+                     if a <= span[0] and span[1] <= b), None)
+    if selected is None:
+        return False
+    a, b, chunk = anchors[selected]
+    prefix = _normalised_tokens(source[a:span[0]])
+    wanted = _normalised_tokens(source[span[0]:span[1]])
+    suffix = _normalised_tokens(source[span[1]:b])
+    if not wanted or prefix + wanted + suffix != chunk:
+        return False
+    got = _normalised_tokens(candidate)
+    # Find earliest and latest legal ordered placements. Their agreement
+    # proves the selected anchor's position without guessing across repeats.
+    def positions(reverse: bool) -> Optional[List[int]]:
+        out = [0] * len(anchors)
+        bound = len(got) if reverse else 0
+        order = range(len(anchors)-1, -1, -1) if reverse else range(len(anchors))
+        for i in order:
+            start, end, tokens = anchors[i]
+            n = len(tokens)
+            lo, hi = (0, bound-n) if reverse else (bound, len(got)-n)
+            if start == 0:
+                lo, hi = max(lo, 0), min(hi, 0)
+            if end == len(source):
+                lo, hi = max(lo, len(got)-n), min(hi, len(got)-n)
+            indices = range(hi, lo-1, -1) if reverse else range(lo, hi+1)
+            match = next((j for j in indices if got[j:j+n] == tokens), None)
+            if match is None:
+                return None
+            out[i] = match
+            bound = match if reverse else match+n
+        return out
+    early, late = positions(False), positions(True)
+    if early is None or late is None or early[selected] != late[selected]:
+        return False
+    # A region cannot be used to relocate a fragment or introduce a clone.
+    original_tokens = _normalised_tokens(source)
+    def count(tokens: List[str]) -> int:
+        return sum(tokens[i:i+len(wanted)] == wanted
+                   for i in range(len(tokens)-len(wanted)+1))
+    return count(original_tokens) == count(got) == 1
+
+
 def validate_preservation_declaration(
     original: Mapping[str, str],
     emitted: Mapping[str, str],
@@ -328,6 +402,8 @@ def validate_preservation_declaration(
                     found = source_at == candidate_at
                 except StopIteration:
                     found = False
+            if not found and not renames:
+                found = _preserved_after_authorized_edits(source, candidate, span, regions)
             if found and candidate_span.count(quote) > 1:
                 refuse(f"source {path!r} fragment {fidx} is duplicated", "FRAGMENT_DUPLICATE")
             if renames:
