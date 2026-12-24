@@ -358,14 +358,16 @@ _CASE_INPUTS = ("net", "state", "driver", "driver_inst", "driver_pin", "holding_
 
 class Journal:
     """Finished decks of one case under one numerics, in `directory`/*.jsonl. A line {"inputs": ...} states what the
-    deck lines after it belong to; only decks under inputs equal to this case's are read."""
+    deck lines after it belong to; only decks under inputs equal to this case's are read. `pads`: the model of the
+    switching IO pads in these decks, for a case that has any (journals from before that line do not match it)."""
 
-    def __init__(self, directory, case, libs, numerics, name):
+    def __init__(self, directory, case, libs, numerics, name, pads=None):
         self.inputs = json.loads(json.dumps(
             {"case": {**{key: case.get(key) for key in _CASE_INPUTS},
                       **({"settling_s": case["settling_s"]} if case.get("settling_s") else {})},
              "corner": [[lib.get("voltage"), lib.get("temperature")] for lib in libs],
-             "numerics": {key: (numerics or {}).get(key) for key in ("tmax", "options", "no_retry")}},
+             "numerics": {key: (numerics or {}).get(key) for key in ("tmax", "options", "no_retry")},
+             **({"pads": pads} if pads else {})},
             default=float))
         self.decks, self.lock = {}, threading.Lock()
         self.path = directory / (re.sub(r"[^A-Za-z0-9]+", "_", f"{case['net']}_{case['state']}") + f"_{name}.jsonl")
