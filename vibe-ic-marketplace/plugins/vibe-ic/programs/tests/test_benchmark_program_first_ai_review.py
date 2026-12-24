@@ -1768,6 +1768,10 @@ def test_ai_repair_reenters_at_validation_without_regeneration(
     receipt = _issue_pending_route_fixture(run, route, requested_evidence="lint_validated")
     exit_step = str(receipt["verify_through"])
     assert exit_step == "2"
+    solve = json.loads((run / "solve_report.json").read_text())
+    solve["results"][0].update(route_receipt=receipt, exit=exit_step,
+                               entry=str(receipt["entry_step"]))
+    (run / "solve_report.json").write_text(json.dumps(solve))
     monkeypatch.setattr(bd, "_validated_route_reentry_state", lambda **kw: {
         "status": "ACTIVE", "entry_step": str(receipt["entry_step"]), "effective_entry": "2",
         "exit_step": exit_step, "delivery_route": "ip", "route_receipt": receipt,
@@ -1790,6 +1794,18 @@ def test_ai_repair_reenters_at_validation_without_regeneration(
         operator = original.index("~a")
         row["authorized_edit_regions"] = [{"start": operator, "end": operator + 1}]
         bd._repair_record_path(run, task).write_text(json.dumps(record))
+    # Like a real re-entry, the child also publishes its Router window.
+    runner.write_text(runner.read_text() + '''
+import json, os
+from flow_engine_evidence import rtl_inputs
+window = p/'reports/flow_engine.json'
+(p/'reports/flow_engine.tmp').write_text(json.dumps({
+    'route': {'entry_step': '2', 'verify_through': '2'},
+    'selected': 1, 'run': 1, 'selected_names': ['rtl_validation_and_lint'],
+    'steps': [{'name': 'rtl_validation_and_lint', 'status': 'PASS', 'reports': [],
+               'gate_evidence': {'rtl': rtl_inputs(p), 'reports': {}}}]}))
+os.replace(p/'reports/flow_engine.tmp', window)
+''')
     seen = []
     # Execute an actual fixture child through the production budget and
     # native report-write seam. Only the runner path is substituted; route,
