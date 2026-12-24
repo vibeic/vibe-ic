@@ -24,28 +24,43 @@ the same run already simulated. This module is a runner wrapper around ngspice f
   from that round's own ngspice (plan F13).
 * Self-audit (WP4.2): the first hit of every round and a seeded 2 % of the rest re-run ngspice and
   compare bytes; any difference disables the cache for the rest of the run (``DISABLED.json``).
+
+The cell decks of the Step 70 preparation (``CELL_DECKS``: receiver capacitance, DC transfer curves,
+holding currents) do not depend on the route and use the same key, storage gate, damage checks and
+self-audit. In the repair loop they share the loop's cache and its rules. A round prepared outside the
+loop reuses them from the folder VIBEIC_GLITCH_CELL_DECKS names (``named``) and stores there what it
+measures; without the variable every cell is measured. The plugin's current code reads the stored ngspice
+output exactly as a fresh one, so no margin, resistance or capacitance is stored. A self-audit difference
+in a named folder makes the preparation measure every cell again (``flow_ic_checks.GlitchNoise``).
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
 #: Deck generator + waveform parser contract this cache stores for (bump when either changes).
-FORMAT = "glitch-deck-cache/1; simulate_case deck+wrdata/1"
+FORMAT = "glitch-deck-cache/2; native output+wrdata/2"
 CACHE_REL = "work/flow/glitch_deck_cache"
 REQUEST_REL = "work/flow/glitch_repair_request.json"
 LEDGER_REL = "reports/glitch_repair/ledger.json"
 #: The decks simulate_case writes for a first attempt; retries and linear decks are never cached.
 CACHED_DECKS = ("probe.sp", "aligned.sp")
+#: The decks glitch_noise.receiver_capacitance, characterize and hold_resistance write.
+CELL_DECKS = ("cap.sp", "dc.sp", "hold.sp")
+CELL_DECKS_ENV = "VIBEIC_GLITCH_CELL_DECKS"
 AUDIT_FRACTION = 0.02
 AUDIT_SEED = "vibeic-glitch-deck-cache"
 NGSPICE_ENV = ("SPICE_LIB_DIR", "SPICE_SCRIPTS", "SPICE_EXEC_DIR", "NGSPICE_INPUT_DIR", "OMP_NUM_THREADS")
@@ -53,6 +68,22 @@ NGSPICE_ENV = ("SPICE_LIB_DIR", "SPICE_SCRIPTS", "SPICE_EXEC_DIR", "NGSPICE_INPU
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+_INCLUDE_SHA = {}
+
+
+def _include_sha(path, depth):
+    """The sha256 of an included file's expansion; a file without includes of its own is read once per state."""
+    stat = path.stat()
+    state = (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    if state not in _INCLUDE_SHA:
+        text = expanded(path, depth)
+        digest = _sha(text.encode())
+        if re.search(r"(?im)^\s*\.(?:inc|include|lib)\b", text):
+            return digest
+        _INCLUDE_SHA[state] = digest
+    return _INCLUDE_SHA[state]
 
 
 def expanded(path, depth=0):
@@ -70,7 +101,7 @@ def expanded(path, depth=0):
                 raise ValueError(f"include nesting too deep in {path}")
             target = Path(words[1].strip("\"'"))
             target = target if target.is_absolute() else path.parent / target
-            inner = _sha(expanded(target, depth + 1).encode())
+            inner = _include_sha(target, depth + 1)
             out.append(f"{head} sha256:{inner}" + (f" {words[2]}" if head == ".lib" else ""))
         elif head == "wrdata" and len(words) > 2:
             out.append("wrdata <wave> " + " ".join(words[2:]))
@@ -103,10 +134,18 @@ def _startup(cwd):
     return "\n\0\n".join(texts)
 
 
+def _loaded(startup, cwd):
+    """sha256 of every device library or script the startup files load; OSError when one cannot be read."""
+    return [_sha((Path(cwd) / os.path.expandvars(word.strip("\"'"))).read_bytes())
+            for words in map(str.split, startup.splitlines())
+            if words and words[0].lower() in ("osdi", "pre_osdi", "codemodel", "source") for word in words[1:]]
+
+
 def deck_key(deck_path, simulator, cwd):
     """(key, components) of a deck run by `ngspice -b deck` in `cwd`."""
+    startup = _startup(cwd)
     parts = {"deck": _sha(expanded(deck_path).encode()), "simulator": _sha(simulator.encode()),
-             "spiceinit": _sha(_startup(cwd).encode()), "format": FORMAT}
+             "spiceinit": _sha("\0".join([startup, *_loaded(startup, cwd)]).encode()), "format": FORMAT}
     digest = hashlib.sha256()
     for name in ("deck", "simulator", "spiceinit", "format"):
         digest.update(f"{name}={parts[name]}".encode() + b"\0")
@@ -125,32 +164,42 @@ def _deck_argv(argv):
     return Path(argv[i + 2])
 
 
-def _wave_and_end(text):
-    """The waveform path, column count and transient end of a simulate_case deck."""
-    wave = end = None
-    width = 0
+def _waves(text):
+    """(path, column count, first and last scale value) of every wrdata file of a deck, each with the
+    analysis before it. A DC sweep's stop value is half a step past its last point."""
+    from glitch_noise import _spice_seconds
+    waves, scale = [], None
     for line in text.splitlines():
         words = line.split()
-        if words[:1] == ["wrdata"] and len(words) > 2:
-            wave, width = Path(words[1]), len(words) - 2 + 1
-        elif words[:1] == ["tran"] and len(words) >= 3:
-            end = float(words[2])
-    if wave is None or end is None:
-        raise ValueError("deck has no wrdata or tran line")
-    return wave, width, end
+        if words[:1] == ["tran"] and len(words) >= 3:
+            scale = 0.0, _spice_seconds(words[2])
+        elif words[:1] == ["dc"] and len(words) == 5:
+            start, stop, step = map(float, words[2:])
+            scale = start, stop - step
+        elif words[:1] == ["wrdata"] and len(words) > 2:
+            if scale is None:
+                raise ValueError("wrdata before any analysis")
+            waves.append((Path(words[1]), len(words) - 2 + 1, *scale))
+    if not waves:
+        raise ValueError("deck has no wrdata or analysis line")
+    return waves
 
 
-def complete(process, wave, width, end):
-    """The storage gate: ngspice exit 0, no aborted transient, and a waveform simulate_case would
-    accept (native row count, time zero to the transient end, the sample index column intact)."""
-    if process is None or process.returncode != 0 or not wave.is_file():
+def complete(process, waves):
+    """The storage gate: ngspice exit 0, no aborted transient, and waveforms the deck's own reader would
+    accept (native row count, first to last scale value, the sample index column intact)."""
+    if process is None or process.returncode != 0 or not all(wave[0].is_file() for wave in waves):
         return False
     log = (process.stdout or "") + "\n" + (process.stderr or "")
     if re.search(r"^\s*tran simulation\(s\) aborted\s*$", log, re.I | re.M):
         return False
     counts = re.findall(r"^\s*No\. of Data Rows\s*:\s*([0-9]+)\s*$", process.stdout or "", re.M)
-    if len(counts) != 1:
-        return False
+    return len(counts) == len(waves) and all(
+        _whole(*wave, int(count)) for wave, count in zip(waves, counts))
+
+
+def _whole(wave, width, start, end, count):
+    direction = 1 if end > start else -1
     first = last = None
     rows = 0
     try:
@@ -159,13 +208,18 @@ def complete(process, wave, width, end):
                 numbers = [float(x) for x in line.split()]
                 if len(numbers) != width or not all(map(math.isfinite, numbers)) or numbers[-1] != sample:
                     return False
-                if last is not None and numbers[0] < last:
+                if last is not None and direction * (numbers[0] - last) < 0:
                     return False
                 first = numbers[0] if first is None else first
                 last, rows = numbers[0], rows + 1
     except (OSError, ValueError):
         return False
-    return rows == int(counts[0]) and rows > 0 and first == 0.0 and last >= end * (1 - 1e-6)
+    return (rows == count and rows > 0 and math.isclose(first, start, rel_tol=1e-6)
+            and direction * (end - last) <= abs(end - start) * 1e-6)
+
+
+def _output_sha(stdout, stderr, lengths, data):
+    return _sha(json.dumps([stdout, stderr, lengths]).encode() + b"\n" + data)
 
 
 class DeckCache:
@@ -198,50 +252,50 @@ class DeckCache:
             table[reason] = table.get(reason, 0) + 1
 
     def _entry(self, key):
-        return self.folder / key[:2] / key
+        return self.folder / key[:2] / f"{key}.gz"
 
     def lookup(self, key):
-        """The verified stored entry for `key`, or (None, reason)."""
-        place = self._entry(key)
+        """(meta, waveform bytes) of the verified stored entry for `key`, or (None, reason)."""
         try:
-            meta = json.loads((place / "meta.json").read_text())
+            head, _, data = gzip.decompress(self._entry(key).read_bytes()).partition(b"\n")
+            meta = json.loads(head)
+            lengths = list(map(int, meta["wave_bytes"]))
+            output = _output_sha(meta["stdout"], meta["stderr"], lengths, data)
+            named, source = (meta["key"], meta["format"]), dict(meta["source"])
         except FileNotFoundError:
             return None, "absent"
-        except (OSError, ValueError):
-            return None, "meta_unreadable"
-        if meta.get("key") != key or meta.get("format") != FORMAT:
+        except (OSError, EOFError, zlib.error, ValueError, KeyError, TypeError, AttributeError):
+            return None, "unreadable"
+        if named != (key, FORMAT):
             return None, "key_or_format_mismatch"
-        try:
-            data = (place / "wave.txt").read_bytes()
-        except OSError:
-            return None, "wave_missing"
-        if len(data) != meta.get("wave_bytes") or _sha(data) != meta.get("wave_sha256"):
-            return None, "wave_size_or_hash_mismatch"
-        return (meta, data), None
+        if sum(lengths) != len(data) or output != meta.get("output_sha256"):
+            return None, "size_or_hash_mismatch"
+        return ({**meta, "source": source}, data), None
 
-    def store(self, key, parts, deck, wave, process, seconds):
+    def store(self, key, parts, deck, waves, process, seconds):
+        """One read-only gzip file per deck: a JSON line, then the bytes of its waveform files."""
         place = self._entry(key)
-        if place.exists():
-            return
-        data = wave.read_bytes()
-        tmp = place.parent / f".tmp-{uuid.uuid4().hex}"
-        tmp.mkdir(parents=True)
+        temporary = place.with_name(f".tmp-{uuid.uuid4().hex}")
         try:
-            (tmp / "wave.txt").write_bytes(data)
-            meta = {"key": key, "format": FORMAT, "components": parts, "wave_sha256": _sha(data),
-                    "wave_bytes": len(data), "stdout": process.stdout or "", "stderr": process.stderr or "",
+            if place.exists() and self.lookup(key)[0] is not None:
+                return
+            files = [wave[0].read_bytes() for wave in waves]
+            data, out, err = b"".join(files), process.stdout or "", process.stderr or ""
+            lengths = list(map(len, files))
+            meta = {"key": key, "format": FORMAT, "components": parts, "wave_bytes": lengths,
+                    "output_sha256": _output_sha(out, err, lengths, data), "stdout": out, "stderr": err,
                     "source": {**self.source, "deck": str(deck), "ngspice_seconds": seconds}}
-            (tmp / "meta.json").write_text(json.dumps(meta, sort_keys=True))
-            for name in ("wave.txt", "meta.json"):
-                os.chmod(tmp / name, 0o444)
-            os.rename(tmp, place)
+            place.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_bytes(gzip.compress(json.dumps(meta, sort_keys=True).encode() + b"\n" + data, 6))
+            os.chmod(temporary, 0o444)
+            os.replace(temporary, place)
             with self.lock:
                 self.stored += 1
         except OSError:
-            pass
-        finally:
-            if tmp.exists():
-                shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _audited(self, key):
         """The first hit of the round, then a seeded AUDIT_FRACTION of the rest."""
@@ -259,17 +313,14 @@ class DeckCache:
         except OSError:
             pass
 
-    def runner(self, run):
-        """`run` with tier-2 first-attempt decks served from / stored into the cache."""
-        import time
-
+    def runner(self, run, decks=CACHED_DECKS):
+        """`run` with the decks named in `decks` served from / stored into the cache."""
         def call(argv, cwd):
             deck = _deck_argv(argv)
-            if deck is None or deck.name not in CACHED_DECKS or not (self.read or self.write):
+            if deck is None or deck.name not in decks or not (self.read or self.write):
                 return run(argv, cwd)
             try:
-                text = deck.read_text()
-                wave, width, end = _wave_and_end(text)
+                waves = _waves(deck.read_text())
                 key, parts = deck_key(deck, self.simulator(), cwd)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 self._count(self.uncacheable, type(exc).__name__)
@@ -280,19 +331,23 @@ class DeckCache:
                     meta, data = found
                     if self._audited(key):
                         process = run(argv, cwd)
-                        fresh = wave.read_bytes() if complete(process, wave, width, end) else None
+                        fresh = b"".join(w[0].read_bytes() for w in waves) if complete(process, waves) else None
                         same = fresh == data
                         with self.lock:
                             self.audits.append({"deck": str(deck), "key": key, "identical": same})
                         if not same:
                             self.disable(f"self-audit: fresh ngspice differs from the stored waveform of {key}")
                         return process
-                    wave.parent.mkdir(parents=True, exist_ok=True)
-                    temporary = wave.with_name(wave.name + f".cache-{uuid.uuid4().hex}")
-                    temporary.write_bytes(data)
-                    os.replace(temporary, wave)
-                    if _sha(wave.read_bytes()) != meta["wave_sha256"]:
-                        wave.unlink(missing_ok=True)
+                    at = 0
+                    for (wave, *_), size in zip(waves, meta["wave_bytes"], strict=True):
+                        wave.parent.mkdir(parents=True, exist_ok=True)
+                        temporary = wave.with_name(wave.name + f".cache-{uuid.uuid4().hex}")
+                        temporary.write_bytes(data[at:at + size])
+                        os.replace(temporary, wave)
+                        at += size
+                    if b"".join(w[0].read_bytes() for w in waves) != data:
+                        for wave, *_ in waves:
+                            wave.unlink(missing_ok=True)
                         self._count(self.misses, "restore_mismatch")
                     else:
                         with self.lock:
@@ -306,8 +361,8 @@ class DeckCache:
             began = time.monotonic()
             process = run(argv, cwd)
             seconds = time.monotonic() - began
-            if self.write and complete(process, wave, width, end):
-                self.store(key, parts, deck, wave, process, seconds)
+            if self.write and complete(process, waves):
+                self.store(key, parts, deck, waves, process, seconds)
             return process
         return call
 
@@ -319,10 +374,16 @@ class DeckCache:
             return None
 
     def summary(self, root=None):
-        """Counts for glitch_noise.json; the per-deck hit list (source run and key) goes to
-        `root`/deck_cache.json when given."""
+        """Counts for glitch_noise.json, with the runs the hits come from; the per-deck hit list (source
+        run and key) goes to `root`/deck_cache.json when given."""
+        sources = {}
+        for hit in self.hits:
+            run = json.dumps({k: v for k, v in hit["source"].items() if k not in ("deck", "ngspice_seconds")},
+                             sort_keys=True)
+            sources[run] = sources.get(run, 0) + 1
         out = {"mode": "read+write" if self.read else "write" if self.write else "disabled",
                "source": self.source, "format": FORMAT, "hits": len(self.hits),
+               "hit_sources": [{**json.loads(run), "hits": n} for run, n in sorted(sources.items())],
                "misses": sum(self.misses.values()), "miss_reasons": dict(sorted(self.misses.items())),
                "stored": self.stored, "uncacheable": dict(sorted(self.uncacheable.items())),
                "saved_ngspice_seconds": self.saved_seconds,
@@ -358,3 +419,20 @@ def for_project(design_dir):
     except (OSError, ValueError):
         number = 0
     return DeckCache(folder, read=bool(request.get("victims") or request.get("edits")), source={"round": number})
+
+
+def named(design_dir):
+    """The cell decks in the folder VIBEIC_GLITCH_CELL_DECKS names, for a round without the loop's cache;
+    None without the variable, or in the loop's final round (every deck simulated)."""
+    folder = os.environ.get(CELL_DECKS_ENV)
+    if not folder:
+        return None
+    try:
+        final = json.loads((Path(str(design_dir)) / REQUEST_REL).read_text()).get("final")
+    except (OSError, ValueError):
+        final = False
+    if final:
+        return None
+    return DeckCache(folder, read=True, source={
+        "project": str(design_dir), "host": platform.node(),
+        "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})

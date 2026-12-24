@@ -569,10 +569,21 @@ class GlitchNoise(Step):
         if shard_directory is not None:
             from glitch_shards import GlitchShards
             shards = GlitchShards(shard_directory)
+        # The stock, single-container repair loop keeps its existing scoped cache.
+        deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR")) if shards is None and not shadow_rcx else None
         if shards is not None and (complete_missing or shards.prepared.is_file()):
             prepared = shards.load()
         else:
-            prepared = GlitchNoise.prepare(self, state_in, root, decks, deck_run)
+            # Cell measurements do not depend on the route: the loop's cache, else the folder the user names.
+            cell_cache = deck_cache or (None if shadow_rcx else glitch_deck_cache.named(self.config.get("DESIGN_DIR")))
+            cell_run = cell_cache.runner(deck_run, glitch_deck_cache.CELL_DECKS) if cell_cache else deck_run
+            prepared = GlitchNoise.prepare(self, state_in, root, decks, cell_run)
+            if cell_cache is not None and cell_cache is not deck_cache:
+                if cell_cache.disabled and cell_cache.hits:  # the self-audit differed: measure every cell
+                    shutil.rmtree(root / "receiver_cap", ignore_errors=True)
+                    prepared = GlitchNoise.prepare(self, state_in, root, decks, deck_run)
+                    prepared["report"]["cell_decks_discarded"] = True
+                prepared["report"]["cell_decks"] = cell_cache.summary(root)
             if shards is not None:
                 shards.save(prepared)
 
@@ -588,8 +599,6 @@ class GlitchNoise(Step):
         print(f"Linear glitch peaks (observation): {peaks['nets_above_margin']} of {peaks['nets']} nets above "
               f"their margin, {peaks['nets_not_measured']} not measured; by net in glitch_linear_peaks.json",
               flush=True)
-        # The stock, single-container repair loop keeps its existing scoped cache.
-        deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR")) if shards is None and not shadow_rcx else None
         tier2_run = deck_cache.runner(deck_run) if deck_cache else deck_run
         metrics = {}
 
