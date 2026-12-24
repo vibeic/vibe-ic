@@ -102,11 +102,10 @@ class GlitchVictimRepair(ResizerStep):
         )
         env["VIBEIC_GVR_CHANGE_METRIC"] = CHANGED
         views, metrics = super().run(state_in, env=env, **kwargs)
-        # Keep the ranks actually tried (including refusals) and the ordered edits
-        # for a rebuild from the original route. A partial edit list cannot be replayed.
+        # Keep the ranks and the ordered edits actually tried, refusals included, for a rebuild
+        # from the original route: it refuses the same ones again, and each counts as tried.
         previous = request.pop("applied", None)
-        if (metrics.get(CHANGED) == 1 and metrics.get("vibeic__glitch_repair__edit_errors") == 0
-                and metrics.get("vibeic__glitch_repair__fallback_edits") == len(edits)):
+        if metrics.get(CHANGED) in (0, 1) and metrics.get("vibeic__glitch_repair__edit_errors") == 0:
             request["applied"] = {"victims": victims, "edits": edits}
         if previous != request.get("applied"):
             from flow_engine import write_json

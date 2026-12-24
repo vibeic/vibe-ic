@@ -189,6 +189,7 @@ def test_a_run_not_starting_at_the_producer_drops_a_request_even_without_the_pro
     assert not path.exists()
 
 
+@pytest.mark.usefixtures("upsizing")
 def test_a_victim_that_turns_unresolved_is_not_improved(tmp_path):
     # Review H2: leaving the violation list for "unresolved" proves nothing.
     loop.after_check(tmp_path, results(tmp_path, [("n1", 1.50)], unresolved={"bound_contradicted": 1},
@@ -878,8 +879,115 @@ def test_a_rule_global_routing_dropped_goes_and_is_never_asked_wider(tmp_path, m
                 {"native_metrics": {loop.SPACING_DROPPED: ["b[1]"]}})
     assert loop.request_for_reentry(tmp_path, {loop.CHECK: row[loop.CHECK]}, [loop.CHECK])
     kept = spacing(nets[:1], {}) if attempt == 2 else []
-    expected = {"victims": {nets[0]: 1}, "edits": kept + spacing(["kept"], {}) + spacing(["n"], {"n": 2})}
+    expected = {"spacing_dropped": nets[:1], "victims": {nets[0]: 1}, "edits": kept + spacing(["kept"], {}) + spacing(["n"], {"n": 2})}
     assert request(tmp_path) == {"applied": applied, **expected}
+
+
+@pytest.mark.parametrize("last", ["one", "two", "driver"])
+def test_a_spacing_pass_without_a_fail_but_unresolved_does_not_end_the_search(tmp_path, last):
+    """Spacing clears a's FAIL but leaves z without a verdict: not adopted, and no base to go on from. Two
+    tracks, then the driver, still follow from the adopted pass, as an upsize would on its own."""
+    clean = {"one": ({}, 1), "two": ({}, 2), "driver": ({"a": 1}, 0)}[last]
+    seen = []
+    loop.begin(tmp_path, ROWS)
+    while True:
+        path = tmp_path / loop.REQUEST_REL
+        selected = json.loads(path.read_text()) if path.is_file() else {}
+        design = (selected.get("victims") or {}, max((e["attempt"] for e in selected.get("edits") or []), default=0))
+        seen.append(design)
+        unresolved = design[1] > 0 and design != clean
+        cases = [("a", 1.5)] if design == ({}, 0) else []
+        if not loop.after_check(tmp_path, results(
+                tmp_path, cases, netlist=str(design), unresolved={"x": 1} if unresolved else None,
+                unresolved_nets=["z"] if unresolved else []), ROWS):
+            break
+    steps = [({}, 0), ({}, 1), ({}, 2), ({"a": 1}, 0)]
+    assert seen == steps[:steps.index(clean) + 1]
+    recorded = ledger(tmp_path)
+    assert "escalation" not in recorded and recorded["adopted"] == len(seen) - 1
+
+
+def test_upsizing_after_kept_spacing_passes_goes_on_from_them(tmp_path):
+    """One track repairs b, two do not repair a; b's rule stays while a's driver is strengthened, rank by rank."""
+    loop.begin(tmp_path, ROWS)
+    seen = []
+    while True:
+        path = tmp_path / loop.REQUEST_REL
+        selected = json.loads(path.read_text()) if path.is_file() else {}
+        tracks = {e["target"]: e["attempt"] for e in selected.get("edits") or [] if e["method"] == "spacing"}
+        rank = (selected.get("victims") or {}).get("a", 0)
+        seen.append((rank, tracks))
+        excess = {0: 0.4, 1: 0.3, 2: 0.0}[rank] - 0.05 * tracks.get("a", 0)
+        cases = ([("a", 1.4 + excess)] if excess > 0 else []) + ([] if tracks.get("b") else [("b", 1.5)])
+        if not loop.after_check(tmp_path, results(tmp_path, cases, netlist=str(seen[-1])), ROWS):
+            break
+    both = {"a": 2, "b": 1}
+    assert seen == [(0, {}), (0, {"a": 1, "b": 1}), (0, both), (1, both), (2, both)]
+    recorded = ledger(tmp_path)
+    assert recorded["passes"][recorded["adopted"]]["excess_v"] == {}
+
+
+def sharded_requests(project, monkeypatch, nets, *, refused=(), dropped=(), rounds=6):
+    """The official sharded flow: a run from the producer consumes the request, then a run of the check alone
+    plans the next one. The native step is the shipped one; only OpenROAD's own metrics are given."""
+    pytest.importorskip("librelane")
+    from librelane_plugins.librelane_plugin_vibeic import glitch_repair as repair
+    monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(project))
+    monkeypatch.setattr(repair.GlitchVictimRepair, "config", {"DESIGN_DIR": project}, raising=False)
+    monkeypatch.setattr(repair.GlitchVictimRepair, "extract_env", lambda self, kw: (kw, {}))
+    path, steps, asked = project / loop.REQUEST_REL, project / "steps", []
+    for _ in range(rounds):
+        loop.begin(project, [loop.PRODUCER])
+        selected = json.loads(path.read_text()) if path.is_file() else {}
+        edits, victims = selected.get("edits") or [], selected.get("victims") or {}
+        done = [edit for edit in edits if edit["target"] not in refused]
+        native = {loop.CHANGED: int(bool(done or set(victims) - set(refused))), loop.EDIT_ERRORS: 0,
+                  "vibeic__glitch_repair__fallback_edits": len(done)}
+        monkeypatch.setattr(repair.ResizerStep, "run", lambda self, state, **kw: ({}, dict(native)))
+        _, metrics = repair.GlitchVictimRepair.run(object.__new__(repair.GlitchVictimRepair), None)
+        metrics = {**metrics, loop.SPACING_DROPPED: [e["target"] for e in done if e["target"] in dropped]}
+        loop._write(steps / "routing_and_cell_filler/state_out.json", {"odb": "routed.odb"})
+        loop._write(steps / loop.PRODUCER / "vibeic_rcxbeforerepair/state_in.json", {"odb": "routed.odb"})
+        loop._write(steps / loop.PRODUCER / "state_out.json", {"metrics": metrics})
+        loop._write(steps / loop.PRODUCER / "result.json", {"status": "PASS", "native_metrics": metrics, "native_steps": [
+            {"name": "Vibeic.GlitchVictimRepair", "ran": True, "status": "PASS", "metrics": metrics}]})
+        loop.begin(project, [loop.CHECK])
+        row = results(project, [(net, 1.5) for net in nets])
+        assert loop.request_for_reentry(project, {loop.CHECK: row[loop.CHECK]}, [loop.CHECK])
+        selected = json.loads(path.read_text())
+        asked.append((selected["victims"], {e["target"]: e["attempt"] for e in selected.get("edits") or []}))
+    return asked
+
+
+@pytest.mark.parametrize("nets", [("core", "clock"), ("clock",)])
+def test_a_refused_spacing_edit_does_not_stop_the_sharded_repair(tmp_path, monkeypatch, nets):
+    asked = sharded_requests(tmp_path, monkeypatch, nets, refused=["clock"])
+    two = dict.fromkeys(nets, 2)
+    assert asked == [({}, dict.fromkeys(nets, 1)), ({}, two)] + [(dict.fromkeys(nets, n), two) for n in (1, 2, 3, 4)]
+
+
+def test_the_sharded_repair_never_asks_again_for_a_dropped_rule(tmp_path, monkeypatch):
+    asked = sharded_requests(tmp_path, monkeypatch, ("core", "tight"), dropped=["tight"])
+    assert asked == [({}, {"core": 1, "tight": 1}), ({"tight": 1}, {"core": 2})] + [
+        ({"tight": n + 1, "core": n}, {"core": 2}) for n in (1, 2, 3, 4)]
+    # A new route starts without the list.
+    loop.begin(tmp_path, ["routing_and_cell_filler"])
+    assert not (tmp_path / loop.REQUEST_REL).exists()
+
+
+def test_commands_of_a_trial_the_producer_did_not_run_are_not_the_measured_route(tmp_path, monkeypatch):
+    """The adopted design is the unrepaired one: its regeneration runs no command (only `changed` 0 is reported),
+    so the commands left by the rejected trial must not become the base of a sharded request."""
+    monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(tmp_path))
+    steps = tmp_path / "steps"
+    loop._write(steps / "routing_and_cell_filler/state_out.json", {"odb": "routed.odb"})
+    loop._write(steps / loop.PRODUCER / "vibeic_rcxbeforerepair/state_in.json", {"odb": "routed.odb"})
+    loop._write(steps / loop.PRODUCER / "state_out.json", {"metrics": {loop.CHANGED: 0}})
+    loop._write(steps / loop.PRODUCER / "result.json", {"status": "PASS", "native_metrics": {loop.CHANGED: 0}, "native_steps": [
+        {"name": "Vibeic.GlitchVictimRepair", "ran": True, "status": "PASS"}]})
+    loop._write(tmp_path / loop.REQUEST_REL, {"victims": {}, "final": True, "applied": {"victims": {"n": 3}, "edits": []}})
+    loop.begin(tmp_path, [loop.CHECK])
+    assert not (tmp_path / loop.REQUEST_REL).exists()
 
 
 def test_dropped_rules_do_not_keep_the_loop_running(tmp_path):

@@ -118,10 +118,10 @@ def _reentry_work(project, window, work):
         metrics = result["native_metrics"]
         repair = next(call for call in result["native_steps"] if call["name"] == "Vibeic.GlitchVictimRepair")
         if (result["status"] != "PASS" or repair["status"] != "PASS" or repair["ran"] is not True
-                or metrics[CHANGED] != 1 or repair.get("metrics", metrics)[CHANGED] != 1
+                # 0: every command was refused, so the route is the original one. That counts as tried.
+                or metrics[CHANGED] not in (0, 1) or repair.get("metrics", metrics)[CHANGED] != metrics[CHANGED]
                 or metrics[EDIT_ERRORS] != 0
-                or metrics["vibeic__glitch_repair__fallback_edits"] != len(applied["edits"])
-                or _read(producer / "state_out.json")["metrics"][CHANGED] != 1
+                or _read(producer / "state_out.json")["metrics"][CHANGED] != metrics[CHANGED]
                 or not route["odb"] or route != _read(producer / "vibeic_rcxbeforerepair/state_in.json")):
             return None
     except (KeyError, TypeError, StopIteration):
@@ -131,8 +131,13 @@ def _reentry_work(project, window, work):
     pending = {key: work[key] for key in ("victims", "edits") if key in work}
     if (pending and (CHECK not in window or os.environ.get("VIBEIC_GLITCH_SHARDS"))
             and pending == _read(project / LEDGER_DIR_REL / "reentry_request.json")):
-        return {"applied": applied, **pending}
-    return {"applied": applied}
+        return {"applied": applied, **pending, **_carried(work)}
+    return {"applied": applied, **_carried(work)}
+
+
+def _carried(saved) -> dict:
+    """The nets that lost a spacing rule in any earlier request on this route: they ask for none again."""
+    return {key: saved[key] for key in ("spacing_dropped",) if saved.get(key)}
 
 
 def begin(project: Path, window: list[str]) -> None:
@@ -144,7 +149,7 @@ def begin(project: Path, window: list[str]) -> None:
     if request.is_file():
         saved = _read(request)
         if window and window[0] == PRODUCER:
-            work = {key: saved[key] for key in ("victims", "edits") if key in saved}
+            work = {**{key: saved[key] for key in ("victims", "edits") if key in saved}, **_carried(saved)}
         else:
             work = _reentry_work(project, window, saved)
         if work is None:
@@ -232,6 +237,7 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
             "final": bool(request.get("final")),
             "changed": (producer.get("native_metrics") or {}).get(CHANGED),
             "edit_errors": (producer.get("native_metrics") or {}).get(EDIT_ERRORS) or 0,
+            "spacing_dropped_before": list(request.get("spacing_dropped") or []),
             "spacing_dropped": list((producer.get("native_metrics") or {}).get(SPACING_DROPPED) or []),
             "netlist_sha256": producer.get("power_netlist_sha256"),
             "corners": sorted(corners),
@@ -343,6 +349,8 @@ def _partial_progress(base: dict, now: dict) -> bool:
     ends. It never becomes the adopted pass by this."""
     return (not now["final"] and not now["edit_errors"] and now["corners"] == base["corners"]
             and any(edit["method"] == "spacing" for edit in now["edits"])
+            # Without a failing victim there is nothing to go on from (its unresolved cases rejected it).
+            and now["excess_v"]
             and now["violations"] < base["violations"]
             and not [item for item in regressions(base, now) if not item.startswith(("victim ", "unresolved"))])
 
@@ -404,7 +412,7 @@ def _spacing(adopted, passes, only_failing=False):
         previous = max((SPACING_ATTEMPTS if _dropped(item, net) else edit["attempt"]
                         for item in passes for edit in item["edits"]
                         if edit["method"] == "spacing" and edit["target"] == net), default=0)
-        if previous >= SPACING_ATTEMPTS:
+        if previous >= SPACING_ATTEMPTS or any(net in item.get("spacing_dropped_before", ()) for item in passes):
             spent.add(net)
         elif not previous or value > 0 or not only_failing:
             edits = [e for e in edits if not (e["method"] == "spacing" and e["target"] == net)]
@@ -487,14 +495,18 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     now = measure(project, results, [CHECK], baseline or {})
     if now is None:
         return False
-    if not now["excess_v"] or now["unrepairable"]:
-        if applied and saved != {"applied": applied}:
-            write_json(project / REQUEST_REL, {"applied": applied})
-        return False
-    victims = now["victims_requested"]
     if baseline:  # begin() kept it only beside the published result of the producer that applied it
         published = _read(project / "steps" / PRODUCER / "result.json").get("native_metrics") or {}
         now["spacing_dropped"] = list(published.get(SPACING_DROPPED) or [])
+    now["spacing_dropped_before"] = list(saved.get("spacing_dropped") or [])
+    dropped = sorted({*now["spacing_dropped_before"], *(
+        edit["target"] for edit in now["edits"] if edit["method"] == "spacing" and _dropped(now, edit["target"]))})
+    kept = {"applied": applied, **({"spacing_dropped": dropped} if dropped else {})} if applied else {}
+    if not now["excess_v"] or now["unrepairable"]:
+        if applied and saved != kept:
+            write_json(project / REQUEST_REL, kept)
+        return False
+    victims = now["victims_requested"]
     base, edits, spent = _spacing(now, [now])
     cells = spent - set(now["input_ports"])
     if not cells and edits == base:
@@ -502,7 +514,7 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     for net in sorted(cells):
         victims[net] = victims.get(net, 0) + 1
     request = {"victims": victims, **({"edits": edits} if edits else {})}
-    work = {**request, "applied": applied} if applied else request
+    work = {**request, **kept}
     if work != saved:
         write_json(project / REQUEST_REL, work)
     write_json(project / LEDGER_DIR_REL / "reentry_request.json", request)
