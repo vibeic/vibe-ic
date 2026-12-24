@@ -14,13 +14,13 @@ and the contribution guides for extending it.
 |---|---|
 | Plugins in this marketplace | **1** — [`plugins/vibe-ic`](plugins/vibe-ic/) |
 | Plugin version | **1.52.45** |
-| Deterministic programs | **879** top level (`plugins/vibe-ic/programs/*.py`), of which **766** are catalogued in [`INDEX.md`](plugins/vibe-ic/programs/INDEX.md) |
+| Deterministic programs | **882** top level (`plugins/vibe-ic/programs/*.py`), of which **769** are catalogued in [`INDEX.md`](plugins/vibe-ic/programs/INDEX.md) |
 | Skills | **71** (`plugins/vibe-ic/skills/*/SKILL.md`) |
-| Slash commands | **7** (`plugins/vibe-ic/commands/*.md`) |
+| Slash commands | **8** (`plugins/vibe-ic/commands/*.md`) |
 | Agents | **9** (`plugins/vibe-ic/agents/*.md`) |
 | MCP-EDA tools | **28** (20 EDA + 7 lab-device + 1 health) |
 | Executable flow | [`flow/steps.json`](plugins/vibe-ic/flow/steps.json), including conditional IC/IP, analog and hardware paths |
-| Test files | **3305** under `plugins/vibe-ic/programs/tests/` + **50** under `plugins/vibe-ic/mcp-eda/test/` (`test_*.py`, any depth) |
+| Test files | **3306** under `plugins/vibe-ic/programs/tests/` + **50** under `plugins/vibe-ic/mcp-eda/test/` (`test_*.py`, any depth) |
 | License | Apache-2.0 |
 
 Every count above is generated, not typed: `python3 plugins/vibe-ic/programs/gen_program_inventory.py` writes [`PROGRAM_INVENTORY.json`](plugins/vibe-ic/programs/PROGRAM_INVENTORY.json), and `--check` fails when a stated count drifts from the tree. Several of these populations are simultaneously true and count different things — the artefact carries a `definition` for each, so quote the key, not a bare number.
@@ -45,7 +45,7 @@ is compared with the original limits in `flow/native_limits.json`. AI runs the
 flow, reviews every result and fixes problems in the design, tool or plugin.
 
 ```text
-public entry → Router → step-table runners → 879 top-level programs → native tools
+public entry → Router → step-table runners → 882 top-level programs → native tools
 ```
 
 PASS means a measured result meets its original limit. FAIL means it violates
@@ -231,7 +231,7 @@ claude plugin install vibe-ic
 
 The MCP-EDA server lives **inside** the plugin
 (`plugins/vibe-ic/mcp-eda/`), so one install gets the skills, the agents,
-the 879 top-level programs, and all 28 EDA/device tools. See
+the 882 top-level programs, and all 28 EDA/device tools. See
 [`plugins/vibe-ic/mcp-eda/INSTALL_GUIDE.md`](plugins/vibe-ic/mcp-eda/INSTALL_GUIDE.md)
 for the container prerequisites.
 
@@ -250,6 +250,7 @@ for the container prerequisites.
 /vibe-ic-phase3       # synth → PnR → GDS → DRC / LVS / STA
 /vibe-ic-phase23      # chained Phase 2 → Phase 3
 /vibe-ic-benchmark    # run an open benchmark the methodology-correct way
+/vibe-ic-simulation-model # separately scoped finite simulation-only model
 
 # ---- Skill-level single-task invocations (any time) ----------------------
 "Review this RTL"                             → skill: rtl-review
@@ -258,8 +259,11 @@ for the container prerequisites.
 "Ready for tapeout?"                          → skill: tapeout-checklist
 ```
 
-The slash commands enter the same step-table engine through the public
+The hardware slash commands enter the same step-table engine through the public
 runner and its phase frontends. Analog execution uses its native tool path.
+The optional `/vibe-ic-simulation-model` command is a separate model-only
+workflow with actual independent host-agent review and native timed simulation;
+it does not provide hardware qualification or reuse hardware gate results.
 Each result names what actually ran and the measured values against the
 original limits.
 
@@ -328,7 +332,7 @@ through `programs/vibe_ic_one_shot_runner.py`; the MCP tools are the interactive
 
 ---
 
-## Deterministic programs (879 top level)
+## Deterministic programs (882 top level)
 
 ```bash
 cd plugins/vibe-ic && python3 -m pytest programs/tests/ -q
@@ -407,7 +411,7 @@ vibe-ic-marketplace/
         ├── flow/
         │   ├── steps.json, native_limits.json ← executable rows and original limits
         │   └── phase1_phase2_phase3.yaml ← canonical display order
-        ├── commands/                    ← 7 slash commands
+        ├── commands/                    ← 8 slash commands
         ├── agents/
         │   ├── ic-expert-agent.md       ← assembles JSON from answers + defaults
         │   ├── repo-gatekeeper.md, field-agent.md, benchmark-agent.md, …
@@ -415,11 +419,11 @@ vibe-ic-marketplace/
         │       ├── ic_expert_L1..L9.md  ← prose lessons per layer
         │       └── manifests/L1_manifest.json  ← 40-fact Q-bank (PoC)
         ├── skills/                      ← 71 skills, each with a SKILL.md
-        ├── programs/                    ← 4333 *.py at any depth (879 top level)
+        ├── programs/                    ← 4337 *.py at any depth (882 top level)
         │   ├── vibe_ic_one_shot_runner.py ← public entry
         │   ├── flow_engine.py, flow_native_adapters.py
         │   ├── pdk_registry.json, ic_class_registry.json
-        │   └── tests/                   ← 3305 test files
+        │   └── tests/                   ← 3306 test files
         ├── mcp-eda/                     ← bundled MCP server, 28 tools
         ├── ip-catalog/                  ← reusable open-source IP index
         └── hooks/
