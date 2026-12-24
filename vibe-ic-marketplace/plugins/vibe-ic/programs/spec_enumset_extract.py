@@ -599,11 +599,16 @@ def extract(prompt_text: str) -> List[dict]:
     items: List[dict] = []
     for code, meaning, evidence, _form in entries:
         label = f"{code} -> {meaning}" if meaning else code
+        # The bullet extractor has already identified these as binary opcode
+        # strings (not plain decimal table entries). Preserve source spelling
+        # in the obligation/evidence, but use a typed literal for comparison.
+        # Otherwise 010 is interpreted as decimal ten by the HDL matcher.
+        coverage_code = f"{len(code)}'b{code}" if _form == "bullet-bin" else code
         items.append({
             "kind": "enum_set",
             "requirement": f"enumerated mode: {label} handled",
             "evidence": evidence,            # the EXACT literal/row (contract)
-            "coverage_tokens": [code] + ([meaning] if meaning else []),
+            "coverage_tokens": [coverage_code] + ([meaning] if meaning else []),
             "provenance": "STRUCTURAL",
             "block_eligible": True,
         })
