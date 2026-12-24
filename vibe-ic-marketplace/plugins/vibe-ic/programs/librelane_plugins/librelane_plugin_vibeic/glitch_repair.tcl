@@ -130,6 +130,8 @@ proc vic_space_victim {net attempt serial} {
     }
     if {![llength $spacings]} {return 0}
     set ndr "vic_glitch_spacing_$serial"
+    # A route that was repaired before already holds rules of these names.
+    while {[$::block findNonDefaultRule $ndr] ne "NULL"} {append ndr "r"}
     create_ndr -name $ndr -width *1 -spacing $spacings
     assign_ndr -ndr $ndr -net [$net getName]
     return 1
