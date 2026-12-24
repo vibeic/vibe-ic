@@ -393,6 +393,17 @@ def test_rejudge_prints_which_version_simulated_the_results(tmp_path, monkeypatc
     assert printed["simulated_by"] == {"1.2.3": 1, "version not recorded": printed["taken_over"] - 1}
 
 
+@pytest.mark.parametrize("numerics, level, taken", [
+    ("original", 0.968, False), ("REF-B", 0.968, False),  # C2 read 0.9905 V: today the full-load deck decides
+    ("C2", 0.968, True), ("original", 0.940, True)])
+def test_the_allowance_of_a_simple_deck_is_kept_for_the_candidate_numerics_too(numerics, level, taken):
+    two_stage = {**TWO_STAGE, "base_error_v": 0.028}
+    result, why = glitch_shards.glitch.decided_again(
+        _victim("n", 1.14), _victim("n", 1.00), _simulated(level, numerics), two_stage, GUARDS, lambda then: True)
+    assert bool(result) is taken
+    assert why == ("" if taken else "the simple deck leaves less than the declared screen allowance")
+
+
 @pytest.mark.parametrize("windows", [True, False])
 def test_a_fail_of_the_aligned_deck_is_never_a_pass_under_a_larger_margin(windows):
     """It stopped at the all-aligned deck: none of the samples a PASS needs was simulated, and one of them fails."""

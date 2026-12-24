@@ -5607,17 +5607,18 @@ def candidate_standard_b_decides(case, result, two_stage, guards):
     return clearance is not None and all(c["clearance_v"] >= c["band_v"] for c in clearance.values())
 
 
-def simple_deck_lacks_room(case, result, guards):
+def simple_deck_lacks_room(case, result, guards, error_v=0.0):
     """The receivers of a simple-deck PASS whose level leaves less than the declared screen allowance (a_screen) below
     the margin. The simple deck replaces real loads by Liberty capacitances, as the screen does, so it needs the same
     room; without it the full-load deck decides (settle). [] for every other result, without a declaration, and
-    without a switching neighbour (the level is then static and the loads do not matter)."""
+    without a switching neighbour (the level is then static and the loads do not matter). `error_v`: how much higher other
+    numerics may read the level."""
     level = result.get("receivers_level_v") or {}
     pairs = [(f"{r['inst']}/{r['pin']}", r.get("margin_v")) for r in case["receivers"]]
     if (guards is None or not case.get("aggressors") or case.get("endpoint_gaps") or result.get("receiver_max_v") is None
             or any(key not in level or margin is None or level[key] > margin for key, margin in pairs)):
         return []
-    return [key for key, margin in pairs if level[key] + _screen_offset(guards, margin) > margin]
+    return [key for key, margin in pairs if level[key] + error_v + _screen_offset(guards, margin) > margin]
 
 
 def full_load_case(case, close=()):
@@ -5665,10 +5666,10 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
         return None, "a receiver has no margin"
     level = result.get("receivers_level_v") or {}
     above = any(level.get(k, -math.inf) > m for k, m in margins.items())
+    errors = (2 * two_stage["candidate_error_v"], two_stage["base_error_v"]) if two_stage else (0.0,)
     simple = result.get("simple_deck_level_v")
     if simple and not case.get("endpoint_gaps"):
         # Today's simple deck must again leave too little room, and pass outside the error of every numerics it can have.
-        errors = (2 * two_stage["candidate_error_v"], two_stage["base_error_v"]) if two_stage else ()
         if (not simple_deck_lacks_room(case, {"receivers_level_v": simple, "receiver_max_v": max(simple.values())}, guards)
                 or any(simple[k] + max(0.01 * m, *errors) >= m for k, m in margins.items())):
             return None, "the simple deck may decide it now"
@@ -5709,7 +5710,9 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
         elif two_stage and result.get("numerics") == "original" and reference_decides(
                 case, result, two_stage["base_error_v"]):
             return None, "inside the original numerics' band"
-        if simple_deck_lacks_room(case, result, guards):
+        # The candidate numerics run first today, and may read a level of the original or REF-B ones higher.
+        first = not two_stage or result.get("numerics") == two_stage["candidate"]
+        if simple_deck_lacks_room(case, result, guards, 0.0 if first else max(errors)):
             return None, "the simple deck leaves less than the declared screen allowance"
         return result, ""
     if screened:
