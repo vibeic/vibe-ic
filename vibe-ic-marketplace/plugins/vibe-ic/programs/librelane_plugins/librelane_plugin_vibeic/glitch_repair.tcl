@@ -244,4 +244,15 @@ if {[catch {source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl} err]} {
 lassign [vic_scoped_unroute $before] touched dropped
 vic_say "glitch repair touched $touched net(s); $dropped routed net(s) reopened"
 utl::metric_integer vibeic__glitch_repair__reopened_nets $dropped
+# A net that keeps its wires keeps the spacing an earlier repair gave it. Its pin connections were routed at the default
+# spacing, which the detailed router reports as violations of the rule when it reads the wires back, and then rips up.
+set kept 0
+foreach net [$::block getNets] {
+    set rule [$net getNonDefaultRule]
+    if {[$net getWire] ne "NULL" && $rule ne "NULL" && [string match vic_glitch_spacing_* [$rule getName]]} {
+        $net setNonDefaultRule NULL
+        incr kept
+    }
+}
+vic_say "$kept routed net(s) keep their wires without their earlier spacing rule"
 vic_finish 1 $swapped $refused
