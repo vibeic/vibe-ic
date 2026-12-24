@@ -823,8 +823,9 @@ with the same bump. That is the representation of the time, not a tolerance:
 never loosen reltol, abstol or the minimum step to get past it.
 
 Where ngspice cannot complete the circuit of a switching pad, the pad is a near
-step, else an ideal source with its fastest known edge: such a deck can clear a
-case, never fail one (`pad_model`). `pad_model_list` names these cases.
+step: such a deck can clear a case, never fail one (`pad_model`). Do not use the
+library's edge instead: the `gpiov2` circuit is steeper than its own Liberty at
+the smallest load. `pad_model_list` names these cases.
 
 ## Captured rule — Qualify transient solver speedups on unchanged signal-integrity cases
 

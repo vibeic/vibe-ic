@@ -384,21 +384,6 @@ def edge_tau_s(lib, pin, direction, load_f):
     return measured / math.log((1 - slew["lower"]) / (1 - slew["upper"]))
 
 
-def fastest_pad_ramp_s(lib, pin, name, rising, slews):
-    """Full-swing ramp of the fastest edge known for a pad's output: the library's at its smallest load and input
-    transition, or an OpenSTA edge at the pin where that is steeper. A load only slows a driver, and an ideal source
-    does not droop, so a source with this ramp is on the strict side of the pad. None without a library edge."""
-    key = "rise_transition" if rising else "fall_transition"
-    slew = lib["slew"]
-    full = slew["derate"] / (slew["upper"] - slew["lower"])
-    edges = [table["values"][0][0] * lib["time_s"] for arc in pin["arcs"] for table in (arc.get(key),) if table]
-    if not edges:
-        return None
-    for run in (slews or {}, (slews or {}).get("_measured") or {}, (slews or {}).get("_io_measured") or {}):
-        edges += [v for v in (run.get(name) or (None, None))[0 if rising else 1:][:1] if v]
-    return min(edges) * full
-
-
 def io_rail_cell(cell, power, ground):
     """The cell has an input in another supply domain than the core's (an IO cell): its Liberty pins are
     related to a rail that is neither the power nor the ground name."""
@@ -1935,7 +1920,7 @@ def tied_value(spef, libs, inst, port):
 
 
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
-         slews=None, ideal=False, offsets=None, equivalent=frozenset(), near_step=frozenset()):
+         slews=None, ideal=False, offsets=None, near_step=frozenset()):
     """A transient deck: real cells for the victim driver and its receivers, the full SPEF RC
     of the victim and its coupling; every aggressor as its real driver cell with its wire RC
     when the cell has a PDK subcircuit and a drive plan (and not `ideal`), else as an ideal
@@ -1943,10 +1928,8 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     straight to the coupling capacitors, its wire left out. Measured against real drivers, an
     ideal source at the driver node gave smaller bumps (review a11); at the coupling nodes,
     the construction of the linear bound, it was never below the real driver. `offsets`
-    {aggressor net: s} moves an aggressor's aligned edge by that much (window_bound). `equivalent`: aggressor
-    nets whose IO-cell driver is not instantiated but an ideal source at its output pin with the pad's fastest edge
-    (fastest_pad_ramp_s); the net's wire RC and the victim stay as they are. `near_step`: aggressor nets that are a
-    near step at the coupling capacitors (stepped_aggressors)."""
+    {aggressor net: s} moves an aggressor's aligned edge by that much (window_bound). `near_step`: aggressor
+    nets that are a near step at the coupling capacitors (stepped_aggressors)."""
     nets = spef["nets"]
     lines = [f"* glitch correlation: victim {case['net']} held {case['state']}",
              f".include {models_path}", f".include {cells_path}", BINNING]
@@ -2157,18 +2140,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         entry = nets[agg["net"]]
         adrv = _switching(entry["driver"])
         at = t_switch - shifts.get(agg["net"], 0.0) + (offsets or {}).get(agg["net"], 0.0)
-        if agg["net"] in equivalent:
-            alib, acell = _cell(libs, adrv["cell"])
-            rising = target_low  # a held-low victim is pushed by a rising aggressor
-            apin = acell["pins"][adrv["pin"]]
-            ramp = fastest_pad_ramp_s(alib, apin, _plain(f"{adrv.get('inst')}/{adrv['pin']}"), rising, slews)
-            if ramp is None:
-                raise ValueError(f"{adrv['cell']}/{adrv['pin']} has no Liberty output edge for a modelled aggressor")
-            v0, v1 = (0.0, vdd) if rising else (vdd, 0.0)
-            lines.append(f"* aggressor {agg['net']}: pad edge {adrv['cell']}/{adrv['pin']}: "
-                         f"ideal full-swing ramp of {ramp:.6g} s at the pin")
-            lines.append(f"VAE{k} {_node(adrv['node'])} 0 PWL(0 {v0} {at:.9g} {v0} {at + ramp:.9g} {v1})")
-        elif agg["net"] not in sourced:
+        if agg["net"] not in sourced:
             alib, acell = _cell(libs, adrv["cell"])
             aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True, fixed=ties(adrv))
             if aplan is None:
@@ -2599,11 +2571,11 @@ def _decide(case, result):
         return
     failing = [r for r in case["receivers"] if level[f"{r['inst']}/{r['pin']}"] > r["margin_v"]]
     model = (result.get("aggressor_model") or {}).get("model")
-    if model and (failing or model not in (PAD_STEP, PAD_EDGE)):
-        # A strict model can only clear a receiver. The library model of older records (its output slew at the net's
+    if model and (failing or model != PAD_STEP):
+        # The near step can only clear a receiver. The library model of older records (its output slew at the net's
         # load, slowed again by a drive resistance into the same load) was up to 2.5 times slower than the library.
         _set(case, "NOT_MEASURED", "pad_model", f"the deciding deck drives a neighbour by a model of its pad ({model}), "
-             + ("which cannot fail a receiver" if model in (PAD_STEP, PAD_EDGE) else "which is not on the strict side"))
+             + ("which cannot fail a receiver" if model == PAD_STEP else "which is not on the strict side"))
         if standard is not None:
             case["standard_b"] = {**standard, "verdict": "NOT_MEASURED"}
         return
@@ -2879,7 +2851,6 @@ def worst_hold_scenario(case, scenarios, simulate):
 
 
 PAD_STEP = "near step at the coupling capacitors"
-PAD_EDGE = "ideal source at the pad pin with the pad's fastest edge"
 
 
 #: Extra settling time before the edges when a net of the deck has not reached its quiet level at the original instant:
@@ -2945,38 +2916,29 @@ def settled(case, simulate, hidden=False):
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
                   *args, **options):
     """`_simulate_case`, and when its transistor deck of an IO-cell aggressor never completes (ngspice's own
-    convergence aids are used first, inside it), the same case with each such aggressor on the strict side of its
-    circuit, the victim and the wire unchanged: first as a near step at the coupling capacitors, which decides only
-    where every receiver keeps the declared alignment guard; else as an ideal source at the pad's output pin with the
-    pad's fastest edge (fastest_pad_ramp_s). Such a level can clear a receiver and never fail one (_decide). The model
-    is recorded on the result ("aggressor_model") and in the deck."""
+    convergence aids are used first, inside it), the same case once more with each such aggressor as a near step at
+    the coupling capacitors: no pad is faster. Such a deck can clear a receiver and never fail one (_decide). The
+    library's edge is no substitute: sky130's gpiov2 circuit is steeper than its own Liberty at the smallest load.
+    The model is recorded on the result ("aggressor_model") and in the deck."""
     result = _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
                             *args, **options)
-    if result.get("reason") != "deck_incomplete" or options.get("equivalent") or options.get("near_step"):
+    if result.get("reason") != "deck_incomplete" or options.get("near_step"):
         return result
     pads = frozenset(a["net"] for a in case["aggressors"]
                      if ((spef["nets"].get(a["net"]) or {}).get("driver") or {}).get("cell")
                      and io_rail_cell((_cell(libs, spef["nets"][a["net"]]["driver"]["cell"])[1] or {"pins": {}}),
                                       power, ground))
-    if not pads:
+    held = spef["nets"][case["net"]]
+    cells = {pin.get("inst") for pin in (held.get("driver") or {}, *held["sinks"])} - {None}
+    # A step at the capacitors leaves out a path through a cell that both nets enter: no strict side then.
+    if not pads or any(sink.get("inst") in cells for net in pads for sink in spef["nets"][net]["sinks"]):
         return result
-    before = list(result.get("passes", []))
-    guards = declared_guards()
-    for place, option, model in (("pad_step", "near_step", PAD_STEP), ("pad_edge", "equivalent", PAD_EDGE)):
-        try:
-            second = _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                    Path(directory) / place, run, cwd, *args, **{**options, option: pads})
-        except ValueError as exc:  # the library states no edge for the cell: the first outcome stands
-            return {**result, "passes": before, "pad_edge": str(exc)}
-        before += [{**item, "pad_models": sorted(pads)} for item in second.get("passes", [])]
-        level = second.get("receivers_level_v") or {}
-        if model is PAD_EDGE or guards and all(
-                (v := level.get(f"{r['inst']}/{r['pin']}")) is not None and r.get("margin_v") is not None
-                and v + _align_guard(guards, r["margin_v"]) <= r["margin_v"] for r in case["receivers"]):
-            break
+    second = _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                            Path(directory) / "pad_step", run, cwd, *args, **{**options, "near_step": pads})
+    second["aggressor_model"] = {"model": PAD_STEP, "nets": sorted(pads), "transistor_deck": result.get("error")}
     # On the passes too: they are kept for every sample of a case, the result only for the one that decides it.
-    second["aggressor_model"] = {"model": model, "nets": sorted(pads), "transistor_deck": result.get("error")}
-    second["passes"] = before
+    second["passes"] = [*result.get("passes", []),
+                        *({**item, "pad_models": sorted(pads)} for item in second.get("passes", []))]
     return second
 
 
@@ -2987,7 +2949,7 @@ def modelled_pads(result):
 
 def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
                    slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None, start_delay=0.0,
-                   stop_probe=False, equivalent=frozenset(), near_step=frozenset(), aggressor_rising=None):
+                   stop_probe=False, near_step=frozenset(), aggressor_rising=None):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
@@ -3035,8 +2997,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
         else:
             text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                         t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
-                                        offsets=offsets if attempt == "aligned" else None, equivalent=equivalent,
-                                        near_step=near_step)
+                                        offsets=offsets if attempt == "aligned" else None, near_step=near_step)
             text = deck_includes(text, directory / "include")
         columns = watch + drivers
         if (text, end) in simulated:
@@ -3100,7 +3061,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                             trial_shifts = {net: hit - target for net, hit in crossing.items()}
                             trial_deck = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                               t_switch=t_switch, shifts=trial_shifts, slews=slews, ideal=ideal,
-                                              equivalent=equivalent, near_step=near_step)
+                                              near_step=near_step)
                             trial_deck = (deck_includes(trial_deck[0], directory / "include"), *trial_deck[1:])
                             if trial_deck[0] != text:
                                 aligned_deck, shifts = trial_deck, trial_shifts
