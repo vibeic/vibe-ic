@@ -273,6 +273,9 @@ def test_shape_d_route_refusals(tmp_path,monkeypatch,mutation):
     assert calls==[]
     assert json.loads((run/'solve_report.json').read_text())['routing_phase']=='PENDING'
 
+_ENTRY = {'spec_generation':'1','completion':'1','functional_modification':'1',
+          'optimization':'2','debug':'4'}
+
 @pytest.mark.parametrize('nature',list(_PROMPTS))
 def test_shape_d_confirm_entry(tmp_path,monkeypatch,nature):
     """SHAPED-CONFIRM-ENTRY: selector never substitutes for task nature."""
@@ -281,33 +284,32 @@ def test_shape_d_confirm_entry(tmp_path,monkeypatch,nature):
     task=tasks[0];project=Path(task['project'])
     assert task['program_proposal']['entry_nature']==nature
     assert task['allowed_natures']==sorted(tnr.NATURE_ENTRY)
-    entry=tnr.NATURE_ENTRY[nature]['entry_step']
-    if entry!='D1':
-        # Historical provenance cannot authorize a fresh mid-flow launch.
-        # This remains a software fixture, not a native Phase-1 measurement.
-        docs=project/'phase1/generated_docs';docs.mkdir(parents=True)
-        (docs/'L1.json').write_text('{"earlier_canonical_D1_fixture":true}\n')
-        before=emit_attestation.phase1_provenance(project)
+    docs=project/'phase1/generated_docs';docs.mkdir(parents=True)
+    # Historical L-docs cannot stand in for a current Phase-1 result.
+    (docs/'L1.json').write_text('{"earlier_canonical_D1_fixture":true}\n')
+    before=emit_attestation.phase1_provenance(project)
     _shape_d_write(task,_shape_d_answer(task))
     bd.cmd_resume('cvdp-open',str(dataset),str(run))
-    assert len(calls)==1
-    assert len(d1_calls)==1
-    assert d1_calls[0] == bd._solver_argv(
-        PROGRAMS/'vibe_ic_one_shot_runner.py',project,'D1','D1') + ['--no-dashboard']
-    product_entry = tnr.NATURE_ENTRY[nature]['then'][0] if entry=='D1' else entry
-    expected=bd._solver_argv(PROGRAMS/'vibe_ic_one_shot_runner.py',project,product_entry,tnr.EVIDENCE_EXIT[tnr.NATURE_ENTRY[nature]['default_evidence']]['exit_step'])
-    assert calls[0]==expected
     result=json.loads((run/'solve_report.json').read_text())['results'][0]
+    receipt=result['route_receipt']
+    # Bounded RTL work reads the original request; longer windows need Phase 1.
+    bounded=nature!='optimization'
+    assert receipt['input_contract']==('original' if bounded else 'structured')
+    runner=PROGRAMS/'vibe_ic_one_shot_runner.py'
+    assert len(calls)==1
+    assert calls[0]==bd._solver_argv(runner,project,_ENTRY[nature],
+        tnr.EVIDENCE_EXIT[tnr.NATURE_ENTRY[nature]['default_evidence']]['exit_step'],
+        'ip',receipt['input_contract'],bd._rtl_delivery_target(receipt))
     assert result['routing_verdict']['source']=='ai_confirmed' and result['accepted'] is False
-    assert emit_attestation.phase1_provenance(project)['ran'] is True
-    current = emit_attestation.phase1_provenance(project)
-    assert result['phase1_frontdoor']['provenance']==current and result['phase1_frontdoor']['status']=='GENERATED'
-    gate = result['phase1_frontdoor']['d1_gate']
-    assert gate['current_call'] is True and gate['d1_provenance_sha256']==current['digest']
-    assert result['phase1_frontdoor']['runner_invocation']['invocation_id']==gate['invocation_id']
-    if entry!='D1':
-        assert result['phase1_frontdoor']['provenance']!=before and result['phase1_frontdoor']['status']=='GENERATED'
-        assert emit_attestation.phase1_provenance(project)==current and current!=before
+    current=emit_attestation.phase1_provenance(project)
+    frontdoor=result['phase1_frontdoor']
+    if bounded:
+        assert d1_calls==[] and frontdoor['status']=='NOT_IN_SCOPE' and current==before
+    else:
+        assert d1_calls==[bd._solver_argv(runner,project,'D1','D1',
+            delivery_target=bd._rtl_delivery_target(receipt))]
+        assert frontdoor['status']=='GENERATED' and frontdoor['provenance']==current!=before
+        assert frontdoor['runner_invocation']['argv']==[str(arg) for arg in d1_calls[0]]
     with pytest.raises(SystemExit):bd._require_program_first_ai_acceptance(run)
 
 @pytest.mark.parametrize('nature',['debug','optimization'])
@@ -329,11 +331,11 @@ def test_shape_d_override_midflow(tmp_path,monkeypatch,nature):
     result=json.loads((run/'solve_report.json').read_text())['results'][0]
     assert result['routing_verdict']['source']=='ai_override'
     current=emit_attestation.phase1_provenance(project)
-    assert result['phase1_frontdoor']['status']=='GENERATED'
-    assert result['phase1_frontdoor']['provenance']==current and current!=before
-    gate=result['phase1_frontdoor']['d1_gate']
-    assert gate['current_call'] is True and gate['d1_provenance_sha256']==current['digest']
-    assert result['phase1_frontdoor']['runner_invocation']['invocation_id']==gate['invocation_id']
+    if nature=='debug':
+        assert result['phase1_frontdoor']['status']=='NOT_IN_SCOPE' and current==before
+    else:
+        assert result['phase1_frontdoor']['status']=='GENERATED'
+        assert result['phase1_frontdoor']['provenance']==current and current!=before
 
 @pytest.mark.parametrize('invalid',['missing','invalid'])
 def test_shape_d_multirow_barrier(tmp_path,monkeypatch,invalid):
@@ -393,7 +395,7 @@ def test_issued_format_valid_agentic_completion(tmp_path, monkeypatch):
     _shape_d_write(task, _shape_d_answer(task))
     assert bd.cmd_resume('verilogeval-human', str(dataset), str(run)) == 2
     assert len(calls) == 1 and collected == [('agentic', None)]
-    assert len(d1_calls) == 1
+    assert d1_calls == []
     assert json.loads((run / 'solve_report.json').read_text())['format'] == 'agentic'
 
 
@@ -420,7 +422,7 @@ def test_issued_format_valid_nonagentic_continuation(tmp_path, monkeypatch):
     _shape_d_write(task, _shape_d_answer(task))
     assert bd.cmd_resume('verilogeval-human', str(dataset), str(run)) == 2
     assert len(calls) == 1 and collected == [('verilogeval', 'TopModule')]
-    assert len(d1_calls) == 1
+    assert d1_calls == []
     assert json.loads((run / 'solve_report.json').read_text())['format'] == 'verilogeval'
 
 
