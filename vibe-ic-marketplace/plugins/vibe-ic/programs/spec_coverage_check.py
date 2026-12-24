@@ -3325,6 +3325,39 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
                                     b = d
                                 elif b and d[0] == b[0] + 1 and d[3] == 0 and ctrl == b[4].get(local):
                                     c = c or d
+                    # A source-named, nonconventional asynchronous clear needs
+                    # a genuine off-edge witness, not a spelling heuristic.
+                    pattern_async = (
+                        rf"\balways(?:_ff)?\s*@\(\s*(?:posedge|negedge)\s+{re.escape(formal[0])}\s*"
+                        r"(?:or|,)\s*(posedge|negedge)\s+(\w+)\s*\)"
+                        rf"\s*(?:begin\s*)?if\s*\(([^)]+)\)\s*(?:begin\s*)?(\w+)\s*<=\s*({_HDL_INT})\s*;"
+                        r"\s*(?:end\s*)?else\s*(?:begin\s*)?\4\s*<=\s*(\w+)\s*;")
+                    for m in re.finditer(pattern_async, module[1] if module and safe else "", re.I):
+                        control, polarity = _SRC._classify_polarity(m[3])
+                        if (not control or control != m[2] or polarity not in {"active-high", "active-low"}
+                                or m[1].lower() != ("posedge" if polarity == "active-high" else "negedge")):
+                            continue
+                        local, output, data = (roles.get(name.lower()) for name in (control, m[4], m[6]))
+                        if (local not in inputs or output not in outputs or data not in inputs - {local}
+                                or not any(p.name == control and p.direction == "input" and p.width == 1 for p in ports)
+                                or len(_assigned_expressions(module[1], m[4])) != 2
+                                or _parse_hdl_int(m[5]) != 0):
+                            continue
+                        active_value = int(polarity == "active-high")
+                        before_reset = cleared = None
+                        for obs in samples.get(output, []):
+                            ctrl = obs[4].get(local, (None, None))
+                            datum = obs[4].get(data, (None, None))
+                            if (cleared and ctrl[1] == 1-active_value
+                                    and obs[0] > cleared[0] and cleared[1] <= ctrl[0] < obs[2]
+                                    and datum[1] not in (None, 0) and obs[3] == datum[1]):
+                                reset_checks.add(("async", control.lower(), polarity))
+                            if (before_reset and ctrl[1] == active_value
+                                    and obs[0] == before_reset[0] and before_reset[1] < ctrl[0] < obs[1]
+                                    and datum == before_reset[4].get(data) and obs[3] == 0):
+                                cleared = obs
+                            elif ctrl[1] == 1-active_value and datum[1] not in (None, 0) and obs[3] == datum[1]:
+                                before_reset, cleared = obs, None
                 if endpoint_checks is not None:
                     for port in ports:
                         signal = roles.get(port.name.lower())
@@ -3525,6 +3558,18 @@ def attribute_coverage(items: List[ChecklistItem], tb_text: Optional[str],
                     if re.fullmatch(r"(0[xXbB][0-9A-Fa-f_]+|\d+|\d+'[bdh][0-9A-Fa-fxXzZ_]+)", m)}
 
     for it in items:
+        if it.kind == "reset" and rtl_text:
+            mode, polarity = _detect_reset_mode_polarity(it.evidence)
+            # The alias must come from the original reset clause: only an explicit
+            # quoted identifier following the reset noun can enter this rule.
+            alias = re.search(r"""\breset(?:\s+(?:pin|port|signal))?\s+["'`]([A-Za-z_]\w*)["'`]""",
+                              it.evidence, re.I)
+            if mode == "asynchronous" and alias and not _is_reset_port_name(alias[1]):
+                name = alias[1].lower()
+                it.covered = any(isinstance(check, tuple) and check[:2] == ("async", name)
+                                 and (not polarity or check[2] == polarity) for check in reset_checks)
+                it.coverage_note = (f"{'' if it.covered else 'no '}bound asynchronous clear and recovery witness for {name}")
+                continue
         if (it.kind == "reset" and rtl_text
                 and _detect_reset_mode_polarity(it.evidence)[0] == "synchronous"
                 and not _rtl_reset_ports(rtl_text, tb_text) and "supported" in reset_checks):
