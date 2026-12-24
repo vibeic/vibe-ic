@@ -3,7 +3,7 @@
 For every net with coupling capacitance, the net is held quiet at a rail by its driver while
 every coupled net switches in the direction that pushes it off that rail.
 
-Scope first: a net that an IO pad cell receives is observed; every other net
+Scope first: a net that only IO pad cells receive is observed; every other net
 with a receiver is core and must be resolved. A net driven from an input port is held by the
 driver its constraints declare, then the configured or LibreLane PDK holding cell if available. Per core case, in order:
   * margin at EVERY receiver: the design documents' stated margin, else the Liberty's own
@@ -445,16 +445,17 @@ SCOPES = ("core", "pad", "no_receiver")
 
 
 def net_scope(entry, pads):
-    """Decided before any judging, from the cells on the net: `pad` when a receiver is an IO pad
-    cell (observed: the libraries state no noise margin for it), `no_receiver` when nothing
-    receives it, else `core` (judged: every core case must be resolved). A net that an IO pad cell
-    drives into the core is core: the pad's own circuit holds it in the deck, and without that
-    circuit the case is unresolved. A net driven
+    """Decided before any judging, from the cells on the net: `pad` when only IO pad cells
+    receive it (observed: the libraries state no noise margin for a pad input), `no_receiver` when
+    nothing receives it, else `core` (judged at every core receiver: every core case must be
+    resolved; a pad input on the net is a load). A net that an IO pad cell drives into the core is
+    core: the pad's own circuit holds it in the deck, and without that circuit the case is
+    unresolved. A net driven
     from an input port is core: its driver is what the constraints declare for that port
     (declare_port_drivers), and without a declaration the case is unresolved."""
     if not entry["sinks"]:
         return "no_receiver"
-    if any(s["cell"] in pads for s in entry["sinks"]):
+    if all(s["cell"] in pads for s in entry["sinks"]):
         return "pad"
     return "core"
 
@@ -728,8 +729,12 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
         if scope == "no_receiver" or (scope != "core" and not entry["coupling_f"]):
             continue
         loads = logic_loads(entry, libs)
-        if scope == "core" and not any(receiver for _, receiver in loads):
-            continue  # only non-receiver loads (non_receiver_loads counts these nets)
+        if scope == "core":
+            loads = [(sink, receiver and sink["cell"] not in pads) for sink, receiver in loads]
+            if not any(receiver for _, receiver in loads):
+                if not any(sink["cell"] in pads for sink, _ in loads) or not entry["coupling_f"]:
+                    continue  # only non-receiver loads (non_receiver_loads counts these nets)
+                scope = "pad"  # a pad input and loads that are no receiver, such as an antenna diode
         sinks = []
         pin_cap = 0.0
         for sink, receiver in loads:
@@ -802,6 +807,8 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                 case["pad_sink_nets"] = pad_nets
             if scope == "core" and driver.get("cell") in pads:
                 case["pad_driven"] = True
+            if scope == "pad":
+                case["only_pads_receive"] = True
             case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
                                         max(l["voltage"] for l in libs))
             if any("measured_ramp_s" in a for a in aggressors):
@@ -1392,9 +1399,9 @@ def summary(cases, voltage):
     for case in cases:
         if case["verdict"] == "OBSERVED":
             observed[case["scope"]] = observed.get(case["scope"], 0) + 1
-            if case["scope"] == "pad" and case["net"] not in case.get("pad_sink_nets", ()):
-                # No pad receives it: a round prepared before nets driven by a pad were judged.
-                reasons["pad_driven_not_judged"] = reasons.get("pad_driven_not_judged", 0) + 1
+            if case["scope"] == "pad" and not case.get("only_pads_receive"):
+                # A round prepared when any pad on a net left it unjudged: a core cell may receive this one.
+                reasons["pad_net_not_judged"] = reasons.get("pad_net_not_judged", 0) + 1
     return {"victims": len({c["net"] for c in cases}), "cases": len(cases),
             "judged": sum(c["verdict"] != "NOT_APPLICABLE" for c in core),
             "not_applicable_list": [_brief(c) for c in core if c["verdict"] == "NOT_APPLICABLE"],
@@ -2062,8 +2069,10 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                                  f"VS_{name}_{port} {name}_{port} 0 PWL(0 {inactive * vdd} 0.5n {inactive * vdd} "
                                  f"{0.5e-9 + edge:.9g} {active * vdd})")
                 elif "static" in plan:
-                    if inst and port not in plan["static"]:
-                        continue  # another output of the pad cell that holds the victim: never forced
+                    if inst and cell["pins"].get(port, {"direction": "input"})["direction"] != "input" and not any(
+                            re.search(rf"\b{re.escape(port)}\b", cell["pins"][p].get("function") or "")
+                            for p in connections):
+                        continue  # the pad cell that holds the victim: its other outputs and bidirectional pins stay free
                     lines.append(source(f"{name}_{port}", 0, plan["static"].get(port, 0), None, rail=rail(port)))
                 elif port in plan.get("before", {}):
                     switch = 1.8e-9 if plan.get("sequential") else at
@@ -2280,6 +2289,21 @@ def _instance(pin):
     return None
 
 
+def _pad_pins_without_level(case, spef, libs, driver, ports):
+    """Control inputs of a pad cell that no netlist constant sets and its output's Liberty function does not name (a
+    bus pin such as DM[0] included): the deck would have to guess them. Supplies, outputs and the pad's bidirectional
+    pins are no control inputs."""
+    lib, cell = _cell(libs, driver["cell"])
+    named = set(re.findall(r"\w+", cell["pins"][driver["pin"]].get("function") or ""))
+    # The core supply and ground: what the netlists of the net's receivers have beyond their Liberty pins.
+    rails = {port for sink in case["sinks"] if sink["receiver"] for port in ports.get(sink["cell"].lower(), ())
+             if port not in ((_cell(libs, sink["cell"])[1] or {}).get("pins") or {})}
+    return [port for port in ports[driver["cell"].lower()]
+            if port not in lib.get("supplies", {}) and port not in rails | named
+            and cell["pins"].get(port, {"direction": "input"})["direction"] == "input"
+            and tied_value(spef, libs, driver.get("inst"), port) is None]
+
+
 def deck_gap(case, spef, libs, ports=None):
     """Why this victim has no deck, or None: the victim driver must be a modelled cell holding
     its rail and every receiver a cell with a PDK subcircuit; an aggressor needs only a driver
@@ -2291,6 +2315,10 @@ def deck_gap(case, spef, libs, ports=None):
             ties=_ties_of(spef, libs, victim["driver"])):
         drv = victim["driver"] or {}
         return f"victim driver {drv.get('cell')}/{drv.get('pin')} has no drive plan or PDK subcircuit"
+    if case.get("pad_driven") and ports is not None and (unset := _pad_pins_without_level(
+            case, spef, libs, victim["driver"], ports)):
+        return (f"pad {victim['driver']['inst']} holds the net, and the netlist ties no constant to its control pin(s) "
+                f"{', '.join(unset)}: its mode is unknown")
     for sink in _deck_sinks(victim):
         if _cell(libs, sink["cell"])[1] is None or (ports is not None and sink["cell"].lower() not in ports):
             return f"receiver {sink['cell']} has no library cell or PDK subcircuit"
