@@ -822,6 +822,14 @@ KLU and an explicit MINBREAK; coincident or 1 fs apart, the same deck completes
 with the same bump. That is the representation of the time, not a tolerance:
 never loosen reltol, abstol or the minimum step to get past it.
 
+A net that an input pad drives into the core is judged like any other net, and
+always by a deck: the pad's library holding resistance is a delay slope, not its
+output stage (on SPM-DFT IC the linear estimate said 1.59 of the margin, the
+pad's own circuit 0.39). Without a pad circuit it is NOT_MEASURED (`no_deck`).
+Its only repair is spacing. A net that a pad cell receives has no library noise
+margin: the row observes it and names it under `observed_nets`. Say so in a
+published record.
+
 ## Captured rule — Qualify transient solver speedups on unchanged signal-integrity cases
 
 Use native transient accounting to identify the solver work that dominates

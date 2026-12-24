@@ -356,7 +356,7 @@ class GlitchNoise(Step):
         tech = Path(str(self.config["PDK_ROOT"])) / self.config["PDK"] / "libs.tech/ngspice"
         netlist, sdc = state_in.get(DesignFormat.NETLIST), state_in.get(DesignFormat.SDC)
         # Scope is decided first, from pad identity: the cells of the PDK's IO pad library and
-        # LEF macros. Victims touching them are observed; everything else is the judged core.
+        # LEF macros. Victims they receive are observed; everything else is the judged core.
         pad_libs = {str(p) for paths in (self.config.get("PAD_LIBS") or {}).values() for p in paths}
         pads = set(self.config.get("PAD_CORNER") or []) | set(self.config.get("PAD_FILLERS") or [])
         for lef in self.config.get("PAD_LEFS") or []:

@@ -1,3 +1,4 @@
+import copy
 import math
 import re
 import sys
@@ -571,7 +572,8 @@ def test_scope_is_decided_from_pad_identity_before_judging(tmp_path):
     scope = lambda drv, sinks: glitch.net_scope(  # noqa: E731
         {"driver": drv and {"cell": drv}, "sinks": [{"cell": c} for c in sinks]}, {"PADIN"})
     assert scope("INV", ["NAND2"]) == "core"
-    assert scope("PADIN", ["INV"]) == "pad" and scope("INV", ["PADIN"]) == "pad"
+    assert scope("PADIN", ["INV"]) == "core"  # an input pad's net reaches logic like any other
+    assert scope("INV", ["PADIN"]) == scope("PADIN", ["PADIN"]) == scope("INV", ["INV", "PADIN"]) == "pad"
     assert scope(None, ["INV"]) == "core" and scope("INV", []) == "no_receiver"
     # A core victim whose cell has no model is unresolved, not out of scope.
     path = tmp_path / "unknown.spef"
@@ -584,7 +586,79 @@ def test_scope_is_decided_from_pad_identity_before_judging(tmp_path):
                                              pads=frozenset({"MYSTERY"}))
     assert {c["verdict"] for c in cases if c["net"] == "victim"} == {"OBSERVED"}
     assert result["observed_by_scope"] == {"pad": 2} and result["judged"] == 0
+    seen = result["observed_nets"]["victim"]  # the row names what it does not judge
+    assert seen["receivers"] == ["DFF/CLK", "MYSTERY/A"] and seen["driver"] == "INV"
+    assert seen["peak_v"] == max(c["peak_v"] for c in cases if c["net"] == "victim")
     assert glitch.row_verdict([result]) == (None, {"no_core_cases": 1})
+
+def _pad_driven(tmp_path):
+    """The probe net held by an input pad instead of an inverter: (libs, spef path)."""
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    libs[0]["cells"]["PADIN"] = copy.deepcopy(libs[0]["cells"]["INV"])
+    path = tmp_path / "pad_driven.spef"
+    path.write_text(SPEF.replace("*I *3:Y O *D INV", "*I *3:Y O *D PADIN"))
+    return libs, path
+
+
+@pytest.mark.parametrize("level, verdict", [(0.4, "PASS"), (1.6, "FAIL"), (None, "NOT_MEASURED")])
+def test_a_net_an_input_pad_drives_is_judged_by_a_deck_never_by_a_bound(tmp_path, level, verdict):
+    libs, path = _pad_driven(tmp_path)
+    asked = set()
+
+    def characterization(receivers, drivers):
+        asked.update(drivers)
+        return {}, {key: 100.0 for key in drivers}, {}
+    # The same net behind an inverter passes on the bound.
+    core = glitch.analyze_corner(path, libs, engine, tmp_path / "core", characterization)[1]
+    assert {c["reason"] for c in core if c["net"] == "victim"} == {"bound"}
+    asked.clear()
+    parsed, cases, result = glitch.analyze_corner(path, libs, engine, tmp_path / "pad", characterization,
+                                                  pads=frozenset({"PADIN"}))
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert {c["scope"] for c in victim} == {"core"} and {c["reason"] for c in victim} == {"pending"}
+    assert not any(cell == "PADIN" for cell, _, _ in asked)  # no core-supply chord for a pad
+    assert result["pad_driven_nets"] == ["victim"] and result["judged"] == 2 and not result["observed"]
+    assert glitch.linear_peaks([("fast", cases, None)])["nets"] == 1
+    simulated = {"error": "no pad circuit", "reason": "no_deck"} if level is None else {
+        key: ({f"{r['inst']}/{r['pin']}": level for r in victim[0]["receivers"]} if key.startswith("receivers") else level)
+        for key in ("receivers_v", "receivers_level_v", "receiver_max_v", "receiver_level_max_v", "simulated_v")}
+    glitch.resolve([(c, None) for c in victim], 10, lambda case, _: dict(simulated))
+    assert {c["verdict"] for c in victim} == {verdict}
+    count, reasons = glitch.row_verdict([glitch.summary(cases, 5.0)])
+    assert (count, reasons) == {"PASS": (0, {}), "FAIL": (2, {}), "NOT_MEASURED": (None, {"no_deck": 2})}[verdict]
+
+
+def test_a_pad_without_a_circuit_has_no_deck_and_the_reason_names_it(tmp_path):
+    libs, path = _pad_driven(tmp_path)
+    parsed, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100.0),
+                                             pads=frozenset({"PADIN"}))
+    case = next(c for c in cases if c["net"] == "victim")
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"]}
+    assert "victim driver PADIN/Y has no drive plan or PDK subcircuit" in glitch.deck_gap(case, parsed, libs, ports)
+    assert glitch.deck_gap(case, parsed, libs, {**ports, "padin": ports["inv"]}) is None
+
+
+def test_a_design_without_pad_cells_on_its_nets_is_unchanged(tmp_path):
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    runs = [glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / name, pdk_holding(100.0), pads=pads)
+            for name, pads in (("none", frozenset()), ("unused", frozenset({"PADIN"})))]
+    assert runs[0][1] == runs[1][1]
+    assert not any("pad_driven" in case for case in runs[0][1])
+    assert runs[0][2]["observed_nets"] == {} and runs[0][2]["pad_driven_nets"] == []
+
+
+def test_a_round_prepared_before_pad_driven_nets_were_judged_cannot_pass(tmp_path):
+    libs, path = _pad_driven(tmp_path)
+    _, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100.0))
+    assert glitch.row_verdict([glitch.summary(cases, 5.0)]) == (0, {})
+    for case in cases:  # as the older scope rule left it
+        if case["state"] == "low":
+            case["scope"], case["verdict"], case["reason"] = "pad", "OBSERVED", "pad"
+    assert glitch.row_verdict([glitch.summary(cases, 5.0)]) == (None, {"pad_driven_not_judged": 1})
+    for case in cases:  # a net a pad receives stays observed
+        case["pad_sink_nets"] = ["victim"]
+    assert glitch.row_verdict([glitch.summary(cases, 5.0)]) == (0, {})
+
 
 def test_verdict_order_fail_then_unresolved_then_complete_pass():
     corner = {"violations": 0, "judged": 4, "unresolved_by_reason": {}}
@@ -697,12 +771,14 @@ def test_linear_peaks_name_every_net_and_decide_nothing(tmp_path):
     assert glitch.linear_peaks([("fast", [], None)])["nets"] == 0
 
 
-def test_unannotated_core_driver_is_an_unresolved_net(tmp_path):
+@pytest.mark.parametrize("cell", ["INV", "PADIN"])
+def test_unannotated_core_driver_is_an_unresolved_net(tmp_path, cell):
     libs = [library(tmp_path, vil=1.5, vih=3.5)]
     report = "Found 3 unannotated drivers.\n u_x/Y\n u_q/Y\n in_port\nFound 0 partially unannotated drivers.\n"
     slews = {"_unannotated": glitch.unannotated_drivers(report),
-             "_drivers": {"u_x/Y": (2, "INV"), "u_q/Y": (0, "DFF")}}
-    _, _, result = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "a", pdk_holding(100.0), slews)
+             "_drivers": {"u_x/Y": (2, cell), "u_q/Y": (0, cell)}}
+    _, _, result = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "a", pdk_holding(100.0), slews,
+                                         pads=frozenset({"PADIN"}))
     assert result["annotation"]["unannotated_core_drivers"] == 1  # unloaded output and port skipped
     assert glitch.row_verdict([result]) == (None, {"unannotated": 1})
     assert glitch.unannotated_drivers("no report") is None

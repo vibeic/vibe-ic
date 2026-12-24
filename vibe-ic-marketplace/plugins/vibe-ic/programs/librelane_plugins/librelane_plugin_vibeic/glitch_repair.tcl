@@ -117,6 +117,13 @@ proc vic_port_source {net} {
     return input
 }
 
+# Whether an input port or one IO pad cell holds the net: no driver to edit, but its wire can still move.
+proc vic_fixed_source {source_type drivers} {
+    if {$source_type eq "input"} {return 1}
+    return [expr {$source_type eq "none" && [llength $drivers] == 1 &&
+                  [string match "PAD*" [[[lindex $drivers 0] getMaster] getType]]}]
+}
+
 proc vic_space_victim {net attempt serial} {
     set prior [$net getNonDefaultRule]
     if {[$net getWire] eq "NULL" ||
@@ -202,7 +209,7 @@ foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
     }
     set driver [lindex $drivers 0]
     set source_type [vic_port_source $net]
-    if {!( $method eq "spacing" && $source_type eq "input" ) &&
+    if {!( $method eq "spacing" && [vic_fixed_source $source_type $drivers] ) &&
         ($source_type ne "none" || [llength $drivers] != 1 ||
          [$driver isDoNotTouch] || [[$driver getMaster] getType] ne "CORE")} {
         vic_say "GVR_REFUSED $method net=$net_name: no editable core driver"

@@ -3,7 +3,7 @@
 For every net with coupling capacitance, the net is held quiet at a rail by its driver while
 every coupled net switches in the direction that pushes it off that rail.
 
-Scope first: a net whose driver or receiver is an IO pad cell is observed; every other net
+Scope first: a net that an IO pad cell receives is observed; every other net
 with a receiver is core and must be resolved. A net driven from an input port is held by the
 driver its constraints declare, then the configured or LibreLane PDK holding cell if available. Per core case, in order:
   * margin at EVERY receiver: the design documents' stated margin, else the Liberty's own
@@ -445,15 +445,16 @@ SCOPES = ("core", "pad", "no_receiver")
 
 
 def net_scope(entry, pads):
-    """Decided before any judging, from the cells on the net: `pad` when the driver or a
-    receiver is an IO pad cell (observed; the pad ring is a follow-up), `no_receiver` when
-    nothing receives it, else `core` (judged: every core case must be resolved). A net driven
+    """Decided before any judging, from the cells on the net: `pad` when a receiver is an IO pad
+    cell (observed: the libraries state no noise margin for it), `no_receiver` when nothing
+    receives it, else `core` (judged: every core case must be resolved). A net that an IO pad cell
+    drives into the core is core: the pad's own circuit holds it in the deck, and without that
+    circuit the case is unresolved. A net driven
     from an input port is core: its driver is what the constraints declare for that port
     (declare_port_drivers), and without a declaration the case is unresolved."""
     if not entry["sinks"]:
         return "no_receiver"
-    driver = entry["driver"] or {}
-    if any(cell in pads for cell in [driver.get("cell"), *(s["cell"] for s in entry["sinks"])] if cell):
+    if any(s["cell"] in pads for s in entry["sinks"]):
         return "pad"
     return "core"
 
@@ -799,6 +800,8 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                         if any(s.get("cell") in pads for s in (nets.get(n) or {}).get("sinks", ()))]
             if pad_nets:  # an IO pad cell loads these nets (standard B's screen does not model it)
                 case["pad_sink_nets"] = pad_nets
+            if scope == "core" and driver.get("cell") in pads:
+                case["pad_driven"] = True
             case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
                                         max(l["voltage"] for l in libs))
             if any("measured_ramp_s" in a for a in aggressors):
@@ -1389,10 +1392,18 @@ def summary(cases, voltage):
     for case in cases:
         if case["verdict"] == "OBSERVED":
             observed[case["scope"]] = observed.get(case["scope"], 0) + 1
+            if case["scope"] == "pad" and case["net"] not in case.get("pad_sink_nets", ()):
+                # No pad receives it: a round prepared before nets driven by a pad were judged.
+                reasons["pad_driven_not_judged"] = reasons.get("pad_driven_not_judged", 0) + 1
     return {"victims": len({c["net"] for c in cases}), "cases": len(cases),
             "judged": sum(c["verdict"] != "NOT_APPLICABLE" for c in core),
             "not_applicable_list": [_brief(c) for c in core if c["verdict"] == "NOT_APPLICABLE"],
             "observed": sum(observed.values()), "observed_by_scope": observed,
+            # The nets the row does not judge, each at its highest linear peak, and the judged nets a pad holds.
+            "observed_nets": {c["net"]: {"driver": c["driver"], "state": c["state"], "peak_v": c["peak_v"],
+                                         "receivers": sorted({f"{s['cell']}/{s['pin']}" for s in c["sinks"]})}
+                              for c in reversed(ranked) if c["verdict"] == "OBSERVED"},
+            "pad_driven_nets": sorted({c["net"] for c in core if c.get("pad_driven")}),
             "uncoupled": sum(c["reason"] == "uncoupled" for c in core),
             "safe_by_bound": sum(c["reason"] in ("bound", "linear_bound") for c in core),
             "safe_by_linear_bound": sum(c["reason"] == "linear_bound" for c in core),
@@ -3816,7 +3827,9 @@ def needs(spef, libs, pads=frozenset(), connections=None):
             continue
         dlib, dcell = _cell(libs, case["driver"])
         dpin = dcell["pins"].get(case["driver_pin"]) if dcell else None
-        if dpin is not None:
+        # A pad's holding chord is not measured: hold_resistance() puts every input at the core supply and knows no
+        # netlist ties. On its library value no bound and no screen passes a case, so the deck decides it.
+        if dpin is not None and not case.get("pad_driven"):
             drivers.add((case["driver"], case["driver_pin"], case["state"]))
         for sink in (s for s in case["sinks"] if s.get("receiver", True)):
             lib, cell = _cell(libs, sink["cell"])
@@ -5193,7 +5206,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
         for net in spef["nets"].values() if (d := net["driver"])
         and d.get("port") and d.get("cell")
     }
-    result["annotation"] = annotation_gaps(spef, slews, pads)
+    result["annotation"] = annotation_gaps(spef, slews)
     result["non_receiver_loads"] = non_receiver_loads(spef, libs, pads)
     if detail is not None:
         result["characterization"] = detail
@@ -5211,7 +5224,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     return spef, cases, result
 
 
-def annotation_gaps(spef, slews, pads):
+def annotation_gaps(spef, slews):
     """Core drivers with loads whose net OpenSTA finds no parasitics for in the SPEF (they are
     not victims of any case, so each is an unresolved core net). None when not checked."""
     if slews is None:
@@ -5226,7 +5239,7 @@ def annotation_gaps(spef, slews, pads):
         if "/" not in pin or pin in in_spef:
             continue  # a port (outside the design) or a partly annotated net (its cases say so)
         loads, cell = drivers.get(pin, (None, None))
-        if loads == 0 or cell in pads:
+        if loads == 0:
             continue
         missing.append({"driver": pin, "cell": cell, "loads": loads})
     return {"checked": True, "unannotated_core_drivers": len(missing), "list": missing[:50]}
@@ -6345,7 +6358,7 @@ def main(argv=None):
     parser.add_argument("--spef", required=True)
     parser.add_argument("--lib", action="append", required=True)
     parser.add_argument("--pad-lib", action="append", default=[],
-                        help="an IO pad library: its cells are pad cells (their victims are observed)")
+                        help="an IO pad library: its cells are pad cells (the nets they receive are observed)")
     parser.add_argument("--design-margin", type=float, help="the design's stated receiver noise margin (V)")
     parser.add_argument("--cell-spice", action="append", default=[])
     parser.add_argument("--tech-dir")
