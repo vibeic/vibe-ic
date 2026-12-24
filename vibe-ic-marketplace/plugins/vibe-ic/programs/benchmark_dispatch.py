@@ -2597,7 +2597,7 @@ def _header_completion_facts(task: dict):
     prompt = _original_prompt_without_context(task)
     if prompt is None:
         return None
-    facts = prompt_rtl_source_facts(prompt)
+    facts = prompt_rtl_source_facts(prompt, allow_declarations=True)
     return facts if facts["kind"] == "HEADER_ONLY" else None
 
 
@@ -2621,7 +2621,8 @@ def _repair_contract_requirements(task: dict, verdict: dict) -> dict:
         return {"repair_contract": {"schema": SCHEMA_HEADER_COMPLETION, **common,
             "candidate_path": "exact relative working RTL path containing the supplied header",
             "candidate_file_sha256": "sha256 of that exact corrected file",
-            "prompt_header_preservation": prompt_header_preservation(facts)}}
+            "prompt_header_preservation": prompt_header_preservation(facts),
+            **({"supplied_declarations": facts["declarations"]} if "declarations" in facts else {})}}
     if _requires_source_repair_contract(task):
         contract = {"schema": "vibeic.source_bounded_completion.v1", **common,
             "source_sha256": (task.get("public_original_input") or {}).get("source_sha256"),
