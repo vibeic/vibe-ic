@@ -2229,6 +2229,13 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                             "be its Cannot override localparam rejection. The "
                             "same hashes apply; a compile defect is "
                             "CANDIDATE_BROKEN, never runtime FAIL."),
+                        "_module_omission_alternative": (
+                            "For an explicitly required renamed or new module that is "
+                            "absent, use kind='module_omission'; omit port/direction/width. "
+                            "Quote the full affirmative public requirement sentence, bind "
+                            "all hashes and directly instantiate the required module; "
+                            "only native missing-module diagnostics naming that module "
+                            "alone can authorize repair, never runtime FAIL or PASS."),
                         "module": "<module the public input names>",
                         "port": "<required port identifier>",
                         "direction": "<input|output|inout>",
@@ -3196,6 +3203,73 @@ def _declared_ports(source: str, module: str) -> set[str] | None:
         "localparam", "bit", "integer", "real", "genvar", "tri", "wand", "wor"}
 
 
+def _required_module_sentence(excerpt: str, module: str) -> bool:
+    """Narrow affirmative public module requirement, not an arbitrary mention."""
+    from _prose_polarity import is_denied
+    text = " ".join(excerpt.split())
+    if (not re.fullmatch(r"[A-Za-z_]\w*", module) or is_denied(text)
+            or re.search(r"\b(?:optional|may|might|could|example|unless|if|either)\b", text, re.I)
+            or not text.endswith(".")):
+        return False
+    name = r"`?(?-i:" + re.escape(module) + r")`?(?![\w`$])"
+    # The explicit rename/create directive and named modified/new RTL subject
+    # declare a required module. The complete sentence is checked at freeze.
+    return bool(re.match(
+        r"^(?:modify|rename|convert|transform)\b.*?\b(?:to|into)\s+(?:a|the)\s+"
+        r"module\s+named\s+" + name, text, re.I)
+        or re.match(r"^(?:implement|create|define|provide|add)\s+(?:a\s+|the\s+)?"
+                    r"(?:new\s+)?(?:RTL\s+)?module\s+(?:named\s+)?" + name, text, re.I)
+        or re.match(r"^the\s+(?:new|enhanced|modified)\s+(?:RTL\s+)?module\s+"
+                    + name + r"\s+(?:must|shall|should)\b", text, re.I))
+
+
+def _required_module_source_sentence(prompt: str, excerpt: str, module: str) -> bool:
+    # Reject a cropped positive phrase inside a denial or optional example.
+    quote = " ".join(excerpt.split())
+    sentences = [" ".join(x.split()) for x in re.split(r"(?<=[.!?])\s+|\n\s*\n", prompt)]
+    return quote in sentences and _required_module_sentence(quote, module)
+
+
+def _module_omission_shape(candidate_text: str, challenge_source: str, module: str) -> bool:
+    """Complete plain module declarations and a direct real challenge instance."""
+    import module_port_audit as audit
+    ci, ti = [], []
+    candidate_regions = list(audit.module_regions(candidate_text, ci))
+    challenge_regions = list(audit.module_regions(challenge_source, ti))
+    if ci or ti or not candidate_regions or any(r[0] == module for r in candidate_regions):
+        return False
+    # Do not let a helper module or a test declaration masquerade as the DUT.
+    if len(challenge_regions) != 1 or challenge_regions[0][0] != "vibeic_ai_challenge_tb":
+        return False
+    _, _, start, end = challenge_regions[0]
+    try:
+        body = audit.lexical_mask(challenge_source, attributes=True)[start:end]
+    except ValueError:
+        return False
+    return any(item.module_name == module for item in audit.parse_instantiations(body, "", 1))
+
+
+def _missing_module_only_diagnostics(errors: str, module: str) -> bool:
+    """Real Icarus unknown-module diagnostic, no unrelated error accepted."""
+    names, summaries = [], []
+    for line in errors.splitlines():
+        text = line.strip()
+        if not text or text in ("*** These modules were missing:", "***"):
+            continue
+        if re.fullmatch(r"\d+ error\(s\) during elaboration\.", text):
+            continue
+        diagnostic = re.fullmatch(r".+:\d+: error: Unknown module type: ([A-Za-z_]\w*)", text)
+        summary = re.fullmatch(r"([A-Za-z_]\w*) referenced (\d+) times\.", text)
+        if diagnostic:
+            names.append(diagnostic[1])
+        elif summary:
+            summaries.append((summary[1], int(summary[2])))
+        else:
+            return False
+    return bool(names and all(n == module for n in names)
+                and summaries == [(module, len(names))])
+
+
 def _interface_proof_internal_reasons(proof) -> list:
     """The proof's own bindings that hold WITHOUT reading the public input.
 
@@ -3225,6 +3299,11 @@ def _interface_proof_internal_reasons(proof) -> list:
                 or parameter not in declarations or is_denied(excerpt)):
             reasons.append("interface_proof.excerpt must explicitly declare "
                            "the claimed parameter, not a localparam or mention")
+        return reasons
+    if kind == "module_omission":
+        if not _required_module_sentence(str(proof.get("excerpt") or ""),
+                                         str(proof.get("module") or "")):
+            reasons.append("interface_proof.excerpt must explicitly require the named new module")
         return reasons
     if kind != "port_omission":
         return ["interface_proof.kind is unsupported"]
@@ -3321,13 +3400,14 @@ def _interface_proof_from_review(raw, task: dict, prompt_text: str,
     if not re.fullmatch(r"[A-Za-z_]\w*", module):
         reasons.append("interface_proof.module must be an identifier")
     parameter_proof = raw.get("kind") == "parameter_override"
-    if not parameter_proof and not re.fullmatch(r"[A-Za-z_]\w*", port):
+    module_proof = raw.get("kind") == "module_omission"
+    if not (parameter_proof or module_proof) and not re.fullmatch(r"[A-Za-z_]\w*", port):
         reasons.append("interface_proof.port must be an identifier")
-    if not parameter_proof and direction not in _DIRECTIONS:
+    if not (parameter_proof or module_proof) and direction not in _DIRECTIONS:
         reasons.append("interface_proof.direction must be one of "
                        + ", ".join(_DIRECTIONS))
     width = raw.get("width")
-    if not parameter_proof and (not isinstance(width, int) or isinstance(width, bool) or width < 1):
+    if not (parameter_proof or module_proof) and (not isinstance(width, int) or isinstance(width, bool) or width < 1):
         reasons.append("interface_proof.width must be a positive integer")
     if raw.get("prompt_sha256") != task.get("prompt_sha256"):
         reasons.append("interface_proof.prompt_sha256 is not the reviewed prompt")
@@ -3355,6 +3435,25 @@ def _interface_proof_from_review(raw, task: dict, prompt_text: str,
     candidate_text = "\n".join(
         Path(p).read_text(errors="replace")
         for p in (task.get("rtl_paths") or []) if Path(p).is_file())
+    if module_proof:
+        prompt_path = Path(str(task.get("prompt_path") or ""))
+        if (not prompt_path.is_file() or prompt_path.is_symlink()
+                or _sha256_text(prompt_path.read_text(errors="replace")) != task.get("prompt_sha256")
+                or _sha256_text(prompt_text) != task.get("prompt_sha256")):
+            reasons.append("interface_proof prompt source is absent or changed")
+        if not _required_module_source_sentence(prompt_text, str(raw.get("excerpt") or ""), module):
+            reasons.append("interface_proof must quote the complete affirmative module requirement")
+        if not _module_omission_shape(candidate_text, challenge_source, module):
+            reasons.append("candidate must omit and challenge must directly instantiate the required module")
+        if reasons:
+            return None, reasons
+        return {"schema": _INTERFACE_PROOF_SCHEMA, "kind": "module_omission",
+                "module": module, "excerpt": verified[0]["excerpt"],
+                "supports": verified[0]["supports"], "prompt_path": str(prompt_path.resolve()),
+                "prompt_sha256": task.get("prompt_sha256"),
+                "public_source_sha256": raw.get("public_source_sha256"),
+                "candidate_rtl_sha256": task.get("rtl_sha256"),
+                "challenge_sha256": _sha256_text(challenge_source)}, []
     if parameter_proof:
         from design_one_shot_runner import _phase1_declared_module_name  # noqa: PLC0415
         parameter = str(raw.get("parameter") or "")
@@ -3669,7 +3768,8 @@ def _interface_omission_reason(candidate: dict, challenge: dict,
     port = str(proof.get("port") or "")
     module = str(proof.get("module") or "")
     parameter_proof = proof.get("kind") == "parameter_override"
-    if (not parameter_proof and not port) or not module:
+    module_proof = proof.get("kind") == "module_omission"
+    if (not (parameter_proof or module_proof) and not port) or not module:
         return None
     if proof.get("candidate_rtl_sha256") != candidate.get("rtl_sha256"):
         return None
@@ -3691,6 +3791,23 @@ def _interface_omission_reason(candidate: dict, challenge: dict,
     # attributed record assert an interface the excerpt does not support.
     if _interface_proof_internal_reasons(proof):
         return None
+    if module_proof:
+        try:
+            prompt_path = Path(str(proof.get("prompt_path") or ""))
+            prompt_text = prompt_path.read_text(errors="replace")
+            test_source = Path(challenge["path"]).read_text(errors="replace")
+        except (OSError, KeyError):
+            return None
+        _, reasons = _interface_proof_from_review(
+            proof, {**candidate, "prompt_path": str(prompt_path),
+                    "prompt_sha256": challenge.get("prompt_sha256")},
+            prompt_text, test_source)
+        if reasons or not _missing_module_only_diagnostics(errors, module):
+            return None
+        return (f"joint compile reports explicitly REQUIRED public module {module!r} "
+                f"missing; prompt excerpt {proof.get('excerpt')!r}, frozen candidate and "
+                "challenge, direct instantiation and exact native missing-module diagnostics "
+                "were verified; CANDIDATE_BROKEN, not runtime FAIL")
     if parameter_proof:
         parameter = str(proof.get("parameter") or "")
         try:
