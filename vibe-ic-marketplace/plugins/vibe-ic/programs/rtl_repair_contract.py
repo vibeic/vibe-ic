@@ -71,14 +71,33 @@ def _normalise_fragment(text: str) -> str:
     return re.sub(r"\s+", " ", clean).strip()
 
 
+# Verilog and SystemVerilog use double quotes for strings. Apostrophes
+# introduce based/unbased numbers, casts and assignment patterns; they never
+# delimit a single-quoted string. Scan comments and strings together so a
+# comment marker in an actual string cannot swallow executable text.
+_RTL_TOKEN = re.compile(
+    r'(?P<comment>//[^\n]*|/\*.*?\*/)|'
+    r'(?P<string>"(?:[^"\\\n]|\\.)*")|'
+    r"(?P<based>(?:[0-9][0-9_]*[ \t]*)?'[sS]?[bBoOdDhH][ \t]*[0-9a-fA-F_xXzZ?]+)|"
+    r"(?P<unbased>'[01xXzZ])|"
+    r"(?P<escaped>\\[^\s]+)|"
+    r"(?P<token>[A-Za-z_][A-Za-z0-9_$]*|\d+(?:\.\d+)?|[^\s])",
+    re.S,
+)
+
+
 def _normalised_tokens(text: str) -> List[str]:
-    # Match Verilog based literals before the single-quote fallback.  Without
-    # that ordering, ``1'b0`` followed by a formatted newline can consume the
-    # next literal's quote and make a pure whitespace edit look like removal.
-    return re.findall(
-        r"\d+'[sS]?[bBoOdDhH][0-9a-fA-F_xzXZ]+|"
-        r"[A-Za-z_][A-Za-z0-9_$]*|\d+(?:\.\d+)?|'[^']*'|[^\s]",
-        _strip_comments(text or ""))
+    tokens = []
+    for match in _RTL_TOKEN.finditer(text or ""):
+        if match.lastgroup == "comment":
+            continue
+        token = match.group()
+        if match.lastgroup == "based":
+            # Spaces permitted between size/base/value do not change the
+            # literal; never normalize the contents of a string.
+            token = re.sub(r"[ \t]+", "", token)
+        tokens.append(token)
+    return tokens
 
 
 def _looks_incomplete(text: str) -> bool:
