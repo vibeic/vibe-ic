@@ -1506,9 +1506,20 @@ def _detect_latency(text: str) -> Optional[str]:
     # explicit absence, not a "keep looking". (#758)
     if lat is False:
         return None
+    # An ordered list of named phase durations is not one output delay.
+    # Preserve the actual phase requirements in the full specification, and
+    # never suppress an explicit latency item even within such a list.
+    phase_duration = r"\b\d+\s*[- ]?(?:clock\s+)?cycles?\s+of\s+[A-Za-z_]\w*"
+    phase_spans = [m.span() for m in re.finditer(
+        phase_duration + r"(?:\s*(?:,\s*(?:and\s+)?|\band\s+)"
+                         + phase_duration + r")+",
+        text, flags=re.I)]
     for m in _LATENCY_RE.finditer(text):
         n = m.group(1) or m.group(2)
         if n:
+            if (any(lo <= m.start() < hi for lo, hi in phase_spans)
+                    and not re.search(r"\blatency\b", m.group(0), re.I)):
+                continue
             # A recurring period/count range is not an input-to-output delay.
             # Do not invent a latency obligation from an explicitly different
             # quantity. The original period/range stays in the full spec for

@@ -26,3 +26,12 @@ def test_period_or_range_is_not_output_latency(text):
 ])
 def test_explicit_or_possible_output_latency_is_not_discarded(text, expected):
     assert cov._detect_latency(text) == expected
+
+@pytest.mark.parametrize(("text","expected"), [
+    ("Controller uses 7 clock cycles of acquire, 3 clock cycles of release, and 5 clock cycles of idle.", None),
+    ("Controller uses 7 cycles of acquire and 3 cycles of release. Output latency is 4 cycles.", "4-cycle latency"),
+    ("Controller uses 3 cycles of setup, 4 cycles of latency.", "4-cycle latency"),
+    ("Output timing table: Output latency is 4 clock cycles.", "4-cycle latency"),
+])
+def test_phase_duration_sequence_is_distinct_from_latency(text, expected):
+    assert cov._detect_latency(text) == expected
