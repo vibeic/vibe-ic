@@ -1921,7 +1921,8 @@ def extract_checklist(spec_text: str) -> List[ChecklistItem]:
         items.append(ChecklistItem(
             kind="port",
             requirement=(f"port '{p.name}' is {p.direction}"
-                         + (f", width {p.width}" if p.width != 1 else "")),
+                         + (", width unresolved (symbolic default)" if p.width == _SRC.WIDTH_UNKNOWN
+                            else f", width {p.width}" if p.width != 1 else "")),
             evidence=f"{p.direction} {p.name}",
             coverage_tokens=[p.name]))
 
