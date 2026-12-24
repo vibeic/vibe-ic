@@ -88,10 +88,18 @@ _ASSIGN_RE = re.compile(
 # "for input X, the output is Y" / "input X produces output Y".
 _ARROW_RE = re.compile(
     r"(" + _NUM + r")\s*(?:->|=>|→|⇒)\s*(" + _NUM + r")")
+# A width or sample/count modifier is not a concrete data value. Reject
+# these numeric tokens at the operand match (not the whole sentence), so an
+# explicitly stated value later in a width-qualified example remains visible.
+_WORDED_VALUE = (
+    r"(?<![A-Za-z_0-9])" + _NUM
+    + r"(?!\s*[-–]?\s*(?:(?:clock\s+)?cycles?|bits?|bytes?|words?|samples?"
+      r"|(?:input|output)\s+(?:data|bits?|bytes?|words?|samples?))\b)"
+)
 _WORDED_IO_RE = re.compile(
-    r"\b(?:for\s+)?(?:input|in)\b[^.;:\n]*?(" + _NUM + r")"
+    r"\b(?:for\s+)?(?:input|in)\b[^.;:\n]*?(" + _WORDED_VALUE + r")"
     r"[^.;:\n]*?\b(?:the\s+)?(?:output|out|result|gives?|yields?|produces?|"
-    r"becomes?|is)\b[^.;:\n]*?(" + _NUM + r")",
+    r"becomes?|is)\b[^.;:\n]*?(" + _WORDED_VALUE + r")",
     re.IGNORECASE)
 # An arithmetic worked example `a x b = c`, `5 * 4 = 20`, `f(3) = 9`, `1 + 0 = 1`.
 # Both operands and the result are concrete literals joined by an arithmetic
@@ -330,11 +338,21 @@ def _table_examples(text: str) -> List[Dict]:
             i += 1
             continue
         header = [c.strip() for c in line.strip().strip("|").split("|")]
-        low = [h.lower() for h in header]
+        # Hardware signal identifiers often use underscores as word
+        # separators. In diagnostic tables "actual"/"observed" describe the
+        # broken implementation, not a requirement for the repaired output.
+        # Preserve unqualified output columns and the complete original row
+        # as evidence; do not derive any expected value from observations.
+        low = [h.lower().replace("_", " ") for h in header]
+        observed = [bool(re.search(r"\b(actual|observed|measured|wrong|incorrect)\b", h))
+                    for h in low]
+        expected = [bool(re.search(r"\b(expected|desired)\b", h)) for h in low]
         in_cols = [j for j, h in enumerate(low)
-                   if re.search(r"\b(in|input|inputs|stimulus|operand|a|b|x)\b", h)]
+                   if not expected[j] and not observed[j]
+                   and re.search(r"\b(in|input|inputs|stimulus|operand|a|b|x)\b", h)]
         out_cols = [j for j, h in enumerate(low)
-                    if re.search(r"\b(out|output|outputs|result|expected|y|sum)\b", h)]
+                    if not observed[j] and (expected[j] or
+                    re.search(r"\b(out|output|outputs|result|y|sum)\b", h))]
         # need a separator row of dashes next, and at least one in + one out col
         if (in_cols and out_cols and i + 1 < len(lines)
                 and re.fullmatch(r"[\s|:\-]+", lines[i + 1].strip())):
@@ -438,7 +456,14 @@ def extract(prompt_text: str) -> List[Dict]:
             continue
         _add_we([m.group(1)], [m.group(2)],
                 _line_of(prompt_text, m.start()), source="inline_arrow")
-    for m in _WORDED_IO_RE.finditer(prompt_text):
+    # A selector is an HDL address/bit position, not a scalar example
+    # stimulus or expected output. Mask only bracket expressions attached to
+    # an identifier in this prose scan; keep width/list data and any actual
+    # assigned value outside the select, and preserve exact evidence offsets.
+    worded_text = re.sub(
+        r"(?<=[A-Za-z0-9_$])\[[A-Za-z0-9_$' +*/%:&|^~<>()\t-]+\]",
+        lambda match: " " * len(match[0]), prompt_text)
+    for m in _WORDED_IO_RE.finditer(worded_text):
         _add_we([m.group(1)], [m.group(2)],
                 _line_of(prompt_text, m.start()), source="worded_io")
     for m in _ARITH_EXAMPLE_RE.finditer(prompt_text):
