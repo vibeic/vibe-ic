@@ -268,6 +268,142 @@ _PARAM_ASSIGN = re.compile(
     r'(?:\[[^\]]*\]\s*)?'
     r'([A-Za-z_]\w*)\s*=\s*([^,;)\n]+)')
 
+# A bounded exact subset of Verilog parameter ternaries: comparison of two
+# nonnegative, unsized decimal integers or untyped parameter names; both
+# alternatives also atoms. Retain UNKNOWN for sizing/sign/four-state or
+# unsupported grammar, instead of treating a Python conditional as HDL.
+_PARAM_HEAD = re.compile(
+    r'\b(?:parameter|localparam)\b\s*'
+    r'(?P<decl>(?:\b(?:signed|unsigned|integer|int|time|logic|reg|bit|byte)\b\s*)*'
+    r'(?:\[[^\]]*\]\s*)?)'
+    r'(?P<name>[A-Za-z_]\w*)\s*=\s*')
+_PARAM_ATOM = r"(?:[0-9][0-9_]*|[A-Za-z_]\w*)"
+_PARAM_TERNARY = re.compile(
+    r"\s*\(?\s*(?P<left>"+_PARAM_ATOM+r")\s*(?P<op>>=|<=|==|!=|>|<)"
+    r"\s*(?P<right>"+_PARAM_ATOM+r")\s*\)?\s*\?\s*"
+    r"(?P<yes>"+_PARAM_ATOM+r")\s*:\s*(?P<no>"+_PARAM_ATOM+r")\s*")
+_PARAM_COMPARE = {">":operator.gt,"<":operator.lt,">=":operator.ge,
+                  "<=":operator.le,"==":operator.eq,"!=":operator.ne}
+
+
+def _owning_parameter_segments(text: str) -> tuple:
+    """Own only a balanced ANSI parameter-port list (no newline delimiter).
+
+    The legacy arithmetic extractor scans wider regions. Never use those
+    values as proof inputs for new ternary defaults: a localparam in an
+    unrelated generate scope or comma continuation can shadow them.
+    """
+    clean=_mask_comments_len(text)
+    start=re.match(r"\s*(?:module\s+[A-Za-z_]\w*\s*)?#\s*\(",clean)
+    if not start:
+        return [],False
+    begin=start.end()
+    items=[]
+    piece=begin
+    stack=[]
+    closing={"(":")","[":"]","{":"}"}
+    end=None
+    for pos in range(begin,len(clean)):
+        c=clean[pos]
+        if c in closing:
+            stack.append(closing[c])
+        elif c in ")]}":
+            if stack:
+                if c!=stack.pop():return [],False
+            elif c==")":
+                items.append(clean[piece:pos].strip())
+                end=pos+1
+                break
+            else:return [],False
+        elif c=="," and not stack:
+            items.append(clean[piece:pos].strip())
+            piece=pos+1
+    if end is None:return [],False
+    # A directive or string can invalidate lexical ownership. Extra parameter
+    # declarations outside this header are not safe inputs to this proof;
+    # retain old arithmetic-only behavior, but refuse new ternary resolution.
+    complete=not re.search(r'[`"\\]',clean) and not re.search(
+        r"\b(?:parameter|localparam)\b",clean[end:])
+    return items,complete
+
+
+def _owned_ternary_source(text: str, expected: str, *, spec: bool=False) -> bool:
+    """Admit new declared-default proof only from the entire owned source.
+
+    A sliced header alone cannot see defparam, inactive preprocessor branches,
+    or duplicate module declarations outside the slice. Markdown specs must
+    supply one identifiable Verilog code fence (or raw module source); do not
+    mistake prose-quoted names for preprocessor authority.
+    """
+    if not isinstance(text,str) or not expected:
+        return False
+    full=_mask_comments_len(text)
+    headers=re.findall(r"\bmodule\s+([A-Za-z_]\w*)\s*(?=#\s*\(|\()",full)
+    if headers != [expected]:
+        return False
+    if re.search(r"\bdefparam\b",full):
+        return False
+    if spec:
+        # Any actual preprocessor directive in the source corpus prevents
+        # identifying the selected module/parameter values statically.
+        if re.search(r"`(?:ifdef|ifndef|elsif|else|endif|define|undef|include|"
+                     r"celldefine|endcelldefine|resetall|default_nettype|timescale)\b",full):
+            return False
+        blocks=re.findall(r"(?ms)^[ \t]*```[^\n]*\n(.*?)(?:^[ \t]*```[ \t]*$|\Z)",full)
+        matches=[b for b in blocks if re.search(r"\bmodule\s+"+re.escape(expected)+
+                                             r"\s*(?=#\s*\(|\()",b)]
+        if len(matches)==1:
+            subject=matches[0]
+        elif not blocks and re.match(r"\s*module\b",full):
+            subject=full
+        else:
+            return False
+    else:
+        subject=full
+    if re.search(r'[`"\\]|\bdefparam\b',subject):
+        return False
+    if re.findall(r"\bmodule\s+([A-Za-z_]\w*)\b",subject)!=[expected]:
+        return False
+    if not re.fullmatch(r"\s*module\s+"+re.escape(expected)+
+                        r"\b[\s\S]*?\bendmodule(?:\s*:\s*"+
+                        re.escape(expected)+r")?\s*",subject):
+        return False
+    # Also check complete body scope before the caller slices its port region.
+    _,complete=_owning_parameter_segments(subject)
+    return complete
+
+
+def _bounded_decimal_atom(token: str) -> Optional[int]:
+    """Reject oversized unsized decimal atoms before converting to int."""
+    if not re.fullmatch(r"[0-9][0-9_]*",token):
+        return None
+    digits=token.replace("_","").lstrip("0") or "0"
+    if len(digits)>10:
+        return None
+    value=int(digits)
+    return value if value<=0x7fffffff else None
+
+
+def _bounded_ternary_default(expr: str, safe: Dict[str,int]) -> Optional[int]:
+    """Resolve only explicit, fully bound nonnegative signed-32bit atoms."""
+    m=_PARAM_TERNARY.fullmatch(expr or "")
+    if not m:
+        return None
+    predicate=expr.split("?",1)[0].strip()
+    if predicate.startswith("(")!=predicate.endswith(")"):
+        return None
+    def atom(token):
+        if re.fullmatch(r"[0-9][0-9_]*",token):
+            v=_bounded_decimal_atom(token)
+        else:
+            v=safe.get(token)
+        return v if isinstance(v,int) and 0<=v<=0x7fffffff else None
+    operands=[atom(m[k]) for k in ("left","right","yes","no")]
+    if any(v is None for v in operands):return None
+    left,right,yes,no=operands
+    return yes if _PARAM_COMPARE[m["op"]](left,right) else no
+
+
 _SAFE_BINOPS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
     ast.Div: operator.floordiv, ast.FloorDiv: operator.floordiv,
@@ -376,26 +512,111 @@ def declared_parametric_range(symbolic, parameters, module_owner):
     return '[' + text + ']' if used else None
 
 
-def _parse_module_params(text: str) -> Dict[str, int]:
-    """Resolve `parameter`/`localparam NAME = <expr>` to concrete ints, to a
-    fixpoint so a later param can reference an earlier one. Sized-literal /
-    unresolvable params are simply left out."""
+class _ParameterDefaults(dict):
+    """Legacy mapping plus provenance of newly proven ternary defaults."""
+    def __init__(self,values,ternary_names,header_atoms):
+        super().__init__(values)
+        self.ternary_names=frozenset(ternary_names)
+        self.header_atoms=dict(header_atoms)
+
+
+def _bounded_packed_expr(expr: str, atoms: Dict[str,int]) -> Optional[int]:
+    """Evaluate the narrow exact subset of packed bounds over ternary defaults.
+
+    Only nonnegative decimal atoms and addition, subtraction, multiplication
+    with every intermediate representable as signed 32-bit are admitted.
+    Legacy Python division, shifts, bit operations and arbitrary calls cannot
+    consume newly proven values: their Verilog sizing/rounding semantics may
+    differ, even if the ternary default itself was correctly resolved.
+    """
+    source=expr.strip()
+    try:
+        node=ast.parse(source,mode="eval").body
+    except (SyntaxError,ValueError,OverflowError):
+        return None
+    def evaluate(n):
+        if isinstance(n,ast.Constant):
+            v=n.value
+            if (not isinstance(v,int) or isinstance(v,bool) or not re.fullmatch(
+                    r"[0-9][0-9_]*",ast.get_source_segment(source,n) or "")):
+                return None
+        elif isinstance(n,ast.Name):
+            v=atoms.get(n.id)
+        elif isinstance(n,ast.BinOp) and type(n.op) in {ast.Add,ast.Sub,ast.Mult}:
+            a,b=evaluate(n.left),evaluate(n.right)
+            if a is None or b is None:return None
+            v=_SAFE_BINOPS[type(n.op)](a,b)
+        else:
+            return None
+        return v if isinstance(v,int) and 0<=v<=0x7fffffff else None
+    return evaluate(node)
+
+
+def _parse_module_params(text: str, *, allow_new_ternary: bool=False) -> Dict[str, int]:
+    """Resolve declared defaults, preserving UNKNOWN for unsupported forms.
+
+    Legacy arithmetic behavior is unchanged. A new ternary proof uses only
+    complete, explicitly owned ANSI header declaration atoms, never values
+    harvested from body scopes or truncated lines.
+    """
     raw: Dict[str, str] = {}
     for m in _PARAM_ASSIGN.finditer(text):
         raw.setdefault(m.group(1), m.group(2).strip())
-    resolved: Dict[str, int] = {}
-    for _ in range(len(raw) + 1):
-        progressed = False
-        for name, expr in raw.items():
-            if name in resolved:
-                continue
-            v = _safe_eval_int(expr, resolved)
+    segments,complete=_owning_parameter_segments(text)
+    complete=complete and allow_new_ternary
+    exact={}
+    for segment in segments:
+        match=_PARAM_HEAD.match(segment)
+        if not match:
+            # Grouped continuation or unsupported declaration, no new proof.
+            complete=False
+            continue
+        name=match["name"]
+        if name in exact:
+            complete=False
+        expr=segment[match.end():].strip()
+        exact[name]=(expr,not match["decl"].strip())
+        if "?" in expr:
+            # Do not fall back to the old truncated RHS even on a refusal.
+            raw.pop(name,None)
+    proven: Dict[str,int] = {}
+    safe: Dict[str,int] = {}
+    if complete:
+        for name,(expr,untyped) in exact.items():
+            if not untyped:
+                complete=False
+                break
+            if re.fullmatch(r"[0-9][0-9_]*",expr):
+                v=_bounded_decimal_atom(expr)
+                if v is None:
+                    complete=False
+                    break
+                safe[name]=v
+            elif "?" in expr:
+                v=_bounded_ternary_default(expr,safe)
+                if v is None:
+                    complete=False
+                    break
+                safe[name]=v
+                proven[name]=v
+            else:
+                complete=False
+                break
+    # A derived port width may combine a newly proven ternary with any other
+    # header parameter. Do not mix the width proof with legacy arithmetic
+    # values from unsupported, truncated, typed or otherwise uncertain RHSs.
+    if not complete:proven.clear()
+    resolved: Dict[str,int] = dict(proven)
+    for _ in range(len(raw)+1):
+        progressed=False
+        for name,expr in raw.items():
+            if name in resolved:continue
+            v=_safe_eval_int(expr,resolved)
             if v is not None:
-                resolved[name] = v
-                progressed = True
-        if not progressed:
-            break
-    return resolved
+                resolved[name]=v
+                progressed=True
+        if not progressed:break
+    return _ParameterDefaults(resolved,proven,safe if complete else {})
 
 
 def _resolve_bracket_width(bracket: str, params: Dict[str, int]) -> int:
@@ -412,11 +633,18 @@ def _resolve_bracket_width(bracket: str, params: Dict[str, int]) -> int:
     if inner.count(':') != 1:
         return WIDTH_UNKNOWN
     hi_s, lo_s = inner.split(':', 1)
-    hi = _safe_eval_int(hi_s, params)
-    lo = _safe_eval_int(lo_s, params)
+    ternary_owned=bool(getattr(params,"ternary_names",frozenset()) &
+                       set(re.findall(r"[A-Za-z_]\w*",inner)))
+    if ternary_owned:
+        hi=_bounded_packed_expr(hi_s,params.header_atoms)
+        lo=_bounded_packed_expr(lo_s,params.header_atoms)
+    else:
+        hi=_safe_eval_int(hi_s,params)
+        lo=_safe_eval_int(lo_s,params)
     if hi is None or lo is None:
         return WIDTH_UNKNOWN
-    return abs(hi - lo) + 1
+    width=abs(hi-lo)+1
+    return WIDTH_UNKNOWN if ternary_owned and width>0x7fffffff else width
 
 
 # function/task argument declarations use the same input/output keywords as module
@@ -432,7 +660,8 @@ def _strip_subprograms(text: str) -> str:
 
 
 def parse_verilog_ports(text: str,
-                        params: Optional[Dict[str, int]] = None) -> List[Port]:
+                        params: Optional[Dict[str, int]] = None, *,
+                        allow_new_ternary: bool=False) -> List[Port]:
     """Parse Verilog `input/output/inout [msb:lsb] a, b` declarations.
 
     A NON-literal packed dimension (`[WB_AW-1:0]`) is resolved against ``params``
@@ -441,7 +670,7 @@ def parse_verilog_ports(text: str,
     parameters parsed from ``text`` itself, so any caller that passes a full
     module / region gets parameter-aware widths with no signature change."""
     if params is None:
-        params = _parse_module_params(text)
+        params = _parse_module_params(text,allow_new_ternary=allow_new_ternary)
     ports: List[Port] = []
     for m in _PORT_DECL.finditer(text):
         direction = m.group(1)
@@ -519,7 +748,19 @@ def _parse_rtl_ports(src: str, top: Optional[str]) -> Tuple[str, List[Port]]:
     region = strip_comments(region)
     # Ignore input/output declarations inside function/task bodies (not module ports).
     region = _strip_subprograms(region)
-    return name, parse_verilog_ports(region)
+    # Keep the legacy raw selection, but a new proof may never use a
+    # different span than the authoritative comment-masked source selects.
+    # In particular, a commented fake module/endmodule must not donate a
+    # default while the ownership check was looking at the real module.
+    masked=_mask_comments_len(src)
+    masked_modules=list(re.finditer(r"\bmodule\s+(\w+)\b",masked))
+    masked_end=re.search(r"\bendmodule\b",masked[chosen.end():])
+    same_span=(len(masked_modules)==1
+               and masked_modules[0].span()==chosen.span()
+               and nxt is not None and masked_end is not None
+               and nxt.span()==masked_end.span())
+    return name, parse_verilog_ports(region,allow_new_ternary=(
+        same_span and (top is None or top==name) and _owned_ternary_source(src,name)))
 
 
 # ---------------------------------------------------------------------------
@@ -1979,7 +2220,14 @@ def extract_spec_contract(text: str, is_json: bool = False,
     if not ports:
         region = _module_port_region(clean)
         if region is not None:                      # ANSI markdown module header
-            ports = parse_verilog_ports(region)
+            header_name=re.search(r"\bmodule\s+([A-Za-z_]\w*)",region)
+            masked_region=_module_port_region(_mask_comments_len(text))
+            # Compare tokens, not concatenated whitespace: an intervening
+            # comment may separate distinct identifiers/operators.
+            tokens=lambda x: re.findall(r"[A-Za-z_]\w*|[0-9][0-9_]*|\S",x or "")
+            same_region=bool(masked_region and tokens(region)==tokens(masked_region))
+            ports = parse_verilog_ports(region,allow_new_ternary=bool(
+                same_region and header_name and _owned_ternary_source(text,header_name[1],spec=True)))
             source = 'verilog'
         else:
             # Datasheet PIN-CONFIGURATION / interface TABLE (parsed from the raw
