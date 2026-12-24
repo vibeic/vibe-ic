@@ -933,12 +933,19 @@ _PROSE_HINTS = (
     # population, so the alternative is admitted on its own evidence.
     ("debug", re.compile(
         r"\b(bugs?|buggy|fix(es|ed)?\s+the\s+\w+|incorrect(ly)?|"
-        r"does\s?n[o']t\s+work|failing|regression)\b", re.I)),
+        r"does\s?n[o']t\s+work|failing|regression"
+        # An explicit lint review that requests repair is a transform, not
+        # an optimization or a review-only request. Keep the same-clause
+        # action requirement, including an optional named artifact.
+        r"|(?:perform|conduct)\s+(?:an?\s+)?[*]{0,2}lint(?:\s+code)?"
+        r"\s+review[*]{0,2}(?:\s+on\s+[^,.;\n]+)?\s*,?\s*"
+        r"(?:addressing|fixing|correcting|resolving|to\s+(?:fix|correct|resolve)))\b", re.I)),
     # Optimization verbs need an object. A request to make a circuit smaller
     # is distinct from a comparison saying an output equals the smaller operand.
     # Do not route the latter as an optimization task.
     ("optimization", re.compile(
         r"\b(optimi[sz]e"
+        r"|(?:perform|conduct)\s+(?:an?\s+)?[*]{0,2}(?:area|power|timing|performance|latency|resource)\s+optimi[sz]ation"
         r"|reduce\s+(?:the\s+)?(area|cells?|wires?|power)"
         r"|fewer\s+(cells?|wires?)"
         r"|smaller\s+(area|footprint|design|netlist|module|implementation"
@@ -948,9 +955,9 @@ _PROSE_HINTS = (
         r"|lint\s+clean)\b", re.I)),
     ("completion", re.compile(
         r"\b((?:complete|finish)\s+(?:the|this)\s+"
-        r"(?:(?:following|given|provided|partial|incomplete|missing|"
-        r"systemverilog|verilog|sv)\s+)*"
-        r"(?:code|rtl|module|implementation|function|task|stub|todo|logic)"
+        r"(?:(?:following|given|provided|partial|partially\s+written|parameteri[sz]ed|incomplete|missing|"
+        r"system\s*verilog|verilog|sv|[*]{0,2}`[A-Za-z_][A-Za-z0-9_$]*`[*]{0,2}|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_$]+)\s+)*"
+        r"(?:code|rtl|module|implementation|function|task|stub|todo|logic|design)"
         r"|fill\s+in(?:\s+the)?\s+(?:missing\s+)?"
         r"(?:code|rtl|module|implementation|function|task|stub|todo|logic)"
         r"|implement\s+the\s+missing\s+"
