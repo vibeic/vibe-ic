@@ -465,6 +465,18 @@ _LATENCY_RE = re.compile(
     r"|\blatency\s+of\s+(\d+)\s*[- ]?(?:clock\s+)?cycle(?:s)?\b"
     r"|\bregistered\b|\bone[- ]clock[- ]cycle\b|\bsingle[- ]cycle\b",
     re.I)
+_PHASE = r"\b\d+\s*[- ]?(?:clock\s+)?cycles?\s+of\s+[A-Za-z_]\w*"
+_PHASE_LIST_RE = re.compile(
+    _PHASE + r"(?:\s*(?:,\s*(?:and\s+)?|\band\s+)" + _PHASE + r")+", re.I)
+_PERIOD_LEAD_RE = re.compile(
+    r"\b(?:period\s*(?:(?:of|is)\s*|[:=]\s*)?|cycles?\s+through\s+"
+    r"|count(?:s|ed|ing)?\s+from\s+(?:the\s+)?\d+\s*[-\u2013]\s*)$", re.I)
+# Words that make a cycle count an output delay; a wrapped line does not end
+# the sentence.
+_OUTPUT_DELAY_RE = re.compile(
+    r"\b(?:after|before|later|until|within|wait\w*|valid\w*|delay\w*|"
+    r"\w*outputs?|dout|results?|respon\w+|appears?|ready|done)\b", re.I)
+_SENTENCE_END_RE = re.compile(r"[.;](?=\s|$)|\n[ \t]*\n")
 
 
 def _reset_context(text: str) -> str:
@@ -1450,7 +1462,23 @@ def _mention_present_unnegated(text: str, keyword_re: str,
     return False
 
 
-def _has_reset(text: str) -> bool:
+_ROLLOVER_RE = re.compile(
+    r"(\b(?:when|if|once)\s+(?:the\s+)?(?P<counter>[A-Za-z_]\w*)\s+reaches?\b"
+    r"(?:(?!\b(?:or|and|while|unless)\b)[^.;,\n])+,\s*(?:the\s+)?(?P=counter)\s+(?:is\s+)?)"
+    r"reset(?=\s+to\b)", re.I)
+_RESET_QUALIFIER_RE = re.compile(r"\basync|\bactive[- ](?:low|high)\b", re.I)
+
+
+def _has_reset(text: str, spec_text: Optional[str] = None) -> bool:
+    # "When count reaches 9, count is reset to 0" is a rollover of the counter,
+    # not a reset input. Read the verb so only when nothing else in the whole
+    # specification names or describes a reset port.
+    masked = _ROLLOVER_RE.sub(r"\1cleared", text)
+    if masked != text:
+        whole = _ROLLOVER_RE.sub(r"\1cleared", text if spec_text is None else spec_text)
+        if not (_RESET_QUALIFIER_RE.search(whole) or any(
+                _is_reset_port_name(n) for n in re.findall(r"[A-Za-z_]\w*", whole))):
+            text = masked
     # #743: only an UN-negated reset mention derives the reset requirement.
     return _mention_present_unnegated(text, r"\breset\b|\brst\b|\bpor\b")
 
@@ -1530,13 +1558,26 @@ def _detect_latency(text: str) -> Optional[str]:
     # explicit absence, not a "keep looking". (#758)
     if lat is False:
         return None
-    m = _LATENCY_RE.search(text)
-    if m:
+    phases = [m.span() for m in _PHASE_LIST_RE.finditer(text)]
+    fallback = None
+    for m in _LATENCY_RE.finditer(text):
         n = m.group(1) or m.group(2)
-        if n:
+        if not n:
+            return "registered latency"
+        # A recurring period, a count range or a list of phase durations is
+        # not an output delay, unless its sentence speaks of one.
+        ends = list(_SENTENCE_END_RE.finditer(text, 0, m.start()))
+        start = ends[-1].end() if ends else 0
+        stop = _SENTENCE_END_RE.search(text, m.end())
+        sentence = text[start:stop.start() if stop else len(text)]
+        other = (_PERIOD_LEAD_RE.search(text[start:m.start()])
+                 or any(lo <= m.start() < hi for lo, hi in phases))
+        if (not other or _OUTPUT_DELAY_RE.search(sentence)
+                or "latency" in m.group(0).lower()):
             return f"{n}-cycle latency"
-        return "registered latency"
-    return None
+        if "latency" in sentence.lower():
+            fallback = fallback or f"{n}-cycle latency"
+    return fallback
 
 
 # ---------------------------------------------------------------------------
@@ -1892,7 +1933,7 @@ def extract_checklist(spec_text: str) -> List[ChecklistItem]:
             kind="initial_state", requirement="initial state before operation: " + clause,
             evidence=clause))
         reset_text = reset_text.replace(clause, "")
-    if _has_reset(reset_text):
+    if _has_reset(reset_text, spec_text):
         mode, polarity = _detect_reset_mode_polarity(reset_text)
         qual = " ".join(x for x in (polarity, mode) if x) or "reset"
         items.append(ChecklistItem(
