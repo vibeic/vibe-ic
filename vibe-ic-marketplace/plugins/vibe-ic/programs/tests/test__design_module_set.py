@@ -125,3 +125,26 @@ def test_no_declaration_is_its_own_verdict():
         r = dms.reconcile_declared_top(declared, {"a"})
         assert r["verdict"] == dms.NO_DECLARATION
         assert r["declared"] is None
+
+
+def test_inline_multiple_modules_and_hierarchy():
+    text = ("module leaf(input a, output z); assign z=a; endmodule "
+            "module root(input a, output z); leaf u_leaf(a,z); endmodule")
+    assert dms.module_names_in_text(text) == {"leaf", "root"}
+    bodies = dms.module_bodies_in_text(text)
+    assert set(bodies) == {"leaf", "root"}
+    assert dms.instantiation_roots(bodies) == {"root"}
+
+
+def test_inline_comments_strings_and_prefixes_do_not_invent_modules():
+    text = ('module actual; initial $display("module ghost; endmodule"); '
+            'wire somemodule; wire \\module ; /* module phantom; endmodule */ '
+            'endmodule // module hidden;\n'
+            'module other; endmodule')
+    assert dms.module_names_in_text(text) == {"actual", "other"}
+    assert set(dms.module_bodies_in_text(text)) == {"actual", "other"}
+
+
+def test_inline_truncated_module_still_counted():
+    assert dms.module_names_in_text("module leaf; endmodule module root;") == {"leaf", "root"}
+    assert set(dms.module_bodies_in_text("module leaf; endmodule module root;")) == {"leaf"}

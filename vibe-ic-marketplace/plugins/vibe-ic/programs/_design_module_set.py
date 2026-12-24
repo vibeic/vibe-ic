@@ -85,9 +85,20 @@ _MAX_SOURCE_BYTES = 32 * 1024 * 1024
 
 _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_MODULE_DECL_RE = re.compile(r"(?m)^[ \t]*module\s+([A-Za-z_]\w*)")
-_MODULE_BLOCK_RE = re.compile(
-    r"(?ms)^[ \t]*module\s+([A-Za-z_]\w*)\b(.*?)^[ \t]*endmodule\b")
+# Module keywords are lexical tokens, not start-of-line declarations.
+# Mask comments, strings and escaped identifiers before matching simple
+# identifiers; this also prevents diagnostic strings from inventing modules.
+_NON_CODE_RE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\\\S+', re.DOTALL)
+_MODULE_DECL = r"(?<![\w$`\\])module\s+([A-Za-z_]\w*)\b"
+_MODULE_END = r"(?<![\w$`\\])endmodule\b"
+_MODULE_DECL_RE = re.compile(_MODULE_DECL)
+_MODULE_BLOCK_RE = re.compile(_MODULE_DECL + r"(.*?)" + _MODULE_END, re.DOTALL)
+
+
+def _module_scan_text(text: str) -> str:
+    """Mask non-code lexical constructs, retaining whitespace boundaries."""
+    return _NON_CODE_RE.sub(lambda m: "".join("\n" if c == "\n" else " "
+                                             for c in m.group()), text)
 
 
 def strip_comments(text: str) -> str:
@@ -104,11 +115,11 @@ def strip_comments(text: str) -> str:
 def module_names_in_text(text: str) -> Set[str]:
     """Module names declared in ``text`` (comments ignored).
 
-    Both the line-anchored declaration and the full ``module``..``endmodule``
+    Both the lexical declaration and the full ``module``..``endmodule``
     block are counted, so a source whose final ``endmodule`` is missing still
     contributes its name — widening the set is always the safe direction.
     """
-    clean = strip_comments(text)
+    clean = _module_scan_text(text)
     names = set(_MODULE_DECL_RE.findall(clean))
     names |= {m.group(1) for m in _MODULE_BLOCK_RE.finditer(clean)}
     return names
@@ -116,7 +127,7 @@ def module_names_in_text(text: str) -> Set[str]:
 
 def module_bodies_in_text(text: str) -> Dict[str, str]:
     """``{module_name: body}`` for every complete block in ``text``."""
-    clean = strip_comments(text)
+    clean = _module_scan_text(text)
     return {m.group(1): m.group(2) for m in _MODULE_BLOCK_RE.finditer(clean)}
 
 
