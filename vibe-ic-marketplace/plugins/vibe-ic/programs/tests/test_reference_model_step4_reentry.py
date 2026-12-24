@@ -201,3 +201,100 @@ def test_backup_task_stays_unchanged_before_step4(tmp_path, exit_step):
 def test_backup_task_without_a_fixed_top_says_which_directory_is_open(tmp_path):
     handoff = _backup_task(tmp_path, "4", required_top=None)["reference_model_handoff"]
     assert "/sim_professional/<top_module>/" in handoff["artifact_path"]
+
+SIM_UNMEASURED = {"failed_required": [], "unmeasured_required": ["sim"],
+                  "in_scope": {"sim": "NOT_MEASURED"}, "eligibility": "NOT_MEASURED"}
+
+def _bound_neutral_handoff(tmp_path, *, make_out=False):
+    project = tmp_path / "proj"
+    rtl = project / "phase2/stage1/rtl/neutral.v"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("module neutral(input a, output y); assign y=a; endmodule\n")
+    prompt = project / "input/phase1_prompt.md"
+    prompt.parent.mkdir()
+    prompt.write_text("A source-only neutral identity circuit.")
+    started = 1
+    out = project / "phase2/stage1/sim_professional/neutral"
+    if make_out:
+        out.mkdir(parents=True)
+    report = project / bd._PROFESSIONAL_TB_REPORT
+    report.parent.mkdir(parents=True)
+    data = {"status":"INCOMPLETE", "out_dir": str(out),
+            "reference_model_tier":"hook_unfilled",
+            "reference_model_handoff":tb.reference_model_handoff(out)}
+    report.write_text(json.dumps(data))
+    from flow_engine_evidence import rtl_inputs
+    def bind():
+        row = {"name":"functional_simulation_and_coverage","status":"NOT_MEASURED",
+               "gate_evidence":{"rtl":rtl_inputs(project),
+               "reports":{report.relative_to(project).as_posix():_sha(report.read_text())}}}
+        window=project/"reports/flow_engine.json"
+        window.write_text(json.dumps({"selected_names":[row["name"]],"selected":1,"run":1,"steps":[row]}))
+        return {"project":str(project),"started_ns":started,
+                "native_gate_evidence":bd._native_gate_evidence(project,started)}
+    return project, out, report, bind, _sha(prompt.read_text()), _sha(rtl.read_text())
+
+@pytest.mark.parametrize("gate_name", ["sim", "functional_simulation_and_coverage"])
+def test_unmeasured_missing_producer_dir_is_a_real_handoff(tmp_path, monkeypatch, gate_name):
+    monkeypatch.setattr(bd, "_required_gate_ledger", lambda _result: {**SIM_UNMEASURED, "unmeasured_required":[gate_name]})
+    project,out,report,bind,prompt_sha,rtl_sha=_bound_neutral_handoff(tmp_path)
+    inv=bind()
+    state=bd._reference_model_state(project,inv,prompt_sha,rtl_sha)
+    assert bd._reference_model_task_fields(state)["reference_model_handoff"]["artifact_path"]==str(out/"expert_reference_tb.py")
+    assert bd._reference_model_reentry_reason(project,{},verified_state=state) is None
+    out.mkdir(parents=True)
+    (out/"expert_reference_tb.py").write_text(MODEL)
+    state=bd._reference_model_state(project,inv,prompt_sha,rtl_sha)
+    assert not bd._reference_model_task_fields(state)
+    assert _sha(MODEL) in bd._reference_model_reentry_reason(project,{},verified_state=state)
+
+@pytest.mark.parametrize("mutant",["wrong-path","wrong-schema","wrong-skill","wrong-tier","wrong-top","changed-report","wrong-invocation","wrong-prompt","wrong-rtl","symlink-parent"])
+def test_wait_requires_bound_actual_producer_record(tmp_path, mutant):
+    project,out,report,bind,prompt_sha,rtl_sha=_bound_neutral_handoff(tmp_path)
+    data=json.loads(report.read_text())
+    if mutant=="wrong-path": data["reference_model_handoff"]["artifact_path"]=str(tmp_path/"expert_reference_tb.py")
+    if mutant=="wrong-schema": data["reference_model_handoff"]["schema"]="unknown"
+    if mutant=="wrong-skill": data["reference_model_handoff"]["fallback_skill"]="other"
+    if mutant=="wrong-tier": data["reference_model_tier"]="expert_filled"
+    if mutant=="wrong-top":
+        other=out.with_name("other")
+        data["out_dir"]=str(other);data["reference_model_handoff"]=tb.reference_model_handoff(other)
+    if mutant=="symlink-parent":
+        target=tmp_path/"outside";target.mkdir()
+        out.parent.parent.mkdir(parents=True,exist_ok=True)
+        out.parent.symlink_to(target, target_is_directory=True)
+    report.write_text(json.dumps(data))
+    inv=bind()
+    if mutant=="changed-report":report.write_text(report.read_text()+" ")
+    if mutant=="wrong-invocation":inv["native_gate_evidence"]["window_sha256"]="0"*64
+    if mutant=="wrong-prompt":prompt_sha="0"*64
+    if mutant=="wrong-rtl":rtl_sha="0"*64
+    assert bd._reference_model_state(project,inv,prompt_sha,rtl_sha) is None
+
+def test_fifo_or_link_is_not_loaded_as_a_model(tmp_path):
+    import os
+    project,out,report,bind,prompt_sha,rtl_sha=_bound_neutral_handoff(tmp_path,make_out=True)
+    model=out/"expert_reference_tb.py"
+    os.mkfifo(model)
+    assert tb.reference_model_identity(out) is None
+    state=bd._reference_model_state(project,bind(),prompt_sha,rtl_sha)
+    assert state is not None and state["current_model_sha256"] is None
+    model.unlink()
+    real=tmp_path/"external.py";real.write_text(MODEL);model.symlink_to(real)
+    assert tb.reference_model_identity(out) is None
+
+def test_invalid_model_still_waits_without_passing_gate(tmp_path):
+    project,out,report,bind,prompt_sha,rtl_sha=_bound_neutral_handoff(tmp_path,make_out=True)
+    (out/"expert_reference_tb.py").write_text("raise ValueError('not a reference')")
+    state=bd._reference_model_state(project,bind(),prompt_sha,rtl_sha)
+    assert bd._reference_model_task_fields(state)
+
+def test_cyclic_source_or_artifact_symlink_fails_closed(tmp_path):
+    project,out,report,bind,prompt_sha,rtl_sha=_bound_neutral_handoff(tmp_path,make_out=True)
+    model=out/"expert_reference_tb.py"
+    model.symlink_to(model.name)
+    assert tb.reference_model_identity(out) is None
+    assert bd._reference_model_state(project,bind(),prompt_sha,rtl_sha) is None
+    loop=tmp_path/"loop"
+    loop.symlink_to(loop.name,target_is_directory=True)
+    assert bd._reference_model_state(loop,{},prompt_sha,rtl_sha) is None
