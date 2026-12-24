@@ -126,8 +126,16 @@ with `prompt_sha256`, `module`, exact original `header` and `header_sha256`.
 The candidate must preserve the header's significant tokens; only whitespace
 and comments may vary. The same binding survives native repair replay. This
 narrow structural exception does not allow a functional-only repair to omit its
-source contract. Embedded bodies, multiple modules, unsupported source context,
-incomplete extraction and malformed public manifests never become text-only.
+header contract. Embedded bodies, multiple modules, unsupported source context
+and incomplete extraction never become text-only.
+
+When no file was supplied and the prompt quotes RTL beyond such a header, on any
+nature and route, there is no file for a source contract to compare. The repair
+then carries no `repair_contract`. Keep the RTL that the prompt quotes, and quote
+in the repair `rationale` each statement of it that the repair changes or drops,
+with the reason. The failing test, the native gates and a fresh AI review still
+decide. A supplied file, a malformed public manifest, or a debug, modification or
+optimization task whose prompt quotes no module keeps the source contract.
 
 A functional rejection on a header-only input may use the distinct repair
 wrapper `vibeic.prompt_header_completion.v1`. It binds `prompt_sha256`,
@@ -138,8 +146,8 @@ same attributed `author` and `oracle_accessed: false`, plus an exact relative
 ordinary native gates, the immutable functional challenge and fresh hash-bound
 AI review remain mandatory. Header fidelity alone is not functional PASS.
 An active structural contract must keep its original structural wrapper and
-cannot be replaced by HeaderCompletion. Supplied bodies, multiple/ambiguous
-modules and unverified source authority retain their strict source obligations.
+cannot be replaced by HeaderCompletion. Supplied files and unverified source
+authority retain their strict source obligations.
 
 Every candidate therefore has two required checks: deterministic product gates
 and semantic AI review. `program_first_ai_acceptance.json` must be `COMPLETE`
