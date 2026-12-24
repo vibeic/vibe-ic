@@ -180,7 +180,9 @@ def test_the_worst_of_several_drivers_counts():
     (NETS.replace("RC\tJ3\tJ5", "RC\tJ6\tJ5"), SPEF, LIMITS, "not connected"),
     (NETS.replace("J5\t1000\t-2000", "J5\t1000\t-9000"), SPEF, LIMITS, "outside the routed metal"),
     (NETS.replace(DOWN, DOWN.replace("0.4", "0.0")), SPEF, LIMITS, "no average current limit"),
-    (NETS.replace("\n".join((M1, VIA, UP, DOWN, *RC)) + "\n", ""), SPEF, LIMITS, "no routed metal"),
+    (NETS.replace("\n".join((M1, VIA, UP, DOWN)) + "\n", ""), SPEF, LIMITS, "shapes were not read"),
+    (NETS.replace("\n".join((M1, VIA, UP, DOWN, *RC)) + "\n", "").replace("\tSIGNAL", "\tSIGNAL\t1"), SPEF, LIMITS,
+     "shapes were not read"),
     (NETS.replace("NET\t7\tn1\t0", "NET\t7\tn1\t1"), SPEF, LIMITS, "special wires"),
     (NETS.replace(f"CLOCK\tclk\t{PERIOD}\n", ""), SPEF, LIMITS, "no clock"),
     (NETS, SPEF, {"metal1": LIMITS["metal1"]}, "no average current limit"),
@@ -383,7 +385,7 @@ def _supplies(text, tmp_path):
 
 def test_each_io_pin_has_the_supply_of_its_own_rail(tmp_path):
     found = _supplies(IO_LIBRARY % "nom_voltage : 1.95;", tmp_path)
-    assert found["pad/OUT"] == found["pad/DM[2]"] == found["pad/BARE"] == 1.95 and found["pad/PAD"] == 5.5
+    assert found["pad/OUT"] == found["pad/DM[2]"] == 1.95 and found["pad/PAD"] == found["pad/BARE"] == 5.5
 
 
 def test_a_library_without_nom_voltage_uses_its_supply_map_and_one_without_both_has_no_supply(tmp_path):
@@ -411,3 +413,98 @@ def test_a_neighbour_couples_with_its_own_swing():
     # 51 fF move with this net, 6 fF of coupling with the neighbour.
     assert current({"n1": 2.0, "other": 5.5}) == pytest.approx((51e-15 * 2.0 + 6e-15 * 5.5) / PERIOD)
     assert current({"n1": 2.0, "third": 5.5}) == current({"n1": 2.0, "other": 5.5})  # unknown: the highest
+
+
+def test_a_pin_whose_stated_supply_has_no_value_has_no_supply(tmp_path):
+    # An analog pad library names the rail in lower case and has no voltage_map; its nom_voltage is not the pad's swing.
+    text = (IO_LIBRARY % "nom_voltage : 1.60;").replace('related_power_pin : "VDDIO"', 'related_power_pin : "vddio"')
+    found = _supplies("\n".join(line for line in text.splitlines() if "voltage_map" not in line), tmp_path)
+    assert "pad/PAD" not in found and "pad/OUT" not in found and found["pad/BARE"] == 1.60
+
+
+def test_a_net_never_swings_below_the_core_supply():
+    parsed, _ = em.read_nets(NETS.replace("drv/Z\t1\t0\t", "drv/Z\t1\t0\t\tsram/dout").replace(
+        "3e-15\t", "3e-15\t\tsram/din").replace("5e-15\t", "5e-15\t\tsram/din"))
+    assert em.net_swings(parsed, {"sram/dout": 1.8, "sram/din": 1.8}, 1.95) == {"n1": 1.95}
+
+
+def test_only_an_output_with_a_constant_function_and_no_enable_is_constant(tmp_path):
+    parser = pytest.importorskip("libparse").LibertyParser
+    path = tmp_path / "ties.lib"
+    path.write_text('''library ("ties") {
+  cell ("t") {
+    pin (HI) { direction : "output"; function : "1"; }
+    pin (LO) { direction : "output"; function : "0"; }
+    pin (EN) { direction : "output"; function : "1"; three_state : "!A"; }
+    pin (IO) { direction : "inout"; function : "1"; }
+    pin (Y) { direction : "output"; function : "A"; }
+    pin (A) { direction : "input"; }
+    pin (Q) { direction : "output"; }
+  }
+}
+''')
+    with path.open() as stream:
+        roles = em.pin_roles(parser(stream).ast)
+    assert roles == {"t/HI": "constant", "t/LO": "constant", "t/EN": "other", "t/IO": "other", "t/Y": "other",
+                     "t/A": "input", "t/Q": "other"}
+
+
+ROLES = {"tie/HI": "constant", "buf/Z": "other", "buf/A": "input", "pad/IO": "other"}
+TIED = NETS.replace("drv/Z\t1\t0\t", "drv/Z\t1\t0\t\ttie/HI").replace("3e-15\t", "3e-15\t\tbuf/A").replace(
+    "5e-15\t", "5e-15\t\tbuf/A")
+
+
+@pytest.mark.parametrize("nets,constant", [
+    (TIED, True),
+    (TIED.replace("a/I\t0\t3e-15\t\tbuf/A", "a/I\t1\t3e-15\t\tbuf/Z"), False),  # a second, real driver
+    (TIED.replace("a/I\t0\t3e-15\t\tbuf/A", "a/I\t0\t3e-15\t\tpad/IO"), False),  # a pin that can drive
+    (TIED.replace("a/I\t0\t3e-15\t\tbuf/A", "a/I\t0\t3e-15\t\tnew/X"), False),  # a pin Liberty does not describe
+    (TIED.replace("PIN\tI11\ta/I\t0", "PIN\tB11\tin\t1").replace("3e-15\t\tbuf/A", "3e-15\t\t"), False),  # an input port
+    (TIED.replace("tie/HI", "buf/Z"), False),
+])
+def test_a_net_is_constant_only_when_every_driver_is(nets, constant):
+    assert em.constant_nets(em.read_nets(nets)[0], ROLES) == ({"n1"} if constant else set())
+
+
+def _tied(spef=SPEF, limits=LIMITS, factor=None, nets=TIED):
+    parsed, fastest = em.read_nets(nets)
+    return em.judge(parsed, fastest, em.read_capacitances(spef), ({}, set()), {"n1": 2.0, "other": 5.5}, limits, factor,
+                    em.constant_nets(parsed, ROLES))
+
+
+def test_a_constant_net_carries_only_the_charge_of_its_neighbours():
+    rows, unmeasured = _tied()
+    assert unmeasured == [] and rows[0]["current_a"] == pytest.approx(6e-15 * 5.5 / PERIOD)
+    edged = EDGED.replace("drv/Z\t1\t0\t", "drv/Z\t1\t0\t\ttie/HI").replace("3e-15\t", "3e-15\t\tbuf/A").replace(
+        "5e-15\t", "5e-15\t\tbuf/A")
+    parsed, fastest = em.read_nets(edged)
+    rows, unmeasured = em.judge(parsed, fastest, em.read_capacitances(SPEF), ({}, set()), VOLTAGE, RMS, 0.7, {"n1"})
+    row = next(row for row in rows if row["net"] == "n1")
+    assert row["current_a"] == pytest.approx(VOLTAGE * (2 * 0.7 / PERIOD) ** 0.5 * 6e-15 / 10e-12 ** 0.5)
+    assert row["edge_from"].startswith("constant driver")
+
+
+def test_a_constant_net_beside_a_strong_neighbour_is_still_over_the_limit():
+    rows, unmeasured = _tied(SPEF.replace("*8:9 0.006", "*8:9 4.0"))
+    assert unmeasured == [] and rows[0]["utilization_pct"] > 100
+
+
+def test_a_constant_net_without_coupling_is_judged_and_one_without_extraction_is_not():
+    rows, unmeasured = _tied(SPEF.replace("6 *7:5 *8:9 0.006\n", ""))
+    assert unmeasured == [] and rows[0]["utilization_pct"] == 0 and rows[0]["segments"] == 4
+    assert _tied(SPEF.replace("*D_NET *7", "*D_NET *8"))[1][0]["reason"] == "the net has routed metal and no extraction"
+    assert "finite" in _tied(SPEF.replace("0.010", "nan"))[1][0]["reason"]
+
+
+def test_a_net_that_joins_cell_pins_without_routed_metal_is_listed_and_one_with_a_single_via_is_judged():
+    bare = NETS.replace("\n".join((M1, VIA, UP, DOWN, *RC)) + "\n", "")
+    assert _judge(bare) == ([{"net": "n1", "segments": 0}], [])
+    # One via and nothing else: it is metal, so an extraction that does not fit it leaves the net unmeasured.
+    rows, unmeasured = _judge(bare.replace("PIN\tI10", VIA + "\nPIN\tI10"))
+    assert rows == [] and len(unmeasured) == 1
+    # With its extraction the via is judged.
+    one = "\n".join((f"CLOCK\tclk\t{PERIOD}", "NET\t7\tn1\t0\tSIGNAL\t1", VIA, "RC\tI10\tI11\t1000\t0",
+                     "PIN\tI10\tdrv/Z\t1\t0\t", "PIN\tI11\ta/I\t0\t3e-15\t", "END"))
+    spef = "\n".join(line for line in SPEF.splitlines() if not line.startswith(("2 ", "3 ", "5 ", "6 ")))
+    rows, unmeasured = _judge(one, spef)
+    assert unmeasured == [] and rows[0]["segments"] == 1 and rows[0]["layer"] == "Via1"
