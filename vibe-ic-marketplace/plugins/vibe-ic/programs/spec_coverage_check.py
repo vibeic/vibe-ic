@@ -1427,6 +1427,14 @@ def _mention_present_unnegated(text: str, keyword_re: str,
 
 
 def _has_reset(text: str) -> bool:
+    # A counter clearing itself on its own explicitly stated terminal-count
+    # condition is an ordinary state transition, not an external reset.
+    # Mask only that action verb; retain every separately stated reset signal
+    # or condition, and keep the original rollover in the full specification.
+    text = re.sub(
+        r"(\b(?:when|if|once)\s+(?:the\s+)?(?P<counter>[A-Za-z_]\w*)"
+        r"\s+reaches?\b[^.;,\n]+,\s*(?:the\s+)?(?P=counter)\s+(?:is\s+)?)"
+        r"reset(?=\s+to\b)", r"\1cleared", text, flags=re.I)
     # #743: only an UN-negated reset mention derives the reset requirement.
     return _mention_present_unnegated(text, r"\breset\b|\brst\b|\bpor\b")
 
