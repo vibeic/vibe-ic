@@ -2521,7 +2521,8 @@ def resolve(pending, seconds, simulate, workers=1, *, on_settled=None):
 
 def _reference_retry(result):
     """Did a reference reading that decided the case use the retry with relaxed reltol?"""
-    passes = result.get("passes", ())
+    # Without a deck that aborted at the PAD_RELAXED setting too: the retry comes after it.
+    passes = [p for p in result.get("passes", ()) if not (p.get("options") and p["rows"] is None)]
     if not any(p["retry"] and p["attempt"].startswith("reference_") for p in passes):
         return False
 
@@ -2667,7 +2668,7 @@ def _decide(case, result):
         return
     if relaxed_decks(result):
         room = _relaxed_room(case, result)
-        options = next(item["relaxed"]["options"] for item in result["passes"] if item.get("relaxed"))
+        options = relaxed_mark(result)["options"]
         case["relaxed_decks"] = {"options": options, "decks": relaxed_decks(result), "receivers": room}
         close = [key for key, r in room.items() if r["level_v"] + r["guard_v"] + r["error_v"] > r["margin_v"]]
         if result.get("relaxed") if failing else close:
@@ -3089,9 +3090,31 @@ def relaxed_decks(result):
     return sum(bool(item.get("relaxed")) for item in (result or {}).get("passes") or ())
 
 
+def relaxed_mark(result):
+    """{"options", "error_v"} of a case with a deck at the relaxed setting (the largest error of any), else None."""
+    return max((item["relaxed"] for item in (result or {}).get("passes") or () if item.get("relaxed")),
+               key=lambda mark: mark["error_v"], default=None)
+
+
 def _relaxed_error(result):
     """The error (V) allowed for on the levels of a case: 0 without a deck at the relaxed setting."""
-    return max((item["relaxed"]["error_v"] for item in (result or {}).get("passes") or () if item.get("relaxed")), default=0.0)
+    return (relaxed_mark(result) or {"error_v": 0.0})["error_v"]
+
+
+def relaxed_grade(level, margin, *results):
+    """"PASS", "FAIL" or "NOT_MEASURED" of one level measured in `results`, as _decide() has it for a case."""
+    error = max(map(_relaxed_error, results), default=0.0)
+    if error:
+        return "PASS" if level + error <= margin else "NOT_MEASURED"
+    return "FAIL" if level > margin else "PASS"
+
+
+def _has_io_rails(case, spef, libs, power, ground):
+    """A deck of the case holds an IO cell: as a driver, or as a load of the victim or of an aggressor."""
+    entries = [spef["nets"].get(net) or {} for net in (case["net"], *(a["net"] for a in case["aggressors"]))]
+    cells = {pin.get("cell") for entry in entries if entry
+             for pin in (entry.get("driver") or {}, *_deck_sinks({"sinks": (), **entry}))} - {None}
+    return any(io_rail_cell(_cell(libs, name)[1] or {"pins": {}}, power, ground) for name in cells)
 
 
 def _relaxed_room(case, result):
@@ -3337,6 +3360,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                     deck_path = directory / f"{attempt}_relaxed.sp"
                     deck_path.write_text(body.replace(numerics["options"], numerics["relaxed"]["options"]))
                     process = run_pass(deck_path, wave, attempt, True)
+                    passes[-1]["options"] = numerics["relaxed"]["options"]
                     if _stopped(process):
                         return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
                     if _transient_complete(process, wave):
@@ -6265,7 +6289,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     return {**stage("reference", numerics=precision), "shadow_numerics": "reference"}
                 original = stage("original")
                 if two_stage and reference_decides(case, original, two_stage["base_error_v"]):
-                    return {**stage("reference", numerics={"tmax": "2p", "options": REFERENCE_OPTIONS}),
+                    return {**stage("reference", numerics=reference_numerics),
                             "shadow_numerics": "reference"}
                 return {**original, "shadow_numerics": "original"}
 
@@ -6511,8 +6535,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 begin, left_out = legal_search.starts(case, spef, *spans, responses[0], guards,
                                                       may_clear=not (linear.get("io_sink_nets") or io_pads))
                 begin += [start for found in earlier for start in found["best"]]
-                journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}", (
-                    PAD_STEP if pads else "circuit" + (f", {relaxed['options']} after an abort" if relaxed else "")) if io_pads else None)
+                label = (PAD_STEP if pads else "circuit") if io_pads else None
+                if relaxed and (io_pads or _has_io_rails(case, spef, libs, power, ground)):
+                    label = f"{label or 'no switching pad'}, {relaxed['options']} after an abort"
+                journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}", label)
                            if legal_journal is not None else None)
                 band = ((lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin)) if two_stage else None)
                 if band and any(relaxed_decks(result) for _, result in samples):  # _decide() needs that room as well
