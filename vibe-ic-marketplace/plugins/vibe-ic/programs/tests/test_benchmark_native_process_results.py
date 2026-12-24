@@ -296,3 +296,28 @@ def test_retained_rtl_diagnostic_requires_current_structured_publication(tmp_pat
     else:
         assert "refusal" not in diagnostic
         assert diagnostic.get("native_verdict") != "PASS"
+
+
+def test_failed_scratch_cleanup_requires_fresh_runner_evidence(tmp_path):
+    project, script, argv = runner(tmp_path, "PASS", 2)
+    text = script.read_text().replace(
+        "sys.exit(2)", "print('Temporary cleanup failed for run-owned scratch: permission denied', file=sys.stderr)\nsys.exit(2)")
+    script.write_text(text)
+    outcome = dispatch._RunnerBudget(1, 1, 1).run(argv)
+    assert outcome.rc == 2
+    assert outcome.error.startswith("RUNNER_WORKER_FAILED: Temporary cleanup failed for ")
+    assert dispatch._runner_diagnostics(outcome, argv, project)["native_verdict"] == "PASS"
+    # Native stage success remains real evidence, but does not make the
+    # failed process eligible for final collection.
+    assert dispatch._collect_runner_result(outcome, argv, "rtllm", "neutral", project)["ok"] is False
+    assert dispatch._runner_reentry_reason({"program_verification": {
+        "runner_invocation": outcome.invocation}}, {}) == outcome.error
+    # Legacy receipt is retained and classified without mutating it.
+    legacy = {**outcome.invocation, "error": None}
+    assert dispatch._runner_reentry_reason({"program_verification": {
+        "runner_invocation": legacy}}, {}) == outcome.error
+
+
+def test_ordinary_not_measured_result_not_cleanup_failure():
+    assert dispatch._runner_terminal_error(2, "", "") is None
+    assert dispatch._runner_terminal_error(0, "", "Temporary cleanup failed for retained scratch") is None
