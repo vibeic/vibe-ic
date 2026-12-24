@@ -15,6 +15,7 @@ import pytest
 import glitch_deck_cache as cache_mod
 import glitch_noise as glitch
 
+SIMULATOR_ID = cache_mod.simulator_id
 CELLS = (".subckt inv A Y VDD VSS\nM1 Y A VSS VSS n\nM2 Y A VDD VDD p\n.ends\n"
          ".subckt inv2 A Y VDD VSS\nM1 Y A VSS VSS n\nM2 Y A VDD VDD p\n.ends\n")
 
@@ -25,6 +26,8 @@ def _simulator(monkeypatch, tmp_path):
     monkeypatch.setattr(cache_mod, "AUDIT_FRACTION", 0.0)
     monkeypatch.setenv(cache_mod.CELL_DECKS_ENV, str(tmp_path / "cells"))
     monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("SPICE_USERINIT_DIR", "USERPROFILE", *cache_mod.NGSPICE_ENV):
+        monkeypatch.delenv(name, raising=False)
 
 
 class Ngspice:
@@ -67,7 +70,7 @@ def libraries(vdd=1.8):
 
 
 def layout(tmp_path, name, ng, *, cells=("inv",), text=CELLS, models=".model n nmos\n.model p pmos\n", vdd=1.8,
-           startup=None):
+           startup=None, audit=False):
     """The cell measurements of one layout, in its own folder: (values, cache)."""
     root = tmp_path / name
     root.mkdir()
@@ -76,7 +79,7 @@ def layout(tmp_path, name, ng, *, cells=("inv",), text=CELLS, models=".model n n
     if startup is not None:
         (root / ".spiceinit").write_text(startup)
     cache = cache_mod.named(root)
-    cache.audit_first = False
+    cache.audit_first = audit
     run, libs = cache.runner(ng, cache_mod.CELL_DECKS), libraries(vdd)
     devices = glitch.cell_devices(text, "VDD", "VSS")
     common = libs, root / "cells.sp", root / "models.sp", devices
@@ -189,6 +192,120 @@ def test_the_store_needs_a_named_folder_and_a_final_round_does_not_use_it(tmp_pa
     assert cache_mod.named(tmp_path) is None
 
 
+PLACES = ("deck", "SPICE_USERINIT_DIR", "cwd", "HOME", "USERPROFILE")  # ngspice's search order
+
+
+@pytest.fixture
+def startup(tmp_path, monkeypatch):
+    """(places, key): the folder of every startup place, and the key of one deck as they are now."""
+    places = {name: tmp_path / "places" / name for name in PLACES}
+    for name, folder in places.items():
+        folder.mkdir(parents=True)
+        if name.isupper():
+            monkeypatch.setenv(name, str(folder))
+    (places["deck"] / "dc.sp").write_text("* deck\n")
+    return places, lambda: cache_mod.deck_key(places["deck"] / "dc.sp", "sim", places["cwd"])[0]
+
+
+@pytest.mark.parametrize("name", [".spiceinit", "spice.rc"])
+@pytest.mark.parametrize("place", PLACES)
+def test_the_startup_file_ngspice_picks_is_in_the_key_wherever_it_is(startup, place, name):
+    places, key = startup
+    none = key()
+    (places[place] / name).write_text("option reltol=0.02\n")
+    one = key()
+    (places[place] / name).write_text("option reltol=0.03\n")
+    two = key()
+    assert len({none, one, two}) == 3
+    at = PLACES.index(place)
+    for later in PLACES[at + 1:]:  # ngspice stops at the first one
+        (places[later] / ".spiceinit").write_text("option gmin=1e-9\n")
+    if name == ".spiceinit":
+        (places[place] / "spice.rc").write_text("option gmin=1e-9\n")
+    assert key() == two
+    if at:
+        (places[PLACES[at - 1]] / "spice.rc").write_text("option trtol=1\n")
+        assert key() not in (none, one, two)
+
+
+@pytest.mark.parametrize("line", ["source more.cmd", "set a = 1 ; source more.cmd", "osdi psp.osdi",
+                                  "osdi $sourcepath/psp.osdi", "osdi /no/such/psp.osdi"])
+def test_a_startup_file_whose_loads_are_not_known_gives_no_key(startup, line):
+    places, key = startup
+    (places["cwd"] / ".spiceinit").write_text(f"* source of nothing\n{line}\n")
+    with pytest.raises((ValueError, OSError)):
+        key()
+
+
+def test_the_library_section_and_file_are_in_the_key_and_an_unparsed_line_gives_none(tmp_path):
+    deck, lib = tmp_path / "dc.sp", tmp_path / "x.lib"
+
+    def key(line, text=".lib tt\n.model n nmos\n.endl\n"):
+        lib.write_text(text)
+        deck.write_text(f"* deck\n{line}\n")
+        return cache_mod.deck_key(deck, "sim", tmp_path)[0]
+    assert len({key(".lib 'x.lib' tt"), key(".lib 'x.lib' ff"), key(".lib 'x.lib' tt", ".lib tt\n.endl\n")}) == 3
+    for line in (".lib 'x.lib' tt $ typical", ".lib 'a b.lib' tt", ".include x.lib $ typical"):
+        with pytest.raises(ValueError):
+            key(line)
+
+
+def test_an_included_file_changed_in_place_is_read_again(tmp_path):
+    deck, models = tmp_path / "dc.sp", tmp_path / "models.sp"
+    deck.write_text("* deck\n.include models.sp\n")
+    models.write_text("vto=0.4")
+    os.utime(models, ns=(1, 1))
+    first = cache_mod.deck_key(deck, "sim", tmp_path)[0]
+    models.write_text("vto=0.5")  # same size
+    os.utime(models, ns=(2, 2))
+    assert cache_mod.deck_key(deck, "sim", tmp_path)[0] != first
+
+
+def test_the_simulator_identity_holds_the_executable_its_spinit_and_the_environment(tmp_path, monkeypatch):
+    exe, spinit = tmp_path / "bin/ngspice", tmp_path / "share/ngspice/scripts/spinit"
+    for path, text in ((exe, "one"), (spinit, "* one\n")):
+        path.parent.mkdir(parents=True)
+        path.write_text(text)
+    monkeypatch.setattr(cache_mod.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout="ngspice-47", stderr=""))
+    seen = [SIMULATOR_ID(exe)]
+    exe.write_text("two")
+    seen.append(SIMULATOR_ID(exe))
+    spinit.write_text("* two\n")
+    seen.append(SIMULATOR_ID(exe))
+    for name in cache_mod.NGSPICE_ENV:
+        with monkeypatch.context() as local:
+            local.setenv(name, "2")
+            seen.append(SIMULATOR_ID(exe))
+    other = tmp_path / "scripts"
+    other.mkdir()
+    monkeypatch.setenv("SPICE_SCRIPTS", str(other))  # ngspice then reads this folder's spinit
+    for text in ("* three\n", "* four\n"):
+        (other / "spinit").write_text(text)
+        seen.append(SIMULATOR_ID(exe))
+    assert len(set(seen)) == len(seen)
+
+
+def test_the_first_hit_of_every_kind_of_deck_is_simulated_again(tmp_path):
+    layout(tmp_path, "one", Ngspice())
+    ng = Ngspice()
+    _, read = layout(tmp_path, "two", ng, audit=True)
+    assert sorted(ng.decks) == ["cap.sp", "dc.sp", "hold.sp"]
+    assert read.summary()["self_audit"]["identical"] == 3 and read.summary()["hits"] == 3
+
+
+def test_a_running_round_stops_reading_a_folder_another_round_switched_off(tmp_path):
+    layout(tmp_path, "one", Ngspice())
+    _, running = layout(tmp_path, "two", Ngspice())
+    assert running.summary()["hits"] == 6 and not running.switched_off()
+    other = cache_mod.named(tmp_path)
+    other.disable("differs")
+    ng = Ngspice()
+    deck = tmp_path / "one/dc/inv/hold.sp"
+    running.runner(ng, cache_mod.CELL_DECKS)(["ngspice", "-b", str(deck)], tmp_path / "one")
+    assert ng.decks == ["hold.sp"] and running.switched_off() and running.summary()["disabled"]
+
+
 @pytest.mark.parametrize("where", ["named", "differs", "loop", "off"])
 def test_the_step_prepares_with_the_store_and_measures_everything_after_a_differing_audit(tmp_path, monkeypatch, where):
     pytest.importorskip("librelane")
@@ -208,6 +325,10 @@ def test_the_step_prepares_with_the_store_and_measures_everything_after_a_differ
 
     def prepare(self, state_in, root, decks, run):
         folder = Path(root) / "dc" / str(len(seen))
+        record = Path(root) / "receiver_cap" / "record.json"  # receiver_capacitance's own records of this round
+        assert not record.exists()
+        record.parent.mkdir(parents=True)
+        record.write_text("{}")
         devices = glitch.cell_devices(CELLS, "VDD", "VSS")
         cells = tmp_path / "cells.sp"
         cells.write_text(CELLS)
@@ -236,7 +357,7 @@ def test_the_step_prepares_with_the_store_and_measures_everything_after_a_differ
         return rounds[-1]["report"], len(ng.decks) - before
     assert measure("one")[1] == 2
     if where == "differs":
-        monkeypatch.setattr(cache_mod.DeckCache, "_audited", lambda self, key: bool(self.hits))
+        monkeypatch.setattr(cache_mod.DeckCache, "_audited", lambda self, key, kind: bool(self.hits))
         ng.at = 0.4
         report, ran = measure("two")
         assert report["cell_decks"]["disabled"] and report["cell_decks_discarded"]
@@ -245,7 +366,7 @@ def test_the_step_prepares_with_the_store_and_measures_everything_after_a_differ
         assert ran == 2 and report["cell_decks"]["hits"] == 0 and "cell_decks_discarded" not in report
         return
     report, ran = measure("two")
-    assert ran == (2 if where == "off" else 1)  # the first hit of a round is simulated again (self-audit)
+    assert ran == 2  # no store: both decks; a store: the first hit of each kind is simulated again (self-audit)
     assert ("cell_decks" in report) == (where == "named") and seen[0] == seen[1]
     if where == "named":
-        assert report["cell_decks"]["hits"] == 1 and report["cell_decks"]["self_audit"]["identical"] == 1
+        assert report["cell_decks"]["self_audit"]["identical"] == 2

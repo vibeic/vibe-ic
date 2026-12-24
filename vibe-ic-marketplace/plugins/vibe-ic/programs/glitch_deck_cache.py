@@ -7,8 +7,9 @@ the same run already simulated. This module is a runner wrapper around ngspice f
 * The key is content only (``deck_key``): the deck text as written, with every ``.include`` /
   ``.lib <file> <section>`` replaced by the sha256 of what it reads (recursively) and the
   ``wrdata`` path neutralised; the ngspice version text, the sha256 of its executable, its ``spinit``
-  and the environment variables it reads; the ``.spiceinit`` of the working folder and of HOME; and
-  ``FORMAT``. A component that cannot be read leaves the deck uncacheable (it runs, nothing stored).
+  and the environment variables it reads; the startup file ngspice picks (``startup_file``) and the device
+  libraries it loads; and ``FORMAT``. A component that cannot be read leaves the deck uncacheable (it runs,
+  nothing stored).
 * Only a deck whose ngspice exited 0 with ngspice's own completion and a waveform passing the same
   structural checks ``simulate_case`` applies is stored, read-only, by a temporary folder renamed
   into place. Retry decks (``*_retry.sp``), stopped, failed or incomplete decks are never stored.
@@ -22,8 +23,8 @@ the same run already simulated. This module is a runner wrapper around ngspice f
   the adopted design's measurement, used a cached deck, it checks the adopted design once more with
   every deck simulated (``glitch_repair_loop.after_check``). Signoff waveforms therefore always come
   from that round's own ngspice (plan F13).
-* Self-audit (WP4.2): the first hit of every round and a seeded 2 % of the rest re-run ngspice and
-  compare bytes; any difference disables the cache for the rest of the run (``DISABLED.json``).
+* Self-audit (WP4.2): the first hit of every kind of deck in a round and a seeded 2 % of the rest re-run
+  ngspice and compare bytes; any difference disables the cache for the rest of the run (``DISABLED.json``).
 
 The cell decks of the Step 70 preparation (``CELL_DECKS``: receiver capacitance, DC transfer curves,
 holding currents) do not depend on the route and use the same key, storage gate, damage checks and
@@ -103,6 +104,8 @@ def expanded(path, depth=0):
             target = target if target.is_absolute() else path.parent / target
             inner = _include_sha(target, depth + 1)
             out.append(f"{head} sha256:{inner}" + (f" {words[2]}" if head == ".lib" else ""))
+        elif head == ".lib" and len(words) > 3:  # a comment, or a file name with a space
+            raise ValueError(f"unparsed library line in {path}: {line!r}")
         elif head == "wrdata" and len(words) > 2:
             out.append("wrdata <wave> " + " ".join(words[2:]))
         else:
@@ -117,7 +120,8 @@ def simulator_id(executable=None):
         raise OSError("ngspice is not on PATH")
     exe = Path(exe).resolve()
     version = subprocess.run([str(exe), "--version"], capture_output=True, text=True)
-    spinit = exe.parent.parent / "share" / "ngspice" / "scripts" / "spinit"
+    library = os.environ.get("SPICE_LIB_DIR") or exe.parent.parent / "share" / "ngspice"
+    spinit = Path(os.environ.get("SPICE_SCRIPTS") or Path(library) / "scripts") / "spinit"
     parts = {"version": (version.stdout + version.stderr).strip(), "exe_sha256": _sha(exe.read_bytes()),
              "spinit_sha256": _sha(spinit.read_bytes()) if spinit.is_file() else "absent",
              "env": {name: os.environ.get(name) for name in NGSPICE_ENV}}
@@ -127,6 +131,7 @@ def simulator_id(executable=None):
 
 
 def _startup(cwd):
+    """The startup texts analog_native_sim records with a kept waveform; deck_key uses startup_file."""
     texts = []
     for folder in (Path(cwd), Path(os.path.expanduser("~"))):
         path = folder / ".spiceinit"
@@ -134,18 +139,46 @@ def _startup(cwd):
     return "\n\0\n".join(texts)
 
 
-def _loaded(startup, cwd):
-    """sha256 of every device library or script the startup files load; OSError when one cannot be read."""
-    return [_sha((Path(cwd) / os.path.expandvars(word.strip("\"'"))).read_bytes())
-            for words in map(str.split, startup.splitlines())
-            if words and words[0].lower() in ("osdi", "pre_osdi", "codemodel", "source") for word in words[1:]]
+def startup_file(deck_folder, cwd):
+    """The one user startup file ngspice reads (its main.c): `.spiceinit`, else `spice.rc`, in the first of the
+    deck's folder, SPICE_USERINIT_DIR, the working folder, HOME and USERPROFILE that has one; None without one."""
+    for folder in (deck_folder, os.environ.get("SPICE_USERINIT_DIR"), "", os.environ.get("HOME"),
+                   os.environ.get("USERPROFILE")):
+        if folder is not None:
+            for name in (".spiceinit", "spice.rc"):
+                path = Path(cwd) / folder / name
+                if os.access(path, os.R_OK):
+                    return path
+    return None
+
+
+def _startup_content(deck_folder, cwd):
+    """The startup file's text and the sha256 of every device library it loads. ValueError when it runs another
+    script or names a library by a path ngspice would search for: what is loaded is then not known here."""
+    path = startup_file(deck_folder, cwd)
+    if path is None:
+        return "absent"
+    text = path.read_text()
+    parts = [text]
+    for line in text.splitlines():
+        words = line.replace(";", " ").split()
+        if not words or words[0].startswith("*"):
+            continue
+        if "source" in map(str.lower, words):
+            raise ValueError(f"{path} runs another script: {line!r}")
+        if {"osdi", "pre_osdi", "codemodel"} & set(map(str.lower, words)):
+            for word in words[1:]:
+                library = Path(os.path.expandvars(word.strip("\"'")))
+                if not library.is_absolute():
+                    raise ValueError(f"{path} loads a library without a full path: {line!r}")
+                parts.append(_sha(library.read_bytes()))
+    return "\0".join(parts)
 
 
 def deck_key(deck_path, simulator, cwd):
     """(key, components) of a deck run by `ngspice -b deck` in `cwd`."""
-    startup = _startup(cwd)
     parts = {"deck": _sha(expanded(deck_path).encode()), "simulator": _sha(simulator.encode()),
-             "spiceinit": _sha("\0".join([startup, *_loaded(startup, cwd)]).encode()), "format": FORMAT}
+             "spiceinit": _sha(_startup_content(Path(deck_path).parent, cwd).encode()), "format": FORMAT}
     digest = hashlib.sha256()
     for name in ("deck", "simulator", "spiceinit", "format"):
         digest.update(f"{name}={parts[name]}".encode() + b"\0")
@@ -228,13 +261,19 @@ class DeckCache:
         self.source = source
         self.seed = seed
         self.lock = threading.Lock()
-        self.disabled = (self.folder / "DISABLED.json").is_file()
-        self.read = read and not self.disabled
-        self.write = not self.disabled
+        self.disabled, self.read, self.write = False, read, True
+        self.switched_off()
         self._simulator = simulator
         self.audit_first = audit_first
         self.hits, self.misses, self.stored, self.uncacheable = [], {}, 0, {}
         self.audits, self.saved_seconds = [], 0.0
+        self.audited_kinds = set()
+
+    def switched_off(self):
+        """Whether a self-audit difference, in this job or in another one using the folder, ended its use."""
+        if not self.disabled and (self.folder / "DISABLED.json").is_file():
+            self.disabled, self.read, self.write = True, False, False
+        return self.disabled
 
     def simulator(self):
         with self.lock:
@@ -297,10 +336,11 @@ class DeckCache:
             except OSError:
                 pass
 
-    def _audited(self, key):
-        """The first hit of the round, then a seeded AUDIT_FRACTION of the rest."""
+    def _audited(self, key, kind):
+        """The first hit of each kind of deck in the round, then a seeded AUDIT_FRACTION of the rest."""
         with self.lock:
-            first = not self.hits and not self.audits
+            first = kind not in self.audited_kinds
+            self.audited_kinds.add(kind)
         draw = int(_sha(f"{self.seed}:{self.source.get('round')}:{key}".encode())[:8], 16) / 2 ** 32
         return (first and self.audit_first) or draw < AUDIT_FRACTION
 
@@ -317,7 +357,7 @@ class DeckCache:
         """`run` with the decks named in `decks` served from / stored into the cache."""
         def call(argv, cwd):
             deck = _deck_argv(argv)
-            if deck is None or deck.name not in decks or not (self.read or self.write):
+            if deck is None or deck.name not in decks or self.switched_off():
                 return run(argv, cwd)
             try:
                 waves = _waves(deck.read_text())
@@ -329,7 +369,7 @@ class DeckCache:
                 found, reason = self.lookup(key)
                 if found is not None:
                     meta, data = found
-                    if self._audited(key):
+                    if self._audited(key, deck.name):
                         process = run(argv, cwd)
                         fresh = b"".join(w[0].read_bytes() for w in waves) if complete(process, waves) else None
                         same = fresh == data

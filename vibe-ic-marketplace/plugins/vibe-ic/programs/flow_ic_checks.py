@@ -579,7 +579,7 @@ class GlitchNoise(Step):
             cell_run = cell_cache.runner(deck_run, glitch_deck_cache.CELL_DECKS) if cell_cache else deck_run
             prepared = GlitchNoise.prepare(self, state_in, root, decks, cell_run)
             if cell_cache is not None and cell_cache is not deck_cache:
-                if cell_cache.disabled and cell_cache.hits:  # the self-audit differed: measure every cell
+                if cell_cache.switched_off() and cell_cache.hits:  # the self-audit differed: measure every cell
                     shutil.rmtree(root / "receiver_cap", ignore_errors=True)
                     prepared = GlitchNoise.prepare(self, state_in, root, decks, deck_run)
                     prepared["report"]["cell_decks_discarded"] = True

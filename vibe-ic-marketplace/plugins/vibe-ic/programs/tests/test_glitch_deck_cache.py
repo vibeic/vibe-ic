@@ -182,7 +182,7 @@ def test_self_audit_identical_keeps_and_difference_disables_the_whole_run(tmp_pa
 
 def test_seeded_audit_fraction_is_about_two_percent(tmp_path):
     c = cache(tmp_path, read=True, round_=1)
-    drawn = sum(c._audited(f"{i:064x}") for i in range(20000))
+    drawn = sum(c._audited(f"{i:064x}", "aligned.sp") for i in range(20000))
     assert 250 <= drawn <= 550
 
 
