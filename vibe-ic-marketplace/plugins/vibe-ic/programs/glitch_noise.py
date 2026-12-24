@@ -108,6 +108,18 @@ TWO_STAGE = {
                              "held-out set: 150 cases of the SHA256 IC (sky130A), 62 near-step"]},
 }
 REFERENCE_OPTIONS = "reltol=1e-5 trtol=1 chgtol=1e-17"
+#: The setting of a REF-B deck with an IO cell's circuit after REF-B aborted, per PDK where its error was measured.
+#: sky130's gpiov2 circuit ends in "timestep too small" with trtol=1, at the ramp of its rails or at its input edge, and
+#: ngspice's convergence aids keep the REF-B tolerances and abort too. Only the solver's tolerances differ; the time step
+#: stays at most 2 ps. `error_v` is allowed for on every level such a case is judged on (_decide): the setting can only
+#: clear a case, never fail one.
+PAD_RELAXED = {"sky130A": {
+    "options": "reltol=1e-4 itl4=100 gminsteps=20", "error_v": 5e-3,
+    "evidence": ["against REF-B, on 23 decks without the pad's circuit (its edge as a source; REF-B aborts with the "
+                 "circuit), ff, tt and ss, peaks of 39 to 105 % of the margin: peak -0.15 to +1.51 mV, any point of the "
+                 "waveform within 2.4 mV, width at half height within 1.8 ps",
+                 "with the pad's circuit, against reltol=1e-5, the tightest setting that completes, on 6 "
+                 "decks of ff, tt and ss, peaks of 40 to 115 % of the margin: peak within 0.1 mV, any point within 0.7 mV"]}}
 #: A holding resistance is the chord to this fraction of VDD; a bound above it is not used to pass.
 HOLD_DEVIATION = 0.6
 
@@ -1423,6 +1435,9 @@ def summary(cases, voltage):
                                          "receivers": sorted({f"{s['cell']}/{s['pin']}" for s in c["sinks"]})}
                               for c in reversed(ranked) if c["verdict"] == "OBSERVED"},
             "pad_driven_nets": sorted({c["net"] for c in core if c.get("pad_driven")}),
+            # Judged cases with a deck at the relaxed solver setting (PAD_RELAXED).
+            "relaxed_list": [{"net": c["net"], "state": c["state"], "verdict": c["verdict"], **c["relaxed_decks"]}
+                             for c in core if c.get("relaxed_decks")],
             # Judged cases with a deck that drove a neighbour by a model of its pad (simulate_case).
             "pad_model_list": [{"net": c["net"], "state": c["state"], "verdict": c["verdict"], "pad_models": pads}
                                  for c in core if (pads := modelled_pads(c.get("simulation")))],
@@ -2569,8 +2584,11 @@ def reduce_simulations(pending, records, seconds, workers, *, on_settled=None):
                     pass_by_attempt[name][field].append(item[field])
         _decide(case, result)
         if "numerics" in result:
-            if result["numerics"] == "REF-B" and case["verdict"] != "NOT_MEASURED" and _reference_retry(result):
-                result["numerics"] = "reference_retry"
+            if result["numerics"] == "REF-B" and case["verdict"] != "NOT_MEASURED":
+                if relaxed_decks(result):
+                    result["numerics"] = "reference_relaxed"
+                elif _reference_retry(result):
+                    result["numerics"] = "reference_retry"
             decided_by[result["numerics"]] += 1
         if on_settled is not None:
             on_settled(case, result)
@@ -2647,6 +2665,18 @@ def _decide(case, result):
         if standard is not None:
             case["standard_b"] = {**standard, "verdict": "NOT_MEASURED"}
         return
+    if relaxed_decks(result):
+        room = _relaxed_room(case, result)
+        options = next(item["relaxed"]["options"] for item in result["passes"] if item.get("relaxed"))
+        case["relaxed_decks"] = {"options": options, "decks": relaxed_decks(result), "receivers": room}
+        close = [key for key, r in room.items() if r["level_v"] + r["guard_v"] + r["error_v"] > r["margin_v"]]
+        if result.get("relaxed") if failing else close:
+            _set(case, "NOT_MEASURED", "pad_accuracy", "the decks with the pad's circuit completed only at the relaxed solver "
+                 f"setting ({options}), which " + ("cannot fail a receiver" if failing else
+                 f"leaves less than its error, {_relaxed_error(result) * 1e3:g} mV, below the margin at {', '.join(close)}"))
+            if standard is not None:
+                case["standard_b"] = {**standard, "verdict": "NOT_MEASURED"}
+            return
     # The bound decides only receivers it keeps within their margin (input below its unity-gain
     # point, output quiet); a receiver the deck drives past its margin switches, and its own
     # Miller feedback, which the bound leaves out, adds to the bump. A contradiction is a
@@ -2928,8 +2958,9 @@ def worst_hold_scenario(case, scenarios, simulate):
 
 PAD_STEP = "near step at the coupling capacitors"
 #: "pads_marked" of a record of this version: every deck on a model of a pad is marked, and no library edge of a pad
-#: cleared anything. True: only the decks are marked.
-PADS_STRICT = 2
+#: cleared anything, and a deck at the relaxed setting (PAD_RELAXED) is marked. 2: the same without that setting.
+#: True: only the decks are marked.
+PADS_STRICT = 3
 
 
 class PadCircuitIncomplete(Exception):
@@ -3026,8 +3057,9 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     the step. `near_step` nets are steps from the start. The model is recorded on the result ("aggressor_model"), on
     its passes and in the deck."""
     def deck_run(place, **chosen):
-        return _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, place, run, cwd, *args,
-                              **chosen)
+        result = _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, place, run, cwd, *args,
+                                **chosen)
+        return {**result, "relaxed": True} if relaxed_decks(result) else result
 
     def marked(result, pads, circuit=None):
         # On the passes too: they are kept for every sample of a case, the result only for the one that decides it.
@@ -3050,6 +3082,30 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     second = marked(deck_run(Path(directory) / "pad_step", **{**options, "near_step": pads, "shifts": None}), pads,
                     result.get("error"))
     return {**second, "passes": [*result.get("passes", []), *second["passes"]]}
+
+
+def relaxed_decks(result):
+    """How many decks of a case have their waveform from the relaxed solver setting (PAD_RELAXED)."""
+    return sum(bool(item.get("relaxed")) for item in (result or {}).get("passes") or ())
+
+
+def _relaxed_error(result):
+    """The error (V) allowed for on the levels of a case: 0 without a deck at the relaxed setting."""
+    return max((item["relaxed"]["error_v"] for item in (result or {}).get("passes") or () if item.get("relaxed")), default=0.0)
+
+
+def _relaxed_room(case, result):
+    """{receiver: {level_v, guard_v, error_v, margin_v}} of a case with a deck at the relaxed setting: its PASS needs
+    level + guard + error within the margin. The guard is what the case's own decision already added to the level."""
+    standard = result.get("standard_b") or {}
+    residual = (standard.get("legal_search") or {}).get("residual_v") or {}
+    out = {}
+    for r in case["receivers"]:
+        key = f"{r['inst']}/{r['pin']}"
+        guard = _align_guard(standard["guards"], r["margin_v"]) if standard.get("guards") else 0.0
+        out[key] = {"level_v": result["receivers_level_v"][key], "guard_v": guard + residual.get(key, 0.0),
+                    "error_v": _relaxed_error(result), "margin_v": r["margin_v"]}
+    return out
 
 
 def modelled_pads(result):
@@ -3109,7 +3165,8 @@ def pad_circuit_given_up(result):
     for index, part in enumerate(parts):
         passes = [item for item in part if not item.get("reused_probe")]
         candidate = [(item.get("attempt") or "").startswith("candidate_") for item in passes]
-        if (not all(candidate) if holds > 1 else result.get("numerics") in ("original", "REF-B", "reference_retry")):
+        if (not all(candidate) if holds > 1 else result.get("numerics") in (
+                "original", "REF-B", "reference_retry", "reference_relaxed")):
             passes = [item for item, tried in zip(passes, candidate) if not tried]
         # The record does not state how many window decks another hold planned: at most the three of standard B, and one without
         # arrival windows, as the deciding one. A repeat within that number shows in its time: the pad's circuit is most
@@ -3273,6 +3330,17 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                 process = run_pass(deck_path, wave, attempt, False)
                 if _stopped(process):
                     return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
+                if (retry_allowed and (numerics or {}).get("relaxed") and re.search(r"(?m)^VR_", text)
+                        and not _transient_complete(process, wave)):
+                    # Before the convergence aids: on such a deck they keep the tolerances and take up to 70 times as long.
+                    wave.unlink(missing_ok=True)
+                    deck_path = directory / f"{attempt}_relaxed.sp"
+                    deck_path.write_text(body.replace(numerics["options"], numerics["relaxed"]["options"]))
+                    process = run_pass(deck_path, wave, attempt, True)
+                    if _stopped(process):
+                        return {"passes": passes, "error": f"ngspice {attempt} stopped at the victim's wall-time budget", "reason": "deck_timeout"}
+                    if _transient_complete(process, wave):
+                        passes[-1]["relaxed"] = {key: numerics["relaxed"][key] for key in ("options", "error_v")}
                 if retry_allowed and not _transient_complete(process, wave):
                     # ngspice's own convergence aids, then one retry of the same circuit.
                     wave.unlink(missing_ok=True)
@@ -5921,7 +5989,8 @@ def simple_deck_lacks_room(case, result, guards, error_v=0.0):
     if (guards is None or not case.get("aggressors") or case.get("endpoint_gaps") or result.get("receiver_max_v") is None
             or any(key not in level or margin is None or level[key] > margin for key, margin in pairs)):
         return []
-    return [key for key, margin in pairs if level[key] + error_v + _screen_offset(guards, margin) > margin]
+    error = error_v + _relaxed_error(result)
+    return [key for key, margin in pairs if level[key] + error + _screen_offset(guards, margin) > margin]
 
 
 def full_load_case(case, close=()):
@@ -6233,7 +6302,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         spent, earlier = [], []  # earlier: this scenario's finished legal searches, candidate numerics first
         distributed = bool(case.get("endpoint_gaps"))
         io_pads = io_pad_aggressors(case, spef, libs, power, ground) | set(case.get("pad_aggressors") or ())
-        precision = {"tmax": "2p", "options": REFERENCE_OPTIONS} if distributed else None
+        relaxed = PAD_RELAXED.get(Path(tech_dir).parent.parent.name)
+        reference_numerics = {"tmax": "2p", "options": REFERENCE_OPTIONS, **({"relaxed": relaxed} if relaxed else {})}
+        precision = reference_numerics if distributed else None
         reach = HOLD_DEVIATION * core_supply(libs)
         screen, screen_responses = None, []
         if guards is not None and distributed and len(case["aggressors"]) > 1:
@@ -6441,9 +6512,11 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                                       may_clear=not (linear.get("io_sink_nets") or io_pads))
                 begin += [start for found in earlier for start in found["best"]]
                 journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}", (
-                    PAD_STEP if pads else "circuit") if io_pads else None)
+                    PAD_STEP if pads else "circuit" + (f", {relaxed['options']} after an abort" if relaxed else "")) if io_pads else None)
                            if legal_journal is not None else None)
                 band = ((lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin)) if two_stage else None)
+                if band and any(relaxed_decks(result) for _, result in samples):  # _decide() needs that room as well
+                    band = lambda margin, of=band: of(margin) + relaxed["error_v"]
                 found = legal_search.decide(case, *spans, begin, legal_deck, shifts, legal, guards, samples, journal,
                                             each, band, lambda start, targets: legal_search.droops(
                                                 start, targets, responses[0], case["receivers"],
@@ -6512,7 +6585,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         reference = simulate_case(case, spef, libs, cells_path, deck_models, power, ground, ports,
                                   deck_dir / "reference", run, place, slews,
                                   offsets=offsets, shifts=result.get("shifts"), timing=timing,
-                                  numerics={"tmax": "2p", "options": REFERENCE_OPTIONS},
+                                  numerics=reference_numerics,
                                   **({"near_step": frozenset(result["aggressor_model"]["nets"])}
                                      if result.get("aggressor_model") else {}))
         passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
