@@ -14,6 +14,10 @@ routes the net at the default spacing, but the rule stays on the net and the
 detailed router would enforce it. The global-routing step reports those nets
 (``vibeic__glitch_repair__spacing_dropped``) and the detailed-routing step takes
 the repair's own rule off them first, so both routers route the same request.
+
+A request with ``"keep_route": true`` starts from a route that already closed timing and
+earlier repairs: the row skips ``Vibeic.PostRouteSizing``, and only the nets the new edits
+touch are routed again.
 """
 from __future__ import annotations
 
@@ -41,6 +45,11 @@ def _request(design_dir) -> dict:
 def requested_victims(design_dir) -> dict:
     """{net: rank} of the flow's current request; empty without one."""
     return _victims(_request(design_dir))
+
+
+def keeps_route(design_dir) -> bool:
+    """Whether the request edits an already repaired route: timing sizing would then drop every wire of it."""
+    return _request(design_dir).get("keep_route") is True
 
 
 def _victims(request):
