@@ -1019,12 +1019,17 @@ def _rtl_signed_operand_names(rtl_text: Optional[str]) -> set:
 # A width-carrying declaration of one or more identifiers. The optional
 # `signed`/`unsigned` qualifier sits BEFORE the range in Verilog
 # (`input signed [31:0] a`), and the name list may be comma-separated.
+# A literal initializer belongs to its declarator, not to the shared
+# packed range. Keep the existing conservative stopping point for expressions.
+_RTL_DECL_NAME = (
+    r"[A-Za-z_]\w*(?:\s*=\s*[-+]?\s*(?:"
+    r"\d+'[sS]?[bBoOdDhH][0-9A-Fa-f_xXzZ?]+|'[01xXzZ]|\d[\d_]*))?")
 _RTL_DECL_WIDTH_RE = re.compile(
     r"\b(?:input|output|inout|wire|reg|logic|var|bit)\b"
     r"(?:\s+(?:wire|reg|logic|var|bit))?"
     r"(?:\s+(?:signed|unsigned))?"
     r"\s*(\[[^\]\n]*\])?"
-    r"\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?=[;,=)\n])",
+    rf"\s*({_RTL_DECL_NAME}(?:\s*,\s*{_RTL_DECL_NAME})*)\s*(?=[;,=)\n])",
     re.IGNORECASE)
 _RANGE_LITERAL_RE = re.compile(r"^\[\s*(\d+)\s*:\s*(\d+)\s*\]$")
 
@@ -1080,7 +1085,7 @@ def _rtl_declared_widths(rtl_text: Optional[str]) -> dict:
         else:
             w = 1
         for nm in names.split(","):
-            nm = nm.strip().lower()
+            nm = nm.split("=", 1)[0].strip().lower()
             if nm and nm not in widths:
                 widths[nm] = w
     return widths
