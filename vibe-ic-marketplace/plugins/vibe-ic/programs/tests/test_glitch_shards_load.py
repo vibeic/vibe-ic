@@ -79,7 +79,7 @@ def test_merge_runs_its_spot_check_despite_a_stored_error(tmp_path, monkeypatch,
             "receivers": [receiver]}
     spef = {"nets": {"v": {"driver": {"inst": "d", "cell": "DRV", "pin": "Y"}, "sinks": []},
                      "a": {"driver": {"inst": "x", "cell": "DRV", "pin": "Y"}, "sinks": []}}}
-    data = {"analysed": [("tt", spef, [case], [{"voltage": 1.8}], ("tt.lib",), {}, None)],
+    data = {"analysed": [("tt", spef, [case], [{"voltage": 1.8, "cells": {}}], ("tt.lib",), {}, None)],
             "report": {"corners": {}, "stage_seconds": {}}, "extra": {}, "default": "tt",
             "spef_paths": {"tt": "tt.spef"}, "spice_available": True,
             "settings": {"cell_sources": ["/no/pdk/cell.spice"], "tech_dir": "tech", "power": "VPWR",
