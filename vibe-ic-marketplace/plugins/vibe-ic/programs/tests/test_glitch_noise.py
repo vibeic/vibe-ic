@@ -1858,3 +1858,45 @@ def test_macro_output_deck_requires_unique_internal_driver(tmp_path, macro_deck,
     assert glitch.deck_gap(case, parsed, libs, ports) is None
     text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
     assert any(line.endswith(" BUF") and line.split()[2] == glitch._node(node) for line in text.splitlines())
+
+
+def _slow_corner_libraries(rails):
+    """A 1.6 V core library and a pad library that states nom_voltage 1.8 beside `rails` (sky130's clamp pads)."""
+    pad = lambda **pin: {"three_state": None, "capacitance_f": 1e-15, "clock": False, "input_voltage": None,
+                         "output_voltage": None, "related_power": "VCCD", "function": None, "arcs": [], **pin}
+    common = {"temperature": 100.0, "time_s": 1e-9, "cap_f": 1e-12,
+              "slew": {"lower": 0.2, "upper": 0.8, "derate": 1.0}}
+    levels = {"input_voltage": {"default": {"vil": 0.4, "vih": 1.2}}, "output_voltage": {}}
+    core = {**common, "path": "core_ss_1v60.lib", "voltage": 1.6, "levels": levels,
+            "supplies": {"VPWR": 1.6, "VGND": 0.0},
+            "cells": {"INV": {"state": {}, "pins": {"A": pad(direction="input"),
+                                                    "Y": pad(direction="output", function="!A")}}}}
+    io = {**common, "path": "pad_ss_1v60_3v00.lib", "voltage": 1.8, "levels": levels, "supplies": rails,
+          "cells": {"PAD": {"state": {}, "pins": {"IN": pad(direction="input")}}}}
+    stubs = {**common, "path": "stubs.lib", "voltage": 0.0, "supplies": {"VCCD": 1.95, "VDDIO": 5.5},
+             "levels": {"input_voltage": {}, "output_voltage": {}}, "cells": {}}
+    return [core, io, stubs]
+
+
+def test_the_core_supply_is_the_core_librarys_not_the_highest_nom_voltage(tmp_path):
+    libs = _slow_corner_libraries({"VCCD": 1.6, "VDDIO": 3.0, "VSSD": 0.0})
+    assert glitch.core_supply(libs) == 1.6
+    case = {"net": "v", "state": "high", "scope": "core", "driver": "INV", "driver_inst": "d", "driver_pin": "Y",
+            "holding_ohm": 1.0, "holding_basis": "x", "aggressors": [], "spef_complete": True, "peak_v": 0.0,
+            "rc_bound": {}, "ground_f": 0.0, "total_f": 0.0, "wire_ohm": 0.0, "static_neighbours": [],
+            "sinks": [{"cell": "PAD", "inst": "p", "pin": "IN", "node": "p:IN"},
+                      {"cell": "INV", "inst": "u", "pin": "A", "node": "u:A"}]}
+    glitch.judge([case], libs)
+    assert [r["margin_v"] for r in case["receivers"]] == pytest.approx([0.4, 0.4])  # 1.6 - 1.2 at both
+    decks = []
+    glitch.hold_resistance(libs, "cells.sp", "models.sp", {"inv": (["A", "Y", "VPWR", "VGND"], [])},
+                           {("INV", "Y", "low")}, "VPWR", "VGND", tmp_path,
+                           lambda argv, cwd: decks.append(Path(argv[-1]).read_text()), tmp_path)
+    assert decks and "VSUP vdd 0 1.6\n" in decks[0]
+
+
+@pytest.mark.parametrize("rails", [{"VCCD": 1.8, "VDDIO": 3.0},                 # no rail at the core supply
+                                   {"VPWR": 1.8, "VCCD": 1.6, "VDDIO": 3.0}])  # the core rail at another voltage
+def test_a_library_that_contradicts_the_core_supply_is_refused(rails):
+    with pytest.raises(ValueError, match="core supply contradiction.*pad_ss_1v60_3v00.lib"):
+        glitch.core_supply(_slow_corner_libraries(rails))

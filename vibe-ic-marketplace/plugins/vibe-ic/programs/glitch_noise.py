@@ -403,17 +403,36 @@ def io_rail_cell(cell, power, ground):
                for pin in cell["pins"].values() if pin.get("direction") == "input")
 
 
-def library_margin(lib, receiver_pin, state):
+def core_supply(libs):
+    """The supply of the core nets of one corner: the nom_voltage of the core standard-cell library, which the flow
+    lists first. An IO library's nom_voltage is not that supply: the four sky130 clamp-pad libraries state 1.8 V in
+    every corner while their voltage_map gives the core rails of the corner (1.6 V in ss_100C_1v60).
+    The voltage_map of every library that states a nom_voltage has to confirm it: one of its rails is at that
+    voltage, and a rail the core library also names at it is at the same voltage. Anything else raises ValueError, and
+    the corner is NOT_MEASURED. A library without a nom_voltage states no corner (sky130's slices_stubs lists one fixed
+    map for all of them) and one without a voltage_map states no rail; neither confirms nor contradicts."""
+    core, vdd = libs[0], libs[0]["voltage"]
+    shared = {name for name, volts in (core.get("supplies") or {}).items() if volts == vdd}
+    for lib in libs:
+        rails = lib.get("supplies") or {}
+        if lib["voltage"] and rails and (vdd not in rails.values() or any(rails.get(name, vdd) != vdd for name in shared)):
+            raise ValueError(f"core supply contradiction: {Path(core.get('path') or '').name} states {vdd} V, the "
+                             f"voltage_map of {Path(lib.get('path') or '').name} states {rails}")
+    return vdd
+
+
+def library_margin(lib, receiver_pin, state, supply=None):
     """The receiver's own input level from the library's input_voltage group: VIL (low victim)
     or VDD - VIH (high victim). The victim sits at the rail its PDK driver holds and every bump
     is measured from that rail, so this is the quantity the PDK-curve convention gives (its
     unity-gain VIL, VDD - VIH). The driver's output_voltage VOL/VOH is not subtracted: VIL - VOL
     is the budget of a driver sitting at its worst stated output level, which the analysis does
-    not assume (it models the driver)."""
+    not assume (it models the driver). `supply`: the core supply the victim net is held at (default: the library's)."""
+    supply = lib["voltage"] if supply is None else supply
     inputs = lib["levels"]["input_voltage"].get(receiver_pin.get("input_voltage") or "default")
     if not inputs:
         return None
-    margin = inputs.get("vil", 0) if state == "low" else lib["voltage"] - inputs.get("vih", lib["voltage"])
+    margin = inputs.get("vil", 0) if state == "low" else supply - inputs.get("vih", supply)
     return margin if margin > 0 else None
 
 
@@ -769,7 +788,7 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                                         (steeper or tau) if basis_edge == "sta" else None, "_io_measured")
                 aggressors.append({"net": other, "cc_f": cc, "driver": odrv.get("cell"),
                                    "ramp_s": tau if tau is not None else 0.0, "ramp_basis": basis_edge,
-                                   "swing_v": (alib or libs[0])["voltage"] or max(l["voltage"] for l in libs),
+                                   "swing_v": (alib or libs[0])["voltage"] or core_supply(libs),
                                    **({"measured_ramp_s": io, "screen_ramp_s": steeper or tau} if io is not None
                                       else {"measured_ramp_s": steeper} if steeper is not None else {})})
             if not aggressors and scope != "core":
@@ -796,12 +815,12 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
             if pad_nets:  # an IO pad cell loads these nets (standard B's screen does not model it)
                 case["pad_sink_nets"] = pad_nets
             case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
-                                        max(l["voltage"] for l in libs))
+                                        core_supply(libs))
             if any("measured_ramp_s" in a for a in aggressors):
                 # The same bound at the steeper edges of the OpenSTA run with measured IO receiver capacitances:
                 # the case passes tier 1 or 1.5 only where both hold (judge(), tighten()).
                 case["measured_edge_bound"] = rc_bound(_measured_edges(case), entry, None if ohm is None else ohm,
-                                                       max(l["voltage"] for l in libs))
+                                                       core_supply(libs))
             out.append(case)
     return out
 
@@ -1127,7 +1146,8 @@ def judge(cases, libs, margins=None, design=None, connections=None):
     receiver is within that receiver's margin (with the PDK holding resistance, whose chord
     stays valid while the driver node moves less than HOLD_DEVIATION x VDD); otherwise it is
     pending for simulation (resolve())."""
-    reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
+    supply = core_supply(libs)
+    reach = HOLD_DEVIATION * supply
     for case in cases:
         receivers = []
         unloaded = False
@@ -1141,7 +1161,7 @@ def judge(cases, libs, margins=None, design=None, connections=None):
             if design and design.get(case["state"]) is not None:
                 margin, basis = design[case["state"]], DESIGN_LABEL
             if margin is None and pin:
-                margin = library_margin(lib, pin, case["state"])
+                margin = library_margin(lib, pin, case["state"], supply)
                 basis = "liberty" if margin is not None else None
             if margin is None and margins is not None:
                 found = margins.get((sink["cell"], sink["pin"], case["state"]))
@@ -1151,7 +1171,7 @@ def judge(cases, libs, margins=None, design=None, connections=None):
             internal = {}
             if margin is None and connections:
                 for name, port, inner_lib, inner_cell, inner_pin in _internal_receivers(sink, connections, libs):
-                    value = library_margin(inner_lib, inner_pin, case["state"]) if inner_pin else None
+                    value = library_margin(inner_lib, inner_pin, case["state"], supply) if inner_pin else None
                     source = "liberty"
                     if value is None and inner_pin:
                         value = (margins or {}).get((name, port, case["state"]))
@@ -1922,7 +1942,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     nets = spef["nets"]
     lines = [f"* glitch correlation: victim {case['net']} held {case['state']}",
              f".include {models_path}", f".include {cells_path}", BINNING]
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     lines += [f"VSUP vdd 0 {vdd}", ".option method=gear"]
     involved = [case["net"]] + [a["net"] for a in case["aggressors"]]
     target_low = case["state"] == "low"
@@ -2890,7 +2910,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
     t_switch, stop = 6e-9, 20e-9
     # A candidate decision-tier deck (numerics "no_retry") that does not complete is not retried: the REF-B decks decide.
     retry_allowed = not (numerics or {}).get("no_retry")
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     lead = -min([0.0, *(offsets or {}).values()])
     late = max([0.0, *(offsets or {}).values()])  # an edge after the instant keeps its full settling time
     reuse = shifts is not None
@@ -3253,7 +3273,7 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
     from concurrent.futures import ThreadPoolExecutor
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     lines = [f"* PDK cell DC characteristics", f".include {models_path}", f".include {cells_path}", BINNING,
              f"VSUP vdd 0 {vdd}", "VIN vin 0 0"]
     instances, curves = [], []  # (instance line, its probed nodes); (cell, pin, (instance, column), node, tie)
@@ -3403,7 +3423,7 @@ def hold_resistance(libs, cells_path, models_path, devices, drivers, power, grou
     that does not pull back toward the rail (the forced output changed the cell's state)
     leaves that set unmeasured."""
     directory = Path(directory)
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     level = fraction * vdd
     edge = stimulus_edge_s(libs)
     lines = ["* PDK cell holding resistance", f".include {models_path}", f".include {cells_path}", BINNING,
@@ -3527,7 +3547,7 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
         simulator = glitch_deck_cache.simulator_id()
     except OSError:
         simulator = None
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     fast = stimulus_edge_s(libs)
     models_text = Path(models_path).read_text(errors="replace")
     cells_text = Path(cells_path).read_text(errors="replace")
@@ -3810,7 +3830,7 @@ def liberty_receiver_copy(path, caps, cap_f, destination):
 # ------------------------------------------------------------- orchestration
 def needs(spef, libs, pads=frozenset(), connections=None):
     """Core receiver pins whose library states no margin, and every core victim driver's held state."""
-    receivers, drivers = set(), set()
+    receivers, drivers, supply = set(), set(), core_supply(libs)
     for case in victims(spef, libs, pads=pads):
         if case["scope"] != "core" or not case["aggressors"]:
             continue
@@ -3821,10 +3841,10 @@ def needs(spef, libs, pads=frozenset(), connections=None):
         for sink in (s for s in case["sinks"] if s.get("receiver", True)):
             lib, cell = _cell(libs, sink["cell"])
             pin = cell["pins"].get(sink["pin"]) if cell else None
-            if pin is not None and library_margin(lib, pin, case["state"]) is None:
+            if pin is not None and library_margin(lib, pin, case["state"], supply) is None:
                 receivers.add((sink["cell"], sink["pin"]))
             for name, port, inner_lib, _, inner_pin in _internal_receivers(sink, connections, libs):
-                if inner_pin and library_margin(inner_lib, inner_pin, case["state"]) is None:
+                if inner_pin and library_margin(inner_lib, inner_pin, case["state"], supply) is None:
                     receivers.add((name, port))
     return receivers, drivers
 
@@ -5179,7 +5199,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     judge(cases, libs, margins, design, connections)
     if connections:
         _macro_deck_loads(spef, connections, libs)
-    voltage = max(lib["voltage"] for lib in libs)
+    voltage = core_supply(libs)
     linear = tighten(cases, spef, directory / "linear", deck_run or run, reach=HOLD_DEVIATION * voltage,
                      workers=workers)
     result = summary(cases, voltage)
@@ -5495,7 +5515,7 @@ def prepare_candidate_models(place, cells, models, ports, spefs, libs, power, gr
         bins = {match[1].lower() for line in lines if (match := bin_card.match(line))}
         if not bins:
             return
-        vdd = max(lib["voltage"] for lib in libs)
+        vdd = core_supply(libs)
         deck = ["* Step 70 candidate model inventory", f".include {models}", f".include {cells}",
                 BINNING, f"VSUP vdd 0 {vdd}"]
         for i, cell in enumerate(sorted(used_cells)):
@@ -5802,7 +5822,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         spent, earlier = [], []  # earlier: this scenario's finished legal searches, candidate numerics first
         distributed = bool(case.get("endpoint_gaps"))
         precision = {"tmax": "2p", "options": REFERENCE_OPTIONS} if distributed else None
-        reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
+        reach = HOLD_DEVIATION * core_supply(libs)
         screen, screen_responses = None, []
         if guards is not None and distributed and len(case["aggressors"]) > 1:
             screen, cleared = screen_tier(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
@@ -5985,7 +6005,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             try:
                 result = window_resolve(case, aligned, window, spef, slews, waveforms=lambda period: linear_waveforms(
                                             case, spef, place_w, run, period, timing=timing),
-                                        reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
+                                        reach=HOLD_DEVIATION * core_supply(libs),
                                         stage_seconds=timing, stepped=stepped)
                 if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
                     result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
@@ -6272,7 +6292,7 @@ def main(argv=None):
                        seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
                        near_step_error_fraction=args.shadow_near_step_base_error_fraction,
                        holding_chords={id(spef): holding_chords(cases)})
-        result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": tier2}
+        result = {**summary(cases, core_supply(libs)), "tier2": tier2}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
                            "zero_couplings", "linear"):
             if key in first:
@@ -6298,7 +6318,7 @@ def main(argv=None):
                near_step_error_fraction=args.shadow_near_step_base_error_fraction,
                holding_chords={id(spef): holding_chords(cases)})
         first = result
-        result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": first.get("tier2")}
+        result = {**summary(cases, core_supply(libs)), "tier2": first.get("tier2")}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads", "zero_couplings", "linear"):
             if key in first:
                 result[key] = first[key]

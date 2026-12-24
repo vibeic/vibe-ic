@@ -275,7 +275,7 @@ def ref_b_runner(run):
 
 def upstream_candidates(cases, spef, libs):
     """Find simulated glitches on the same pin and rail the victim driver holds."""
-    voltage = max(lib["voltage"] for lib in libs)
+    voltage = glitch.core_supply(libs)
     by_net = {(case["net"], case["state"]): case for case in cases}
     inputs = {}
     for net, entry in spef["nets"].items():
