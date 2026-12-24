@@ -237,12 +237,91 @@ def test_the_limits_are_the_published_bi_directional_values():
         current_limits_by_kind(TECH.replace("AVERAGE 0.28", "AVERAGE 0.56"), "gf180mcuD")
 
 
-def test_without_an_ac_average_the_dc_limit_applies_and_an_rms_limit_is_named():
+def test_without_an_ac_average_the_dc_limit_applies_and_the_rms_limit_of_a_wire_is_read():
     limits, unjudged = current_limits_by_kind(
         TECH.replace("ACCURRENTDENSITY AVERAGE 1.00", "ACCURRENTDENSITY RMS 6.1"), "test-pdk")
     assert limits["metal1"]["A_per_unit"] == pytest.approx(0.67e-3)
+    assert limits["metal1"]["rms_A_per_unit"] == pytest.approx(6.1e-3)
     assert limits["via1"]["A_per_unit"] == pytest.approx(0.28e-3)  # areal: no per-cut authority
-    assert unjudged == ["Metal1 ACCURRENTDENSITY RMS"]
+    assert unjudged == []
+
+
+@pytest.mark.parametrize("old,new,named", [
+    ("ACCURRENTDENSITY AVERAGE 1.00", "ACCURRENTDENSITY PEAK 9.0", "Metal1 ACCURRENTDENSITY PEAK"),
+    ("ACCURRENTDENSITY AVERAGE 1.00 ;", "ACCURRENTDENSITY RMS\n    FREQUENCY 1 100 ;", "Metal1 ACCURRENTDENSITY RMS"),
+    ("ACCURRENTDENSITY AVERAGE 0.28", "ACCURRENTDENSITY RMS 0.5", "Via1 ACCURRENTDENSITY RMS"),
+])
+def test_a_published_limit_of_another_form_is_named_as_not_judged(old, new, named):
+    limits, unjudged = current_limits_by_kind(TECH.replace(old, new), "test-pdk")
+    assert unjudged == [named] and not any("rms_A_per_unit" in limit for limit in limits.values())
+
+
+RMS = {name: {**limit, **({"rms_A_per_unit": 2e-3} if name.startswith("metal") else {})}
+       for name, limit in LIMITS.items()}
+EDGED = NETS.replace("PIN\tI10", "EDGE\t0.05\nEDGE\t0.04\nPIN\tI10").replace(
+    "END", "NET\t8\tother\t0\tSIGNAL\nEDGE\t0.01\nPIN\tI20\tagg/Z\t1\t0\t\nEND")
+
+
+def _rms(nets=EDGED, factor=0.7, limits=RMS):
+    parsed, fastest = em.read_nets(nets)
+    rows, unmeasured = em.judge(parsed, fastest, em.read_capacitances(SPEF), ({}, set()), VOLTAGE, limits, factor)
+    return [row for row in rows if row["segments"]], unmeasured
+
+
+def test_the_rms_current_adds_each_charge_with_the_transition_that_moves_it():
+    rows, unmeasured = _rms()
+    assert unmeasured == []
+    # 51 fF move with this net's fastest edge (40 ps), 6 fF of coupling with the neighbour's (10 ps).
+    amplitude = VOLTAGE * (2 * 0.7 / PERIOD) ** 0.5 * (51e-15 / 40e-12 ** 0.5 + 6e-15 / 10e-12 ** 0.5)
+    assert rows[0]["limit"] == "LEF ACCURRENTDENSITY RMS" and rows[0]["layer"] == "Metal1"
+    assert rows[0]["current_a"] == pytest.approx(amplitude)
+    assert rows[0]["utilization_pct"] == pytest.approx(amplitude / (2e-3 * 0.2) * 100)
+    assert rows[0]["edge_s"] == pytest.approx(40e-12) and rows[0]["edge_from"] == "OpenSTA"
+
+
+def test_the_rms_limit_can_fail_a_net_that_the_average_limit_passes():
+    tight = {**RMS, "metal1": {**RMS["metal1"], "rms_A_per_unit": 1e-4}}
+    assert _judge()[0][0]["utilization_pct"] < 100 < _rms(limits=tight)[0][0]["utilization_pct"]
+
+
+def test_a_net_without_a_transition_takes_the_fastest_of_the_design():
+    # OpenSTA gives 0 for a constant driver and its infinity for a pin without a path.
+    rows, _ = _rms(EDGED.replace("EDGE\t0.05\nEDGE\t0.04", "EDGE\t0.0\nEDGE\t1e+30"))
+    assert rows[0]["edge_s"] == pytest.approx(10e-12) and rows[0]["edge_from"] != "OpenSTA"
+
+
+@pytest.mark.parametrize("nets,factor,reason", [
+    (NETS, 0.7, "no driver has a transition time"),
+    (EDGED, None, "no driver has a transition time"),
+    (EDGED.replace("EDGE\t0.05\nEDGE\t0.04\nPIN\tI10\tdrv/Z", "PIN\tB10\tin").replace("RC\tI10", "RC\tB10"), 0.7,
+     "the input port has no transition time"),
+])
+def test_without_a_transition_time_the_rms_current_is_not_measured(nets, factor, reason):
+    rows, unmeasured = _rms(nets, factor)
+    assert rows == [] and reason in unmeasured[0]["reason"]
+
+
+SLEWS = """
+  slew_derate_from_library : 1.0000000000;
+  slew_lower_threshold_pct_fall : 20.000000000;
+  slew_lower_threshold_pct_rise : 20.000000000;
+  slew_upper_threshold_pct_fall : 80.000000000;
+  slew_upper_threshold_pct_rise : 80.000000000;
+"""
+
+
+def test_the_edge_shape_follows_the_liberty_thresholds():
+    import math
+
+    assert em.edge_shape([SLEWS]) == pytest.approx(math.log(4) / 2)
+    assert em.edge_shape([SLEWS, SLEWS.replace("20.0", "10.0").replace("80.0", "90.0")]) == pytest.approx(math.log(9) / 2)
+
+
+@pytest.mark.parametrize("libraries", [[], [""], [SLEWS.replace("library : 1.0", "library : 0.5")],
+                                       [SLEWS.replace("80.0", "10.0")]])
+def test_unusable_slew_thresholds_are_refused(libraries):
+    with pytest.raises(StepException, match="NOT_MEASURED: RMS current needs"):
+        em.edge_shape(libraries)
 
 
 @pytest.mark.parametrize("emitted,expected", [

@@ -59,6 +59,8 @@ def setup(tmp_path, monkeypatch):
             calls.append((self.config, self.state, toolbox, step_dir, Path.cwd(), kwargs))
             self.run(self.state, **kwargs)
 
+    # `calls` is a list of this process: a corner solved in a forked worker cannot add to it.
+    monkeypatch.setattr("flow_native_adapters.container_cpus", lambda thread_budget=True: 1)
     monkeypatch.setattr(ir.IRDropCorners, "report_class", Native)
     step = object.__new__(ir.IRDropCorners)
     step.config = Config(STA_CORNERS=["min_ss", "max_ss", "max_tt", "max_ff", "nom_tt"],
@@ -103,6 +105,49 @@ def test_transient_ir_runs_at_every_corner_and_reports_the_worst_percentage(setu
     assert metrics["vibeic__ir_dynamic__drop__worst__pct"] == pytest.approx(100 * .5 / 5.5)
     assert metrics["vibeic__ir_dynamic__scaled_static_bound"] == 1
     assert metrics["vibeic__ir_dynamic__drop__worst__corner:min_ss"] == Decimal("0.18")
+
+
+@pytest.mark.parametrize("headroom, together", [(1 << 50, 3), (1, 1), (None, 1)])
+def test_transient_corners_run_side_by_side_as_memory_allows(setup, monkeypatch, headroom, together):
+    import multiprocessing
+    import time
+    import flow_atpg
+    import flow_native_adapters
+
+    _, _, native = setup
+    fork = multiprocessing.get_context("fork")
+    running, most = fork.Value("i", 0), fork.Value("i", 0)
+
+    class Counted(native):
+        def start(self, toolbox, step_dir, **kwargs):
+            assert Path.cwd() == Path(step_dir)
+            if self.config["DEFAULT_CORNER"] == "nom_tt" and self.config.get("BROKEN"):
+                raise ir.StepException("NOT_MEASURED: no capacitance")
+            with running.get_lock():
+                running.value += 1
+                most.value = max(most.value, running.value)
+            deadline = time.monotonic() + 10
+            while (self.config["DEFAULT_CORNER"] != "min_ss" and most.value < together
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
+            super().start(toolbox, step_dir, **kwargs)
+            with running.get_lock():
+                running.value -= 1
+
+    monkeypatch.setattr(ir.TransientIRCorners, "report_class", Counted)
+    monkeypatch.setattr(flow_atpg, "_capture_memory_headroom", lambda: headroom)
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda thread_budget=True: 3)
+    step = object.__new__(ir.TransientIRCorners)
+    step.config, step.toolbox, step.step_dir = setup[0].config, Toolbox(), setup[0].step_dir
+    parallel = step.run(object())
+    assert most.value == together
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda thread_budget=True: 1)
+    serial = step.run(object())
+    assert parallel == serial and list(parallel[1]) == list(serial[1])
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda thread_budget=True: 3)
+    step.config = step.config.copy(BROKEN=True)
+    with pytest.raises(ir.StepException, match="NOT_MEASURED: no capacitance"):
+        step.run(object())
 
 
 def test_configured_single_corner_is_sufficient(setup):

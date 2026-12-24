@@ -646,6 +646,18 @@
       "bucket_A_program": null,
       "bucket_B_skill_file": "skills/open-benchmark-methodology/SKILL.md"
     },
+    "phase3.signal_integrity_glitch": {
+      "description": "Glitch-noise decision of a quiet victim: samples, legal alignment search, receiver margin and guard bands.",
+      "bucket_A_program": "programs/glitch_noise.py",
+      "bucket_A_related": ["programs/glitch_legal_search.py"],
+      "bucket_B_skill_file": "skills/sta-review/SKILL.md"
+    },
+    "test.tester_pattern_replay": {
+      "description": "Conversion of benches to tester patterns and the reading of their replay.",
+      "bucket_A_program": "programs/ate_pattern_gen.py",
+      "bucket_A_related": ["programs/flow_atpg.py"],
+      "bucket_B_skill_file": "agents/ic-expert-agent.md"
+    },
     "phase3.post_layout_spice_correlation": {
       "description": "Native extracted-path SPICE versus STA correlation, including the tool-owned launch stimulus and unchanged Liberty-grid tolerance.",
       "bucket_A_program": "programs/path_spice_tool.py",

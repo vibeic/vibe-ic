@@ -285,6 +285,38 @@ def test_a_start_that_never_landed_is_not_skipped_as_low():
     assert found["verdict"] == "NOT_MEASURED" and "off their aim" in found["why"]
 
 
+def test_a_low_start_whose_first_deck_misses_the_box_is_corrected_and_left_out():
+    # Every crossing error is known only after a start's first deck: 1.5 ns + 60 ps lies outside a's window.
+    def run(miss):
+        return _on_a_line(lambda x: 0.6 if abs(x) < 300 else 0.2, lambda offset, number: miss if offset > 1e-9 else 0.0,
+                          [(0, True), (1090, False)])
+    found = run(70e-12)
+    assert found["verdict"] == "PASS" and [s["start"] for s in found["skipped_starts"]] == [1]
+    assert run(700e-12)["verdict"] == "NOT_MEASURED"  # beyond START_SEPARATION_S it is another alignment
+
+
+@pytest.mark.parametrize("keep, tries, verdict", [(0.4, 6, "PASS"), (0.8, 4, "NOT_MEASURED"), (1.0, 4, "NOT_MEASURED")])
+def test_a_start_that_gets_nearer_with_every_correction_runs_until_it_lands(keep, tries, verdict):
+    # Aimed 1 ps inside its window's edge. Moving the edge of a by d changes its crossing error by -keep x d, so every
+    # try misses by keep times the last one: 60, 24, 9.6, 3.8, 1.5 and 0.6 ps. One that keeps more than half of its
+    # miss ends after the usual corrections, as before.
+    spans, aim, decks = {"a": (1e-9, 3e-9), "b": (1.9e-9, 2.1e-9), "c": (1.9e-9, 2.1e-9)}, 1.099e-9, []
+
+    def deck(offsets, shifts):
+        far = offsets["a"] > 0.7e-9
+        decks.append(far)
+        a = offsets["a"] + (60e-12 - keep * (offsets["a"] - aim) if far else 0.0)
+        return {"receivers_level_v": {"u/A": 0.2 if far else 0.6}, "receivers_v": {}, "passes": [],
+                "aggressor_crossings_s": {"a": 5e-9 + a, "b": 5e-9 + offsets["b"], "c": 5e-9 + offsets["c"]}}
+    starts = [{"targets": {"a": x, "b": 0.0, "c": 0.0}, "range": {"a": (-900e-12, aim)}, "always": always}
+              for x, always in ((aim, False), (0.0, True))]
+    # b and c at the early end of their windows: a may be at most 1.1 ns after them.
+    found = search.decide({"receivers": [{"inst": "u", "pin": "A", "margin_v": 1.0}]}, spans, PERIOD, starts, deck, {},
+                          lambda result: glitch._windows_admit(spans, PERIOD, result["aggressor_crossings_s"]), GUARDS)
+    assert (sum(decks), found["verdict"]) == (tries, verdict)
+    assert [s["start"] for s in found["skipped_starts"]] == ([0] if verdict == "PASS" else [])
+
+
 def test_no_linear_peak_is_cleared_where_an_io_pad_cell_keeps_the_screen_from_clearing():
     case = _case(10.0)
     box, _ = search.box(case, SPEF, _slews())

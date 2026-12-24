@@ -428,3 +428,53 @@ def test_distributed_reference_retry_source(monkeypatch, tmp_path, peak, retried
     assert case["simulation"]["receivers_level_v"] == {"u_r/A": peak}
     assert case["simulation"]["numerics"] == expected
     assert stats["decided_by_numerics"] == {expected: 1}
+
+
+def _coupled(count=1):
+    case = {"net": "v", "state": "low", "bound_v": 5.0, "margin_v": 1.0, "verdict": "NOT_MEASURED", "reason": "pending",
+            "aggressors": [{"net": f"a{i}"} for i in range(count)],
+            "receivers": [{"cell": "INV", "inst": "u_r", "pin": "A", "node": "u_r:A", "margin_v": 1.0,
+                           "bound_v": 5.0, "state_changing_input": False}]}
+    return case
+
+
+ALLOWANCE = {"g_screen": 0, "a_screen_margin_fraction": 0.15, "g_align_margin_fraction": 0.07}
+
+
+@pytest.mark.parametrize("simple, full, decks, verdict", [
+    (0.84, None, ["candidate"], "PASS"),               # leaves the allowance: the simple deck decides, as before
+    (0.86, 0.9, ["candidate", "full_load"], "PASS"),   # does not: the full-load deck decides
+    (0.86, 1.05, ["candidate", "full_load"], "FAIL"),
+])
+def test_a_simple_deck_pass_needs_the_declared_screen_allowance(monkeypatch, tmp_path, simple, full, decks, verdict):
+    monkeypatch.setattr(glitch, "declared_guards", lambda: ALLOWANCE)
+    monkeypatch.setattr(glitch, "victim_hold_scenarios", lambda *a: [])
+    case, _, calls = _settle(monkeypatch, tmp_path, {"candidate": _deck(simple), "full_load": _deck(full)}, TS, _coupled())
+    assert [c[0] for c in calls] == decks and case["verdict"] == verdict
+    if full:
+        assert calls[1][1] == {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS}
+        assert case["simulation"]["simple_deck_level_v"] == {"u_r/A": simple}
+
+
+def test_an_incomplete_full_load_deck_never_leaves_the_simple_pass(monkeypatch, tmp_path):
+    monkeypatch.setattr(glitch, "declared_guards", lambda: ALLOWANCE)
+    monkeypatch.setattr(glitch, "victim_hold_scenarios", lambda *a: [])
+    case, _, _ = _settle(monkeypatch, tmp_path, {"candidate": _deck(0.9), "full_load": {
+        "error": "x", "reason": "deck_incomplete", "passes": []}}, TS, _coupled())
+    assert case["verdict"] == "NOT_MEASURED"
+
+
+def test_a_simple_deck_fail_and_a_run_without_a_declaration_are_unchanged(monkeypatch, tmp_path):
+    monkeypatch.setattr(glitch, "declared_guards", lambda: ALLOWANCE)
+    case, _, calls = _settle(monkeypatch, tmp_path, {"candidate": _deck(1.2), "deck_0000": _deck(1.1)}, TS, _coupled())
+    assert case["verdict"] == "FAIL" and "full_load" not in [c[0] for c in calls]  # never cleared by another deck
+    monkeypatch.setattr(glitch, "declared_guards", lambda: None)
+    case, _, calls = _settle(monkeypatch, tmp_path, {"candidate": _deck(0.9)}, TS, _coupled())
+    assert case["verdict"] == "PASS" and [c[0] for c in calls] == ["candidate"]
+
+
+def test_only_a_simple_deck_with_a_neighbour_is_asked_for_room():
+    result = _deck(0.9)
+    assert glitch.simple_deck_lacks_room(_coupled(), result, ALLOWANCE) == ["u_r/A"]
+    assert glitch.simple_deck_lacks_room(_coupled(0), result, ALLOWANCE) == []
+    assert glitch.simple_deck_lacks_room({**_coupled(), "endpoint_gaps": {"a0": {}}}, result, ALLOWANCE) == []

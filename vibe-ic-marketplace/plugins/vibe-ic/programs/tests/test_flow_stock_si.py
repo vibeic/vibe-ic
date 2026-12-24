@@ -313,6 +313,8 @@ def test_repeated_si_corner_keeps_independent_case_results(tmp_path, monkeypatch
         return {}, [{"reason": "pending"}], {"stage_seconds": {"openroad": 0}, "linear": {"seconds": 0}}
 
     def settle(pending, **kwargs):
+        # The linear peaks of the route are on disk before the first transistor deck.
+        assert (owner.step_dir / "glitch_linear_peaks.json").is_file()
         first, repeated = [case for case, _ in pending]
         # One of the two same-name corners fails; whichever it is, its summary must not be replaced by
         # the other one's PASS (03_corner_prestage_r5_duplicate_corner_reverse.json).
@@ -423,8 +425,8 @@ def test_shadow_on_step70_leaves_no_state_a_later_row_can_load(tmp_path, monkeyp
     assert report["status"] == "PASS" and report["rcx_process_stats"] == {"nom": {"peak_rss_mib": 1}}
     assert (row / SHADOW_RCX_ZERO_REPORT).is_file()
     left = sorted(str(p.relative_to(row)) for p in row.rglob("*") if p.is_file())
-    assert left == sorted(["config.json", "glitch_noise.json", "glitch_progress.json", "state_out.json",
-                           SHADOW_RCX_ZERO_REPORT])
+    assert left == sorted(["config.json", "glitch_linear_peaks.json", "glitch_noise.json", "glitch_progress.json",
+                           "state_out.json", SHADOW_RCX_ZERO_REPORT])
     assert list((tmp_path / "tmp").glob("vibeic-glitch-shadow-*")) == []
 
 

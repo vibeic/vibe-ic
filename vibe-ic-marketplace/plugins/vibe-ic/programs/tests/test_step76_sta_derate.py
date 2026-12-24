@@ -12,7 +12,7 @@ import path_spice_tool as PST
 from librelane_contract import Refusal
 
 
-def arm_fixture(tmp_path, monkeypatch, *, factor=1.05, complete=False):
+def arm_fixture(tmp_path, monkeypatch, *, factor=1.05, complete=False, transient_complete=True):
     deck = tmp_path / 'path.sp'
     deck.write_text('.tran 1p 5n\n.end\n')
     parsed = {'startpoint': 'launch', 'endpoint': 'capture',
@@ -24,7 +24,8 @@ def arm_fixture(tmp_path, monkeypatch, *, factor=1.05, complete=False):
     calls = []
     def simulate(*args, **kwargs):
         calls.append('simulator')
-        return SimpleNamespace(returncode=0, stdout='fixture', stderr='')
+        return SimpleNamespace(returncode=0, stdout='fixture', stderr='',
+                               _vibeic_transient_complete=transient_complete)
     monkeypatch.setattr(PST, '_simulate', simulate)
     monkeypatch.setattr(PST, 'measure', lambda *_: {'status': 'MEASURED', 'spice_ns': 1.0})
     monkeypatch.setattr(PST, 'transient_step_s', lambda *_: (1e-12, 1e-12))
@@ -44,8 +45,28 @@ def arm_fixture(tmp_path, monkeypatch, *, factor=1.05, complete=False):
             'stages': [{'sta_delay_ns': stages[0]['sta_delay_ns'],
                         'points': [{'weight': 1.0, 'identity': identity}]}]}
     monkeypatch.setattr(PST._scc, 'measure_pdk_characterisation', characterisation)
+    # The native path classifier now consults real Liberty cell declarations.
+    from libparse import LibertyParser
+    liberty = tmp_path / 'cells.lib'
+    liberty.write_text('library (fixture) { cell (BUF) { area : 1; '
+                       'pin (A) { direction : input; } '
+                       'pin (Z) { direction : output; function : "A"; } } }')
+    # Some libparse builds consume the descriptor passed through SWIG;
+    # retain explicit ownership so the fixture cannot double-close it.
+    import os
+    import errno
+    fd = os.open(liberty, os.O_RDONLY)
+    try:
+        with open(fd, closefd=False) as stream:
+            libraries = [LibertyParser(stream).ast]
+    finally:
+        try:
+            os.close(fd)
+        except OSError as exc:
+            if exc.errno != errno.EBADF:
+                raise
     arm = {'simulator': 'ngspice', 'header': {}, 'image': 'fixture',
-           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'libraries': [],
+           'project': tmp_path, 'mounts': [], 'sta_rc': 0, 'libraries': libraries,
            'ocv_late_derate': factor,
            'prepared': [{'path': 1, 'parsed': parsed, 'deck': deck,
                          'wps_fail': [], 'dcalc': {}}]}
@@ -91,6 +112,22 @@ def test_combined_arms_use_their_own_declared_factor(tmp_path, monkeypatch):
     rows = PST.simulate_arm(arm)['paths']
     assert [row['sta_ns'] for row in rows] == pytest.approx([1.0, .5])
     assert [row['ocv_late_derate'] for row in rows] == [1.05, 2.1]
+
+
+def test_missing_liberty_cell_is_a_native_refusal(tmp_path, monkeypatch):
+    arm, _, _ = arm_fixture(tmp_path, monkeypatch)
+    arm['libraries'] = []
+    with pytest.raises(Refusal, match='LL_SPICE_LIBERTY_CELL_MISSING'):
+        PST.simulate_arm(arm)
+
+
+def test_incomplete_native_transient_is_not_measured(tmp_path, monkeypatch):
+    arm, calls, _ = arm_fixture(tmp_path, monkeypatch, transient_complete=False)
+    row = PST.simulate_arm(arm)['paths'][0]
+    assert row['status'] == 'NOT_MEASURED'
+    assert 'stop time' in row['reason']
+    assert 'spice_ns' not in row
+    assert calls == ['simulator']
 
 
 @pytest.mark.parametrize('declaration', [

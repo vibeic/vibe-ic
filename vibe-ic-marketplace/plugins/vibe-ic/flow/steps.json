@@ -4605,7 +4605,7 @@
           "source": {
             "file": "programs/flow_signal_em.py"
           },
-          "reason": "Not judged. The GF180MCU technology LEF and design manual 14.2 publish average limits only, no RMS and no peak limit. A PDK that does publish one leaves signal_em_violations NOT_MEASURED; signal_nets/signal_em.json lists both cases (limits_not_published, published_limits_not_judged)."
+          "reason": "Not judged where the PDK publishes no such limit: the GF180MCU technology LEF and design manual 14.2 state average limits only, and SKY130 states no peak limit. A published RMS limit of a wire layer (SKY130 met1 to met5) is judged inside signal_em_violations. Any other published RMS or peak limit leaves signal_em_violations NOT_MEASURED; signal_nets/signal_em.json lists both cases (limits_not_published, published_limits_not_judged)."
         },
         {
           "metric": "em_contact_and_in_cell_metal_current",
@@ -5459,7 +5459,7 @@
           "when": "ic",
           "source": {
             "file": "programs/flow_ic_checks.py",
-            "note": "The same native CVC deck and PDK device rating table (Vgs, Vds, Vbg, Vbs per device type; a core device whose PDK documentation gives a higher operating voltage than the table's nominal is rated at that documented value, flow/device_operating_ranges.json) rerun with every supply rail at the maximum the sign-off inputs explicitly declare for that rail by name; any device beyond its rating is an error, named with its terminal voltages in cvc_declared_max_supply.json. Scope: MOS transistors. A zero counts only when every transistor model in the design carries a rating and CVC reports no model error; used devices of other kinds without a published rating (resistors, diodes) are listed there as not judged."
+            "note": "The same native CVC deck and PDK device rating table (Vgs, Vds, Vbg, Vbs per device type; a core device whose PDK documentation gives a higher operating voltage than the table's nominal is rated at that documented value, and a device the table leaves unrated takes the range the PDK documentation states for it, flow/device_operating_ranges.json) rerun with every supply rail at the maximum the sign-off inputs explicitly declare for that rail by name; any device beyond its rating is an error, named with its terminal voltages in cvc_declared_max_supply.json. Scope: MOS transistors. A zero counts only when every transistor model in the design carries a rating and CVC reports no model error; used devices of other kinds without a published rating (resistors, diodes) are listed there as not judged."
           },
           "missing": "A supply rail is not named with an explicit declared maximum (a nominal is never taken as a maximum), a transistor model has no rating, the PDK has no CVC recipe, or CVC did not complete at the declared maximum; cvc_declared_max_supply.json names the rail or model and the reason."
         },

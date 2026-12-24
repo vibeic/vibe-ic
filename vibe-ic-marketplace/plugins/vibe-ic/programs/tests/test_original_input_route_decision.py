@@ -88,7 +88,7 @@ def test_physical_delivery_keeps_structured_d1_and_delivery_family(target):
     assert rd.validate_route_receipt(receipt) == []
 
 
-@pytest.mark.parametrize("evidence", ["behaviour", "proof", "area", "timing", "power"])
+@pytest.mark.parametrize("evidence", ["proof", "area", "timing", "power"])
 def test_deeper_rtl_proof_retains_its_structured_input_requirements(evidence):
     receipt = _receipt(evidence=evidence)
     assert receipt["input_contract"] == "structured"
@@ -110,23 +110,34 @@ def test_bounded_original_consumers_preserve_their_task_nature(nature, entry):
     assert rd.validate_route_receipt(receipt) == []
 
 
-def test_debug_still_owns_its_simulation_entry_and_structured_inputs():
+def test_debug_still_owns_its_simulation_entry_and_original_inputs():
     receipt = _receipt(nature="debug")
     assert receipt["task_nature"] == "debug"
-    assert receipt["input_contract"] == "structured"
+    assert receipt["input_contract"] == "original"
     assert receipt["entry_step"] == "4"
-    assert "D1" in receipt["verify_closed_steps"]
+    assert "D1" not in receipt["verify_closed_steps"]
     assert rd.validate_route_receipt(receipt) == []
 
 
 @pytest.mark.parametrize("nature", ["completion", "functional_modification", "optimization", "debug"])
-@pytest.mark.parametrize("evidence", ["behaviour", "proof", "area"])
+@pytest.mark.parametrize("evidence", ["proof", "area"])
 def test_transforms_with_deeper_consumers_retain_structured_authority(nature, evidence):
     receipt = _receipt(nature=nature, evidence=evidence)
     assert receipt["task_nature"] == nature
     assert receipt["input_contract"] == "structured"
     assert receipt["entry_step"] == tnr.NATURE_ENTRY[nature]["entry_step"]
     assert "D1" in receipt["verify_closed_steps"]
+    assert rd.validate_route_receipt(receipt) == []
+
+
+@pytest.mark.parametrize("nature", ["spec_generation", "completion", "functional_modification", "optimization", "debug"])
+def test_bounded_behaviour_simulation_keeps_original_source_contract(nature):
+    receipt = _receipt(nature=nature, evidence="behaviour")
+    assert receipt["task_nature"] == nature
+    assert receipt["input_contract"] == "original"
+    assert receipt["verify_through"] == "4"
+    assert receipt["verify_closed_steps"] == ["1", "2", "4"]
+    assert "D1" not in receipt["verify_closed_steps"]
     assert rd.validate_route_receipt(receipt) == []
 
 
@@ -239,11 +250,12 @@ def test_physical_evidence_never_acquires_rtl_scope(target, evidence):
     ("verify_through", "2"), ("verify_through", "5"),
     ("verify_through", "9"), ("verify_through", "unrecognised"),
     ("requested_evidence", "area"), ("requested_evidence", "unrecognised"),
-    ("entry_step", "1"), ("verify_closed_steps", ["1", "2", "4"]),
+    ("entry_step", "1"), ("verify_closed_steps", ["1", "2"]),
 ])
 def test_rehashed_receipt_cannot_invent_an_rtl_proof_window(field, value):
     import benchmark_dispatch as dispatch
     receipt = _receipt(nature="debug")
+    assert receipt[field] != value  # a negative control must actually mutate the receipt
     receipt[field] = value
     assert rd.validate_route_receipt(_rehash(receipt))
     assert dispatch._rtl_delivery_target(receipt) is None
