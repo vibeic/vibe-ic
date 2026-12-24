@@ -824,3 +824,24 @@ def test_reject_conflicting_physical_delivery_flags(tmp_path, route, target, bou
         with pytest.raises(ValueError, match="--route.*--delivery-target"):
             frontend.run_public(args)
         run.assert_not_called()
+
+@pytest.mark.parametrize("case", ["unparseable", "diagnostic", "empty_engine",
+                                  "missing_owner", "empty_owner"])
+def test_native_refusal_has_typed_reason_for_benchmark_consumers(tmp_path, case):
+    args = [str(tmp_path)]
+    if case == "unparseable":
+        args.append("--not-a-native-argument")
+    elif case == "diagnostic":
+        args.extend(["--known-fails", str(tmp_path / "diagnostic.json")])
+    elif case in {"empty_engine", "empty_owner"}:
+        path = (tmp_path / "reports/flow_engine.json" if case == "empty_engine"
+                else tmp_path / "reports/orchestrator/phase2_one_shot.json")
+        path.parent.mkdir(parents=True)
+        path.write_text('{"steps":[]}')
+    result = frontend.native_diagnostics(SimpleNamespace(rc=1), args, tmp_path,
+                                         parser=frontend.PUBLIC_PARSER)
+    assert result["status"] == "NOT_MEASURED"
+    assert result["reason_class"] == "NOT_MEASURED"
+    assert result["reason"]
+    assert "fresh_reports" not in result
+    assert "native_verdict" not in result

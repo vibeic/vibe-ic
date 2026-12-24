@@ -97,9 +97,12 @@ def _typed_d1_runner(calls):
         (generated_docs / "L1.json").write_text(json.dumps({
             "schema": "fixture.phase1.ldoc.v1",
         }, sort_keys=True))
+        from phase1_one_shot_runner import D1_STEP_NAME
         report = {
-            "schema": "fixture.phase1.report.v1",
-            "verdict": "PASS",
+            "project": str(project.resolve()), "phase": 1, "mode": "docs",
+            "delegated_to": "phase1_doc_one_shot_runner", "delegated_rc": 0,
+            "duration_s": 0.01, "expert_review": "PENDING", "verdict": "PASS",
+            "steps": [{"name": D1_STEP_NAME, "status": "PASS", "exit_code": 0}],
         }
         report_path = path_layout.report_path(project, "phase1_one_shot.json")
         report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -238,7 +241,9 @@ def test_unique_byte_equivalent_route_control_reaches_public_frontdoor(
     _write_raw_answer(task, raw)
     assert json.loads(raw) == answer
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
-    assert len(calls) == 2
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--entry-step") + 1] == "1"
+    assert calls[0][calls[0].index("--exit-step") + 1] == "2"
     result = json.loads((run / "solve_report.json").read_text())["results"][0]
     assert result["routing_verdict"]["route_receipt"]["mode_intent"][
         "authority"] == expected_authority
@@ -253,13 +258,17 @@ def test_confirmed_ai_route_enters_only_its_derived_product_path(tmp_path,
     task = _task(run)
     _write_answer(task, _answer(task, "spec_generation"))
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
-    assert len(calls) == 2
-    assert "--entry-step" not in calls[0]  # D1 is the normal front door.
-    assert calls[0][calls[0].index("--exit-step") + 1] == "D1"
-    assert calls[1][calls[1].index("--exit-step") + 1] == "2"
-    assert bd._read_jsonl(run / bd._BACKUP_WORKLIST)[0]["skill"] == "spec-to-rtl"
+    # Bounded original-source RTL uses its native 1->2 window, not D1.
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--entry-step") + 1] == "1"
+    assert calls[0][calls[0].index("--exit-step") + 1] == "2"
     result = json.loads((run / "solve_report.json").read_text())["results"][0]
     assert result["routing_verdict"]["source"] == "ai_confirmed"
+    assert result["route_receipt"]["input_contract"] == "original"
+    assert result["route_receipt"]["verify_closed_steps"] == ["1", "2"]
+    assert result["phase1_frontdoor"]["status"] == "NOT_IN_SCOPE"
+    # The stub emits no native report, so cannot authorize an AI backup.
+    assert not bd._read_jsonl(run / bd._BACKUP_WORKLIST)
     assert result["accepted"] is False
 
 
@@ -302,14 +311,15 @@ def test_ai_override_selects_derived_midflow_entry(tmp_path, monkeypatch):
     }]
     _write_answer(task, answer)
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
-    assert frontdoors == [1]
-    assert len(calls) == 2
-    assert calls[0][calls[0].index("--exit-step") + 1] == "D1"
-    assert calls[1][calls[1].index("--entry-step") + 1] == "4"
-    assert calls[1][calls[1].index("--exit-step") + 1] == "4"
+    assert frontdoors == []
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--entry-step") + 1] == "4"
+    assert calls[0][calls[0].index("--exit-step") + 1] == "4"
     result = json.loads((run / "solve_report.json").read_text())["results"][0]
     assert result["routing_verdict"]["source"] == "ai_override"
     assert result["routing_verdict"]["nature"] == "debug"
+    assert result["route_receipt"]["input_contract"] == "original"
+    assert result["phase1_frontdoor"]["status"] == "NOT_IN_SCOPE"
 
 
 def test_route_table_drift_refuses_before_runner(tmp_path, monkeypatch):
@@ -490,28 +500,47 @@ def test_grounded_override_with_short_rationale_is_accepted(tmp_path,
     decision, reasons = bd._validate_ai_route(task, run)
     assert reasons == [] and decision["source"] == "ai_override"
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
-    assert len(calls) == 2
-    assert calls[0][calls[0].index("--exit-step") + 1] == "D1"
-    assert calls[1][calls[1].index("--entry-step") + 1] == "4"
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--entry-step") + 1] == "4"
+    assert calls[0][calls[0].index("--exit-step") + 1] == "4"
+    result = json.loads((run / "solve_report.json").read_text())["results"][0]
+    assert result["route_receipt"]["input_contract"] == "original"
+    assert not result["accepted"]
 
 
 def test_untyped_legacy_frontdoor_cannot_activate_d1(tmp_path, monkeypatch):
     dataset, run = _dataset(tmp_path), tmp_path / "run"
+    prompt = ("Complete a DIE and produce a shippable GDS with a tape-out "
+              "precheck for this pulse stretcher.")
+    (dataset / "generic_pulse_prompt.txt").write_text(prompt)
     calls = []
-    monkeypatch.setattr(
-        bd, "_ensure_phase1_frontdoor",
-        lambda *_args, **_kwargs: {
-            "status": "GENERATED",
-            "provenance": {"ran": True, "digest": "a" * 64},
-        })
-    monkeypatch.setattr(bd.subprocess, "run", _typed_d1_runner(calls))
+    def untyped_runner(argv, *args, **kwargs):
+        calls.append(argv)
+        project = Path(argv[2])
+        report_path = path_layout.report_path(project, "phase1_one_shot.json")
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps({"verdict": "PASS"}))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(bd.subprocess, "run", untyped_runner)
     assert bd.cmd_solve("verilogeval-human", str(dataset), str(run)) == 2
     task = _task(run)
-    _write_answer(task, _answer(task, "spec_generation"))
+    answer = _answer(task, "spec_generation")
+    answer["prompt_evidence"] = [{
+        "excerpt": "Complete a DIE and produce a shippable GDS with a tape-out precheck",
+        "supports": "The request requires structured D1 and physical delivery.",
+    }]
+    _write_answer(task, answer)
+    decision, reasons = bd._validate_ai_route(task, run)
+    assert reasons == []
+    assert decision["route_receipt"]["input_contract"] == "structured"
+    assert "D1" in decision["route_receipt"]["verify_closed_steps"]
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
-    assert calls == []
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--exit-step") + 1] == "D1"
     result = json.loads((run / "solve_report.json").read_text())["results"][0]
-    assert "current D1 gate receipt missing" in result["worker_error"]
+    assert "no current Phase-1 native result" in result["worker_error"]
+    assert not result["accepted"]
 
 
 def _rewrite_issued_route_task(run: Path, task: dict) -> dict:
@@ -541,7 +570,14 @@ def test_prompt_delivery_floor_inherits_shippable_gds_and_ic_route(
     assert len(calls) == 2
     assert "--route" in calls[0] and calls[0][calls[0].index("--route") + 1] == "ic"
     assert calls[1][calls[1].index("--route") + 1] == "ic"
-    assert calls[1][calls[1].index("--exit-step") + 1] == "37.5ic"
+    result = json.loads((run / "solve_report.json").read_text())["results"][0]
+    receipt = result["route_receipt"]
+    assert receipt["delivery_target"] == "shippable_gds"
+    assert receipt["input_contract"] == "structured"
+    assert receipt["answer_step"] == "37"
+    assert receipt["verify_through"] == "38"
+    assert "37.5ic" in receipt["verify_closed_steps"]
+    assert calls[1][calls[1].index("--exit-step") + 1] == receipt["verify_through"]
 
 
 @pytest.mark.parametrize("target", ["rtl", "ip_hardmacro"])
@@ -590,7 +626,14 @@ def test_prompt_delivery_explicit_compatible_target_is_accepted(
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
     assert len(calls) == 2
     assert calls[1][calls[1].index("--route") + 1] == "ic"
-    assert calls[1][calls[1].index("--exit-step") + 1] == "37.5ic"
+    result = json.loads((run / "solve_report.json").read_text())["results"][0]
+    receipt = result["route_receipt"]
+    assert receipt["delivery_target"] == "shippable_gds"
+    assert receipt["input_contract"] == "structured"
+    assert receipt["answer_step"] == "37"
+    assert receipt["verify_through"] == "38"
+    assert "37.5ic" in receipt["verify_closed_steps"]
+    assert calls[1][calls[1].index("--exit-step") + 1] == receipt["verify_through"]
 
 
 def test_route_resume_rejects_co_mutated_run_root_even_when_self_hashes_match(
