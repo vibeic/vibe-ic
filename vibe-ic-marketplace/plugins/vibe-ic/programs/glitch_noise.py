@@ -403,17 +403,38 @@ def io_rail_cell(cell, power, ground):
                for pin in cell["pins"].values() if pin.get("direction") == "input")
 
 
-def library_margin(lib, receiver_pin, state):
+def core_supply(libs):
+    """The supply of the core nets of one corner: the nom_voltage of the core standard-cell library, which the flow
+    lists first. An IO library's nom_voltage is not that supply: the four sky130 clamp-pad libraries state 1.8 V in
+    every corner while their voltage_map gives the core rails of the corner (1.6 V in ss_100C_1v60).
+    The voltage_map of every library that states a nom_voltage has to confirm it: one of its rails is at that
+    voltage, and a rail the core library also names at it is at the same voltage. Anything else raises ValueError, and
+    the corner is NOT_MEASURED. A library without a nom_voltage states no corner (sky130's slices_stubs lists one fixed
+    map for all of them) and one without a voltage_map states no rail; neither confirms nor contradicts."""
+    core, vdd = libs[0], libs[0]["voltage"]
+    if not vdd:
+        raise ValueError(f"no core supply: {Path(core.get('path') or '').name} states no nom_voltage")
+    shared = {name for name, volts in (core.get("supplies") or {}).items() if volts == vdd}
+    for lib in libs:
+        rails = lib.get("supplies") or {}
+        if lib["voltage"] and rails and (vdd not in rails.values() or any(rails.get(name, vdd) != vdd for name in shared)):
+            raise ValueError(f"core supply contradiction: {Path(core.get('path') or '').name} states {vdd} V, the "
+                             f"voltage_map of {Path(lib.get('path') or '').name} states {rails}")
+    return vdd
+
+
+def library_margin(lib, receiver_pin, state, supply=None):
     """The receiver's own input level from the library's input_voltage group: VIL (low victim)
     or VDD - VIH (high victim). The victim sits at the rail its PDK driver holds and every bump
     is measured from that rail, so this is the quantity the PDK-curve convention gives (its
     unity-gain VIL, VDD - VIH). The driver's output_voltage VOL/VOH is not subtracted: VIL - VOL
     is the budget of a driver sitting at its worst stated output level, which the analysis does
-    not assume (it models the driver)."""
+    not assume (it models the driver). `supply`: the core supply the victim net is held at (default: the library's)."""
+    supply = lib["voltage"] if supply is None else supply
     inputs = lib["levels"]["input_voltage"].get(receiver_pin.get("input_voltage") or "default")
     if not inputs:
         return None
-    margin = inputs.get("vil", 0) if state == "low" else lib["voltage"] - inputs.get("vih", lib["voltage"])
+    margin = inputs.get("vil", 0) if state == "low" else supply - inputs.get("vih", supply)
     return margin if margin > 0 else None
 
 
@@ -781,7 +802,7 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                                         (steeper or tau) if basis_edge == "sta" else None, "_io_measured")
                 aggressors.append({"net": other, "cc_f": cc, "driver": odrv.get("cell"),
                                    "ramp_s": tau if tau is not None else 0.0, "ramp_basis": basis_edge,
-                                   "swing_v": (alib or libs[0])["voltage"] or max(l["voltage"] for l in libs),
+                                   "swing_v": (alib or libs[0])["voltage"] or core_supply(libs),
                                    **({"measured_ramp_s": io, "screen_ramp_s": steeper or tau} if io is not None
                                       else {"measured_ramp_s": steeper} if steeper is not None else {})})
             if not aggressors and scope != "core":
@@ -810,12 +831,12 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
             if scope == "pad":
                 case["only_pads_receive"] = True
             case["rc_bound"] = rc_bound(case, entry, None if ohm is None else ohm,
-                                        max(l["voltage"] for l in libs))
+                                        core_supply(libs))
             if any("measured_ramp_s" in a for a in aggressors):
                 # The same bound at the steeper edges of the OpenSTA run with measured IO receiver capacitances:
                 # the case passes tier 1 or 1.5 only where both hold (judge(), tighten()).
                 case["measured_edge_bound"] = rc_bound(_measured_edges(case), entry, None if ohm is None else ohm,
-                                                       max(l["voltage"] for l in libs))
+                                                       core_supply(libs))
             out.append(case)
     return out
 
@@ -1141,7 +1162,8 @@ def judge(cases, libs, margins=None, design=None, connections=None):
     receiver is within that receiver's margin (with the PDK holding resistance, whose chord
     stays valid while the driver node moves less than HOLD_DEVIATION x VDD); otherwise it is
     pending for simulation (resolve())."""
-    reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
+    supply = core_supply(libs)
+    reach = HOLD_DEVIATION * supply
     for case in cases:
         receivers = []
         unloaded = False
@@ -1155,7 +1177,7 @@ def judge(cases, libs, margins=None, design=None, connections=None):
             if design and design.get(case["state"]) is not None:
                 margin, basis = design[case["state"]], DESIGN_LABEL
             if margin is None and pin:
-                margin = library_margin(lib, pin, case["state"])
+                margin = library_margin(lib, pin, case["state"], supply)
                 basis = "liberty" if margin is not None else None
             if margin is None and margins is not None:
                 found = margins.get((sink["cell"], sink["pin"], case["state"]))
@@ -1165,7 +1187,7 @@ def judge(cases, libs, margins=None, design=None, connections=None):
             internal = {}
             if margin is None and connections:
                 for name, port, inner_lib, inner_cell, inner_pin in _internal_receivers(sink, connections, libs):
-                    value = library_margin(inner_lib, inner_pin, case["state"]) if inner_pin else None
+                    value = library_margin(inner_lib, inner_pin, case["state"], supply) if inner_pin else None
                     source = "liberty"
                     if value is None and inner_pin:
                         value = (margins or {}).get((name, port, case["state"]))
@@ -1944,7 +1966,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     nets = spef["nets"]
     lines = [f"* glitch correlation: victim {case['net']} held {case['state']}",
              f".include {models_path}", f".include {cells_path}", BINNING]
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     lines += [f"VSUP vdd 0 {vdd}", ".option method=gear"]
     involved = [case["net"]] + [a["net"] for a in case["aggressors"]]
     target_low = case["state"] == "low"
@@ -2899,6 +2921,51 @@ def worst_hold_scenario(case, scenarios, simulate):
             "hold_scenario_decided": chosen}
 
 
+#: Extra settling time before the edges when a net of the deck has not reached its quiet level at the original instant:
+#: a slow-corner IO cell takes more than the original 5.5 ns to drive its nets after its rails have ramped.
+SETTLING_S = 20e-9
+
+
+class NotSettled(RuntimeError):
+    """The quiet level just before the edges is not the held one, so the deck measures no glitch."""
+
+
+def _check_settled(case, spef, libs, base, watch, vdd, power, ground):
+    """Raise NotSettled when, before the edges, a receiver is outside its own margin or the output of an IO-cell
+    aggressor is on the far side of the half-supply level its edge has to cross."""
+    victim = spef["nets"][case["net"]]
+    nodes = {f"{s['inst']}/{s['pin']}": _node(s["node"]) for s in victim["sinks"]}
+    for receiver in case.get("receivers") or ():
+        name = f"{receiver['inst']}/{receiver['pin']}"
+        if receiver.get("margin_v") is None or nodes.get(name) not in watch:
+            continue
+        level = rail_distance([base[watch.index(nodes[name])]], case["state"], vdd)
+        if level > receiver["margin_v"]:
+            raise NotSettled(f"{name} is {level:.4g} V from its rail before any edge (margin {receiver['margin_v']:.4g} V)")
+    for value, aggressor in zip(base[len(watch):], case["aggressors"]):
+        if rail_distance([value], case["state"], vdd) <= vdd / 2:
+            continue
+        name = ((spef["nets"].get(aggressor["net"]) or {}).get("driver") or {}).get("cell")
+        cell = _cell(libs, name)[1] if name else None
+        if cell and io_rail_cell(cell, power, ground):
+            raise NotSettled(f"the IO cell driving {aggressor['net']} is at {value:.4g} V before its edge")
+
+
+def settled(case, simulate):
+    """simulate(), and when a net of its decks had not settled, all of it again with every edge of the case SETTLING_S
+    later (case["settling_s"]). A net that has not settled then either is NOT_MEASURED."""
+    if not case.get("settling_s"):
+        try:
+            return simulate()
+        except NotSettled:
+            case["settling_s"] = SETTLING_S
+    try:
+        return simulate()
+    except NotSettled as exc:
+        return {"error": f"did not settle in {case['settling_s'] * 1e9:g} ns more: {exc}", "reason": "not_settled",
+                "settling_s": case["settling_s"]}
+
+
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
                   *args, **options):
     """`_simulate_case`, and when its transistor deck of an IO-cell aggressor never completes (ngspice's own
@@ -2942,10 +3009,11 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
 
     `start_delay` adds settling time before the aligned edges for an injected input pulse."""
     directory.mkdir(parents=True, exist_ok=True)
-    t_switch, stop = 6e-9, 20e-9
+    settling = case.get("settling_s", 0.0)  # settled(): every deck of the case, the edges and the read window together
+    t_switch, stop = 6e-9 + settling, 20e-9 + settling
     # A candidate decision-tier deck (numerics "no_retry") that does not complete is not retried: the REF-B decks decide.
     retry_allowed = not (numerics or {}).get("no_retry")
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     lead = -min([0.0, *(offsets or {}).values()])
     late = max([0.0, *(offsets or {}).values()])  # an edge after the instant keeps its full settling time
     reuse = shifts is not None
@@ -3101,6 +3169,9 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                     if timing is not None:
                         timing["waveform_read"] += elapsed
             simulated[(text, end)] = rows
+        settled_rows = [v for t, v in rows if t <= t_switch - 0.5e-9]
+        if settled_rows:
+            _check_settled(case, spef, libs, settled_rows[-1], watch, vdd, power, ground)
         crossing = _aggressor_crossings(rows, case, watch, vdd, t_switch - 3e-9,
                                         interpolate=bool(numerics), rising=aggressor_rising)
         if len(crossing) != len(case["aggressors"]):
@@ -3112,10 +3183,9 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
             target = max(crossing.values())
             shifts = {net: crossing[net] - target for net in crossing}
             continue
-        settled = [v for t, v in rows if t <= t_switch - 0.5e-9]
-        if not settled:
+        if not settled_rows:
             return {"passes": passes, "error": "no settled window"}
-        base = settled[-1][:len(watch)]
+        base = settled_rows[-1][:len(watch)]
         peaks = [0.0] * len(watch)
         # The receiver's absolute voltage, as its distance from the held rail: the simulated quiet
         # level plus the bump (highest voltage of a low victim, VDD minus the lowest of a high one).
@@ -3139,6 +3209,8 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
         driver_inputs = [line[len("* driver_inputs "):] for line in text.splitlines() if line.startswith("* driver_inputs ")]
         if driver_inputs:
             measured["driver_inputs"] = driver_inputs
+        if settling:
+            measured["settling_s"] = settling
     return {**measured, "passes": passes}
 
 
@@ -3308,7 +3380,7 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
     from concurrent.futures import ThreadPoolExecutor
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     lines = [f"* PDK cell DC characteristics", f".include {models_path}", f".include {cells_path}", BINNING,
              f"VSUP vdd 0 {vdd}", "VIN vin 0 0"]
     instances, curves = [], []  # (instance line, its probed nodes); (cell, pin, (instance, column), node, tie)
@@ -3458,7 +3530,7 @@ def hold_resistance(libs, cells_path, models_path, devices, drivers, power, grou
     that does not pull back toward the rail (the forced output changed the cell's state)
     leaves that set unmeasured."""
     directory = Path(directory)
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     level = fraction * vdd
     edge = stimulus_edge_s(libs)
     lines = ["* PDK cell holding resistance", f".include {models_path}", f".include {cells_path}", BINNING,
@@ -3583,7 +3655,7 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
         simulator = glitch_deck_cache.simulator_id()
     except OSError:
         simulator = None
-    vdd = max(lib["voltage"] for lib in libs)
+    vdd = core_supply(libs)
     fast = stimulus_edge_s(libs)
     models_text = Path(models_path).read_text(errors="replace")
     cells_text = Path(cells_path).read_text(errors="replace")
@@ -3866,7 +3938,7 @@ def liberty_receiver_copy(path, caps, cap_f, destination):
 # ------------------------------------------------------------- orchestration
 def needs(spef, libs, pads=frozenset(), connections=None):
     """Core receiver pins whose library states no margin, and every core victim driver's held state."""
-    receivers, drivers = set(), set()
+    receivers, drivers, supply = set(), set(), core_supply(libs)
     for case in victims(spef, libs, pads=pads):
         if case["scope"] != "core" or not case["aggressors"]:
             continue
@@ -3879,10 +3951,10 @@ def needs(spef, libs, pads=frozenset(), connections=None):
         for sink in (s for s in case["sinks"] if s.get("receiver", True)):
             lib, cell = _cell(libs, sink["cell"])
             pin = cell["pins"].get(sink["pin"]) if cell else None
-            if pin is not None and library_margin(lib, pin, case["state"]) is None:
+            if pin is not None and library_margin(lib, pin, case["state"], supply) is None:
                 receivers.add((sink["cell"], sink["pin"]))
             for name, port, inner_lib, _, inner_pin in _internal_receivers(sink, connections, libs):
-                if inner_pin and library_margin(inner_lib, inner_pin, case["state"]) is None:
+                if inner_pin and library_margin(inner_lib, inner_pin, case["state"], supply) is None:
                     receivers.add((name, port))
     return receivers, drivers
 
@@ -5240,7 +5312,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     judge(cases, libs, margins, design, connections)
     if connections:
         _macro_deck_loads(spef, connections, libs)
-    voltage = max(lib["voltage"] for lib in libs)
+    voltage = core_supply(libs)
     linear = tighten(cases, spef, directory / "linear", deck_run or run, reach=HOLD_DEVIATION * voltage,
                      workers=workers)
     result = summary(cases, voltage)
@@ -5580,7 +5652,7 @@ def prepare_candidate_models(place, cells, models, ports, spefs, libs, power, gr
         bins = {match[1].lower() for line in lines if (match := bin_card.match(line))}
         if not bins:
             return
-        vdd = max(lib["voltage"] for lib in libs)
+        vdd = core_supply(libs)
         deck = ["* Step 70 candidate model inventory", f".include {models}", f".include {cells}",
                 BINNING, f"VSUP vdd 0 {vdd}"]
         for i, cell in enumerate(sorted(used_cells)):
@@ -5875,6 +5947,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             return views[key]
 
     def simulate(case, context, submit_idle=None):
+        return settled(case, lambda: simulate_all(case, context, submit_idle))
+
+    def simulate_all(case, context, submit_idle):
         number = next(numbers)
         with TemporaryDirectory(prefix=".tier2-", dir=folder) as scratch:
             return simulate_deck(case, context, number, Path(scratch) / f"deck_{number:04d}", submit_idle)
@@ -5895,8 +5970,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
 
         def simulate_scenario(index, variant):
             directory = deck_dir / f"hold_scenario_{index}" if index else deck_dir
-            return run_scenario(variant, context, number, directory, submit_idle, deadline,
-                                found, view_seconds if index == 0 else 0.0, index == 0)
+            measure = lambda: run_scenario(variant, context, number, directory, submit_idle, deadline,
+                                           found, view_seconds if index == 0 else 0.0, index == 0)
+            # On the later edges a hold that has still not settled is one missing hold; the others still count.
+            return settled(variant, measure) if case.get("settling_s") else measure()
 
         if len(scenarios) < 2:
             result = simulate_scenario(0, case)
@@ -6005,7 +6082,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         spent, earlier = [], []  # earlier: this scenario's finished legal searches, candidate numerics first
         distributed = bool(case.get("endpoint_gaps"))
         precision = {"tmax": "2p", "options": REFERENCE_OPTIONS} if distributed else None
-        reach = HOLD_DEVIATION * max(lib["voltage"] for lib in libs)
+        reach = HOLD_DEVIATION * core_supply(libs)
         screen, screen_responses = None, []
         if guards is not None and distributed and len(case["aggressors"]) > 1:
             screen, cleared = screen_tier(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
@@ -6188,7 +6265,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             try:
                 result = window_resolve(case, aligned, window, spef, slews, waveforms=lambda period: linear_waveforms(
                                             case, spef, place_w, run, period, timing=timing),
-                                        reach=HOLD_DEVIATION * max(lib["voltage"] for lib in libs),
+                                        reach=HOLD_DEVIATION * core_supply(libs),
                                         stage_seconds=timing, stepped=stepped)
                 if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
                     result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
@@ -6362,8 +6439,8 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
                     if (pin not in formals and pin != adrv["pin"] and attrs["direction"] in ("input", "inout")
                             and _names_pin(function, pin)):
                         return {"error": f"aggressor driver {adrv['cell']}/{pin} has no transistor pin model"}
-        return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                             directory / f"deck_{index:02d}", run, directory, slews, **edge)
+        return settled(case, lambda: simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                                   directory / f"deck_{index:02d}", run, directory, slews, **edge))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = list(pool.map(deck, enumerate(samples)))
     rows = []
@@ -6475,7 +6552,7 @@ def main(argv=None):
                        seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
                        near_step_error_fraction=args.shadow_near_step_base_error_fraction,
                        holding_chords={id(spef): holding_chords(cases)})
-        result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": tier2}
+        result = {**summary(cases, core_supply(libs)), "tier2": tier2}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
                            "zero_couplings", "linear"):
             if key in first:
@@ -6501,7 +6578,7 @@ def main(argv=None):
                near_step_error_fraction=args.shadow_near_step_base_error_fraction,
                holding_chords={id(spef): holding_chords(cases)})
         first = result
-        result = {**summary(cases, max(lib["voltage"] for lib in libs)), "tier2": first.get("tier2")}
+        result = {**summary(cases, core_supply(libs)), "tier2": first.get("tier2")}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads", "zero_couplings", "linear"):
             if key in first:
                 result[key] = first[key]
