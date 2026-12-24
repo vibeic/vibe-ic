@@ -384,18 +384,6 @@ def edge_tau_s(lib, pin, direction, load_f):
     return measured / math.log((1 - slew["lower"]) / (1 - slew["upper"]))
 
 
-def liberty_ramp_s(lib, pin, direction, load_f):
-    """Full-swing ramp time of the output edge the library states at this load (the fastest arc, smallest input
-    transition), from the library's slew thresholds: what a PWL source needs to show the stated slew."""
-    key = "rise_transition" if direction == "rise" else "fall_transition"
-    fastest = [_interpolate(table["load"], table["values"][0], load_f / lib["cap_f"])
-               for arc in pin["arcs"] for table in (arc.get(key),) if table]
-    if not fastest:
-        return None
-    slew = lib["slew"]
-    return max(min(fastest), 0.0) * slew["derate"] * lib["time_s"] / (slew["upper"] - slew["lower"])
-
-
 def io_rail_cell(cell, power, ground):
     """The cell has an input in another supply domain than the core's (an IO cell): its Liberty pins are
     related to a rail that is neither the power nor the ground name."""
@@ -814,6 +802,7 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                     "wire_ohm": entry["wire_ohm"], "ground_f": entry["ground_f"] + pin_cap
                     + sum(entry["coupling_f"][n] for n in static),
                     "total_f": total, "sinks": sinks, "aggressors": aggressors,
+                    "pad_aggressors": [a["net"] for a in aggressors if a["driver"] in pads],
                     "spef_complete": entry["complete"],
                     "port": driver.get("port"), "declared_driver": driver.get("declared"),
                     "annotated": not ((driver.get("port") or _plain(f"{driver.get('inst')}/{driver.get('pin')}"))
@@ -1433,6 +1422,9 @@ def summary(cases, voltage):
                                          "receivers": sorted({f"{s['cell']}/{s['pin']}" for s in c["sinks"]})}
                               for c in reversed(ranked) if c["verdict"] == "OBSERVED"},
             "pad_driven_nets": sorted({c["net"] for c in core if c.get("pad_driven")}),
+            # Judged cases with a deck that drove a neighbour by a model of its pad (simulate_case).
+            "pad_model_list": [{"net": c["net"], "state": c["state"], "verdict": c["verdict"], "pad_models": pads}
+                                 for c in core if (pads := modelled_pads(c.get("simulation")))],
             "uncoupled": sum(c["reason"] == "uncoupled" for c in core),
             "safe_by_bound": sum(c["reason"] in ("bound", "linear_bound") for c in core),
             "safe_by_linear_bound": sum(c["reason"] == "linear_bound" for c in core),
@@ -1529,6 +1521,7 @@ def _brief(case):
         "simulated_v": (case.get("simulation") or {}).get("receiver_max_v"),
         **({"aggressor_model": case["simulation"]["aggressor_model"]}
            if (case.get("simulation") or {}).get("aggressor_model") else {}),
+        **({"pad_models": pads} if (pads := modelled_pads(case.get("simulation"))) else {}),
         **({"endpoint_gaps": case["endpoint_gaps"]} if case.get("endpoint_gaps") else {}),
         **({"standard_b": _standard_b_brief(case["standard_b"])} if case.get("standard_b") else {})}
 
@@ -1952,7 +1945,7 @@ def tied_value(spef, libs, inst, port):
 
 
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
-         slews=None, ideal=False, offsets=None, equivalent=frozenset()):
+         slews=None, ideal=False, offsets=None, near_step=frozenset()):
     """A transient deck: real cells for the victim driver and its receivers, the full SPEF RC
     of the victim and its coupling; every aggressor as its real driver cell with its wire RC
     when the cell has a PDK subcircuit and a drive plan (and not `ideal`), else as an ideal
@@ -1960,9 +1953,8 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     straight to the coupling capacitors, its wire left out. Measured against real drivers, an
     ideal source at the driver node gave smaller bumps (review a11); at the coupling nodes,
     the construction of the linear bound, it was never below the real driver. `offsets`
-    {aggressor net: s} moves an aggressor's aligned edge by that much (window_bound). `equivalent`: aggressor
-    nets whose IO-cell driver is not instantiated but modelled at its output pin by the cell's Liberty (a PWL edge
-    at the library's output slew through its drive resistance); the net's wire RC and the victim stay as they are."""
+    {aggressor net: s} moves an aggressor's aligned edge by that much (window_bound). `near_step`: aggressor
+    nets that are a near step at the coupling capacitors (stepped_aggressors)."""
     nets = spef["nets"]
     lines = [f"* glitch correlation: victim {case['net']} held {case['state']}",
              f".include {models_path}", f".include {cells_path}", BINNING]
@@ -1970,7 +1962,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     lines += [f"VSUP vdd 0 {vdd}", ".option method=gear"]
     involved = [case["net"]] + [a["net"] for a in case["aggressors"]]
     target_low = case["state"] == "low"
-    stepped = set() if ideal else stepped_aggressors(case, spef, libs, ports)
+    stepped = set() if ideal else stepped_aggressors(case, spef, libs, ports) | set(near_step)
     sourced = {a["net"]: f"asrc_{k}" for k, a in enumerate(case["aggressors"]) if ideal or a["net"] in stepped}
     wired = [net for net in involved if net not in sourced]
     edge = stimulus_edge_s(libs)
@@ -2179,21 +2171,7 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
         entry = nets[agg["net"]]
         adrv = _switching(entry["driver"])
         at = t_switch - shifts.get(agg["net"], 0.0) + (offsets or {}).get(agg["net"], 0.0)
-        if agg["net"] in equivalent:
-            alib, acell = _cell(libs, adrv["cell"])
-            rising = target_low  # a held-low victim is pushed by a rising aggressor
-            apin = acell["pins"][adrv["pin"]]
-            load_f = sum(cap for _, cap in entry["caps"])
-            ohm = holding_ohm(alib, apin, "high" if rising else "low")
-            ramp = liberty_ramp_s(alib, apin, "rise" if rising else "fall", load_f)
-            if ohm is None or ramp is None:
-                raise ValueError(f"{adrv['cell']}/{adrv['pin']} has no Liberty drive for a liberty_equivalent aggressor")
-            v0, v1 = (0.0, vdd) if rising else (vdd, 0.0)
-            lines.append(f"* aggressor {agg['net']}: liberty_equivalent pad driver {adrv['cell']}/{adrv['pin']}: "
-                         f"PWL edge {ramp:.6g} s through {ohm:.6g} ohm (Liberty)")
-            lines.append(f"VAE{k} aeq{k} 0 PWL(0 {v0} {at:.9g} {v0} {at + ramp:.9g} {v1})")
-            lines.append(f"RAE{k} aeq{k} {_node(adrv['node'])} {ohm:.9g}")
-        elif agg["net"] not in sourced:
+        if agg["net"] not in sourced:
             alib, acell = _cell(libs, adrv["cell"])
             aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True, fixed=ties(adrv))
             if aplan is None:
@@ -2642,6 +2620,20 @@ def _decide(case, result):
         _set(case, "NOT_MEASURED", "deck_incomplete", "the deck gave no absolute receiver level (quiet level plus bump)")
         return
     failing = [r for r in case["receivers"] if level[f"{r['inst']}/{r['pin']}"] > r["margin_v"]]
+    model = (result.get("aggressor_model") or {}).get("model")
+    if (not model and case.get("pad_aggressors") != [] and pad_circuit_given_up(result) and not modelled_pads(result)
+            and not result.get("pads_marked")):
+        # A record from before the marks: another of its samples may stand on the library pad model. (A round prepared
+        # before pad_aggressors were noted cannot tell whether the case has such a neighbour.)
+        model = "unmarked, of an earlier version"
+    if model and (failing or model != PAD_STEP):
+        # The near step can only clear a receiver. The library model of older records (its output slew at the net's
+        # load, slowed again by a drive resistance into the same load) was up to 2.5 times slower than the library.
+        _set(case, "NOT_MEASURED", "pad_model", f"the deciding deck drives a neighbour by a model of its pad ({model}), "
+             + ("which cannot fail a receiver" if model == PAD_STEP else "which is not on the strict side"))
+        if standard is not None:
+            case["standard_b"] = {**standard, "verdict": "NOT_MEASURED"}
+        return
     # The bound decides only receivers it keeps within their margin (input below its unity-gain
     # point, output quiet); a receiver the deck drives past its margin switches, and its own
     # Miller feedback, which the bound leaves out, adds to the bump. A contradiction is a
@@ -2921,6 +2913,24 @@ def worst_hold_scenario(case, scenarios, simulate):
             "hold_scenario_decided": chosen}
 
 
+PAD_STEP = "near step at the coupling capacitors"
+
+
+class PadCircuitIncomplete(Exception):
+    """A deck whose switching IO pads can be a near step instead of their circuit did not complete."""
+
+    def __init__(self, pads, result):
+        super().__init__(result.get("error"))
+        self.pads, self.result = pads, result
+
+
+def io_pad_aggressors(case, spef, libs, power, ground):
+    """The aggressor nets of a case that an IO cell drives."""
+    return frozenset(a["net"] for a in case.get("aggressors", ())
+                     if (cell := (((spef or {}).get("nets", {}).get(a["net"]) or {}).get("driver") or {}).get("cell"))
+                     and io_rail_cell(_cell(libs, cell)[1] or {"pins": {}}, power, ground))
+
+
 #: Extra settling time before the edges when a net of the deck has not reached its quiet level at the original instant:
 #: a slow-corner IO cell takes more than the original 5.5 ns to drive its nets after its rails have ramped.
 SETTLING_S = 20e-9
@@ -2967,36 +2977,68 @@ def settled(case, simulate):
 
 
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                  *args, **options):
+                  *args, one_pad_model=False, **options):
     """`_simulate_case`, and when its transistor deck of an IO-cell aggressor never completes (ngspice's own
-    convergence aids are used first, inside it), the same case once more with each such aggressor modelled at its
-    output pin by the cell's Liberty: a PWL edge at the library's output slew through its drive resistance, the
-    victim and the wire unchanged. The model choice is recorded on the result ("aggressor_model") and in the deck."""
-    result = _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
-                            *args, **options)
-    if result.get("reason") != "deck_incomplete" or options.get("equivalent"):
+    convergence aids are used first, inside it), the same case once more with each such aggressor as a near step at
+    the coupling capacitors: no pad is faster. Such a deck can clear a receiver and never fail one (_decide). The
+    library's edge is no substitute: sky130's gpiov2 circuit is steeper than its own Liberty at the smallest load.
+    The near-step deck finds its own shifts: those of a circuit deck contain the pad's delay, which a step has not.
+    With `one_pad_model` this raises PadCircuitIncomplete instead, so that the caller puts every sample of the case on
+    the step. `near_step` nets are steps from the start. The model is recorded on the result ("aggressor_model"), on
+    its passes and in the deck."""
+    def deck_run(place, **chosen):
+        return _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, place, run, cwd, *args,
+                              **chosen)
+
+    def marked(result, pads, circuit=None):
+        # On the passes too: they are kept for every sample of a case, the result only for the one that decides it.
+        return {**result, "aggressor_model": {"model": PAD_STEP, "nets": sorted(pads), "transistor_deck": circuit},
+                "passes": [{**item, "pad_models": sorted(pads)} for item in result.get("passes", [])]}
+    if options.get("near_step"):
+        return marked(deck_run(directory, **options), options["near_step"])
+    result = deck_run(directory, **options)
+    if result.get("reason") != "deck_incomplete":
         return result
-    pads = frozenset(a["net"] for a in case["aggressors"]
-                     if ((spef["nets"].get(a["net"]) or {}).get("driver") or {}).get("cell")
-                     and io_rail_cell((_cell(libs, spef["nets"][a["net"]]["driver"]["cell"])[1] or {"pins": {}}),
-                                      power, ground))
-    if not pads:
+    pads = io_pad_aggressors(case, spef, libs, power, ground)
+    held = spef["nets"][case["net"]]
+    cells = {pin.get("inst") for pin in (held.get("driver") or {}, *held["sinks"])} - {None}
+    # A step at the capacitors leaves out a path through a cell that both nets touch: no strict side then.
+    if not pads or any(pin.get("inst") in cells for net in pads
+                       for pin in (spef["nets"][net]["driver"], *spef["nets"][net]["sinks"])):
         return result
-    try:
-        second = _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                Path(directory) / "liberty_equivalent", run, cwd, *args,
-                                **{**options, "equivalent": pads})
-    except ValueError as exc:  # the library states no drive for the cell: the first outcome stands
-        return {**result, "liberty_equivalent": str(exc)}
-    second["aggressor_model"] = {"model": "liberty_equivalent pad driver", "nets": sorted(pads),
-                                 "transistor_deck": result.get("error")}
-    second["passes"] = [*result.get("passes", []), *second.get("passes", [])]
-    return second
+    if one_pad_model:
+        raise PadCircuitIncomplete(pads, result)
+    second = marked(deck_run(Path(directory) / "pad_step", **{**options, "near_step": pads, "shifts": None}), pads,
+                    result.get("error"))
+    return {**second, "passes": [*result.get("passes", []), *second["passes"]]}
+
+
+def modelled_pads(result):
+    """The aggressor nets that any deck of a case drove by a model of the pad instead of its circuit."""
+    return sorted({net for item in (result or {}).get("passes") or () for net in item.get("pad_models", ())})
+
+
+def pad_circuit_given_up(result):
+    """Whether a deck of this record was given up and repeated on something else: neither the stock run nor its retry
+    nor the extra convergence aids of a deck with IO rails left a waveform, or a deck of the candidate numerics, which
+    are not retried, left none."""
+    passes = [item for item in (result or {}).get("passes") or () if not item.get("reused_probe")]
+    empty = [item.get("rows") is None for item in passes]
+    for k, item in enumerate(passes):
+        if not empty[k]:
+            continue
+        follows = k + 1 < len(passes) and passes[k + 1].get("attempt") == item.get("attempt")
+        if (item.get("attempt") or "").startswith("candidate_"):  # a stopped probe is followed by the complete one
+            if not (item["attempt"].endswith("probe") and follows and not empty[k + 1]):
+                return True
+        elif item.get("retry") and k and passes[k - 1].get("retry") and empty[k - 1]:
+            return True
+    return False
 
 
 def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
                    slews=None, ideal=False, offsets=None, shifts=None, timing=None, numerics=None, start_delay=0.0,
-                   stop_probe=False, equivalent=frozenset(), aggressor_rising=None):
+                   stop_probe=False, near_step=frozenset(), aggressor_rising=None):
     """With real aggressor drivers, two passes: the first finds each aggressor driver's 50 %
     output time, the second aligns every aggressor edge to the same instant (the formula's
     assumption). With `ideal` aggressors (every aggressor an ideal edge at its coupling
@@ -3044,7 +3086,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
         else:
             text, watch, drivers = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                         t_switch=at, shifts=shifts, slews=slews, ideal=ideal,
-                                        offsets=offsets if attempt == "aligned" else None, equivalent=equivalent)
+                                        offsets=offsets if attempt == "aligned" else None, near_step=near_step)
             text = deck_includes(text, directory / "include")
         columns = watch + drivers
         if (text, end) in simulated:
@@ -3108,7 +3150,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                             trial_shifts = {net: hit - target for net, hit in crossing.items()}
                             trial_deck = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                               t_switch=t_switch, shifts=trial_shifts, slews=slews, ideal=ideal,
-                                              equivalent=equivalent)
+                                              near_step=near_step)
                             trial_deck = (deck_includes(trial_deck[0], directory / "include"), *trial_deck[1:])
                             if trial_deck[0] != text:
                                 aligned_deck, shifts = trial_deck, trial_shifts
@@ -5828,7 +5870,7 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
                 or any(simple[k] + max(0.01 * m, *errors) >= m for k, m in margins.items())):
             return None, "the simple deck may decide it now"
         case, before = simulated_as(case, result), simulated_as(before, result)
-    stored = dict(before)
+    stored = {**before, "pad_aggressors": case.get("pad_aggressors")}
     _decide(stored, result)
     if stored["verdict"] == "FAIL":
         return (result, "") if above else (None, "a stored FAIL is no longer above a margin")
@@ -5973,7 +6015,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             measure = lambda: run_scenario(variant, context, number, directory, submit_idle, deadline,
                                            found, view_seconds if index == 0 else 0.0, index == 0)
             # On the later edges a hold that has still not settled is one missing hold; the others still count.
-            return settled(variant, measure) if case.get("settling_s") else measure()
+            result = settled(variant, measure) if case.get("settling_s") else measure()
+            return {**result, "pads_marked": True} if pad_circuit_given_up(result) else result
 
         if len(scenarios) < 2:
             result = simulate_scenario(0, case)
@@ -6006,10 +6049,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         deck_models = reduced_models if has_reduced_models else models_path
 
         def replay(directory, run, offsets, shifts, timing=None, start_delay=0.0, numerics=None,
-                   model_path=models_path):
+                   model_path=models_path, **pads):
             return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,
                                  directory, run, place, slews, offsets=offsets, shifts=shifts, timing=timing,
-                                 start_delay=start_delay, numerics=numerics)
+                                 start_delay=start_delay, numerics=numerics, **pads)
 
         def record_shadow(*args, **options):
             if not shadow_enabled:
@@ -6081,6 +6124,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
 
         spent, earlier = [], []  # earlier: this scenario's finished legal searches, candidate numerics first
         distributed = bool(case.get("endpoint_gaps"))
+        io_pads = io_pad_aggressors(case, spef, libs, power, ground)
         precision = {"tmax": "2p", "options": REFERENCE_OPTIONS} if distributed else None
         reach = HOLD_DEVIATION * core_supply(libs)
         screen, screen_responses = None, []
@@ -6125,12 +6169,27 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 if judgement_shadow is not None:
                     record_shadow(trial, trial, (), numerics=two_stage, model_path=candidate_models)
                 return {**trial, "passes": spent, "numerics": two_stage["candidate"], "stage_seconds": timing}
-        def aligned_and_decision(numerics, root, retry=True):
+        def one_pad_model(numerics, root, retry=True):
+            """aligned_and_decision() with every sample on the same model of the switching pads. A shift between edges
+            contains the pad's own delay, so samples on the circuit and on the near step cannot share theirs: once a
+            circuit does not complete, all samples run again on the step, with shifts of their own."""
+            try:
+                return aligned_and_decision(numerics, root, retry)
+            except PadCircuitIncomplete as incomplete:
+                aligned, result, stepped, models = aligned_and_decision(numerics, root / "pad_step", retry,
+                                                                        incomplete.pads)
+                return aligned, {**result, "passes": [*incomplete.result.get("passes", ()), *result.get("passes", ())],
+                                 "aggressor_model": {"model": PAD_STEP, "nets": sorted(incomplete.pads),
+                                                     "transistor_deck": str(incomplete)}}, stepped, models
+
+        def aligned_and_decision(numerics, root, retry=True, pads=frozenset()):
             """The all-aligned deck, the window stage and standard B's decision tier, all under `numerics`, in
             `root`: (aligned, result, stepped, the model file the decks used). Each call starts from the corner's
             reduced model file, so a candidate deck that needs the full file never moves the REF-B decks to it.
-            Without `retry` an incomplete deck is neither retried with convergence aids nor with the full model file."""
+            Without `retry` an incomplete deck is neither retried with convergence aids nor with the full model file.
+            `pads` are near steps in every deck; without them an incomplete pad circuit raises PadCircuitIncomplete."""
             models = deck_models
+            pad_model = {"near_step": pads} if pads else {"one_pad_model": True} if io_pads else {}
             if not retry:
                 numerics = {**numerics, "no_retry": True}
             place_w = root / "window"
@@ -6141,13 +6200,22 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 with side_by_side() as threads:
                     return simulate_case(case, spef, libs, cells_path, models, power, ground, ports,
                                          root, _threaded_run(run, threads), place, slews, timing=timing,
-                                         numerics=numerics, **({"stop_probe": True} if distributed
-                                                               and len(case["aggressors"]) > 1 else {}))
-            aligned = original_aligned()
-            if retry and has_reduced_models and models != models_path and aligned.get("error"):
+                                         numerics=numerics, **pad_model,
+                                         **({"stop_probe": True} if distributed
+                                            and len(case["aggressors"]) > 1 else {}))
+            full_models = retry and has_reduced_models and models != models_path
+            try:
+                aligned = original_aligned()
+            except PadCircuitIncomplete:
+                if not full_models:
+                    raise
+                aligned = {"error": "pad circuit incomplete on the reduced model file"}
+            if full_models and aligned.get("error"):
                 models = models_path
                 aligned = original_aligned()
             stepped = stepped_aggressors(case, spef, libs, ports)
+            if pads:
+                stepped = {*stepped, *pads}
 
             # A simplified pad load can converge even when the full deck needs a retry.
             # Overlap the independent full decks instead, using only idle shard workers.
@@ -6157,7 +6225,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 from functools import partial
                 extra = dict(deck_generation=0.0, ngspice=0.0, waveform_read=0.0)
                 future = submit_idle(partial(replay, root / name, _threaded_run(partial(run, account=extra), threads),
-                                             offsets, shifts, extra, numerics=numerics, model_path=models))
+                                             offsets, shifts, extra, numerics=numerics, model_path=models,
+                                             **pad_model))
                 if future is not None:
                     scheduled.append((offsets, future, extra))
                 return future
@@ -6170,7 +6239,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                             break
                 with side_by_side() as threads:
                     return replay(place_w, _threaded_run(run, threads), offsets, shifts, timing, numerics=numerics,
-                                  model_path=models)
+                                  model_path=models, **pad_model)
 
             def final(offsets, shifts, threads=None):
                 for plan, future, _ in scheduled:
@@ -6178,7 +6247,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                         return future.result()
                 with nullcontext(threads) if threads else side_by_side() as threads:
                     return replay(place_w, _threaded_run(run, threads), offsets, shifts, timing, numerics=numerics,
-                                  model_path=models)
+                                  model_path=models, **pad_model)
 
             def pair(first, last, shifts):
                 with side_by_side(2) as threads:
@@ -6216,7 +6285,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     with (TemporaryDirectory(prefix=f"legal_{next(numbers):04d}_", dir=root) as place,
                           nullcontext(batch[0]) if batch else side_by_side() as threads):
                         result = replay(Path(place), _threaded_run(measured, threads), offsets, shifts,
-                                        extra, numerics=numerics, model_path=models)
+                                        extra, numerics=numerics, model_path=models, **pad_model)
                     with added:
                         for key, elapsed in extra.items():
                             timing[key] += elapsed
@@ -6252,7 +6321,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 begin, left_out = legal_search.starts(case, spef, *spans, responses[0], guards,
                                                       may_clear=not linear.get("io_sink_nets"))
                 begin += [start for found in earlier for start in found["best"]]
-                journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}")
+                journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}", (
+                    PAD_STEP if pads else "circuit") if io_pads else None)
                            if legal_journal is not None else None)
                 band = ((lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin)) if two_stage else None)
                 found = legal_search.decide(case, *spans, begin, legal_deck, shifts, legal, guards, samples, journal,
@@ -6287,8 +6357,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             # The candidate numerics first (TWO_STAGE "decision_tier"): they decide only a standard B PASS that clears
             # every margin by the alignment guard plus the candidate band; everything else is decided by the unchanged
             # REF-B decision tier below, as before.
-            trial_aligned, trial, trial_stepped, trial_models = aligned_and_decision(two_stage, deck_dir / "candidate",
-                                                                                     retry=False)
+            trial_aligned, trial, trial_stepped, trial_models = one_pad_model(two_stage, deck_dir / "candidate",
+                                                                              retry=False)
+            if trial.get("aggressor_model"):
+                earlier.clear()  # a violation on the step is none: the REF-B decks start on the circuit
             spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
             if candidate_standard_b_decides(case, trial, two_stage, guards):
                 if judgement_shadow is not None:
@@ -6297,7 +6369,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                              "candidate": candidate_standard_b_clearance(case, trial, two_stage, guards)}
                 return {**trial, "standard_b": disclosed, "passes": spent, "numerics": two_stage["candidate"],
                         "stage_seconds": timing}
-        aligned, result, stepped, deck_models = aligned_and_decision(precision, deck_dir)
+        aligned, result, stepped, deck_models = one_pad_model(precision, deck_dir)
         if any(found["violation"] for found in earlier) and (result.get("standard_b") or {}).get("verdict") == "PASS":
             result = {**result, "reason": "distributed_guard_band",
                       "error": "a legal alignment above a margin under one numerics is not above it under the other",
@@ -6321,7 +6393,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         reference = simulate_case(case, spef, libs, cells_path, deck_models, power, ground, ports,
                                   deck_dir / "reference", run, place, slews,
                                   offsets=offsets, shifts=result.get("shifts"), timing=timing,
-                                  numerics={"tmax": "2p", "options": REFERENCE_OPTIONS})
+                                  numerics={"tmax": "2p", "options": REFERENCE_OPTIONS},
+                                  **({"near_step": frozenset(result["aggressor_model"]["nets"])}
+                                     if result.get("aggressor_model") else {}))
         passes += [{**item, "attempt": "reference_" + item["attempt"]} for item in reference.get("passes", ())]
         decided = {**result, **reference} if reference.get("receiver_max_v") is not None else reference
         if judgement_shadow is not None:

@@ -1786,24 +1786,135 @@ def _transistor_never_converges(tmp_path):
     return run
 
 
-def test_an_io_aggressor_that_never_converges_is_modelled_by_its_liberty_and_says_so(tmp_path):
+@pytest.mark.parametrize("level, verdict, reason", [
+    (0.3, "PASS", "simulated"), (2.0, "NOT_MEASURED", "pad_model"), (None, "NOT_MEASURED", "deck_incomplete")])
+def test_a_pad_whose_circuit_never_completes_is_a_near_step_that_can_only_clear(tmp_path, monkeypatch, level, verdict, reason):
     case, args, driver = _io_aggressor_fixture(tmp_path)
-    result = glitch.simulate_case(case, *args, tmp_path / "eq", _transistor_never_converges(tmp_path), tmp_path)
-    assert result["receiver_max_v"] == pytest.approx(0.3)
-    assert result["aggressor_model"]["model"] == "liberty_equivalent pad driver"
-    assert result["aggressor_model"]["nets"] == [case["aggressors"][0]["net"]]
-    assert "did not complete" in result["aggressor_model"]["transistor_deck"]
-    deck_text = next((tmp_path / "eq" / "liberty_equivalent").glob("probe.sp")).read_text()
-    assert "liberty_equivalent pad driver" in deck_text and "Xadrv" not in deck_text
-    assert re.search(r"(?m)^RAE0 aeq0 \S+ ", deck_text) and re.search(r"(?m)^VAE0 aeq0 0 PWL\(", deck_text)
+    case["receivers"] = [{**r, "margin_v": 1.5} for r in case["receivers"]]
+    net, native = case["aggressors"][0]["net"], glitch._simulate_case
+    decks = {}
+
+    def simulate(case, *rest, near_step=frozenset(), **options):
+        kind = "pad_step" if near_step else "circuit"
+        good = native(case, *rest[:7], tmp_path / kind, _fake_ngspice(), *rest[9:], near_step=near_step, **options)
+        decks[kind] = (tmp_path / kind / "probe.sp").read_text()
+        if kind == "circuit" or level is None:
+            return {"error": f"{kind} did not complete", "reason": "deck_incomplete", "passes": good["passes"]}
+        pins = {f"{r['inst']}/{r['pin']}": level for r in case["receivers"]}
+        return {**good, "receivers_v": pins, "receivers_level_v": pins, "receiver_max_v": level}
+    monkeypatch.setattr(glitch, "_simulate_case", simulate)
+    result = glitch.simulate_case(case, *args, tmp_path / "case", _fake_ngspice(), tmp_path)
+    assert result["aggressor_model"] == {"model": glitch.PAD_STEP, "nets": [net], "transistor_deck": "circuit did not complete"}
+    assert "Xadrv0" in decks["circuit"] and "Xadrv0" not in decks["pad_step"] and re.search(
+        r"(?m)^VA0 asrc_0 0 EXP", decks["pad_step"])
     glitch._decide(case, result)
-    assert "aggressor_model" in glitch._brief({**case, "simulation": result})
+    assert (case["verdict"], case["reason"]) == (verdict, reason)
+    # Every deck on a model says so, not the circuit decks before it: a case keeps its passes for all samples, so the
+    # mark stays where another sample decides (standard_b_decision) and "aggressor_model" is gone.
+    marks = [item.get("pad_models") for item in result["passes"]]
+    assert marks[0] is None and marks[-1] == [net] and glitch.modelled_pads(result) == [net]
+    assert "aggressor_model" in glitch._brief(case) and glitch._brief(case)["pad_models"] == [net]
+    assert glitch.summary([case], 5.0)["pad_model_list"] == [
+        {"net": "victim", "state": "low", "verdict": verdict, "pad_models": [net]}]
+
+
+@pytest.mark.parametrize("pads, marked, verdict", [(["aggr"], False, "NOT_MEASURED"), (None, False, "NOT_MEASURED"),
+                                                   ([], False, "PASS"), (["aggr"], True, "PASS")])
+def test_an_unmarked_record_whose_pad_circuit_was_given_up_in_another_sample_decides_nothing(
+        tmp_path, pads, marked, verdict):
+    """The deciding sample ran on the circuit; the passes show that another one was repeated on something else."""
+    case, _, _ = _io_aggressor_fixture(tmp_path)
+    case["receivers"] = [{**r, "margin_v": 1.5} for r in case["receivers"]]
+    case["pad_aggressors"] = pads
+    pins = {f"{r['inst']}/{r['pin']}": 0.3 for r in case["receivers"]}
+    run = lambda rows, retry: {"attempt": "window", "retry": retry, "reused_probe": False, "rows": rows}  # noqa: E731
+    result = {"receivers_v": pins, "receivers_level_v": pins, "receiver_max_v": 0.3,
+              "passes": [run(None, False), run(None, True), run(None, True), run(900, False)],
+              **({"pads_marked": True} if marked else {})}
+    assert glitch.pad_circuit_given_up(result) and not glitch.pad_circuit_given_up({"passes": result["passes"][2:]})
+    glitch._decide(case, result)
+    assert (case["verdict"], case["reason"]) == (verdict, "pad_model" if verdict == "NOT_MEASURED" else "simulated")
+    assert not glitch.pad_circuit_given_up({"passes": [run(None, False), run(None, True), run(900, True)]})
+
+
+@pytest.mark.parametrize("given_up_at", [1, 2, None])
+def test_every_sample_of_a_case_has_one_pad_model_with_shifts_of_its_own(tmp_path, monkeypatch, given_up_at):
+    """A shift contains the pad's delay: the samples on the near step never get one of a circuit deck."""
+    case, args, _ = _io_aggressor_fixture(tmp_path)
+    parsed, libs, *_ = args
+    case.update(endpoint_gaps={"aggr": {"reason": "test", "terminals": []}}, bound_v=5.0, verdict="NOT_MEASURED",
+                reason="pending", receivers=[{**r, "margin_v": 1.5} for r in case["receivers"]])
+    pins = {f"{r['inst']}/{r['pin']}": 0.3 for r in case["receivers"]}
+    calls = []
+
+    def simulate(case, *rest, shifts=None, near_step=frozenset(), **options):
+        calls.append(("step" if near_step else "circuit", shifts))
+        if not near_step and len(calls) == given_up_at:
+            return {"error": "x", "reason": "deck_incomplete", "passes": []}
+        return {"receivers_v": pins, "receivers_level_v": pins, "receiver_max_v": 0.3, "passes": [],
+                "shifts": {"aggr": -1e-12 if near_step else -1e-9}, "aggressor_crossings_s": {"aggr": 6e-9}}
+    monkeypatch.setattr(glitch, "_simulate_case", simulate)
+    monkeypatch.setattr(glitch, "deck_gap", lambda *a, **k: None)
+    monkeypatch.setattr(glitch, "spice_views", lambda *a, **k: ("c.sp", "m.sp", args[-1]))
+    monkeypatch.setattr(glitch, "window_resolve", lambda case, aligned, window, *a, **k: {
+        **window({"aggr": 0.0}, aligned["shifts"]), "stepped": set(k["stepped"])})
+    glitch.settle([(case, ("corner", parsed, libs, {}))], cell_sources=[], tech_dir="t", power="VDD", ground="VSS",
+                  folder=tmp_path / "decks", run=None, seconds=None, workers=1)
+    circuit, step = [("circuit", None), ("circuit", {"aggr": -1e-9})], [("step", None), ("step", {"aggr": -1e-12})]
+    assert calls == (circuit if given_up_at is None else circuit[:given_up_at] + step)
+    model = case["simulation"].get("aggressor_model")
+    assert (model and model["model"]) == (None if given_up_at is None else glitch.PAD_STEP)
+    assert case["simulation"]["stepped"] >= (set() if given_up_at is None else {"aggr"})
+
+
+def test_a_near_step_after_a_circuit_deck_with_given_shifts_finds_its_own(tmp_path, monkeypatch):
+    case, args, _ = _io_aggressor_fixture(tmp_path)
+    seen = []
+
+    def simulate(case, *rest, shifts=None, near_step=frozenset(), **options):
+        seen.append((bool(near_step), shifts))
+        return {"error": "x", "reason": "deck_incomplete", "passes": []}
+    monkeypatch.setattr(glitch, "_simulate_case", simulate)
+    glitch.simulate_case(case, *args, tmp_path / "eq", None, tmp_path, shifts={"aggr": -1e-9}, offsets={"aggr": 0.0})
+    assert seen == [(False, {"aggr": -1e-9}), (True, None)]
+
+
+def test_a_pad_cell_the_held_net_feeds_gets_no_near_step(tmp_path):
+    """The held net also enters the pad that drives the neighbour: that path is not in a step at the capacitors."""
+    case, args, driver = _io_aggressor_fixture(tmp_path)
+    args[0]["nets"]["victim"]["sinks"].append({"inst": driver["inst"], "cell": driver["cell"], "pin": "A", "node": "x"})
+    result = glitch.simulate_case(case, *args, tmp_path / "eq", _transistor_never_converges(tmp_path), tmp_path)
+    assert result["reason"] == "deck_incomplete" and not (tmp_path / "eq" / "pad_step").exists()
+
+
+def test_a_pad_net_that_also_enters_a_cell_of_the_held_net_gets_no_near_step(tmp_path):
+    """The step sits on the coupling capacitors, so the path through the shared cell would be missing."""
+    case, args, _ = _io_aggressor_fixture(tmp_path)
+    parsed, net = args[0], case["aggressors"][0]["net"]
+    shared = parsed["nets"]["victim"]["sinks"][0]
+    parsed["nets"][net]["sinks"].append({"inst": shared["inst"], "cell": shared["cell"], "pin": "B", "node": "x"})
+    result = glitch.simulate_case(case, *args, tmp_path / "eq", _transistor_never_converges(tmp_path), tmp_path)
+    assert result["reason"] == "deck_incomplete" and "aggressor_model" not in result
+    assert not (tmp_path / "eq" / "pad_step").exists()
+
+
+@pytest.mark.parametrize("level", [0.3, 2.0])
+def test_a_record_on_the_old_library_pad_model_decides_nothing(tmp_path, level):
+    """That model put the library's slew at the net's load through a drive resistance into the same load: 1.6 to 2.5
+    times slower than the library on Subservient IC."""
+    case, args, _ = _io_aggressor_fixture(tmp_path)
+    case["receivers"] = [{**r, "margin_v": 1.5} for r in case["receivers"]]
+    pins = {f"{r['inst']}/{r['pin']}": level for r in case["receivers"]}
+    glitch._decide(case, {"receivers_v": pins, "receivers_level_v": pins, "receiver_max_v": level,
+                          "standard_b": {"tier": "decision", "verdict": "PASS"},
+                          "aggressor_model": {"model": "liberty_equivalent pad driver", "nets": ["aggr"]}})
+    assert (case["verdict"], case["reason"], case["standard_b"]["verdict"]) == ("NOT_MEASURED", "pad_model", "NOT_MEASURED")
 
 
 def test_the_transistor_deck_is_kept_when_it_completes_and_a_cell_without_io_rail_is_not_replaced(tmp_path):
     case, args, driver = _io_aggressor_fixture(tmp_path)
     ok = glitch.simulate_case(case, *args, tmp_path / "ok", _fake_ngspice(), tmp_path)
-    assert "aggressor_model" not in ok and ok["receiver_max_v"] == pytest.approx(0.3)
+    assert "aggressor_model" not in ok and ok["receiver_max_v"] == pytest.approx(0.3) and glitch.modelled_pads(ok) == []
     for pin in args[1][0]["cells"][driver["cell"]]["pins"].values():
         pin["related_power"] = None  # an ordinary core cell
     failed = glitch.simulate_case(case, *args, tmp_path / "core", _fake_ngspice(aborted=True), tmp_path)
@@ -1817,7 +1928,7 @@ def test_a_deck_with_io_rails_gets_ngspices_extra_convergence_aids_before_the_mo
     result = glitch.simulate_case(case, *args, tmp_path / "aids", _transistor_never_converges(tmp_path), tmp_path)
     aids = (tmp_path / "aids" / "probe_aids.sp").read_text()
     assert "rshunt=1e12" in aids and "gminsteps=100" in aids and "srcsteps=100" in aids
-    assert "VR_adrv0_VIO" in aids and result["aggressor_model"]["model"] == "liberty_equivalent pad driver"
+    assert "VR_adrv0_VIO" in aids and result["aggressor_model"]["model"] == glitch.PAD_STEP
 
 
 @pytest.mark.parametrize("view,second,expected", [
@@ -2086,3 +2197,23 @@ def test_a_core_library_without_nom_voltage_is_refused():
     libs[0]["voltage"] = 0.0  # what read_liberty() gives for a missing nom_voltage; the grounds would confirm it
     with pytest.raises(ValueError, match="no core supply: core_ss_1v60.lib"):
         glitch.core_supply(libs)
+
+
+def test_a_pad_that_has_not_settled_is_no_incomplete_pad_circuit(tmp_path):
+    # NotSettled passes through one_pad_model(): the later edges, never the near step, answer a late pad.
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "high")
+    inverter = libs[0]["cells"]["INV"]
+    libs[0]["cells"]["PAD"] = {**inverter, "pins": {**inverter["pins"], "A": {**inverter["pins"]["A"],
+                                                                              "related_power": "VDDIO"}}}
+    parsed["nets"]["aggr"]["driver"]["cell"] = "PAD"
+    ports = {"dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"], **dict.fromkeys(("inv", "pad"), ["A", "Y", "VDD", "VSS"])}
+    ends = []
+    glitch.settle([(case, ("corner", parsed, libs, {}))], cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                  folder=tmp_path / "settle", run=_late_net_ngspice("agg", 12e-9, ends), seconds=None, workers=1,
+                  prepared_views={"corner": (tmp_path, tmp_path / "cells.sp", tmp_path / "models.sp", ports)})
+    simulation = case["simulation"]
+    assert case["verdict"] == "PASS" and simulation["settling_s"] == glitch.SETTLING_S and ends[-1] == 40e-9
+    assert "aggressor_model" not in simulation and not glitch.modelled_pads(simulation)

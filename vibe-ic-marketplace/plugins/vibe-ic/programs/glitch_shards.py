@@ -66,7 +66,7 @@ def _circuit(case):
     """A prepared case without what follows from a receiver margin. A distributed case's bound decides nothing."""
     judged = [name for name in glitch.JUDGED_AGAINST if name != "bound_v" or case.get("endpoint_gaps")]
     return {**{k: v for k, v in case.items() if k not in (
-                *glitch.JUDGED_AGAINST, "verdict", "reason", "verdict_basis", "liberty_edge_pass")},
+                *glitch.JUDGED_AGAINST, "verdict", "reason", "verdict_basis", "liberty_edge_pass", "pad_aggressors")},
             "receivers": [{k: v for k, v in r.items() if k not in judged} for r in case["receivers"]]}
 
 
