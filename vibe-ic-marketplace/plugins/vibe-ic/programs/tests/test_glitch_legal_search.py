@@ -513,13 +513,13 @@ def test_a_finished_search_is_replayed_from_its_journal_and_the_deciding_deck_si
     assert len(fourth.decks) == 1
 
 
-def test_a_replayed_deck_keeps_the_mark_of_a_pad_on_its_liberty_model(tmp_path):
+def test_a_replayed_deck_keeps_the_mark_of_a_modelled_pad(tmp_path):
     marked = _journal(tmp_path)
     levels = {"receivers_level_v": {"r/A": 0.1}, "aggressor_crossings_s": {"b": 0.0}}
-    marked.add({"b": 0.0}, {}, {**levels, "passes": [{"attempt": "aligned", "liberty_pads": ["b"]}]})
+    marked.add({"b": 0.0}, {}, {**levels, "passes": [{"attempt": "aligned", "pad_models": ["b"]}]})
     marked.add({"b": 1e-12}, {}, {**levels, "passes": [{"attempt": "aligned"}]})
     again = _journal(tmp_path)
-    assert glitch.liberty_pads(again.find({"b": 0.0}, {})) == ["b"]
+    assert glitch.modelled_pads(again.find({"b": 0.0}, {})) == ["b"]
     assert again.find({"b": 1e-12}, {})["passes"] == []
 
 
