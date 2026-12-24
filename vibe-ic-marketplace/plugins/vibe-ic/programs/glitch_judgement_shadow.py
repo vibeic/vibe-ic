@@ -275,7 +275,7 @@ def ref_b_runner(run):
 
 def upstream_candidates(cases, spef, libs):
     """Find simulated glitches on the same pin and rail the victim driver holds."""
-    voltage = max(lib["voltage"] for lib in libs)
+    voltage = glitch.core_supply(libs)
     by_net = {(case["net"], case["state"]): case for case in cases}
     inputs = {}
     for net, entry in spef["nets"].items():
@@ -396,6 +396,8 @@ def _replay_upstream(case, matches, missing, by_net, replays):
                     return run(argv, cwd)
                 return invoke
 
+            if case.get("settling_s") or upstream.get("settling_s"):
+                raise ValueError("the case's edges were moved to let its deck settle; this replay assumes the original instant")
             actual = replays[id(upstream)](offsets, record)
             if actual.get("receiver_max_v") is None:
                 raise ValueError(actual.get("error", "upstream deck did not complete"))
