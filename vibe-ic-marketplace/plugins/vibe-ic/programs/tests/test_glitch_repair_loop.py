@@ -1032,3 +1032,14 @@ def test_escalation_leaves_a_guard_band_victim_on_the_attempt_it_has(tmp_path):
     with_guard_band(tmp_path, ["b"])
     assert loop.after_check(tmp_path, data, ROWS)
     assert request(tmp_path) == {"victims": {}, "edits": spacing(ports, {"c": 2})}
+
+
+def test_a_request_on_a_repaired_route_keeps_its_route_flag(tmp_path):
+    import glitch_repair_loop as loop
+    request = tmp_path / loop.REQUEST_REL
+    request.parent.mkdir(parents=True)
+    saved = {"victims": {}, "edits": [{"attempt": 1, "method": "spacing", "target": "n1", "victim": "n1"}],
+             "keep_route": True}
+    request.write_text(json.dumps({**saved, "trial": {}}))
+    loop.begin(tmp_path, ["post_route_timing_repair", "routed_candidate_physical_checks"])
+    assert json.loads(request.read_text()) == saved
