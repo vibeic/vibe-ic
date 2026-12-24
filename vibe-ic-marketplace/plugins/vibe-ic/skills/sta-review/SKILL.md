@@ -827,7 +827,10 @@ always by a deck: the pad's library holding resistance is a delay slope, not its
 output stage (on SPM-DFT IC the linear estimate said 1.59 of the margin, the
 pad's own circuit 0.39). Without a pad circuit, or with a pad control pin the
 netlist ties to no constant, it is NOT_MEASURED (`no_deck`). Its only repair is
-spacing. A net that only pad cells receive has no library noise margin: the row
+spacing. Where ngspice cannot complete the circuit of a switching pad, the pad
+is a near step, else an ideal source with its fastest known edge: such a deck can
+clear a case, never fail one (`pad_model`). `pad_model_list` names these cases.
+A net that only pad cells receive has no library noise margin: the row
 observes it and names it under `observed_nets`. Say so in a published record.
 
 ## Captured rule — Qualify transient solver speedups on unchanged signal-integrity cases
