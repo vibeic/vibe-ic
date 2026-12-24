@@ -2481,6 +2481,121 @@ def _tb_exercises_saturation_region(tb_code: str, rtl_text: Optional[str]) -> bo
     return False
 
 
+def _tb_exercises_upper_clamp_reference(item, tb_code: str,
+                                        rtl_text: Optional[str]) -> bool:
+    """Recognize an explicit one-sided upper clamp with a bounded arithmetic oracle.
+
+    Only a directly executed finite increasing loop, actual DUT clock/output,
+    width-safe nonnegative arithmetic, and a fatal-backed per-edge comparison
+    can earn this attribution. Native simulation still adjudicates the RTL.
+    Unrecognized or two-sided specifications remain on the existing path.
+    """
+    import ast
+    if not rtl_text or not re.search(r"\b(?:maximum|upper\s+limit)\b", item.evidence, re.I):
+        return False
+    if re.search(r"\b(?:minimum|lower\s+limit|underflow)\b", item.evidence, re.I):
+        return False
+    roles = _tb_bound_port_roles(rtl_text, tb_code)
+    clocks, scope = _tb_bound_clock_ports(rtl_text, tb_code)
+    if len(clocks) != 1 or next(iter(clocks.values()), None) != "input" or not roles:
+        return False
+    clock = next(iter(clocks))
+    types = _tb_instantiated_module_types(scope, set(re.findall(
+        r"\bmodule\s+(\w+)", _HDL.strip_hdl_comments_and_strings(rtl_text))))
+    if len(types) != 1:
+        return False
+    _, ports = _SRC.parse_rtl_ports(rtl_text, types[0])
+    # Exact source-named output and literal maximum; do not infer a clamp
+    # for an unrelated signal, or silently replace a lower bound.
+    outs = [p for p in ports if p.direction == "output" and p.name.lower() in roles
+            and re.search(rf"\b{re.escape(p.name)}\b", item.evidence, re.I)]
+    if len(outs) != 1 or outs[0].width < 2:
+        return False
+    port = outs[0]
+    output = roles[port.name.lower()]
+    limit = (1 << port.width) - 1
+    src_limits = [_parse_hdl_int(m) for m in re.findall(r"\d+'[bBdDhH][0-9A-Fa-f_]+", item.evidence)]
+    if src_limits != [limit]:
+        return False
+    if (re.search(r"\b(?:force|task|function|fork|generate|disable|return)\b", scope, re.I)
+            or len(re.findall(r"\binitial\b", scope)) != 1
+            or _assigned_expressions(scope, output)
+            or _tb_has_other_clock_driver(rtl_text, tb_code, scope, output)):
+        return False
+    initial = re.search(r"\binitial\s+(?=begin\b)", scope)
+    if not initial:
+        return False
+    block, end = _SRC._extract_block(scope, initial.end())
+    body = re.sub(r"^begin\b|\bend$", "", block).strip()
+    outside = scope[:initial.start()] + scope[end:]
+    oscillator = re.search(rf"\balways\s*#\s*(?P<half>[1-9]\d*)\s+{re.escape(clock)}\s*=\s*~{re.escape(clock)}\s*;", outside)
+    if (len(re.findall(r"\balways\b", outside)) != 1 or not oscillator
+            or _assigned_expressions(body, clock)
+            or _tb_has_other_clock_driver(rtl_text, tb_code, scope, clock)):
+        return False
+    widths = _rtl_declared_widths(outside)
+    # A bounded unsigned reference model is evaluated in integer arithmetic
+    # only after checking that its intermediate and loop index widths suffice.
+    def evaluate(tree, value, name):
+        if isinstance(tree, ast.Name) and tree.id == name:
+            return value
+        if isinstance(tree, ast.Constant) and type(tree.value) is int and 0 <= tree.value <= 2**32:
+            return tree.value
+        if isinstance(tree, ast.BinOp) and isinstance(tree.op, (ast.Add, ast.Mult)):
+            a, b = evaluate(tree.left, value, name), evaluate(tree.right, value, name)
+            return a+b if isinstance(tree.op, ast.Add) else a*b
+        raise ValueError("unbounded arithmetic")
+    loop_re = re.compile(rf"\bfor\s*\(\s*(?P<n>\w+)\s*=\s*(?P<start>\d+)\s*;\s*"
+                         rf"(?P=n)\s*<=\s*(?P<end>\d+)\s*;\s*(?P=n)\s*=\s*(?P=n)\s*\+\s*1\s*\)\s*begin\b")
+    for loop in loop_re.finditer(body):
+        prefix = body[:loop.start()]
+        if (not re.search(r"(?:^|;|\bend\b)\s*$", prefix)
+                or re.search(r"\$(?:finish|stop)\b", prefix)
+                or sum(1 if x == "begin" else -1 for x in re.findall(r"\bbegin\b|\bend\b", prefix))):
+            continue
+        lo, hi = int(loop["start"]), int(loop["end"])
+        if not 0 <= lo < hi <= 1_000_000:
+            continue
+        section, section_end = _SRC._extract_block(body, loop.end()-len("begin"))
+        section = re.sub(r"^begin\b|\bend$", "", section).strip()
+        pat = re.compile(rf"@\(\s*posedge\s+{re.escape(clock)}\s*\)\s*;"
+                         rf"\s*(?P<raw>\w+)\s*=\s*(?P<expr>[\w+* ()]+)\s*;"
+                         rf"\s*if\s*\(\s*(?P=raw)\s*>\s*(?P<boundary>{_HDL_INT})\s*\)"
+                         rf"\s*(?P<ref>\w+)\s*=\s*(?P<clamp>{_HDL_INT})\s*;"
+                         rf"\s*else\s*(?P=ref)\s*=\s*(?P=raw)\s*\[\s*{port.width-1}\s*:\s*0\s*\]\s*;"
+                         rf"\s*#\s*(?P<delay>[1-9]\d*)\s*;\s*if\s*\(\s*{re.escape(output)}\s*!==\s*(?P=ref)\s*\)")
+        # Event control may directly prefix the assignment without a semicolon.
+        pat = re.compile(pat.pattern.replace(r"\)\s*;", r"\)\s*;?", 1))
+        m = pat.match(section)
+        if (not m or int(m["delay"]) >= int(oscillator["half"])
+                or _parse_hdl_int(m["boundary"]) != limit or _parse_hdl_int(m["clamp"]) != limit):
+            continue
+        fatal_end = _fatal_branch_end(section, m.end())
+        if fatal_end is None or section[fatal_end:].strip():
+            continue
+        names = (loop["n"], m["raw"], m["ref"])
+        if (len(set(names)) != 3 or output in names or clock in names
+                or any(_assigned_expressions(outside + prefix + body[section_end:], n) for n in names)):
+            continue
+        if any(re.search(rf"\b(?:reg|logic|bit)\s+signed\b[^;]*\b{re.escape(n)}\b", outside)
+               for n in names):
+            continue
+        if not all(widths.get(n.lower(), 0) for n in names) or widths[names[2].lower()] != port.width:
+            continue
+        try:
+            tree = ast.parse(m["expr"].strip(), mode="eval").body
+            first, last, penultimate = (evaluate(tree, v, names[0]) for v in (lo, hi, hi-1))
+        except (ValueError, SyntaxError, OverflowError, RecursionError):
+            continue
+        if (hi+1 >= (1 << widths[names[0].lower()]) or last >= (1 << widths[names[1].lower()])
+                or not 0 <= first < limit < penultimate <= last):
+            continue
+        if "$finish" not in body[loop.end():]:
+            continue
+        return True
+    return False
+
+
 # ORGANIC-20260618 (car parking management) — `rounding` and `truncation`
 # are lumped into the overflow family by `_OVERFLOW_RE`, but they are NOT a
 # saturation/wrap value-region decision: a ceil/floor-division design has no
@@ -3653,9 +3768,13 @@ def attribute_coverage(items: List[ChecklistItem], tb_text: Optional[str],
                 for tok in it.coverage_tokens)
             rounding = _is_rounding and _tb_exercises_rounding(tb_clean)
             endpoints = it.kind == "saturation" and bool(endpoint_checks)
-            it.covered = bool(region or rounding or endpoints)
+            upper_reference = it.kind == "saturation" and _tb_exercises_upper_clamp_reference(
+                it, _HDL.strip_hdl_comments_and_strings(tb_text), rtl_text)
+            it.covered = bool(region or rounding or endpoints or upper_reference)
             if endpoints:
                 it.coverage_note = "fatal-backed bound output checks exercise both limits, hold and recovery"
+            elif upper_reference:
+                it.coverage_note = "bound upper-clamp reference loop checks interior and sustained overflow results"
             elif region and it.kind == "saturation":
                 it.coverage_note = "bound DUT output comparison with a reference counter guarded at both limits"
             elif rounding and not region:
