@@ -1867,6 +1867,16 @@ def test_every_sample_of_a_case_has_one_pad_model_with_shifts_of_its_own(tmp_pat
     assert case["simulation"]["stepped"] >= (set() if given_up_at is None else {"aggr"})
 
 
+def test_a_neighbour_swings_at_least_by_the_core_supply(tmp_path):
+    """An IO library may state another nom_voltage than the core supply of the corner; its pad drives the core rail."""
+    libs, parsed = [library(tmp_path)], glitch.read_spef(spef(tmp_path))
+    io = {**libs[0], "cells": {"PAD": libs[0]["cells"]["INV"]}, "supplies": {"VDD": 5.0}}
+    parsed["nets"]["aggr"]["driver"]["cell"] = "PAD"
+    for stated, swing in ((4.5, 5.0), (5.5, 5.5)):
+        case, *_ = glitch.victims(parsed, [libs[0], {**io, "voltage": stated, "supplies": {}}])
+        assert [a["swing_v"] for a in case["aggressors"]] == [swing]
+
+
 def test_a_near_step_after_a_circuit_deck_with_given_shifts_finds_its_own(tmp_path, monkeypatch):
     case, args, _ = _io_aggressor_fixture(tmp_path)
     seen = []

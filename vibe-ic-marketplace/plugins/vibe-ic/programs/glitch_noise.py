@@ -790,7 +790,8 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                                         (steeper or tau) if basis_edge == "sta" else None, "_io_measured")
                 aggressors.append({"net": other, "cc_f": cc, "driver": odrv.get("cell"),
                                    "ramp_s": tau if tau is not None else 0.0, "ramp_basis": basis_edge,
-                                   "swing_v": (alib or libs[0])["voltage"] or core_supply(libs),
+                                   # An output into the core swings to the core supply, whatever its library states.
+                                   "swing_v": max((alib or libs[0])["voltage"] or 0.0, core_supply(libs)),
                                    **({"measured_ramp_s": io, "screen_ramp_s": steeper or tau} if io is not None
                                       else {"measured_ramp_s": steeper} if steeper is not None else {})})
             if not aggressors and scope != "core":
@@ -2598,6 +2599,11 @@ def _decide(case, result):
     if standard is not None:  # only with the owner's declared guard bands (declared_guards)
         case["standard_b"] = standard
         if standard["tier"] == "screen":
+            if case.get("pad_aggressors") and result.get("pads_marked") != PADS_STRICT:
+                _set(case, "NOT_MEASURED", "pad_model", "the linear screen drives a neighbour by its pad's library edge "
+                     "(a record of an earlier version), which is not on the strict side")
+                case["standard_b"] = {**standard, "verdict": "NOT_MEASURED"}
+                return
             _set(case, "PASS", "standard_b_screen",
                  "full-network linear screen x (1 + declared g_screen) + declared a_screen within every receiver margin "
                  "(standard B: a calibrated method, not a proof)")
@@ -2621,10 +2627,17 @@ def _decide(case, result):
         return
     failing = [r for r in case["receivers"] if level[f"{r['inst']}/{r['pin']}"] > r["margin_v"]]
     model = (result.get("aggressor_model") or {}).get("model")
-    if (not model and case.get("pad_aggressors") != [] and pad_circuit_given_up(result) and not modelled_pads(result)
-            and not result.get("pads_marked")):
-        # A record from before the marks: another of its samples may stand on the library pad model. (A round prepared
-        # before pad_aggressors were noted cannot tell whether the case has such a neighbour.)
+    earlier = case.get("pad_aggressors") != [] and result.get("pads_marked") != PADS_STRICT
+    if earlier and (
+            not model and pad_circuit_given_up(result) and not modelled_pads(result) and not result.get("pads_marked")
+            or not failing and (
+                (standard or {}).get("legal_search")
+                or any((item.get("attempt") or "").endswith("legal_search") for item in result.get("passes") or ())
+                or any(hold.get("tier") == "screen" for hold in result.get("hold_scenarios") or ()))):
+        # A record of an earlier version: another of its samples, a deck its search replayed from a journal, a peak or a
+        # droop its search left to the linear response, or the screen of another hold may stand on the library's model or
+        # edge of the pad. (A round prepared before pad_aggressors were noted cannot tell whether the case has such a
+        # neighbour; glitch_shards.merge() notes them.)
         model = "unmarked, of an earlier version"
     if model and (failing or model != PAD_STEP):
         # The near step can only clear a receiver. The library model of older records (its output slew at the net's
@@ -2914,6 +2927,9 @@ def worst_hold_scenario(case, scenarios, simulate):
 
 
 PAD_STEP = "near step at the coupling capacitors"
+#: "pads_marked" of a record of this version: every deck on a model of a pad is marked, and no library edge of a pad
+#: cleared anything. True: only the decks are marked.
+PADS_STRICT = 2
 
 
 class PadCircuitIncomplete(Exception):
@@ -2929,6 +2945,14 @@ def io_pad_aggressors(case, spef, libs, power, ground):
     return frozenset(a["net"] for a in case.get("aggressors", ())
                      if (cell := (((spef or {}).get("nets", {}).get(a["net"]) or {}).get("driver") or {}).get("cell"))
                      and io_rail_cell(_cell(libs, cell)[1] or {"pins": {}}, power, ground))
+
+
+def pads_as_steps(case, pads, supply):
+    """`case` with the edges of the aggressors in `pads` as near steps of at least the core supply, for a linear screen
+    that may clear it: no edge of the pad's circuit gives a larger peak, the library's edge does (simulate_case)."""
+    return {**case, "aggressors": [a if a["net"] not in pads else {
+        **{k: v for k, v in a.items() if k not in ("measured_ramp_s", "screen_ramp_s")},
+        "ramp_s": 0.0, "swing_v": max(a.get("swing_v") or 0.0, supply)} for a in case["aggressors"]]}
 
 
 #: Extra settling time before the edges when a net of the deck has not reached its quiet level at the original instant:
@@ -6032,7 +6056,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                            found, view_seconds if index == 0 else 0.0, index == 0)
             # On the later edges a hold that has still not settled is one missing hold; the others still count.
             result = settled(variant, measure) if case.get("settling_s") else measure()
-            return {**result, "pads_marked": True} if pad_circuit_given_up(result) else result
+            return {**result, "pads_marked": PADS_STRICT}
 
         if len(scenarios) < 2:
             result = simulate_scenario(0, case)
@@ -6140,18 +6164,29 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
 
         spent, earlier = [], []  # earlier: this scenario's finished legal searches, candidate numerics first
         distributed = bool(case.get("endpoint_gaps"))
-        io_pads = io_pad_aggressors(case, spef, libs, power, ground)
+        io_pads = io_pad_aggressors(case, spef, libs, power, ground) | set(case.get("pad_aggressors") or ())
         precision = {"tmax": "2p", "options": REFERENCE_OPTIONS} if distributed else None
         reach = HOLD_DEVIATION * core_supply(libs)
         screen, screen_responses = None, []
         if guards is not None and distributed and len(case["aggressors"]) > 1:
             screen, cleared = screen_tier(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
                                           deck_dir / "screen", run, slews, timing, guards, reach, screen_responses)
+            clearing = screen
+            if cleared and io_pads:
+                # A second necessary test, on every alignment. The decks keep the offsets of the library's edges: a
+                # pad's circuit is nearer to them than to a step.
+                clearing, cleared = screen_tier(pads_as_steps(case, io_pads, core_supply(libs)), spef, libs, ports,
+                                                (holding_chords or {}).get(id(spef), {}), deck_dir / "screen_pad_step",
+                                                run, slews, timing, guards, reach)
+                raised = {node: value * (1 + clearing.get("split_band", 0.0))
+                          for node, value in (clearing.get("U_all_v") or {}).items()}
+                cleared = cleared and _all_within_limits(case, {**clearing, "U_all_v": raised}, spef, guards, reach)
+                clearing = {**clearing, "U_win_v": None, "pad_steps": sorted(io_pads)}
             if cleared:
                 return {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": guards,
-                                       "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(screen, r["node"])
+                                       "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(clearing, r["node"])
                                                     for r in case["receivers"]},
-                                       "screen": {k: v for k, v in screen.items() if k not in ("U_all_v", "U_win_v")},
+                                       "screen": {k: v for k, v in clearing.items() if k not in ("U_all_v", "U_win_v")},
                                        "decks": 0},
                         "passes": [], "stage_seconds": timing}
         if two_stage and not distributed:
@@ -6335,7 +6370,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                     return [results[index] for index in range(len(calls))]
 
                 begin, left_out = legal_search.starts(case, spef, *spans, responses[0], guards,
-                                                      may_clear=not linear.get("io_sink_nets"))
+                                                      may_clear=not (linear.get("io_sink_nets") or io_pads))
                 begin += [start for found in earlier for start in found["best"]]
                 journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}", (
                     PAD_STEP if pads else "circuit") if io_pads else None)
@@ -6344,7 +6379,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 found = legal_search.decide(case, *spans, begin, legal_deck, shifts, legal, guards, samples, journal,
                                             each, band, lambda start, targets: legal_search.droops(
                                                 start, targets, responses[0], case["receivers"],
-                                                case.get("pad_sink_nets", ())))
+                                                (*case.get("pad_sink_nets", ()), *sorted(io_pads))))
                 earlier.append({"best": found.pop("best"), "violation": found["violation"]})
                 return {**found, "clock_uncertainty_s": slews["_clock_uncertainty_s"], "peaks_left_out": left_out}
 

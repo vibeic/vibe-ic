@@ -293,13 +293,13 @@ def test_a_new_margin_is_decided_from_the_stored_results_where_they_tell(tmp_pat
         path.write_text(json.dumps([*data[:5], [[r[0] - 100, *r[1:]] for r in data[5]]]))
     analysed = [["tt", None, cases, [], ("lib",), None, None]]
     with pytest.raises(glitch_shards.IncompleteRound, match=f"{taken}/{len(STORED)} case results"):
-        new.merge("tier2", analysed, pending, {}, 1)
+        new.merge("tier2", analysed, pending, {"power": "VDD", "ground": "VSS"}, 1)
     seen = []
 
     def simulate(missing, collect_records):
         seen.extend(case["net"] for case, _ in missing)
         collect_records([(i, {"error": "x"}, 0.0, 0.0) for i in range(len(missing))])
-    new.merge("tier2", analysed, pending, {}, 1, simulate_missing=simulate)
+    new.merge("tier2", analysed, pending, {"power": "VDD", "ground": "VSS"}, 1, simulate_missing=simulate)
     assert sorted(seen) == sorted(c["net"] for c in left)
     assert {c["net"]: c["verdict"] for c in cases if c["net"] not in seen} == {
         name: "FAIL" if name in ("fail_stays", "full_fail", "holds_fail", "holds_fail_single") else "PASS" for name, (*_, again) in STORED.items() if again}

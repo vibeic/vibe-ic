@@ -602,7 +602,7 @@ GUARD = {**GUARDS, "authority": "test", "declaration": "test"}
 
 def _decision(levels, outcome, slews=None):
     """standard_b_decision on four samples (level, legal) and a search that returns `outcome`."""
-    case, slews = {**_case(1.0), "endpoint_gaps": {"a": {}}}, slews or _slews()
+    case, slews = {**_case(1.0), "endpoint_gaps": {"a": {}}, "pad_aggressors": []}, slews or _slews()
     centre = {net: sum(span) / 2 for net, span in SPANS.items()}
     replies = [{"receivers_level_v": {"u1/A": level}, "receivers_v": {"u1/A": level}, "receiver_max_v": level,
                 "aggressor_crossings_s": centre if ok else dict.fromkeys(NETS, 0.0), "shifts": {}, "passes": []}
@@ -1018,7 +1018,7 @@ def test_a_record_taken_over_twice_is_decided_as_when_taken_over_once(left, marg
     level = {"u1/A": 0.60}
     found = {"level_v": level, "residual_v": {"u1/A": 0.01}, "skipped_starts": [], "peaks_left_out": [], "climb_ends": [
         {"rule": "", "level_v": level, "residual_v": {"u1/A": 0.01}}], **left}
-    first, middle, last = (_case(m) for m in margins)
+    first, middle, last = ({**_case(m), "pad_aggressors": []} for m in margins)
     record = {"receivers_level_v": level, "receivers_v": level, "receiver_max_v": 0.6, "numerics": "REF-B", "standard_b": {
         "tier": "decision", "verdict": "PASS", "guards": GUARDS, "max_level_v": level, "legal_search": found}}
 
