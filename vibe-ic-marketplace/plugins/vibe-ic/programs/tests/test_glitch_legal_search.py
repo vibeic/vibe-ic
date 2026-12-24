@@ -513,6 +513,16 @@ def test_a_finished_search_is_replayed_from_its_journal_and_the_deciding_deck_si
     assert len(fourth.decks) == 1
 
 
+def test_a_journal_is_read_only_for_the_same_pad_model(tmp_path):
+    make = lambda place, pads: search.Journal(place, _case(10.0), [{"voltage": 5.5, "temperature": 125}],  # noqa: E731
+                                              {"tmax": "50p"}, "0000", pads)
+    for k, (written, read, found) in enumerate([(None, "circuit", False), ("circuit", glitch.PAD_STEP, False),
+                                                ("circuit", "circuit", True), (None, None, True)]):
+        place = tmp_path / str(k)  # None: a case without a pad, or a line of the version before the pad model was named
+        make(place, written).add({"b": 0.0}, {}, {"receivers_level_v": {"r/A": 0.1}, "aggressor_crossings_s": {"b": 0.0}})
+        assert (make(place, read).find({"b": 0.0}, {}) is not None) == found
+
+
 def test_a_replayed_deck_keeps_the_mark_of_a_modelled_pad(tmp_path):
     marked = _journal(tmp_path)
     levels = {"receivers_level_v": {"r/A": 0.1}, "aggressor_crossings_s": {"b": 0.0}}
