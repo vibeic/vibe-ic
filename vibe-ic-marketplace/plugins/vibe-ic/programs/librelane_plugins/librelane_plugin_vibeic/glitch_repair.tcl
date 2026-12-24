@@ -89,7 +89,10 @@ proc vic_buffer_victim {net driver attempt serial} {
     if {[llength $pins] != $take} {return 0}
     set master [lindex [split $::env(SYNTH_BUFFER_CELL) /] 0]
     set name "vic_glitch_buffer_$serial"
-    if {[$::block findInst $name] ne "NULL" || [$::block findNet "${name}_net"] ne "NULL"} {return 0}
+    if {[$::block findInst $name] ne "NULL" || [$::block findNet "${name}_net"] ne "NULL"} {
+        vic_say "GVR_REFUSED buffer: $name or ${name}_net exists already, from an earlier repair of this route"
+        return 0
+    }
     lassign [lindex $loads 0] distance pin sink_x sink_y
     lassign $driver_xy driver_x driver_y
     set location [list [ord::dbu_to_microns [expr {($sink_x + $driver_x) / 2}]] \
@@ -137,6 +140,8 @@ proc vic_space_victim {net attempt serial} {
     }
     if {![llength $spacings]} {return 0}
     set ndr "vic_glitch_spacing_$serial"
+    # A route that was repaired before already holds rules of these names.
+    while {[$::block findNonDefaultRule $ndr] ne "NULL"} {append ndr "r"}
     create_ndr -name $ndr -width *1 -spacing $spacings
     assign_ndr -ndr $ndr -net [$net getName]
     return 1
@@ -249,4 +254,15 @@ if {[catch {source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl} err]} {
 lassign [vic_scoped_unroute $before] touched dropped
 vic_say "glitch repair touched $touched net(s); $dropped routed net(s) reopened"
 utl::metric_integer vibeic__glitch_repair__reopened_nets $dropped
+# A net that keeps its wires keeps the spacing an earlier repair gave it. Its pin connections were routed at the default
+# spacing, which the detailed router reports as violations of the rule when it reads the wires back, and then rips up.
+set kept 0
+foreach net [$::block getNets] {
+    set rule [$net getNonDefaultRule]
+    if {[$net getWire] ne "NULL" && $rule ne "NULL" && [string match vic_glitch_spacing_* [$rule getName]]} {
+        $net setNonDefaultRule NULL
+        incr kept
+    }
+}
+vic_say "$kept routed net(s) keep their wires without their earlier spacing rule"
 vic_finish 1 $swapped $refused

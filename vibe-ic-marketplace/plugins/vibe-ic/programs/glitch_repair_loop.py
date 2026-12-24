@@ -136,8 +136,9 @@ def _reentry_work(project, window, work):
 
 
 def _carried(saved) -> dict:
-    """The nets that lost a spacing rule in any earlier request on this route: they ask for none again."""
-    return {key: saved[key] for key in ("spacing_dropped",) if saved.get(key)}
+    """What holds for every request on this route: the nets that lost a spacing rule in an earlier one ask for none
+    again, and a route that is only edited (keep_route) stays so."""
+    return {key: saved[key] for key in ("spacing_dropped", "keep_route") if saved.get(key)}
 
 
 def begin(project: Path, window: list[str]) -> None:
@@ -503,7 +504,8 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     now["spacing_dropped_before"] = list(saved.get("spacing_dropped") or [])
     dropped = sorted({*now["spacing_dropped_before"], *(
         edit["target"] for edit in now["edits"] if edit["method"] == "spacing" and _dropped(now, edit["target"]))})
-    kept = {"applied": applied, **({"spacing_dropped": dropped} if dropped else {})} if applied else {}
+    keep = {"keep_route": True} if saved.get("keep_route") else {}
+    kept = {"applied": applied, **({"spacing_dropped": dropped} if dropped else {}), **keep} if applied else {}
     if not now["excess_v"] or now["unrepairable"]:
         if applied and saved != kept:
             write_json(project / REQUEST_REL, kept)
@@ -516,7 +518,7 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     for net in sorted(cells):
         victims[net] = victims.get(net, 0) + 1
     request = {"victims": victims, **({"edits": edits} if edits else {})}
-    work = {**request, **kept}
+    work = {**request, **keep, **kept}
     if work != saved:
         write_json(project / REQUEST_REL, work)
     write_json(project / LEDGER_DIR_REL / "reentry_request.json", request)
@@ -538,8 +540,9 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
 
     def issue(pending):
         # Until the next producer actually runs, the last repair still drives the check.
-        if "applied" in request:
-            pending["applied"] = request["applied"]
+        for key in ("applied", "keep_route"):  # keep_route: every pass edits the same finished route
+            if key in request:
+                pending[key] = request[key]
         write_json(project / REQUEST_REL, pending)
 
     now = measure(project, results, rows, request)

@@ -10,6 +10,7 @@ from librelane.steps.openroad import (
     RCX, DetailedRouting, FillInsertion, GlobalRouting, ResizerStep,
 )
 
+from .glitch_repair import keeps_route
 from .postroute_repair import PostRouteRepair
 
 
@@ -85,6 +86,8 @@ class PostRouteSizing(ResizerStep):
     design_rules_only = False
 
     def run(self, state_in, **kwargs):
+        if not self.design_rules_only and keeps_route(self.config.get("DESIGN_DIR")):
+            return {}, {self.change_metric: 0}
         kwargs, env = self.extract_env(kwargs)
         env["VIBEIC_ROUTED_SPEFS"] = self.value_to_tcl(state_in[DesignFormat.SPEF])
         env["VIBEIC_PRR_CHANGE_METRIC"] = self.change_metric
