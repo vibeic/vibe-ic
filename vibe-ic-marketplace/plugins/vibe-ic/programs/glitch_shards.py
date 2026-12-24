@@ -20,6 +20,10 @@ bound-contradiction loop, which write the next round's case list when needed.
 To finish through Flow109, set VIBEIC_GLITCH_SHARDS to this prepared directory
 when resuming the same project at Candidate signal integrity. The native step
 uses valid range records and runs any outstanding cases in its own process.
+
+The preparation of another layout reuses the cell measurements (receiver
+capacitance, DC curves, holding currents) when VIBEIC_GLITCH_CELL_DECKS names
+the folder an earlier preparation filled; see glitch_deck_cache.
 """
 from __future__ import annotations
 

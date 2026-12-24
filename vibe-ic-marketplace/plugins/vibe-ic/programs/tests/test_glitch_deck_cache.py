@@ -1,5 +1,6 @@
 """Repair-round tier-2 deck reuse (glitch_deck_cache.py, step-70 plan D3 / WP4.2). No EDA tool runs:
 a pure-Python ngspice stand-in writes the waveform a deck names."""
+import gzip
 import json
 import os
 import sys
@@ -123,20 +124,18 @@ def test_missing_include_is_uncacheable_and_runs(tmp_path):
 @pytest.mark.parametrize("damage", ["missing", "truncated", "corrupt", "meta"])
 def test_damaged_entry_is_a_miss_and_reruns(tmp_path, damage):
     prime(tmp_path)
-    entry = next(p for p in (tmp_path / "cache").glob("*/*") if p.is_dir())
-    wave = entry / "wave.txt"
-    os.chmod(wave, 0o644)
+    entry = next((tmp_path / "cache").glob("*/*.gz"))
+    os.chmod(entry, 0o644)
+    data = bytearray(entry.read_bytes())
     if damage == "missing":
-        wave.unlink()
+        entry.unlink()
     elif damage == "truncated":
-        wave.write_bytes(wave.read_bytes()[:-5])
+        entry.write_bytes(data[:-5])
     elif damage == "corrupt":
-        data = bytearray(wave.read_bytes())
-        data[0] ^= 1
-        wave.write_bytes(bytes(data))
+        data[len(data) // 2] ^= 1
+        entry.write_bytes(data)
     else:
-        os.chmod(entry / "meta.json", 0o644)
-        (entry / "meta.json").write_text("{")
+        entry.write_bytes(gzip.compress(b"{\n"))
     d, out = write_deck(tmp_path / "r1")
     ng = Ngspice()
     reader = cache(tmp_path, read=True)
@@ -156,9 +155,8 @@ def test_failed_incomplete_retried_or_other_decks_are_not_stored(tmp_path, ng, n
 
 def test_store_is_read_only_and_complete(tmp_path):
     prime(tmp_path)
-    entry = next(p for p in (tmp_path / "cache").glob("*/*"))
-    assert sorted(p.name for p in entry.iterdir()) == ["meta.json", "wave.txt"]
-    assert all(not os.access(p, os.W_OK) or os.geteuid() == 0 for p in entry.iterdir())
+    entry, = (tmp_path / "cache").glob("*/*")
+    assert entry.suffix == ".gz" and (not os.access(entry, os.W_OK) or os.geteuid() == 0)
     assert not list((tmp_path / "cache").glob("*/.tmp-*"))
 
 
@@ -184,7 +182,7 @@ def test_self_audit_identical_keeps_and_difference_disables_the_whole_run(tmp_pa
 
 def test_seeded_audit_fraction_is_about_two_percent(tmp_path):
     c = cache(tmp_path, read=True, round_=1)
-    drawn = sum(c._audited(f"{i:064x}") for i in range(20000))
+    drawn = sum(c._audited(f"{i:064x}", "aligned.sp") for i in range(20000))
     assert 250 <= drawn <= 550
 
 
