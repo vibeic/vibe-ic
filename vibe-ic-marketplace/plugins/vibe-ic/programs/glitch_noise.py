@@ -1409,6 +1409,9 @@ def summary(cases, voltage):
             "judged": sum(c["verdict"] != "NOT_APPLICABLE" for c in core),
             "not_applicable_list": [_brief(c) for c in core if c["verdict"] == "NOT_APPLICABLE"],
             "observed": sum(observed.values()), "observed_by_scope": observed,
+            # Judged cases with a deck that drove a neighbour by its pad's Liberty model (simulate_case).
+            "liberty_pad_list": [{"net": c["net"], "state": c["state"], "verdict": c["verdict"], "liberty_pads": pads}
+                                 for c in core if (pads := liberty_pads(c.get("simulation")))],
             "uncoupled": sum(c["reason"] == "uncoupled" for c in core),
             "safe_by_bound": sum(c["reason"] in ("bound", "linear_bound") for c in core),
             "safe_by_linear_bound": sum(c["reason"] == "linear_bound" for c in core),
@@ -1505,6 +1508,7 @@ def _brief(case):
         "simulated_v": (case.get("simulation") or {}).get("receiver_max_v"),
         **({"aggressor_model": case["simulation"]["aggressor_model"]}
            if (case.get("simulation") or {}).get("aggressor_model") else {}),
+        **({"liberty_pads": pads} if (pads := liberty_pads(case.get("simulation"))) else {}),
         **({"endpoint_gaps": case["endpoint_gaps"]} if case.get("endpoint_gaps") else {}),
         **({"standard_b": _standard_b_brief(case["standard_b"])} if case.get("standard_b") else {})}
 
@@ -2948,8 +2952,15 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
         return {**result, "liberty_equivalent": str(exc)}
     second["aggressor_model"] = {"model": "liberty_equivalent pad driver", "nets": sorted(pads),
                                  "transistor_deck": result.get("error")}
-    second["passes"] = [*result.get("passes", []), *second.get("passes", [])]
+    # On the passes too: they are kept for every sample of a case, the result only for the one that decides it.
+    second["passes"] = [*result.get("passes", []),
+                        *({**item, "liberty_pads": sorted(pads)} for item in second.get("passes", []))]
     return second
+
+
+def liberty_pads(result):
+    """The aggressor nets that any deck of a case drove by the pad's Liberty model instead of its circuit."""
+    return sorted({net for item in (result or {}).get("passes") or () for net in item.get("liberty_pads", ())})
 
 
 def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,

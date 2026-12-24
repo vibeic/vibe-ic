@@ -395,11 +395,16 @@ class Journal:
         entry = self.decks.get(self.key(offsets))
         if entry is None or (entry.get("shifts") is not None and self.key(entry["shifts"]) != self.key(shifts or {})):
             return None
-        return {"receivers_level_v": entry["levels_v"], "aggressor_crossings_s": entry["crossings_s"], "passes": []}
+        pads = entry.get("liberty_pads")  # the mark of glitch_noise.simulate_case, kept for a deck that is not run again
+        return {"receivers_level_v": entry["levels_v"], "aggressor_crossings_s": entry["crossings_s"],
+                "passes": [{"attempt": "journal", "retry": False, "reused_probe": True, "ngspice_seconds": None,
+                            "parse_seconds": None, "rows": None, "columns": None, "waveform_bytes": None,
+                            "liberty_pads": pads}] if pads else []}
 
     def add(self, offsets, shifts, result):
         self._append({"offsets_s": offsets, "shifts": shifts, "levels_v": result["receivers_level_v"],
-                      "crossings_s": result["aggressor_crossings_s"]})
+                      "crossings_s": result["aggressor_crossings_s"],
+                      **({"liberty_pads": pads} if (pads := glitch.liberty_pads(result)) else {})})
 
 
 def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=(), journal=None, each=None,
@@ -429,7 +434,9 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         offsets = {a: v - error.get(a, 0.0) for a, v in targets.items()}
         result = journal.find(offsets, shifts) if journal else None
         read = result is not None
-        if not read:
+        if read:
+            passes.extend(result["passes"])
+        else:
             result = run(offsets)
         entry = graded(offsets, result, read, error)
         if journal and not read and entry["ratio"] is not None:
@@ -701,6 +708,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
             offsets = line["offsets_s"]
             saved = journal.find(offsets, shifts) if key not in met else None
             if saved:
+                passes.extend(saved["passes"])
                 entry = graded(offsets, saved, True)
                 if entry["ratio"] is None:  # not a finished deck of this case
                     decks.pop()

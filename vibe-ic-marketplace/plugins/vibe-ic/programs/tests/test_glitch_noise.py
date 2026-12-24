@@ -1672,12 +1672,21 @@ def test_an_io_aggressor_that_never_converges_is_modelled_by_its_liberty_and_say
     assert re.search(r"(?m)^RAE0 aeq0 \S+ ", deck_text) and re.search(r"(?m)^VAE0 aeq0 0 PWL\(", deck_text)
     glitch._decide(case, result)
     assert "aggressor_model" in glitch._brief({**case, "simulation": result})
+    # Every deck on the model says so, not the transistor decks before it; a case keeps its passes for all samples,
+    # so the mark stays where another sample decides (standard_b_decision) and "aggressor_model" is gone.
+    net = case["aggressors"][0]["net"]
+    marks = [item.get("liberty_pads") for item in result["passes"]]
+    assert marks[0] is None and marks[-1] == [net] and glitch.liberty_pads(result) == [net]
+    case["simulation"] = {k: v for k, v in result.items() if k != "aggressor_model"}
+    assert glitch._brief(case)["liberty_pads"] == [net]
+    assert glitch.summary([case], 5.0)["liberty_pad_list"] == [
+        {"net": "victim", "state": "low", "verdict": case["verdict"], "liberty_pads": [net]}]
 
 
 def test_the_transistor_deck_is_kept_when_it_completes_and_a_cell_without_io_rail_is_not_replaced(tmp_path):
     case, args, driver = _io_aggressor_fixture(tmp_path)
     ok = glitch.simulate_case(case, *args, tmp_path / "ok", _fake_ngspice(), tmp_path)
-    assert "aggressor_model" not in ok and ok["receiver_max_v"] == pytest.approx(0.3)
+    assert "aggressor_model" not in ok and ok["receiver_max_v"] == pytest.approx(0.3) and glitch.liberty_pads(ok) == []
     for pin in args[1][0]["cells"][driver["cell"]]["pins"].values():
         pin["related_power"] = None  # an ordinary core cell
     failed = glitch.simulate_case(case, *args, tmp_path / "core", _fake_ngspice(aborted=True), tmp_path)
