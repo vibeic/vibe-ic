@@ -3517,15 +3517,20 @@ RECEIVER_CAP_SLOW_S = 2e-9
 RECEIVER_CAP_WINDOWS = 10
 #: A pin that draws DC current (more than this fraction of its swing charge over a ramp) is not a capacitance.
 RECEIVER_CAP_DC_FRACTION = 0.01
-RECEIVER_CAP_VERSION = "receiver_capacitance v4 (rail-specific signed increments)"
+#: A flop's latch can start balanced and flip only after some time (sky130 edfxtp_1 at 25 C: 0.9 ns, just before the
+#: 2 ns ramp); that transient looks like DC current. When a deck is refused for it, every deck that starts at the
+#: same rail (the latch flips in the others too) runs again with its ramp starting here. The same check then refuses a
+#: real DC path, whose current does not end. Decks of a rail without a refusal are never repeated.
+RECEIVER_CAP_SETTLED_S = 20e-9
+RECEIVER_CAP_VERSION = "receiver_capacitance v5 (a rail refused for DC current is measured again from a settled start)"
 
 
 def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, ground, directory, run, workers=1):
     """{(cell, pin): {"min_f", "max_f", "swing_min_f", "swing_max_f", "vectors", "key"}} for the requested input pins
     (see RECEIVER_CAP_SLOW_S); a pin whose cell has no transistor view, a port that is neither a Liberty signal pin
-    nor the core rails (another supply domain), more than 8 other inputs, an incomplete deck or a DC current is left
-    out (its Liberty value stays and the screen keeps excluding it). Cached under `directory` by the sha256 of the
-    method, the corner, the ngspice identity, the models, the cell's subcircuit with every subcircuit it instantiates
+    nor the core rails (another supply domain), more than 8 other inputs, an incomplete deck or a DC current that
+    a settled start does not end is left out (its Liberty value stays and the screen keeps excluding it). Cached under
+    `directory` by the sha256 of the method, the corner, the ngspice identity, the models, the cell's subcircuit with every subcircuit it instantiates
     and the measured vector set; with no ngspice identity nothing is cached."""
     from concurrent.futures import ThreadPoolExecutor
     import glitch_deck_cache
@@ -3553,11 +3558,13 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
         if len(others) > 8:
             return None
 
-        def measure(job):
+        def measure(job, settled=False):
+            """(loads, swing charges, rail table) of one deck; False for a DC current, None for an unusable run."""
             # One deck per (edge rate, static vector), so the decks run side by side and a slow one holds no other.
             ramp, k, vector, high = job
             hold = max(5e-10, ramp / 2)
-            t1, t3 = hold, 2 * hold + ramp
+            late = RECEIVER_CAP_SETTLED_S - hold if settled else 0.0
+            t1, t3 = hold + late, 2 * hold + ramp + late
             stop = t3 + ramp + hold
             level = dict(zip(others, vector))
             mapped = ["vdd" if port == power or (port in level and level[port]) else
@@ -3566,7 +3573,7 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
             if high:
                 stop = t1 + ramp + hold
             ramps = ((t1, vdd, 0),) if high else ((t1, 0, vdd), (t3, vdd, 0))
-            folder = directory / "receiver_cap" / ("high" if high else "low") / re.sub(r"[^\w]", "_", f"{cell_name}_{pin_name}_{ramp:.3g}_{k}")
+            folder = directory / "receiver_cap" / (("settled_" if settled else "") + ("high" if high else "low")) / re.sub(r"[^\w]", "_", f"{cell_name}_{pin_name}_{ramp:.3g}_{k}")
             folder.mkdir(parents=True, exist_ok=True)
             wave, deck = folder / "cap.txt", folder / "cap.sp"
             deck.write_text("\n".join([
@@ -3608,8 +3615,10 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                 swing = abs(at(start + ramp) - at(start))
                 # Only the first ramp starts at a DC operating point. A post-ramp tail can be settling.
                 leak = abs(at(t1 - hold * 0.01, current))
-                if not swing or (start == t1 and leak * ramp > RECEIVER_CAP_DC_FRACTION * swing):
+                if not swing:
                     return None
+                if start == t1 and leak * ramp > RECEIVER_CAP_DC_FRACTION * swing:
+                    return False
                 swings.append(swing / vdd)
                 # Every native step inside the ramp: C(V) = dq / dV over that step.
                 inside = [j for j in range(1, len(rows)) if times[j - 1] >= start * (1 - 1e-12)
@@ -3653,9 +3662,12 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                 for ramp in (fast, RECEIVER_CAP_SLOW_S) for k, vector in enumerate(vectors)]
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             measured = list(pool.map(measure, jobs))
-        # Keep the original two-ramp deck for STA, even if the extra rail measurement failed.
-        measured, falling = measured[:len(jobs) // 2], measured[len(jobs) // 2:]
-        valid = all(m is not None for m in measured)
+            # Keep the original two-ramp deck for STA, even if the extra rail measurement failed.
+            half = len(jobs) // 2
+            measured, falling = (
+                list(pool.map(lambda job: measure(job, settled=True), rail)) if False in results else results
+                for rail, results in ((jobs[:half], measured[:half]), (jobs[half:], measured[half:])))
+        valid = all(measured)
         steps = [w for m in measured if m for w in m[0]]
         swings = [w for m in measured if m for w in m[1]]
         if not valid or not steps:

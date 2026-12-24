@@ -130,6 +130,53 @@ def test_a_pin_that_draws_dc_current_or_an_incomplete_deck_is_not_characterized(
     assert _measure(tmp_path / "failed", lambda argv, cwd: None) == {}
 
 
+@pytest.mark.parametrize("ends_at,measured", [(4e-10, True), (0.9e-9, True), (3e-9, True), (20.5e-9, False), (1.0, False)])
+def test_a_transient_before_the_ramp_is_waited_out_and_a_lasting_current_is_refused(tmp_path, ends_at, measured):
+    """A flop's latch flips `ends_at`; until then the pin of vector 1 draws current. Only a refused rail runs again."""
+    clean = _measure(tmp_path / "clean", _fake_ngspice(lambda k, v: 10e-15 + k * 1e-15)[0])["PADIN", "A"]
+    fake, calls = _fake_ngspice(lambda k, v: 10e-15 + k * 1e-15)
+
+    def latch(argv, cwd):
+        result, wave = fake(argv, cwd), cwd / "cap.txt"
+        rows = [line.split() for line in wave.read_text().splitlines()]
+        if str(cwd).endswith("_1"):
+            for row in rows:
+                if float(row[0]) < ends_at:
+                    row[2] = f"{float(row[2]) + 1e-4:.12g}"
+        wave.write_text("".join(" ".join(row) + "\n" for row in rows))
+        return result
+    found = _measure(tmp_path / "latch", latch).get(("PADIN", "A"))
+    late = [deck for deck in calls if re.search(r"PWL\(0 \S+ 2e-08 ", deck)]
+    early = [deck for deck in calls if deck not in late]
+    assert len(early) == 8 and len(late) == (0 if ends_at < 4.9e-10 else 8)
+    if not measured:
+        assert found is None
+        return
+    for name, value in clean.items():
+        assert found[name] == (value if isinstance(value, (str, int, list)) and name != "excursion_f" else
+                               {k: pytest.approx(v, rel=1e-6) for k, v in value.items()} if name == "excursion_f"
+                               else pytest.approx(value, rel=1e-6))
+
+
+def test_a_refused_rail_is_measured_again_whole_and_the_other_rail_is_kept(tmp_path):
+    """The latch of vector 1 flips at 0.9 ns when the pin starts high: refused in the 2 ns deck, and unnoticed inside
+    the ramp of the fast one, whose load is then wrong."""
+    fake, calls = _fake_ngspice(lambda k, v: 10e-15)
+
+    def latch(argv, cwd):
+        result, wave = fake(argv, cwd), cwd / "cap.txt"
+        rows = [line.split() for line in wave.read_text().splitlines()]
+        if "/high/" in str(cwd) and str(cwd).endswith("_1"):
+            for row in rows:
+                row[2] = f"{float(row[2]) * (0.5 if '2e_11' in str(cwd) else 1) + (1e-4 if '2e_09' in str(cwd) and float(row[0]) < 1e-9 else 0):.12g}"
+        wave.write_text("".join(" ".join(row) + "\n" for row in rows))
+        return result
+    record = _measure(tmp_path, latch)["PADIN", "A"]
+    assert len(calls) == 12 and sum("settled_high" in deck for deck in calls) == 4
+    assert min(record["excursion_f"]["high"]) == pytest.approx(10e-15, rel=1e-6)
+    assert min(record["excursion_f"]["low"]) == pytest.approx(10e-15, rel=1e-6)
+
+
 def _pad_spef(tmp_path):
     from test_glitch_noise import SPEF
     text = SPEF.replace("*6 u_ff\n", "*6 u_ff\n*7 u_pad\n")
