@@ -1889,9 +1889,10 @@ def test_the_core_supply_is_the_core_librarys_not_the_highest_nom_voltage(tmp_pa
     glitch.judge([case], libs)
     assert [r["margin_v"] for r in case["receivers"]] == pytest.approx([0.4, 0.4])  # 1.6 - 1.2 at both
     decks = []
-    glitch.hold_resistance(libs, "cells.sp", "models.sp", {"inv": (["A", "Y", "VPWR", "VGND"], [])},
-                           {("INV", "Y", "low")}, "VPWR", "VGND", tmp_path,
-                           lambda argv, cwd: decks.append(Path(argv[-1]).read_text()), tmp_path)
+    with pytest.raises(RuntimeError):  # no simulator here: only the deck is read
+        glitch.hold_resistance(libs, "cells.sp", "models.sp", {"inv": (["A", "Y", "VPWR", "VGND"], [])},
+                               {("INV", "Y", "low")}, "VPWR", "VGND", tmp_path,
+                               lambda argv, cwd: decks.append(Path(argv[-1]).read_text()), tmp_path)
     assert decks and "VSUP vdd 0 1.6\n" in decks[0]
 
 
@@ -1900,3 +1901,55 @@ def test_the_core_supply_is_the_core_librarys_not_the_highest_nom_voltage(tmp_pa
 def test_a_library_that_contradicts_the_core_supply_is_refused(rails):
     with pytest.raises(ValueError, match="core supply contradiction.*pad_ss_1v60_3v00.lib"):
         glitch.core_supply(_slow_corner_libraries(rails))
+
+
+def _late_net_ngspice(late, ready, ends, rest=5.0):
+    """ngspice standing in: every net rests at `rest`, the nets whose vector holds `late` only from `ready` on; the
+    aggressor crosses at the edge (14 ns before the end) and gives the victim a 0.3 V bump."""
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        wave = re.search(r"wrdata (\S+) (.*)", deck)
+        *columns, _ = wave[2].split()
+        end = float(re.search(r"tran 2p (\S+)", deck)[1])
+        ends.append(end)
+        edge, rows = end - 14e-9, []
+        for i in range(401):
+            t = end * i / 400
+            values = []
+            for name in columns:
+                away = 5.0 if "adrv" in name or "n_u_agg" in name else 0.3 if t < edge + 1e-9 else 0.0
+                value = rest if t <= edge else abs(rest - away)
+                values.append(5.0 - rest if late in name and t < ready else value)
+            rows.append(" ".join(f"{x:.6g}" for x in [t, *values, i]))
+        Path(wave[1]).write_text("\n".join(rows) + "\n")
+        return SimpleNamespace(returncode=0, stdout=f"No. of Data Rows : {len(rows)}\n", stderr="")
+    return run
+
+
+@pytest.mark.parametrize("late, ready, verdict", [("rcv", 2e-9, "PASS"), ("rcv", 12e-9, "PASS"), ("rcv", 1.0, "NOT_MEASURED"),
+                                                  ("agg", 12e-9, "PASS"), ("agg", 1.0, "NOT_MEASURED")])
+def test_a_net_that_starts_late_gets_later_edges_or_stays_not_measured(tmp_path, late, ready, verdict):
+    # The victim is held high; its own net (a pad holds it) or its aggressor (a pad drives it) comes up at `ready`.
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / "run", pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "high")
+    inverter = libs[0]["cells"]["INV"]
+    if late == "agg":  # an IO cell: an input on another rail than the core's
+        pad = {**inverter, "pins": {**inverter["pins"], "A": {**inverter["pins"]["A"], "related_power": "VDDIO"}}}
+        libs[0]["cells"]["PAD"] = pad
+        parsed["nets"]["aggr"]["driver"]["cell"] = "PAD"
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"], "pad": ["A", "Y", "VDD", "VSS"]}
+    ends = []
+    glitch.settle([(case, ("corner", parsed, libs, {}))], cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                  folder=tmp_path / "settle", run=_late_net_ngspice(late, ready, ends), seconds=None, workers=1,
+                  prepared_views={"corner": (tmp_path, tmp_path / "cells.sp", tmp_path / "models.sp", ports)})
+    assert case["verdict"] == verdict, (case["reason"], case.get("simulation"))
+    if ready < 5e-9:
+        assert "settling_s" not in case and set(ends) == {20e-9}
+        return
+    assert case["settling_s"] == case["simulation"]["settling_s"] == glitch.SETTLING_S
+    first = ends.index(40e-9)
+    assert first == 1 and set(ends[first:]) == {40e-9}  # one deck finds it, then every deck of the case moves
+    if verdict == "NOT_MEASURED":
+        assert case["reason"] == "not_settled"

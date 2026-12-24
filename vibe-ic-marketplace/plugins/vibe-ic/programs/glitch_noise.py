@@ -2864,6 +2864,51 @@ def worst_hold_scenario(case, scenarios, simulate):
             "hold_scenario_decided": chosen}
 
 
+#: Extra settling time before the edges when a net of the deck has not reached its quiet level at the original instant:
+#: a slow-corner IO cell takes more than the original 5.5 ns to drive its nets after its rails have ramped.
+SETTLING_S = 20e-9
+
+
+class NotSettled(RuntimeError):
+    """The quiet level just before the edges is not the held one, so the deck measures no glitch."""
+
+
+def _check_settled(case, spef, libs, base, watch, vdd, power, ground):
+    """Raise NotSettled when, before the edges, a receiver is outside its own margin or the output of an IO-cell
+    aggressor is on the far side of the half-supply level its edge has to cross."""
+    victim = spef["nets"][case["net"]]
+    nodes = {f"{s['inst']}/{s['pin']}": _node(s["node"]) for s in victim["sinks"]}
+    for receiver in case.get("receivers") or ():
+        name = f"{receiver['inst']}/{receiver['pin']}"
+        if receiver.get("margin_v") is None or nodes.get(name) not in watch:
+            continue
+        level = rail_distance([base[watch.index(nodes[name])]], case["state"], vdd)
+        if level > receiver["margin_v"]:
+            raise NotSettled(f"{name} is {level:.4g} V from its rail before any edge (margin {receiver['margin_v']:.4g} V)")
+    for value, aggressor in zip(base[len(watch):], case["aggressors"]):
+        if rail_distance([value], case["state"], vdd) <= vdd / 2:
+            continue
+        name = ((spef["nets"].get(aggressor["net"]) or {}).get("driver") or {}).get("cell")
+        cell = _cell(libs, name)[1] if name else None
+        if cell and io_rail_cell(cell, power, ground):
+            raise NotSettled(f"the IO cell driving {aggressor['net']} is at {value:.4g} V before its edge")
+
+
+def settled(case, simulate):
+    """simulate(), and when a net of its decks had not settled, all of it again with every edge of the case SETTLING_S
+    later (case["settling_s"]). A net that has not settled then either is NOT_MEASURED."""
+    if not case.get("settling_s"):
+        try:
+            return simulate()
+        except NotSettled:
+            case["settling_s"] = SETTLING_S
+    try:
+        return simulate()
+    except NotSettled as exc:
+        return {"error": f"did not settle in {case['settling_s'] * 1e9:g} ns more: {exc}", "reason": "not_settled",
+                "settling_s": case["settling_s"]}
+
+
 def simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, directory, run, cwd,
                   *args, **options):
     """`_simulate_case`, and when its transistor deck of an IO-cell aggressor never completes (ngspice's own
@@ -2907,7 +2952,8 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
 
     `start_delay` adds settling time before the aligned edges for an injected input pulse."""
     directory.mkdir(parents=True, exist_ok=True)
-    t_switch, stop = 6e-9, 20e-9
+    settling = case.get("settling_s", 0.0)  # settled(): every deck of the case, the edges and the read window together
+    t_switch, stop = 6e-9 + settling, 20e-9 + settling
     # A candidate decision-tier deck (numerics "no_retry") that does not complete is not retried: the REF-B decks decide.
     retry_allowed = not (numerics or {}).get("no_retry")
     vdd = core_supply(libs)
@@ -3066,6 +3112,9 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                     if timing is not None:
                         timing["waveform_read"] += elapsed
             simulated[(text, end)] = rows
+        settled_rows = [v for t, v in rows if t <= t_switch - 0.5e-9]
+        if settled_rows:
+            _check_settled(case, spef, libs, settled_rows[-1], watch, vdd, power, ground)
         crossing = _aggressor_crossings(rows, case, watch, vdd, t_switch - 3e-9,
                                         interpolate=bool(numerics), rising=aggressor_rising)
         if len(crossing) != len(case["aggressors"]):
@@ -3077,10 +3126,9 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
             target = max(crossing.values())
             shifts = {net: crossing[net] - target for net in crossing}
             continue
-        settled = [v for t, v in rows if t <= t_switch - 0.5e-9]
-        if not settled:
+        if not settled_rows:
             return {"passes": passes, "error": "no settled window"}
-        base = settled[-1][:len(watch)]
+        base = settled_rows[-1][:len(watch)]
         peaks = [0.0] * len(watch)
         # The receiver's absolute voltage, as its distance from the held rail: the simulated quiet
         # level plus the bump (highest voltage of a low victim, VDD minus the lowest of a high one).
@@ -3104,6 +3152,8 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
         driver_inputs = [line[len("* driver_inputs "):] for line in text.splitlines() if line.startswith("* driver_inputs ")]
         if driver_inputs:
             measured["driver_inputs"] = driver_inputs
+        if settling:
+            measured["settling_s"] = settling
     return {**measured, "passes": passes}
 
 
@@ -5690,6 +5740,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             return views[key]
 
     def simulate(case, context, submit_idle=None):
+        return settled(case, lambda: simulate_all(case, context, submit_idle))
+
+    def simulate_all(case, context, submit_idle):
         number = next(numbers)
         with TemporaryDirectory(prefix=".tier2-", dir=folder) as scratch:
             return simulate_deck(case, context, number, Path(scratch) / f"deck_{number:04d}", submit_idle)
@@ -5710,8 +5763,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
 
         def simulate_scenario(index, variant):
             directory = deck_dir / f"hold_scenario_{index}" if index else deck_dir
-            return run_scenario(variant, context, number, directory, submit_idle, deadline,
-                                found, view_seconds if index == 0 else 0.0, index == 0)
+            measure = lambda: run_scenario(variant, context, number, directory, submit_idle, deadline,
+                                           found, view_seconds if index == 0 else 0.0, index == 0)
+            # On the later edges a hold that has still not settled is one missing hold; the others still count.
+            return settled(variant, measure) if case.get("settling_s") else measure()
 
         if len(scenarios) < 2:
             result = simulate_scenario(0, case)
@@ -6179,8 +6234,8 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
                     if (pin not in formals and pin != adrv["pin"] and attrs["direction"] in ("input", "inout")
                             and _names_pin(function, pin)):
                         return {"error": f"aggressor driver {adrv['cell']}/{pin} has no transistor pin model"}
-        return simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                             directory / f"deck_{index:02d}", run, directory, slews, **edge)
+        return settled(case, lambda: simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
+                                                   directory / f"deck_{index:02d}", run, directory, slews, **edge))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = list(pool.map(deck, enumerate(samples)))
     rows = []
