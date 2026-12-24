@@ -2062,6 +2062,8 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                                  f"VS_{name}_{port} {name}_{port} 0 PWL(0 {inactive * vdd} 0.5n {inactive * vdd} "
                                  f"{0.5e-9 + edge:.9g} {active * vdd})")
                 elif "static" in plan:
+                    if inst and port not in plan["static"]:
+                        continue  # another output of the pad cell that holds the victim: never forced
                     lines.append(source(f"{name}_{port}", 0, plan["static"].get(port, 0), None, rail=rail(port)))
                 elif port in plan.get("before", {}):
                     switch = 1.8e-9 if plan.get("sequential") else at
@@ -2136,7 +2138,9 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 [f"split {','.join(split)}: " + ("sequential cell" if plan is None or plan.get("sequential")
                                                   else "can change the held output")] if split else [])
             lines.append(f"* driver_inputs {drv['inst']}: " + "; ".join(notes))
-        instance("vdrv", drv["cell"], driver_connections(drv, kept), plan, None)
+        # An IO pad cell that holds the victim keeps the ties of its own instance (its mode pins), as an aggressor does.
+        instance("vdrv", drv["cell"], driver_connections(drv, kept), plan, None,
+                 drv.get("inst") if case.get("pad_driven") else None)
     if not full_loads:
         for k, sink in enumerate(_deck_sinks(victim)):
             instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None, sink.get("inst"))

@@ -638,6 +638,27 @@ def test_a_pad_without_a_circuit_has_no_deck_and_the_reason_names_it(tmp_path):
     assert glitch.deck_gap(case, parsed, libs, {**ports, "padin": ports["inv"]}) is None
 
 
+def test_a_pad_that_holds_the_victim_keeps_its_netlist_ties_and_free_outputs(tmp_path):
+    """sky130's gpiov2 pad: its DM[2:0] mode pins are a bus the Liberty reader does not parse. At DM = 0 the input
+    buffer is off and holds nothing; its other outputs (IN_H, TIE_HI_ESD) must not be shorted to a rail."""
+    libs, path = _pad_driven(tmp_path)
+    pad = libs[0]["cells"]["PADIN"]
+    pad["pins"]["YH"] = copy.deepcopy(pad["pins"]["Y"])
+    libs[0]["cells"]["TIEH"] = copy.deepcopy(libs[0]["cells"]["TIEL"])
+    libs[0]["cells"]["TIEH"]["pins"]["Y"]["function"] = "1"
+    parsed, cases, _ = glitch.analyze_corner(path, libs, engine, tmp_path / "run", pdk_holding(100.0),
+                                             pads=frozenset({"PADIN"}))
+    parsed["nets"]["one"] = {"driver": {"cell": "TIEH", "pin": "Y", "inst": "u_tie"}, "sinks": [], "res": [],
+                             "caps": [], "pairs": [], "ports": []}
+    parsed["node_net"][f"u_drv{parsed.get('divider', ':')}DM[0]"] = "one"
+    ports = {"inv": ["A", "Y", "VDD", "VSS"], "dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"],
+             "padin": ["A", "Y", "YH", "DM[0]", "VDD", "VSS"]}
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == "low")
+    text, _, _ = glitch.deck(case, parsed, libs, "c.sp", "m.sp", "VDD", "VSS", ports, shifts={}, t_switch=6e-9)
+    sources = {row.split()[1]: row.split()[3:] for row in text.splitlines() if re.match(r"VS\d+ vdrv_", row)}
+    assert sources == {"vdrv_A": ["5"], "vdrv_DM[0]": ["5"]}
+
+
 def test_a_design_without_pad_cells_on_its_nets_is_unchanged(tmp_path):
     libs = [library(tmp_path, vil=1.5, vih=3.5)]
     runs = [glitch.analyze_corner(spef(tmp_path), libs, engine, tmp_path / name, pdk_holding(100.0), pads=pads)
