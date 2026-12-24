@@ -469,6 +469,18 @@ _LATENCY_RE = re.compile(
 
 def _reset_context(text: str) -> str:
     low = text.lower()
+    # A hard-wrapped qualifier or quoted port name still belongs to the
+    # same reset clause. Join only these contiguous grammatical forms, never
+    # a blank line, bullet, or unrelated sentence.
+    low = re.sub(
+        r"\b(active[- ](?:low|high))[ \t]*\n[ \t]*(?=(?:a?sync(?:hronous(?:ly)?)?)\b)",
+        r"\1 ", low)
+    low = re.sub(
+        r"\b(a?sync(?:hronous(?:ly)?)?)[ \t]*\n[ \t]*(?=reset\b)",
+        r"\1 ", low)
+    low = re.sub(
+        r"""\b(reset(?:[ \t]+(?:pin|port|signal))?)[ \t]*\n[ \t]*(?=["'`][a-z_]\w*["'`])""",
+        r"\1 ", low)
     return " ".join(
         s for s in re.split(r"(?<=[.\n;])", low)
         if "reset" in s or re.search(r"\bpor\b", s)) or ""
