@@ -944,7 +944,7 @@ def test_supersession_cannot_be_used_to_shrink_coverage(
 @pytest.mark.parametrize("greedy, expected", [(False, 0), (True, 2)])
 @_NEEDS_SIMULATOR
 def test_the_two_challenge_repair_shape_retires_only_the_refuted_test(
-        tmp_path, greedy, expected):
+        tmp_path, greedy, expected, monkeypatch):
     """The shape the dispatcher actually produces, through the real resume.
 
     After one repair round a task carries the OLD inherited challenges AND the
@@ -987,9 +987,9 @@ def test_the_two_challenge_repair_shape_retires_only_the_refuted_test(
             _LATENCY_EVIDENCE)
         for target in ([wrong, proving] if greedy else [wrong])]
     _write_review(task, review)
-    _solve_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
 
-    assert bd.cmd_resume("rtllm", "/unused", str(run)) == expected
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == expected, bd._read_jsonl(run / bd._REPAIR_WORKLIST)
     acceptance = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())
     outcome = acceptance["review_outcomes"][0]
     results = outcome["inherited_challenge_results"]
@@ -1333,8 +1333,12 @@ def _emit_d1_fixture_report(project: Path, *,
             (docs / "L1_DATASHEET.json").write_text('{"schema": 1}\n')
     report = project / "reports" / "orchestrator" / "phase1_one_shot.json"
     report.parent.mkdir(parents=True, exist_ok=True)
+    from phase1_one_shot_runner import D1_STEP_NAME      # noqa: PLC0415
     document = {
-        "schema": "fixture.phase1.report.v1", "verdict": "PASS",
+        "project": str(project.resolve()), "phase": 1, "mode": "docs",
+        "delegated_to": "phase1_doc_one_shot_runner", "delegated_rc": 0,
+        "duration_s": 0.01, "expert_review": "PENDING", "verdict": "PASS",
+        "steps": [{"name": D1_STEP_NAME, "status": "PASS", "exit_code": 0}],
         "measurement_scope": "SYNTHETIC_D1_PRODUCER_PRECONDITION",
     }
     report.write_text(json.dumps(document))
@@ -1444,10 +1448,25 @@ def _solve_report(run: Path, task: dict,
     bd._write_jsonl(run / bd._BACKUP_WORKLIST, [])
 
 
+def _phase1_route_table(monkeypatch) -> None:
+    """Offer the step-8 evidence class whose route goes through Phase 1."""
+    import task_nature_route as tnr                      # noqa: PLC0415
+    monkeypatch.setitem(tnr.EVIDENCE_EXIT, "fixture_spec_conformance",
+                        {"exit_step": "8"})
+
+
+def _routed_solve_report(monkeypatch, run: Path, task: dict, **kwargs) -> dict:
+    """Solve report whose result owns an issued, sealed Phase-1 route to step 8."""
+    _phase1_route_table(monkeypatch)
+    _solve_report(run, task, active_route=True,
+                  requested_evidence="fixture_spec_conformance", **kwargs)
+    return json.loads((run / "solve_report.json").read_text())["results"][0]
+
+
 @_NEEDS_SIMULATOR
-def test_valid_blind_ai_review_is_hash_bound_and_accepted(tmp_path):
+def test_valid_blind_ai_review_is_hash_bound_and_accepted(tmp_path, monkeypatch):
     run, task, got = _task(tmp_path)
-    _solve_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
     _write_review(task, _valid_review(task))
 
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 0
@@ -1487,7 +1506,7 @@ def test_valid_blind_ai_review_is_hash_bound_and_accepted(tmp_path):
 
 @_NEEDS_SIMULATOR
 def test_resume_refreshes_only_program_owned_obligations_for_unchanged_task(
-        tmp_path):
+        tmp_path, monkeypatch):
     run, task, _ = _task(tmp_path)
     current = copy.deepcopy(task["program_review_obligations"])
     stale = copy.deepcopy(current)
@@ -1501,7 +1520,7 @@ def test_resume_refreshes_only_program_owned_obligations_for_unchanged_task(
     })
     stale["sha256"] = "0" * 64
     task["program_review_obligations"] = stale
-    _solve_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
     _write_review(task, _valid_review(task))
 
     assert bd._validate_ai_review(task)["status"] == "REJECTED"
@@ -1891,7 +1910,7 @@ def test_dispatched_ai_repair_consumes_changed_rtl_before_regate(
     run, task, runner = _dispatched_parent_task(
         tmp_path, supplied_source=not original,
         input_contract="original" if original else "structured")
-    _solve_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
     review = _proven_fail_review(task)
     if original:
         for part in ("semantic_review", "verification_test"):
@@ -1904,7 +1923,6 @@ def test_dispatched_ai_repair_consumes_changed_rtl_before_regate(
             "candidate_rtl_sha256": candidate["rtl_sha256"],
             "challenge_sha256": challenge["sha256"],
         })
-    _stub_dispatched_reentry(monkeypatch, "original" if original else "structured")
     if original:
         real_validate = bd._validate_ai_review
         def validate_with_source_authority(current, **kwargs):
@@ -1946,7 +1964,7 @@ def test_dispatched_ai_repair_consumes_changed_rtl_before_regate(
 
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     refreshed = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
-    assert refreshed["candidate_origin"] == "AI_REPAIR"
+    assert refreshed["candidate_origin"] == "AI_REPAIR", bd._read_jsonl(run / bd._REPAIR_WORKLIST)
     assert refreshed["rtl_sha256"] != task["rtl_sha256"]
     assert refreshed["program_verification"]["runner_invocation"][
         "status"] == "COMPLETED"
@@ -1961,7 +1979,7 @@ def test_required_sim_failure_reenters_only_for_a_filled_reference_model(
         tmp_path, monkeypatch, filled, review_state):
     """The real resume consumer re-gates the same bytes and asks for a fresh review."""
     run, task, runner = _dispatched_parent_task(tmp_path)
-    _solve_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
     project = Path(task["project"])
     out = project / "phase2/stage1/sim_professional/dut"
     out.mkdir(parents=True)
@@ -1979,7 +1997,6 @@ def test_required_sim_failure_reenters_only_for_a_filled_reference_model(
     monkeypatch.setattr(bd, "_required_gate_ledger", lambda _result: {
         "failed_required": ["sim"], "in_scope": {"sim": "FAIL"},
         "unmeasured_required": [], "eligibility": "INELIGIBLE"})
-    _stub_dispatched_reentry(monkeypatch, runner=runner)
     real_argv = bd._resume_solver_argv
     monkeypatch.setattr(
         bd, "_resume_solver_argv",
@@ -2074,8 +2091,7 @@ wrapper_reject = %r
 upstream_blocked = %r
 if upstream_blocked:
     (p/'reports/orchestrator/phase2_one_shot.json').write_text(__import__('json').dumps({
-        'verdict':'FAIL', 'steps':[{'name':'rtl_gen','status':'PASS'},
-        {'name':'upstream_consumer','status':'FAIL'},
+        'verdict':'NOT_MEASURED', 'steps':[{'name':'rtl_gen','status':'PASS'},
         {'name':'rtl_validate','status':'BLOCKED'}]}))
     sys.exit(0)
 container = os.environ.get('VIBEIC_REPAIR_TEST_CONTAINER')
@@ -2100,8 +2116,7 @@ row = StepResult(
     task = bd._make_ai_review_task("p1", project, got, ROUTING, 0, run,
                                    "PROGRAM", runner_invocation=process.invocation)
     task["verification_execution"] = {"backend": "host", "selection": "explicit test host"}
-    _solve_report(run, task, exit_step="2")
-    _stub_dispatched_reentry(monkeypatch)
+    _routed_solve_report(monkeypatch, run, task)
     monkeypatch.setenv("VIBEIC_CHALLENGE_BACKEND", "host")
     real_argv = bd._resume_solver_argv
     runner_selection = {} if runner_selection is None else runner_selection
@@ -2125,7 +2140,7 @@ def test_required_native_gate_failure_reenters_signed_repair_after_functional_pa
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     repair = bd._read_jsonl(run / bd._REPAIR_WORKLIST)[0]
     assert repair["status"] == "PROGRAM_GATE_INELIGIBLE"
-    assert repair["required_gate_ledger"]["failed_required"] == ["rtl_validate"]
+    assert repair["required_gate_ledger"]["failed_required"] == ["neutral_native_lint"]
     assert not Path(task["response_path"]).exists()
 
     rtl.write_text(rtl.read_text().replace("1'd1?", "1'd1 ? ")
@@ -2168,7 +2183,7 @@ def test_native_failure_handoff_supplies_the_normal_signed_repair_requirements(t
     Path(handoff["repair_record_path"]).write_text(json.dumps(record))
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     refreshed = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
-    assert refreshed["candidate_origin"] == "AI_REPAIR"
+    assert refreshed["candidate_origin"] == "AI_REPAIR", bd._read_jsonl(run / bd._REPAIR_WORKLIST)
     assert refreshed["repair_provenance"]["path"] == handoff["repair_record_path"]
     assert refreshed["verification_challenges"][0]["sha256"] == handoff["verified_challenge"]["sha256"]
     assert not Path(refreshed["review_path"]).exists()
@@ -2177,7 +2192,7 @@ def test_native_failure_handoff_supplies_the_normal_signed_repair_requirements(t
 
 @_NEEDS_SIMULATOR
 @pytest.mark.parametrize("control", ["PASS", "NOT_MEASURED", "REFUSED", "ERROR",
-                                    "out-of-scope", "stale-gates", "stale-review",
+                                    "SKIPPED-BY-EXIT", "stale-review",
                                     "no-signature", "no-challenge", "unrunnable",
                                     "question"])
 def test_native_gate_repair_does_not_authorize_unproven_edits(tmp_path, monkeypatch, control):
@@ -2187,17 +2202,19 @@ def test_native_gate_repair_does_not_authorize_unproven_edits(tmp_path, monkeypa
     verdict = bd._validate_ai_review(task)
     assert verdict["status"] == "ACCEPTED", verdict
     project = Path(task["project"])
-    if control in {"PASS", "NOT_MEASURED", "REFUSED", "ERROR", "stale-gates"}:
+    if control in {"PASS", "NOT_MEASURED", "REFUSED", "ERROR", "SKIPPED-BY-EXIT"}:
         report_path = project / "reports/orchestrator/phase2_one_shot.json"
         report = json.loads(report_path.read_text())
         for row in report["steps"]:
             if row["name"] != "rtl_gen":
-                row["status"] = "PASS" if control == "stale-gates" else control
+                row["status"] = control
         report_path.write_text(json.dumps(report))
-        if control != "stale-gates":
-            _solve_report(run, task, exit_step="2")
-    elif control == "out-of-scope":
-        _solve_report(run, task, exit_step="1")
+        solve_path = run / "solve_report.json"
+        solve = json.loads(solve_path.read_text())
+        solve["results"][0]["phases"] = fpa.attribute(
+            project, routing=ROUTING, exit_step=solve["results"][0]["exit"],
+            artefact_collected=True)
+        solve_path.write_text(json.dumps(solve))
     rtl.write_text(rtl.read_text().replace("1'd1?", "1'd1 ? "))
     _write_ai_repair_record(run, task, verdict["verified_challenge"])
     if control == "no-signature":
@@ -2223,7 +2240,9 @@ def test_native_gate_repair_does_not_authorize_unproven_edits(tmp_path, monkeypa
     monkeypatch.setattr(bd._RunnerBudget, "run", must_not_run)
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     assert bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]["candidate_origin"] == "PROGRAM"
-    assert bd._read_jsonl(run / bd._REPAIR_WORKLIST)[0]["status"] == "RUNNER_REGATE_BLOCKED"
+    assert bd._read_jsonl(run / bd._REPAIR_WORKLIST)[0]["status"] == (
+        "AI_REPAIR_PROVENANCE_REQUIRED" if control == "no-signature"
+        else "UNPROVEN_AI_EDIT_REJECTED")
     assert not Path(task["response_path"]).exists()
 
 
@@ -2235,7 +2254,7 @@ def test_dispatched_changed_rtl_without_valid_repair_proof_stays_stale(
     run, task, _ = _dispatched_parent_task(
         tmp_path, supplied_source=not original,
         input_contract="original" if original else "structured")
-    _solve_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
     review = _proven_fail_review(task)
     if original:
         for part in ("semantic_review", "verification_test"):
@@ -2248,7 +2267,6 @@ def test_dispatched_changed_rtl_without_valid_repair_proof_stays_stale(
             "candidate_rtl_sha256": candidate["rtl_sha256"],
             "challenge_sha256": challenge["sha256"],
         })
-    _stub_dispatched_reentry(monkeypatch, "original" if original else "structured")
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
 
     working_rtl = Path(task["working_rtl_paths"][0])
@@ -2271,9 +2289,9 @@ def test_dispatched_changed_rtl_without_valid_repair_proof_stays_stale(
     monkeypatch.setattr(bd._RunnerBudget, "run", must_not_run)
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
     blocked = bd._read_jsonl(run / bd._REPAIR_WORKLIST)
-    assert blocked and blocked[0]["status"] == "RUNNER_REGATE_BLOCKED"
-    assert any("RUNNER_INVOCATION_NOT_MEASURED" in str(reason)
-               for reason in blocked[0]["reasons"])
+    assert blocked and blocked[0]["status"] == (
+        "AI_REPAIR_PROVENANCE_REQUIRED" if mutation == "repair_record"
+        else "UNPROVEN_AI_EDIT_REJECTED")
 
 
 @_NEEDS_SIMULATOR
@@ -2324,7 +2342,7 @@ def test_ai_resigns_exact_candidate_after_program_gate_normalization(tmp_path):
     assert rebound["pre_gate_ai_rtl_sha256"] != final_hash
 
 
-def _normalized_repair_with_existing_review(tmp_path, semantic_verdict="PASS"):
+def _normalized_repair_with_existing_review(tmp_path, monkeypatch, semantic_verdict="PASS"):
     """Synthetic gate-normalized repair, re-signed after its review exists."""
     run = tmp_path / "run"
     (run / "responses").mkdir(parents=True)
@@ -2389,7 +2407,7 @@ def _normalized_repair_with_existing_review(tmp_path, semantic_verdict="PASS"):
     record["repair_contract"]["elaboration_matrix"][
         "candidate_sha256"] = final_file_hash
     record_path.write_text(json.dumps(record))
-    _solve_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
     solve_path = run / "solve_report.json"
     solve = json.loads(solve_path.read_text())
     solve["results"][0]["candidate_origin"] = "AI_REPAIR"
@@ -2403,9 +2421,9 @@ def _normalized_repair_with_existing_review(tmp_path, semantic_verdict="PASS"):
     ("FAIL", "REPAIR_REQUIRED", 2),
 ])
 def test_resume_rebinds_final_provenance_with_existing_review(
-        tmp_path, semantic_verdict, expected_status, expected_rc):
+        tmp_path, semantic_verdict, expected_status, expected_rc, monkeypatch):
     run, task, record_path = _normalized_repair_with_existing_review(
-        tmp_path, semantic_verdict)
+        tmp_path, monkeypatch, semantic_verdict)
     preserved = {str(path): path.read_bytes() for path in [
         Path(task["review_path"]), record_path,
         *[Path(p) for p in task["rtl_paths"] + task["working_rtl_paths"]],
@@ -2417,7 +2435,7 @@ def test_resume_rebinds_final_provenance_with_existing_review(
     refreshed = bd._read_jsonl(run / bd._REVIEW_WORKLIST)[0]
     verdict = bd._validate_ai_review(refreshed)
     assert verdict["status"] == expected_status, verdict
-    assert rc == expected_rc
+    assert rc == expected_rc, bd._read_jsonl(run / bd._REPAIR_WORKLIST)
     assert bd._validate_embedded_repair_provenance(refreshed) == []
     assert refreshed["repair_provenance"]["repaired_rtl_sha256"] == \
         task["rtl_sha256"]
@@ -2442,8 +2460,9 @@ def test_resume_rebinds_final_provenance_with_existing_review(
     "repaired_rtl_sha256", "challenge_sha256", "author", "oracle_accessed",
     "rationale", "unreadable", "absent",
 ])
-def test_resume_existing_review_cannot_rebind_invalid_repair_record(tmp_path, field):
-    run, task, record_path = _normalized_repair_with_existing_review(tmp_path)
+def test_resume_existing_review_cannot_rebind_invalid_repair_record(
+        tmp_path, field, monkeypatch):
+    run, task, record_path = _normalized_repair_with_existing_review(tmp_path, monkeypatch)
     record = json.loads(record_path.read_text())
     if field == "absent":
         record_path.unlink()
@@ -2470,8 +2489,8 @@ def test_resume_existing_review_cannot_rebind_invalid_repair_record(tmp_path, fi
     "inherited_challenge",
 ])
 def test_resume_provenance_refresh_cannot_authorize_changed_review_material(
-        tmp_path, changed):
-    run, task, _ = _normalized_repair_with_existing_review(tmp_path)
+        tmp_path, changed, monkeypatch):
+    run, task, _ = _normalized_repair_with_existing_review(tmp_path, monkeypatch)
     if changed.startswith("review_"):
         review = json.loads(Path(task["review_path"]).read_text())
         review[changed.removeprefix("review_") + "_sha256"] = "0" * 64
@@ -2717,9 +2736,9 @@ def _override_review(task: dict) -> dict:
 
 
 @_NEEDS_SIMULATOR
-def test_ai_can_override_program_with_prompt_bound_evidence(tmp_path):
+def test_ai_can_override_program_with_prompt_bound_evidence(tmp_path, monkeypatch):
     run, task, _ = _task(tmp_path)
-    _solve_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
     _write_review(task, _override_review(task))
 
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 0
@@ -3058,14 +3077,16 @@ def _canonical_task(tmp_path: Path, **kwargs) -> tuple[Path, dict]:
 
 
 def test_a_d1_candidate_without_phase1_provenance_is_refused_at_resume(
-        tmp_path, capsys):
+        tmp_path, capsys, monkeypatch):
     """The refusal that is RIGHT, pinned so the canonical fixture above is
     known to pass THROUGH the gate rather than around it: the same candidate
     minus its L-docs is refused by the exact clause that reddened the eight,
     and nothing is published."""
     run, task = _canonical_task(tmp_path, phase1=False)
     assert task["phase1_provenance"] == {"ran": False}
-    _solve_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
+    for doc in (Path(task["project"]) / "phase1/generated_docs").glob("L*.json"):
+        doc.unlink()
     _write_review(task, _valid_review(task))
 
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
@@ -3089,7 +3110,7 @@ def test_emitted_phase1_provenance_is_bound_when_the_task_does_not_carry_it(
     assert emitted["ran"] is True
     stale = {k: v for k, v in task.items() if k != "phase1_provenance"}
     # This provenance-only fixture measures the RTL producer, not downstream gates.
-    _solve_report(run, stale, exit_step="1")
+    _routed_solve_report(monkeypatch, run, stale)
     _write_review(stale, _valid_review(stale))
 
     def never(_self, argv):
@@ -3097,7 +3118,6 @@ def test_emitted_phase1_provenance_is_bound_when_the_task_does_not_carry_it(
             f"a D1 run's provenance is bound, never regenerated: {argv}")
 
     monkeypatch.setattr(bd._RunnerBudget, "run", never)
-    _stub_dispatched_reentry(monkeypatch)
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 0
     acceptance = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())
     assert acceptance["status"] == "COMPLETE"
@@ -3117,6 +3137,7 @@ def test_a_retryable_worker_error_is_retried_not_refused_at_the_front_door(
     result in the run behind a message about provenance nobody had yet had
     the chance to emit. The retry must be attempted, its failure must stay
     loud, and the reviewed sibling must still be accepted."""
+    _phase1_route_table(monkeypatch)
     run, task = _canonical_task(tmp_path)
     # Issue p2 before the solve envelope is published: the producer writes one
     # immutable anchor containing every issued route task.
@@ -3132,7 +3153,7 @@ def test_a_retryable_worker_error_is_retried_not_refused_at_the_front_door(
         "p2", p2_project,
         {"public_original_input": p2_task["public_original_input"]},
         ROUTING, run, "rtllm", benchmark="rtllm", dataset_path=Path("/unused"))
-    _solve_report(run, task, extra_routes=[p2_route])
+    _routed_solve_report(monkeypatch, run, task, extra_routes=[p2_route])
     p2_receipt = _issue_pending_route_fixture(run, p2_route)
     solve = json.loads((run / "solve_report.json").read_text())
     solve["results"].append({
@@ -3478,9 +3499,9 @@ def test_current_main_one_bit_good_and_bad_consumer(tmp_path, bad):
 
 
 @_NEEDS_SIMULATOR
-def test_normal_successful_resume_with_current_issued_io_binding(tmp_path):
+def test_normal_successful_resume_with_current_issued_io_binding(tmp_path, monkeypatch):
     run, task, got = _declared_host_task(tmp_path)
-    _issue2867_resume_report(run, task)
+    _routed_solve_report(monkeypatch, run, task)
     _write_review(task, _valid_review(task))
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 0
     report = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())
@@ -3552,9 +3573,11 @@ def test_unmeasured_native_gate_is_not_accepted_after_real_semantic_pass(tmp_pat
     acceptance = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())
     assert acceptance['accepted_ids'] == []
     assert not Path(task['response_path']).exists()
-    repair = bd._read_jsonl(run / bd._REPAIR_WORKLIST)[0]
-    assert repair['status'] == 'PROGRAM_GATE_NOT_MEASURED'
-    assert 'repair_record_requirements' not in repair
+    # An unmeasured gate is measured again; it never orders an RTL repair.
+    assert bd._read_jsonl(run / bd._REPAIR_WORKLIST) == []
+    current, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert current['rtl_sha256'] == task['rtl_sha256']
+    assert current['review_path'] != task['review_path']
 
 
 @_NEEDS_SIMULATOR
