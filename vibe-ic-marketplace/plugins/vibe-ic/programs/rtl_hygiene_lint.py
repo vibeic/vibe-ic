@@ -6916,9 +6916,104 @@ def _resolve_native_driver_findings(findings, path, design):
                     bad.update(re.findall(r'\b[A-Za-z_]\w*\b', actual))
         invalid[parent.name] = bad
     native_modules = design['modules']
+
+    resolved_path = str(path.resolve())
+    source_lines = {resolved_path: masked.splitlines()}
+    source_declarations = {}
+
+    def declarations(source_path):
+        if source_path not in source_declarations:
+            text = '\n'.join(source_lines[source_path])
+            known = {(name, line) for _kind, name, line in find_declarations(text)}
+            # A different scoped native net may originate in a child port.
+            # Treat recognized port declarations as origins too, not arbitrary
+            # identifier uses. Unsupported declaration forms remain unresolved.
+            try:
+                declarations_parsed = _module_ports.parse_modules(
+                    _module_ports.strip_preproc_directives(text), source_path)
+                known.update((port.name, port.line) for mod in declarations_parsed
+                             if not mod.discovery_issues for port in mod.ports.values())
+            except (AttributeError, TypeError, ValueError):
+                pass
+            source_declarations[source_path] = known
+        return source_declarations[source_path]
+
+    def exact_declaration(source_path, line, symbol):
+        if (symbol, line) not in declarations(source_path):
+            return None
+        lines = source_lines[source_path]
+        if not 1 <= line <= len(lines):
+            return None
+        tokens = list(re.finditer(r'(?<![A-Za-z0-9_$])' + re.escape(symbol)
+                                  + r'(?![A-Za-z0-9_$])', lines[line - 1]))
+        if len(tokens) != 1:
+            return None
+        return source_path, line, tokens[0].start() + 1, tokens[0].end() + 1
+
+    def native_origin(net, symbol):
+        attr = net.get('attributes', {})
+        origin = attr.get('src') if isinstance(attr, dict) else None
+        coordinate = (re.fullmatch(r'([^|]+):(\d+)\.(\d+)-(\d+)\.(\d+)', origin)
+                      if isinstance(origin, str) else None)
+        if coordinate is None:
+            return None
+        source, line0, col0, line1, col1 = coordinate.groups()
+        line0, col0, line1, col1 = map(int, (line0, col0, line1, col1))
+        try:
+            source_path = str(Path(source).resolve(strict=True))
+            if source_path not in source_lines:
+                data = Path(source_path).read_bytes()
+                if hashlib.sha256(data).hexdigest() != design['_lint_input_sha256'].get(source_path):
+                    return None
+                source_lines[source_path] = _module_ports.lexical_mask(
+                    data.decode(errors='replace'), attributes=True).splitlines()
+        except (OSError, ValueError, RuntimeError):
+            return None
+        identity = source_path, line0, col0, col1
+        if line0 != line1 or exact_declaration(source_path, line0, symbol) != identity:
+            return None
+        return identity
+
+    def scoped_nets(module, finding, expected):
+        # Native generated declarations are emitted with scope-qualified net
+        # names. Do not identify them by basename alone. Require the actual
+        # producer's source location to identify each declaration.
+        qualified = [net for name, net in module.get('netnames', {}).items()
+                     if name.endswith('.' + finding.symbol)]
+        matches = []
+        for net in qualified:
+            identity = native_origin(net, finding.symbol)
+            if identity is None or expected is None:
+                # An unbound expansion might be another instance of this same
+                # declaration. A driven exact match cannot prove it safe.
+                return None, bool(qualified)
+            if identity == expected:
+                matches.append(net)
+        return matches, bool(qualified)
+
+    def declaration_is_scoped(module_match, pos, expected):
+        if expected is None:
+            return False
+        # Do not let an unrelated unqualified top net credit a local generated
+        # declaration whose native configuration has no corresponding active
+        # net. Scope tokens are lexical, not guesses at condition evaluation.
+        prefix = masked[module_match.start():pos + expected[2] - 1]
+        blocks = regions = 0
+        for m in re.finditer(r'\b(?:generate|endgenerate|begin|end)\b', prefix):
+            if m.group() == 'begin':
+                blocks += 1
+            elif m.group() == 'end':
+                blocks = max(0, blocks - 1)
+            elif m.group() == 'generate':
+                regions += 1
+            elif m.group() == 'endgenerate':
+                regions = max(0, regions - 1)
+        return bool(blocks or regions)
+
     def verdict(finding):
         pos = sum(len(s) for s in raw.splitlines(keepends=True)[:finding.line - 1])
-        parent = next((m.group(1) for m in modules if m.start() <= pos < m.end()), None)
+        module_match = next((m for m in modules if m.start() <= pos < m.end()), None)
+        parent = module_match.group(1) if module_match else None
         if parent is None or finding.symbol in invalid.get(parent, set()):
             return False
         variants = [m for name, m in native_modules.items()
@@ -6934,7 +7029,24 @@ def _resolve_native_driver_findings(findings, path, design):
                     module.get('ports', {}).get(finding.symbol, {}).get('direction') != 'output'):
                 return False
             net = module.get('netnames', {}).get(finding.symbol)
-            if net is None:
+            expansions = []
+            if finding.rule in {'undriven-wire', 'instance-driver-analysis-unresolved'}:
+                expected = exact_declaration(resolved_path, finding.line, finding.symbol)
+                expansions, qualified_seen = scoped_nets(module, finding, expected)
+                if expansions is None:
+                    return False
+                if net is not None:
+                    direct_origin = native_origin(net, finding.symbol)
+                    scoped = (qualified_seen or declaration_is_scoped(module_match, pos, expected))
+                    if direct_origin is not None and expected is not None and direct_origin != expected:
+                        # An unrelated direct net is not evidence for this
+                        # declaration, even if it shares the basename.
+                        net = None
+                    elif scoped:
+                        if expected is None or direct_origin != expected:
+                            return False
+                        expansions.append(net)
+            if net is None and not expansions:
                 if finding.rule != 'instance-driver-analysis-unresolved':
                     return False
                 continue
@@ -6946,10 +7058,22 @@ def _resolve_native_driver_findings(findings, path, design):
                     direction = cell.get('port_directions', {}).get(port)
                     if direction in ('output', 'inout'): driven.update(bits)
                     if direction in ('input', 'inout'): used.update(bits)
-            bits = {b for b in net['bits'] if isinstance(b, int)}
-            if not bits.issubset(driven):
-                if finding.rule != 'instance-driver-analysis-unresolved' or bits & used:
-                    return False
+            if expansions:
+                # Unlike a legacy unresolved inactive connection, a matched
+                # active generated declaration is positive evidence only when
+                # every bit of every active expansion has a native driver.
+                for expanded in expansions:
+                    values = expanded.get('bits', [])
+                    if (not values or any(not isinstance(b, int) and b not in ('0', '1')
+                                          for b in values)):
+                        return False
+                    if not {b for b in values if isinstance(b, int)}.issubset(driven):
+                        return False
+            else:
+                bits = {b for b in net['bits'] if isinstance(b, int)}
+                if not bits.issubset(driven):
+                    if finding.rule != 'instance-driver-analysis-unresolved' or bits & used:
+                        return False
         return True
     return [f for f in findings if f.rule not in ('undriven-wire', 'undriven-output-port',
                                                    'instance-driver-analysis-unresolved')
