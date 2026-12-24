@@ -88,10 +88,18 @@ _ASSIGN_RE = re.compile(
 # "for input X, the output is Y" / "input X produces output Y".
 _ARROW_RE = re.compile(
     r"(" + _NUM + r")\s*(?:->|=>|→|⇒)\s*(" + _NUM + r")")
+# A width or sample/count modifier is not a concrete data value. Reject
+# these numeric tokens at the operand match (not the whole sentence), so an
+# explicitly stated value later in a width-qualified example remains visible.
+_WORDED_VALUE = (
+    r"(?<![A-Za-z_0-9])" + _NUM
+    + r"(?!\s*[-–]?\s*(?:(?:clock\s+)?cycles?|bits?|bytes?|words?|samples?"
+      r"|(?:input|output)\s+(?:data|bits?|bytes?|words?|samples?))\b)"
+)
 _WORDED_IO_RE = re.compile(
-    r"\b(?:for\s+)?(?:input|in)\b[^.;:\n]*?(" + _NUM + r")"
+    r"\b(?:for\s+)?(?:input|in)\b[^.;:\n]*?(" + _WORDED_VALUE + r")"
     r"[^.;:\n]*?\b(?:the\s+)?(?:output|out|result|gives?|yields?|produces?|"
-    r"becomes?|is)\b[^.;:\n]*?(" + _NUM + r")",
+    r"becomes?|is)\b[^.;:\n]*?(" + _WORDED_VALUE + r")",
     re.IGNORECASE)
 # An arithmetic worked example `a x b = c`, `5 * 4 = 20`, `f(3) = 9`, `1 + 0 = 1`.
 # Both operands and the result are concrete literals joined by an arithmetic
