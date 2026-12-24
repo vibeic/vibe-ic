@@ -2934,6 +2934,9 @@ def io_pad_aggressors(case, spef, libs, power, ground):
 #: Extra settling time before the edges when a net of the deck has not reached its quiet level at the original instant:
 #: a slow-corner IO cell takes more than the original 5.5 ns to drive its nets after its rails have ramped.
 SETTLING_S = 20e-9
+#: No edge of a deck is planned before t_switch. The quiet levels are read this long before it, and only a crossing after
+#: that instant is an edge: an earlier one is the start-up of an IO cell (a sky130 pad crosses at 3.8 ns in tt).
+SETTLED_BEFORE_S = 0.5e-9
 
 
 class NotSettled(RuntimeError):
@@ -2961,9 +2964,21 @@ def _check_settled(case, spef, libs, base, watch, vdd, power, ground):
             raise NotSettled(f"the IO cell driving {aggressor['net']} is at {value:.4g} V before its edge")
 
 
-def settled(case, simulate):
+def _start_hidden(case, libs, power, ground):
+    """An IO cell drives a net of a deck held low: off and at its right level are both 0 V before the edge, so
+    _check_settled cannot tell them apart."""
+    if case["state"] != "low":
+        return False
+    names = [case.get("driver"), *(aggressor.get("driver") for aggressor in case.get("aggressors", ()))]
+    return any(cell and io_rail_cell(cell, power, ground) for cell in (_cell(libs, name)[1] for name in names if name))
+
+
+def settled(case, simulate, hidden=False):
     """simulate(), and when a net of its decks had not settled, all of it again with every edge of the case SETTLING_S
-    later (case["settling_s"]). A net that has not settled then either is NOT_MEASURED."""
+    later (case["settling_s"]). A net that has not settled then either is NOT_MEASURED. With `hidden` (_start_hidden)
+    the first decks already have the later edges."""
+    if hidden:
+        case["settling_s"] = SETTLING_S
     if not case.get("settling_s"):
         try:
             return simulate()
@@ -3135,7 +3150,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                             probe_rows = _read_wrdata(wave, len(columns), counts[0], 0.0, t_switch)
                         except (OSError, ValueError):
                             probe_rows = []
-                        crossing = _aggressor_crossings(probe_rows, case, watch, vdd, t_switch - 3e-9,
+                        crossing = _aggressor_crossings(probe_rows, case, watch, vdd, t_switch - SETTLED_BEFORE_S,
                                                         interpolate=bool(numerics))
                         parse_seconds = time.monotonic() - parsed
                         passes[-1].update(parse_seconds=parse_seconds, rows=len(probe_rows),
@@ -3211,10 +3226,10 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                     if timing is not None:
                         timing["waveform_read"] += elapsed
             simulated[(text, end)] = rows
-        settled_rows = [v for t, v in rows if t <= t_switch - 0.5e-9]
+        settled_rows = [v for t, v in rows if t <= t_switch - SETTLED_BEFORE_S]
         if settled_rows:
             _check_settled(case, spef, libs, settled_rows[-1], watch, vdd, power, ground)
-        crossing = _aggressor_crossings(rows, case, watch, vdd, t_switch - 3e-9,
+        crossing = _aggressor_crossings(rows, case, watch, vdd, t_switch - SETTLED_BEFORE_S,
                                         interpolate=bool(numerics), rising=aggressor_rising)
         if len(crossing) != len(case["aggressors"]):
             direction = "" if aggressor_rising is None else " in the requested direction"
@@ -5989,7 +6004,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
             return views[key]
 
     def simulate(case, context, submit_idle=None):
-        return settled(case, lambda: simulate_all(case, context, submit_idle))
+        return settled(case, lambda: simulate_all(case, context, submit_idle),
+                       _start_hidden(case, context[2], power, ground))
 
     def simulate_all(case, context, submit_idle):
         number = next(numbers)
@@ -6514,7 +6530,8 @@ def correlate(spef, cases, libs, cell_sources, tech_dir, power, ground, director
                             and _names_pin(function, pin)):
                         return {"error": f"aggressor driver {adrv['cell']}/{pin} has no transistor pin model"}
         return settled(case, lambda: simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports,
-                                                   directory / f"deck_{index:02d}", run, directory, slews, **edge))
+                                                   directory / f"deck_{index:02d}", run, directory, slews, **edge),
+                       _start_hidden(case, libs, power, ground))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = list(pool.map(deck, enumerate(samples)))
     rows = []

@@ -2217,3 +2217,40 @@ def test_a_pad_that_has_not_settled_is_no_incomplete_pad_circuit(tmp_path):
     simulation = case["simulation"]
     assert case["verdict"] == "PASS" and simulation["settling_s"] == glitch.SETTLING_S and ends[-1] == 40e-9
     assert "aggressor_model" not in simulation and not glitch.modelled_pads(simulation)
+
+
+def _settle_beside_a_pad(tmp_path, state, driver, ready):
+    """settle() of the victim held `state` with its aggressor driven by `driver`: (case, end times of its decks)."""
+    libs = [library(tmp_path, vil=1.5, vih=3.5)]
+    parsed = glitch.read_spef(spef(tmp_path))
+    inverter = libs[0]["cells"]["INV"]  # PAD: an IO cell, an input on another rail than the core's
+    libs[0]["cells"]["PAD"] = {**inverter, "pins": {**inverter["pins"], "A": {**inverter["pins"]["A"],
+                                                                              "related_power": "VDDIO"}}}
+    parsed["nets"]["aggr"]["driver"]["cell"] = driver
+    path, ends = tmp_path / "run", []
+    _, cases, _ = glitch.analyze_corner(spef(tmp_path), libs, engine, path, pdk_holding(100.0))
+    case = next(c for c in cases if c["net"] == "victim" and c["state"] == state)
+    for aggressor in case["aggressors"]:
+        aggressor["driver"] = driver
+    ports = {"dff": ["D", "RN", "CLK", "Q", "VDD", "VSS"], **dict.fromkeys(("inv", "pad"), ["A", "Y", "VDD", "VSS"])}
+    glitch.settle([(case, ("corner", parsed, libs, {}))], cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
+                  folder=tmp_path / "settle", run=_late_net_ngspice("agg", ready, ends, 5.0 if state == "high" else 0.0),
+                  seconds=None, workers=1,
+                  prepared_views={"corner": (tmp_path, tmp_path / "cells.sp", tmp_path / "models.sp", ports)})
+    assert case["verdict"] == "PASS", (case["reason"], case.get("simulation"))
+    return case, ends
+
+
+def test_the_start_up_of_a_pad_neighbour_is_not_its_edge(tmp_path):
+    # Up at 3.83 ns (sky130 tt), settled well before the edges at 6 ns: no later edges, and only the edge counts.
+    case, ends = _settle_beside_a_pad(tmp_path, "high", "PAD", 3.83e-9)
+    assert set(ends) == {20e-9}
+    assert min(case["simulation"]["aggressor_crossings_s"].values()) >= 6e-9
+
+
+@pytest.mark.parametrize("driver, end", [("INV", 20e-9), ("PAD", 40e-9)])
+def test_a_pad_neighbour_of_a_net_held_low_gets_later_edges_at_once(tmp_path, driver, end):
+    # 0 V before the edge is a settled pad or one that is still off: no waveform tells, so the time is given.
+    case, ends = _settle_beside_a_pad(tmp_path, "low", driver, 0.0)
+    assert set(ends) == {end}
+    assert min(case["simulation"]["aggressor_crossings_s"].values()) >= end - 14e-9
