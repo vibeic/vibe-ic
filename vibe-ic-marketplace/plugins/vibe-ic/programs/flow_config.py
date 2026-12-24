@@ -305,7 +305,9 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None) -> str:
             include = " ".join("-I" + shlex.quote(str(parent)) for parent in
                                {path.parent, *(p.parent for p in rtl)})
             reads.append("read_verilog -sv " + include + " " + shlex.quote(str(path)))
-        analysis = [*reads, "hierarchy -check", "proc"]
+        # Only the hierarchy is read here. `proc` can stop on an RTL defect, such as a latch
+        # in always_comb, before the root has a name; lint and synthesis report that defect.
+        analysis = [*reads, "hierarchy -check", "delete =*/p:*"]
         if in_container:
             # The container reads the RTL at the paths native lint already
             # hands it; the hierarchy comes back on stdout, so no scratch
