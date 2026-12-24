@@ -338,11 +338,21 @@ def _table_examples(text: str) -> List[Dict]:
             i += 1
             continue
         header = [c.strip() for c in line.strip().strip("|").split("|")]
-        low = [h.lower() for h in header]
+        # Hardware signal identifiers often use underscores as word
+        # separators. In diagnostic tables "actual"/"observed" describe the
+        # broken implementation, not a requirement for the repaired output.
+        # Preserve unqualified output columns and the complete original row
+        # as evidence; do not derive any expected value from observations.
+        low = [h.lower().replace("_", " ") for h in header]
+        observed = [bool(re.search(r"\b(actual|observed|measured|wrong|incorrect)\b", h))
+                    for h in low]
+        expected = [bool(re.search(r"\b(expected|desired)\b", h)) for h in low]
         in_cols = [j for j, h in enumerate(low)
-                   if re.search(r"\b(in|input|inputs|stimulus|operand|a|b|x)\b", h)]
+                   if not expected[j] and not observed[j]
+                   and re.search(r"\b(in|input|inputs|stimulus|operand|a|b|x)\b", h)]
         out_cols = [j for j, h in enumerate(low)
-                    if re.search(r"\b(out|output|outputs|result|expected|y|sum)\b", h)]
+                    if not observed[j] and (expected[j] or
+                    re.search(r"\b(out|output|outputs|result|y|sum)\b", h))]
         # need a separator row of dashes next, and at least one in + one out col
         if (in_cols and out_cols and i + 1 < len(lines)
                 and re.fullmatch(r"[\s|:\-]+", lines[i + 1].strip())):
