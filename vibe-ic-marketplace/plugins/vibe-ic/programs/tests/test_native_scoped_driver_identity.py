@@ -13,8 +13,8 @@ pytestmark = pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is 
 CHILDREN = """module child(input wire a, output wire y);
 assign y = a;
 endmodule
-module reader(inout wire [3:0] io, output wire z);
-assign z = ^io;
+module reader(inout wire io, output wire z);
+assign z = io;
 endmodule
 """
 DRIVEN = """module outer(input wire clk, input wire [3:0] x, output wire [3:0] y, output wire z);
@@ -77,8 +77,11 @@ def test_a_generate_wire_driven_bit_by_bit_by_instances_passes(tmp_path, suffix)
   end
 """),
     _source("""  if (1) begin : other
-    wire [3:0] lanes;
-    reader r(.io(lanes), .z(z));
+    wire [3:0] lanes, seen;
+    for (j = 0; j < 4; j = j + 1) begin : bits
+      reader r(.io(lanes[j]), .z(seen[j]));
+    end
+    assign z = ^seen;
   end
 """),
 ], ids=["one-bit-undriven", "other-scope-wire", "other-scope-array", "other-scope-nomem2reg-array",
@@ -86,4 +89,5 @@ def test_a_generate_wire_driven_bit_by_bit_by_instances_passes(tmp_path, suffix)
 def test_an_undriven_net_of_that_name_still_fails(tmp_path, suffix, source):
     done, findings = _lint(tmp_path, suffix, source)
     assert done.returncode == 1, done.stdout + done.stderr
-    assert {"undriven-wire", "native-elaboration-unresolved"} & {f["rule"] for f in findings}, findings
+    assert (any(f["rule"] == "undriven-wire" and f["symbol"] == "lanes" for f in findings)
+            or any(f["rule"] == "native-elaboration-unresolved" for f in findings)), findings
