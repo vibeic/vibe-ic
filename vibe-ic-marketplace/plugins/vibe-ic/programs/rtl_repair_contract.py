@@ -773,13 +773,14 @@ def _structural_image(location: Path, timeout: int) -> Tuple[Optional[str], Opti
         return None, str(exc)
 
 
-def prompt_rtl_source_facts(prompt: str) -> Dict[str, Any]:
+def prompt_rtl_source_facts(prompt: str, *, allow_inline_declarations: bool = False) -> Dict[str, Any]:
     """Classify visible source conservatively, without manufacturing an RTL file.
 
     A header is a distinct supplied-source fragment, never a complete module.
     The existing module lexer parses only its framing; the temporary endmodule
-    is not included in the source quote or hash. Bodies/ambiguous scopes remain
-    unsupported instead of being discarded as prose.
+    is not included in the source quote or hash. Bodies/ambiguous scopes remain unsupported unless the functional-only
+    option explicitly recognizes a bounded enum-declaration prefix; all its
+    significant source tokens then remain mandatory.
     """
     import module_port_audit as audit
     import task_nature_route as routing
@@ -844,13 +845,38 @@ def prompt_rtl_source_facts(prompt: str) -> Dict[str, Any]:
         # Other code blocks might carry source not represented by this header.
         if len(fences) > 2:
             return unsupported("multiple code blocks around supplied source")
+    declaration_prefix = None
     if mask[end + 1:tail_end].strip():
-        return unsupported("supplied module body or unbounded trailing source")
+        # A bounded functional completion can retain an explicitly supplied
+        # enum type followed by declarations of that type. This is NOT a
+        # general body or structural-only contract: all significant source
+        # tokens must remain the leading candidate module prefix. Refuse
+        # executable statements, additional modules, macros and other shapes.
+        tail = mask[end + 1:tail_end]
+        ident = r"[A-Za-z_]\w*"
+        integer = r"(?:\d+'[sS]?[bBoOdDhH][0-9a-fA-F_xXzZ]+|\d+)"
+        member = rf"{ident}(?:\s*=\s*{integer})?"
+        declaration = re.fullmatch(
+            rf"\s*typedef\s+enum\s+(?:logic|bit|reg)\s*"
+            rf"(?:\[\s*\d+\s*:\s*\d+\s*\]\s*)?"
+            rf"\{{\s*{member}(?:\s*,\s*{member})*\s*\}}\s*"
+            rf"(?P<type>{ident})\s*;\s*(?P=type)\s+{ident}"
+            rf"(?:\s*,\s*{ident})*\s*;\s*(?:endmodule\s*)?", tail)
+        if (not allow_inline_declarations or not len(preceding) % 2
+                or declaration is None):
+            return unsupported("supplied module body or unbounded trailing source")
+        # Use the exact source through the final semicolon, never synthetic
+        # closing tokens or text after the explicit declaration.
+        declaration_prefix = prompt[end + 1:end + 1 + tail.rfind(";") + 1].strip()
     outside = before + mask[tail_end:]
     if unscoped_source(outside):
         return unsupported("additional supplied HDL outside header")
-    return {"kind": "HEADER_ONLY", "module": regions[0][0], "header": quote,
-            "header_sha256": sha256_text(quote), "prompt_sha256": sha256_text(prompt)}
+    facts = {"kind": "HEADER_ONLY", "module": regions[0][0], "header": quote,
+             "header_sha256": sha256_text(quote), "prompt_sha256": sha256_text(prompt)}
+    if declaration_prefix is not None:
+        facts.update(kind="INLINE_DECLARATIONS", declaration_prefix=declaration_prefix,
+                     declaration_sha256=sha256_text(declaration_prefix))
+    return facts
 
 
 def _header_tokens(source: str) -> List[str]:
@@ -866,8 +892,13 @@ def _header_tokens(source: str) -> List[str]:
 
 def prompt_header_preservation(facts: Mapping[str, Any]) -> Dict[str, Any]:
     """The exact immutable header declaration a reviewer must carry forward."""
-    return {"schema": "vibeic.prompt_header_preservation.v1",
-            **{key: facts[key] for key in ("prompt_sha256", "module", "header", "header_sha256")}}
+    binding = {"schema": "vibeic.prompt_header_preservation.v1",
+               **{key: facts[key] for key in ("prompt_sha256", "module", "header", "header_sha256")}}
+    if facts.get("kind") == "INLINE_DECLARATIONS":
+        binding.update(schema="vibeic.prompt_header_and_declarations_preservation.v1",
+                       declaration_prefix=facts["declaration_prefix"],
+                       declaration_sha256=facts["declaration_sha256"])
+    return binding
 
 
 def validate_prompt_header(candidate_source: str, prompt: str, binding: Any,
@@ -925,8 +956,23 @@ def validate_header_completion(candidate_path: Path, contract: Mapping[str, Any]
         return refuse("HEADER_COMPLETION_CANDIDATE_MISSING", str(exc))
     if contract.get("candidate_file_sha256") != hashlib.sha256(data).hexdigest():
         return refuse("HEADER_COMPLETION_CANDIDATE_STALE", "selected candidate file hash is stale")
-    header = validate_prompt_header(data.decode("utf-8", errors="replace"), prompt,
-        contract.get("prompt_header_preservation"), require_header=True)
+    candidate = data.decode("utf-8", errors="replace")
+    facts = prompt_rtl_source_facts(prompt, allow_inline_declarations=True)
+    if facts.get("kind") == "INLINE_DECLARATIONS":
+        if contract.get("prompt_header_preservation") != prompt_header_preservation(facts):
+            return refuse("INLINE_DECLARATION_UNBOUND", "exact supplied header and declarations must be hash-bound")
+        import module_port_audit as audit
+        issues: List[str] = []
+        regions = list(audit.module_regions(candidate, issues))
+        matches = [(start, end) for name, start, _body, end in regions if name == facts["module"]]
+        expected_tokens = _header_tokens(facts["header"] + "\n" + facts["declaration_prefix"])
+        if (issues or len(matches) != 1 or
+                _header_tokens(candidate[matches[0][0]:matches[0][1]])[:len(expected_tokens)] != expected_tokens):
+            return refuse("INLINE_DECLARATION_CHANGED", "candidate must preserve the supplied significant header and declaration prefix tokens")
+        header = {"verdict": "PASS", "findings": [], **prompt_header_preservation(facts)}
+    else:
+        header = validate_prompt_header(candidate, prompt,
+            contract.get("prompt_header_preservation"), require_header=True)
     return {**report, "verdict": header["verdict"], "header_preservation": header,
             "findings": header["findings"]}
 

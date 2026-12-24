@@ -2576,8 +2576,8 @@ def _header_completion_facts(task: dict):
     prompt = _original_prompt_without_context(task)
     if prompt is None:
         return None
-    facts = prompt_rtl_source_facts(prompt)
-    return facts if facts["kind"] == "HEADER_ONLY" else None
+    facts = prompt_rtl_source_facts(prompt, allow_inline_declarations=True)
+    return facts if facts["kind"] in {"HEADER_ONLY", "INLINE_DECLARATIONS"} else None
 
 
 def _repair_contract_requirements(task: dict, verdict: dict) -> dict:
@@ -2659,7 +2659,7 @@ def _validate_repair_record(path: Path, task: dict, repaired_hash: str,
         if inherited is not None:
             reasons.append("header completion cannot replace an active structural contract")
         if _header_completion_facts(task) is None:
-            reasons.append("header completion requires verified unique header-only original input")
+            reasons.append("header completion requires verified unique header-only or bounded inline declarations in original input")
         bindings = {"prompt_sha256": task.get("prompt_sha256"),
             "parent_rtl_sha256": task.get("rtl_sha256"), "candidate_sha256": repaired_hash,
             "challenge_sha256": challenge.get("sha256"), "author": record.get("author"),
