@@ -241,7 +241,9 @@ def measure(project: Path, results: dict, rows: list[str], request: dict) -> dic
             "spacing_dropped": list((producer.get("native_metrics") or {}).get(SPACING_DROPPED) or []),
             "netlist_sha256": producer.get("power_netlist_sha256"),
             "corners": sorted(corners),
-            "input_ports": sorted({port for c in corners.values() for port in c.get("input_drivers", {})}),
+            # Nets without a core driver to strengthen, buffer or weaken: spacing is their only repair.
+            "input_ports": sorted({net for c in corners.values()
+                                   for net in (*c.get("input_drivers", {}), *c.get("pad_driven_nets", ()))}),
             "excess_v": excess(report),
             "violations": sum(max(c.get("violations") or 0, len(c.get("violation_list") or []))
                               for c in corners.values()),

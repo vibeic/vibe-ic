@@ -731,11 +731,13 @@ def test_every_victim_asks_for_one_track_before_any_upsize(tmp_path, reentry):
     assert request(tmp_path) == {"victims": {}, "edits": edits}
 
 
-def test_spacing_only_search_never_replays_port_as_cell(tmp_path):
+@pytest.mark.parametrize("held_by", ["port", "pad"])
+def test_spacing_only_search_never_replays_port_or_pad_as_cell(tmp_path, held_by):
     data = results(tmp_path, [("a", 1.6)])
     path = Path(data[loop.CHECK]["reports"][-1])
     doc = json.loads(path.read_text())
-    doc["corners"]["c"]["input_drivers"] = {"a": {"cell": "inv", "pin": "Y"}}
+    doc["corners"]["c"].update({"input_drivers": {"a": {"cell": "inv", "pin": "Y"}}} if held_by == "port" else
+                              {"pad_driven_nets": ["a"]})
     loop._write(path, doc)
     assert loop.after_check(tmp_path, data, ROWS)
     for rank in (1, 2):
@@ -765,6 +767,24 @@ foreach {ports pins} {{input} sink {input input} sink bidir sink input source_ce
 """)
     assert subprocess.check_output(["tclsh", str(script)], text=True).split() == [
         "input", "invalid", "invalid", "invalid", "none"]
+
+
+def test_spacing_may_move_the_wire_of_a_net_a_pad_holds(tmp_path):
+    import subprocess
+    text = (PLUGIN / "glitch_repair.tcl").read_text()
+    start = text.index("proc vic_fixed_source")
+    script = tmp_path / "source.tcl"
+    script.write_text(text[start:text.index("\n}\n", start) + 3] + """
+foreach {name type} {pad {PAD INPUT} plain PAD cell CORE} {
+    proc $name {method} [list return $name.master]
+    proc $name.master {method} [list return $type]
+}
+foreach {source drivers} {input {} none pad none plain none cell none {} none {pad cell} invalid pad} {
+    puts [vic_fixed_source $source $drivers]
+}
+""")
+    assert subprocess.check_output(["tclsh", str(script)], text=True).split() == ["1", "1", "1", "0", "0", "0", "0"]
+    assert '$method eq "spacing" && [vic_fixed_source $source_type $drivers]' in text
 
 
 def test_unsharded_port_reentry_widens_only_remaining_failures(tmp_path, monkeypatch):
