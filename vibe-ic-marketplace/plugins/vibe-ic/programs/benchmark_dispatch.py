@@ -2513,6 +2513,7 @@ def _repair_record_path(run_p: Path, task: dict) -> Path:
 def _original_prompt_without_context(task: dict) -> str | None:
     """Read the existing authoritative original contract, never a nature claim.
 
+    Whether RTL was supplied is a fact of the input, the same on every route.
     Both generation and completion may be text-only. An absent/malformed public
     manifest, drifted prompt or real context is not evidence that source is absent.
     """
@@ -2520,8 +2521,7 @@ def _original_prompt_without_context(task: dict) -> str | None:
             or (task.get("public_original_input") or {}).get("status") != "NOT_PROVIDED"):
         return None
     try:
-        if _task_rtl_input(task) != "original":
-            return None
+        _task_rtl_input(task)          # a malformed invocation proves nothing
         import _path_layout as layout
         import benchmark_io_adapter as bio
         project = Path(str(task["project"]))
@@ -2550,7 +2550,7 @@ def _requires_source_repair_contract(task: dict) -> bool:
 
 def _allows_prompt_structural_binding(task: dict) -> bool:
     prompt = _original_prompt_without_context(task)
-    return (prompt is not None
+    return (prompt is not None and _task_rtl_input(task) == "original"
             and prompt_rtl_source_facts(prompt)["kind"] in {"NONE", "HEADER_ONLY"})
 
 
@@ -4200,7 +4200,8 @@ def _run_review_structural_proof(task: dict, candidate: dict,
             "code": "STRUCTURAL_DECLARATION_MISSING",
             "message": "structural_verification must be an object"}]}
     prompt_only = declaration.get("schema") == SCHEMA_PROMPT_STRUCTURAL
-    if prompt_only and _original_prompt_without_context(task) is None:
+    if prompt_only and (_original_prompt_without_context(task) is None
+                        or _task_rtl_input(task) != "original"):
         return {"verdict": "REFUSED", "findings": [{
             "code": "STRUCTURAL_BINDING_CONFLICT",
             "message": "prompt structural binding requires verified original-input generation/completion without public context files"}]}

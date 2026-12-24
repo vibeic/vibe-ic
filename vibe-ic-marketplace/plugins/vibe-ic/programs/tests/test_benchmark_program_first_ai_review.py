@@ -1147,6 +1147,13 @@ def _proven_fail_review(task: dict) -> dict:
     return review
 
 
+def _cite_whole_prompt(task: dict, review: dict) -> None:
+    prompt = Path(task["prompt_path"]).read_text().strip()
+    for part in ("semantic_review", "verification_test"):
+        for evidence in review[part].get("prompt_evidence") or []:
+            evidence["excerpt"] = prompt
+
+
 def _write_ai_repair_record(run: Path, task: dict, challenge: dict) -> dict:
     project = Path(task["project"])
     rtl_files = bd._rtl_files(project)
@@ -1213,7 +1220,8 @@ def _dispatched_parent_task(tmp_path: Path, *, supplied_source=True,
     rtl = project / "phase2/stage1/rtl/dut.v"
     rtl.write_text(
         "module dut(input wire a, output wire y); assign y = ~a; endmodule\n")
-    if input_contract == "original" and not supplied_source:
+    if not supplied_source:
+        # Prose only: an HDL statement in the prompt counts as supplied RTL.
         (project / "input/phase1_prompt.md").write_text(
             "Design a module named dut with input a and output y. "
             "Output y must always equal input a.\n")
@@ -1750,7 +1758,10 @@ def test_ai_repair_reenters_at_validation_without_regeneration(
         "backend": "host", "selection": "explicit test host"}
     working_rtl = project / "phase2" / "stage1" / "rtl" / "dut.v"
     _solve_report(run, task)
-    _write_review(task, _proven_fail_review(task))
+    review = _proven_fail_review(task)
+    if not supplied_source:
+        _cite_whole_prompt(task, review)
+    _write_review(task, review)
 
     # First resume proves the Program candidate wrong and emits the repair task.
     route, = bd._read_jsonl(run / bd._ROUTE_WORKLIST)
@@ -1809,7 +1820,10 @@ def test_ai_repair_reenters_at_validation_without_regeneration(
 
     # The next resume must accept the independently reviewed repair even
     # though rtl_gen correctly remains NOT_APPLICABLE from re-entry step 2.
-    _write_review(refreshed, _valid_review(refreshed))
+    review = _valid_review(refreshed)
+    if not supplied_source:
+        _cite_whole_prompt(refreshed, review)
+    _write_review(refreshed, review)
     assert bd.cmd_resume("rtllm", "/unused", str(run)) == 0
     acceptance = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())
     assert acceptance["status"] == "COMPLETE"
