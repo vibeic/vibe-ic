@@ -567,14 +567,37 @@ def collect(fmt_name: str, problem_id: str, project: Path, *,
                     if source_path.is_file():
                         original_sources[str(source_path.relative_to(original_root))] = \
                             source_path.read_text(errors="replace")
+            # Public inputs preserve their manifest-relative names, including
+            # the explicit rtl/ wrapper, but staged working RTL omits that
+            # wrapper. Resolve this one layout convention in BOTH directions:
+            # keep exact public paths as contract-map keys, map the candidate
+            # once, and reject any ambiguity rather than falling back by basename.
+            def rtl_relative(name):
+                return name[4:] if name.startswith("rtl/") else name
+
+            original_by_working = {}
             candidate_sources = {}
+            candidate_paths = {}
+            path_collision = False
+            for name in original_sources:
+                key = rtl_relative(name)
+                if key in original_by_working:
+                    path_collision = True
+                original_by_working[key] = name
             for name, body in sources:
-                key = name[4:] if name.startswith("rtl/") else name
-                if key in candidate_sources:
-                    repair_report = {"verdict": "REFUSED", "findings": [{
-                        "code": "SOURCE_PATH_COLLISION",
-                        "message": "candidate paths collide after canonical rtl/ normalization"}]}
+                working_key = rtl_relative(name)
+                key = original_by_working.get(working_key, working_key)
+                if key in candidate_sources or working_key in candidate_paths:
+                    path_collision = True
                 candidate_sources[key] = body
+                candidate_paths[working_key] = key
+            if path_collision:
+                return {"id": problem_id, "ok": False, "rtl_gen": verdict["status"],
+                        "files": [name for name, _body in sources], **bundle,
+                        "repair_contract": {"verdict": "REFUSED", "findings": [{
+                            "code": "SOURCE_PATH_COLLISION",
+                            "message": "public or candidate paths collide after canonical rtl/ normalization"}]},
+                        "reason": "source-bound RTL repair contract REFUSED: source path collision"}
             matrix = contract.get("elaboration_matrix", contract.get("public_elaboration_matrix")) \
                 if isinstance(contract, dict) else None
             structural = contract.get("structural", contract.get("native_structural_contract")) \
@@ -600,7 +623,10 @@ def collect(fmt_name: str, problem_id: str, project: Path, *,
                 if isinstance(wanted, dict):
                     wanted = wanted.get("path")
                 if isinstance(wanted, str):
-                    wanted = wanted[4:] if wanted.startswith("rtl/") else wanted
+                    # Prefer the exact manifest-relative path; retain the existing
+                    # explicit rtl/ prefix convention for legacy bare public roots.
+                    if wanted not in original_sources:
+                        wanted = rtl_relative(wanted)
                     # A source-bound matrix is only meaningful when the exact
                     # declared path is present in both frozen maps.  Never
                     # fall back to a basename, concatenated candidate, or a
@@ -608,7 +634,7 @@ def collect(fmt_name: str, problem_id: str, project: Path, *,
                     if wanted in original_sources and wanted in candidate_sources:
                         source_for_matrix = original_sources[wanted]
                         for source_path in rtl:
-                            if str(source_path.relative_to(rtl_dir)) == wanted:
+                            if candidate_paths.get(str(source_path.relative_to(rtl_dir))) == wanted:
                                 matrix_candidate_path = source_path
                                 break
                     else:
@@ -622,8 +648,8 @@ def collect(fmt_name: str, problem_id: str, project: Path, *,
                             if not isinstance(row, dict) or not isinstance(row.get("path"), str):
                                 continue
                             path_key = row["path"]
-                            preservation_paths.add(
-                                path_key[4:] if path_key.startswith("rtl/") else path_key)
+                            preservation_paths.add(path_key if path_key in original_sources
+                                                   else rtl_relative(path_key))
                     if require_repair_contract and wanted not in preservation_paths:
                         repair_report = {"verdict": "REFUSED", "findings": [{
                             "code": "SOURCE_PATH_UNBOUND",
@@ -636,11 +662,12 @@ def collect(fmt_name: str, problem_id: str, project: Path, *,
             if isinstance(structural, dict):
                 wanted = structural.get("candidate_path" if prompt_structure else "source_path")
                 if isinstance(wanted, str):
-                    wanted = wanted[4:] if wanted.startswith("rtl/") else wanted
+                    if wanted not in original_sources:
+                        wanted = rtl_relative(wanted)
                     if wanted in candidate_sources and (prompt_structure or wanted in original_sources):
                         source_for_structural = None if prompt_structure else original_sources[wanted]
                         for source_path in rtl:
-                            if str(source_path.relative_to(rtl_dir)) == wanted:
+                            if candidate_paths.get(str(source_path.relative_to(rtl_dir))) == wanted:
                                 structural_candidate_path = source_path
                                 break
                     else:
