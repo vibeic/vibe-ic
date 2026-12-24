@@ -643,3 +643,180 @@ def test_hold_scenarios_screen_and_place_samples_independently(tmp_path, monkeyp
             assert not samples[k]
         else:
             assert (1+k)*1e-10 in samples[k] and (2-k)*1e-10 not in samples[k]
+
+
+def _pad_neighbour():
+    """The case of _case() whose neighbour b is driven by an IO cell: (case, spef, libs, slews)."""
+    spef, slews = _windows()
+    spef["nets"]["b"]["driver"]["cell"] = "PAD"
+    for net in spef["nets"].values():
+        net["sinks"] = []
+    spef["nets"]["v"] = {"driver": {"node": "d", "inst": "u_d", "cell": "INV"}, "sinks": []}
+    libs = [{"voltage": 1.8, "cells": {}}, {"voltage": 1.65, "cells": {"PAD": {"pins": {
+        "OE": {"direction": "input", "related_power": "VIO"}, "Y": {"direction": "output"}}}}}]
+    case = {**_case(), "bound_v": 1, "margin_v": 1, "aggressors": [
+        {"net": "a", "ramp_s": 5e-11, "swing_v": 1.8, "screen_ramp_s": 4e-11},
+        {"net": "b", "ramp_s": 9e-10, "swing_v": 1.65, "measured_ramp_s": 8e-10, "screen_ramp_s": 7e-10}]}
+    return case, spef, libs, slews
+
+
+def _settle_one(tmp_path, case, spef, libs, slews):
+    (_, result, _, _), = glitch.settle([(case, ("key", spef, libs, slews))], cell_sources=[], tech_dir=tmp_path,
+                                       power="VDD", ground="VSS", folder=tmp_path, run=None, seconds=None, workers=1,
+                                       prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list)
+    return result
+
+
+@pytest.mark.parametrize("pad, clears, screens, tier", [
+    (True, ("library",), 2, "decision"), (True, ("library", "step"), 2, "screen"), (True, ("step",), 1, "decision"),
+    ("listed", ("library",), 2, "decision"),  # a pad only the configured pad libraries name
+    (True, ("library", "step", "windows only"), 2, "decision"), (True, ("library", "step", "band"), 2, "decision"),
+    (False, ("library",), 1, "screen")])
+def test_the_screen_clears_a_pad_neighbour_only_as_a_near_step(tmp_path, monkeypatch, pad, clears, screens, tier):
+    """The pad's circuit can be steeper than its library edge, so a clearance at that edge is no strict one. The
+    placement of the decks stays that of the library edges, which the pad's circuit follows."""
+    case, spef, libs, slews = _pad_neighbour()
+    if pad is not True:
+        spef["nets"]["b"]["driver"]["cell"] = "INV"
+    if pad == "listed":
+        case["pad_aggressors"] = ["b"]
+    seen, placed = [], []
+
+    def screen(case, *args):
+        edges = {a["net"]: (a["ramp_s"], a["swing_v"], a.get("screen_ramp_s"), a.get("measured_ramp_s"))
+                 for a in case["aggressors"]}
+        kind = "library" if edges["b"][0] else "step"
+        seen.append((kind, edges))
+        level = 0.1 if kind in clears else 2.0
+        if kind == "step":  # a step may not clear on the windows, nor inside the band of a split screen
+            level = 0.9 if "windows only" in clears else 0.78 if "band" in clears else level
+        return ({"U_all_v": {"d": 0.1, "r": level}, "U_win_v": {"d": 0.1, "r": 0.05}, "split_band": 0.05,
+                 "offsets_all_s": {"a": 0.0, "b": 1e-10 if kind == "library" else 7e-10}}, kind in clears)
+
+    def sample(case, *args, offsets=None, **kwargs):
+        placed.append((offsets or {}).get("b"))
+        return _level(0.1, LEGAL)
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "victim_hold_scenarios", lambda *args: [])
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    monkeypatch.setattr(glitch, "screen_tier", screen)
+    monkeypatch.setattr(glitch, "simulate_case", sample)
+    result = _settle_one(tmp_path, case, spef, libs, slews)
+    assert len(seen) == screens and seen[0][0] == "library" and result["standard_b"]["tier"] == tier
+    if screens == 2:
+        assert seen[1] == ("step", {"a": (5e-11, 1.8, 4e-11, None), "b": (0.0, 1.8, None, None)})
+    if tier == "decision":
+        assert 1e-10 in placed and 7e-10 not in placed
+    else:
+        assert result["standard_b"]["screen"].get("pad_steps") == (["b"] if pad else None)
+        assert result["standard_b"]["screen_v"] == {"u_r/A": 0.1 if pad else 0.05}
+    glitch._decide(case := {**case, "pad_aggressors": ["b"] if pad else []}, result)
+    assert case["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("pads, marked, verdict", [(["b"], False, "NOT_MEASURED"), (["b"], True, "PASS"), ([], False, "PASS")])
+@pytest.mark.parametrize("tier", ["screen", "journal", "hold"])
+def test_an_unmarked_record_of_a_case_beside_a_pad_decides_nothing_where_the_pads_edge_is_not_known(
+        tier, pads, marked, verdict):
+    """An earlier version screened a pad at its library edge, for the whole case or for one hold of its driver, and its
+    search journal did not name the pad model of the decks it replayed."""
+    case = {**_case(), "pad_aggressors": pads}
+    record = {"tier": "screen", "verdict": "PASS", "guards": TEST_ONLY} if tier == "screen" else {
+        "tier": "decision", "verdict": "PASS", "guards": TEST_ONLY, "legal_search": {"journal_decks": 3}}
+    holds = [{"tier": "screen", "verdict": "PASS"}, {"tier": "decision", "verdict": "PASS"}]
+    if tier == "hold":  # the decks decided one hold of the driver, the screen had cleared the other
+        record = {"tier": "decision", "verdict": "PASS", "guards": TEST_ONLY}
+    glitch._decide(case, {**_deck(0.2), "standard_b": record, **({"pads_marked": glitch.PADS_STRICT} if marked else {}),
+                          **({"hold_scenarios": holds} if tier == "hold" else {})})
+    assert case["verdict"] == verdict == case["standard_b"]["verdict"]
+    assert case["reason"] == ("pad_model" if verdict == "NOT_MEASURED" else f"standard_b_{record['tier']}")
+
+
+def test_a_pad_step_keeps_a_swing_above_the_core_supply():
+    case = {"aggressors": [{"net": "b", "ramp_s": 1e-10, "swing_v": 3.3}, {"net": "a", "ramp_s": 1e-10, "swing_v": 1.8}]}
+    assert glitch.pads_as_steps(case, {"b"}, 1.8)["aggressors"] == [
+        {"net": "b", "ramp_s": 0.0, "swing_v": 3.3}, case["aggressors"][1]]
+
+
+def test_an_earlier_mark_or_search_decides_no_pass_but_keeps_a_failure():
+    """True marked only the decks; the earlier search left peaks and droops to the library edge of the pad."""
+    searched = {"tier": "decision", "verdict": "PASS", "guards": TEST_ONLY}
+    for level, extra, verdict in ((0.2, {"legal_search": {"journal_decks": 0}}, "NOT_MEASURED"), (0.2, {}, "PASS"),
+                                  (1.2, {"legal_search": {"journal_decks": 0}, "verdict": "FAIL"}, "FAIL")):
+        case = {**_case(), "pad_aggressors": ["b"]}
+        glitch._decide(case, {**_deck(level), "standard_b": {**searched, **extra}, "pads_marked": True})
+        assert case["verdict"] == verdict
+    case = {**_case(), "pad_aggressors": ["b"]}  # the search ran in a hold that did not decide
+    glitch._decide(case, {**_deck(0.2), "standard_b": searched, "passes": [
+        {"attempt": "reference_legal_search", "retry": False, "reused_probe": False, "rows": 9}]})
+    assert (case["verdict"], case["reason"]) == ("NOT_MEASURED", "pad_model")
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_every_sample_beside_a_pad_that_was_given_up_is_a_near_step(tmp_path, monkeypatch, workers):
+    """The all-aligned deck, the window centres, the linear model's placements (also those run ahead by idle workers)."""
+    case, spef, libs, slews = _pad_neighbour()
+    kinds = []
+
+    def simulate(case, *args, near_step=frozenset(), offsets=None, shifts=None, **options):
+        kinds.append("step" if near_step else "circuit")
+        if not near_step:
+            return {"error": "x", "reason": "deck_incomplete", "passes": []}
+        return _level(0.1, LEGAL)
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: True)
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "victim_hold_scenarios", lambda *args: [])
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    monkeypatch.setattr(glitch, "screen_tier", lambda *args: ({**SCREEN, "io_sink_nets": ["b"]}, False))
+    monkeypatch.setattr(glitch, "_simulate_case", simulate)
+    (_, result, _, _), = glitch.settle([(case, ("key", spef, libs, slews))], cell_sources=[], tech_dir=tmp_path,
+                                       power="VDD", ground="VSS", folder=tmp_path, run=None, seconds=None,
+                                       workers=workers, prepared_views={"key": (tmp_path, None, None, {})},
+                                       collect_records=list)
+    assert kinds == ["circuit"] + ["step"] * 4
+    glitch._decide(case := {**case, "pad_aggressors": ["b"]}, result)
+    assert case["verdict"] == "PASS" and result["aggressor_model"]["model"] == glitch.PAD_STEP
+
+
+def test_a_legal_search_clears_no_peak_of_a_pad_on_its_library_edge(tmp_path, monkeypatch):
+    """Its starts left out what the linear limit cleared, and its climbs charged a pad's droop, at the library edge."""
+    import glitch_legal_search as search
+    case, spef, libs, slews = _pad_neighbour()
+    seen = {}
+
+    def decide(*args):
+        args[-1]({}, {})
+        return {"verdict": "NOT_MEASURED", "why": "test", "violation": False, "best": [], "retried": 0}
+    monkeypatch.setattr(search, "box", lambda *args: ((SPANS, 10e-9), None))
+    monkeypatch.setattr(search, "starts", lambda *args, may_clear: seen.update(may_clear=may_clear) or ([], []))
+    monkeypatch.setattr(search, "droops", lambda *args: seen.update(own_decks=args[4]))
+    monkeypatch.setattr(search, "decide", decide)
+    monkeypatch.setattr(glitch, "full_network_screen", lambda *args, responses, **kwargs: responses.append(({}, 1, {})) or {})
+    monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "victim_hold_scenarios", lambda *args: [])
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (dict(SCREEN), False))
+    monkeypatch.setattr(glitch, "simulate_case", lambda *args, offsets=None, **kwargs: _level(
+        0.1 if offsets else 1.2, LEGAL if offsets else ILLEGAL))
+    slews["_clock_uncertainty_s"] = 0.0
+    _settle_one(tmp_path, case, spef, libs, slews)
+    assert seen == {"may_clear": False, "own_decks": ("b",)}
+
+
+def test_a_round_prepared_before_pad_neighbours_were_noted_gets_them_at_the_merge(tmp_path):
+    import glitch_shards
+    case, spef, libs, _ = _pad_neighbour()
+    case["reason"] = "pending"
+    core = {**case, "net": "a", "aggressors": case["aggressors"][:1], "reason": "pending"}
+    shards = glitch_shards.GlitchShards(tmp_path)
+    results = tmp_path / "tier2" / "results"
+    results.mkdir(parents=True)
+    (tmp_path / "tier2" / "cases.json").write_text(json.dumps([[[0, 0], [1, 1]]]))
+    record = {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": TEST_ONLY}, "passes": []}
+    (results / "0.json").write_text(json.dumps(["tier2", 0, 0, 2, 1, [[0, record, 1.0, 0.0], [1, record, 1.0, 0.0]]]))
+    shards.merge("tier2", [("ff", spef, [case, core], libs, "key", {}, None)],
+                 [(case, None), (core, None)], {"power": "VDD", "ground": "VSS"}, 1)
+    assert (case["verdict"], case["reason"], core["verdict"]) == ("NOT_MEASURED", "pad_model", "PASS")

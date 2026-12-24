@@ -604,7 +604,7 @@ GUARD = {**GUARDS, "authority": "test", "declaration": "test"}
 
 def _decision(levels, outcome, slews=None):
     """standard_b_decision on four samples (level, legal) and a search that returns `outcome`."""
-    case, slews = {**_case(1.0), "endpoint_gaps": {"a": {}}}, slews or _slews()
+    case, slews = {**_case(1.0), "endpoint_gaps": {"a": {}}, "pad_aggressors": []}, slews or _slews()
     centre = {net: sum(span) / 2 for net, span in SPANS.items()}
     replies = [{"receivers_level_v": {"u1/A": level}, "receivers_v": {"u1/A": level}, "receiver_max_v": level,
                 "aggressor_crossings_s": centre if ok else dict.fromkeys(NETS, 0.0), "shifts": {}, "passes": []}

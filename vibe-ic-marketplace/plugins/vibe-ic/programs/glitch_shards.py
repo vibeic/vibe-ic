@@ -223,6 +223,11 @@ class GlitchShards:
 
             simulate_missing([pending[index] for index in missing], collect_records=collect)
             grants.append(workers)
+        for case, _ in pending:
+            if case.get("aggressors") and "pad_aggressors" not in case:  # prepared before they were noted
+                _, spef, _, libs, *_ = analysed[locations[id(case)][0]]
+                case["pad_aggressors"] = sorted(glitch.io_pad_aggressors(
+                    case, spef, libs, settings["power"], settings["ground"]))
         return glitch.reduce_simulations(pending, (records[i] for i in range(len(pending))),
                                          glitch.SIMULATION_SECONDS, max(grants, default=workers),
                                          on_settled=on_settled)
