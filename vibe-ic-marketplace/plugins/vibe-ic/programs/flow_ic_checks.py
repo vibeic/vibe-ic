@@ -581,6 +581,13 @@ class GlitchNoise(Step):
         settings, spice_available = prepared["settings"], prepared["spice_available"]
         cells, tech, power, ground, two_stage = (settings[name] for name in (
             "cell_sources", "tech_dir", "power", "ground", "two_stage"))
+        # The route's linear peaks, by net, before any transistor deck: observation only.
+        peaks = glitch.linear_peaks([(entry[0], entry[2], entry[5].get("annotation")) for entry in analysed])
+        (root / "glitch_linear_peaks.json").write_text(json.dumps(peaks, indent=1) + "\n")
+        report["linear_peaks"] = {**peaks, "peaks": [row for row in peaks["peaks"] if row["peak_over_margin"] > 1]}
+        print(f"Linear glitch peaks (observation): {peaks['nets_above_margin']} of {peaks['nets']} nets above "
+              f"their margin, {peaks['nets_not_measured']} not measured; by net in glitch_linear_peaks.json",
+              flush=True)
         # The stock, single-container repair loop keeps its existing scoped cache.
         deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR")) if shards is None and not shadow_rcx else None
         tier2_run = deck_cache.runner(deck_run) if deck_cache else deck_run

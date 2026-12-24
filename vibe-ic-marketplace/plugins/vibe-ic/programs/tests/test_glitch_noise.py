@@ -665,6 +665,38 @@ def test_truncated_spef_block_is_unresolved(tmp_path):
     assert glitch.row_verdict([result])[0] is None
 
 
+def test_linear_peaks_name_every_net_and_decide_nothing(tmp_path):
+    """The observation reads the engine's own peaks: a net above its margin, one without parasitics, one the
+    SPEF does not hold and an empty corner are each named; no case verdict moves."""
+    libs = [library(tmp_path, vil=0.2, vih=4.8)]
+    seeded = tmp_path / "seeded.spef"
+    seeded.write_text(SPEF.replace("4 *1:1 *2:1 0.004", "4 *1:1 *2:1 0.040")
+                      .replace("2 *2:1 *1:1 0.004", "2 *2:1 *1:1 0.040"))
+    _, cases, result = glitch.analyze_corner(seeded, libs, engine, tmp_path / "s", pdk_holding(100.0))
+    before = [(c["net"], c["state"], c["verdict"], c["reason"]) for c in cases]
+    seen = glitch.linear_peaks([("fast", cases, result["annotation"])])
+    assert before == [(c["net"], c["state"], c["verdict"], c["reason"]) for c in cases]
+    row = seen["peaks"][0]
+    ratio = max(c["peak_v"] / c["margin_v"] for c in cases if c["net"] == row["net"])
+    assert row["peak_over_margin"] == pytest.approx(ratio) and row["corner"] == "fast"
+    assert seen["nets_above_margin"] == sum(r["peak_over_margin"] > 1 for r in seen["peaks"])
+    assert seen["nets"] == len({c["net"] for c in cases if c["scope"] == "core"}) and not seen["not_measured"]
+
+    cut = tmp_path / "cut.spef"
+    cut.write_text(SPEF.replace("3 *1:1 *6:CLK 400\n*END", "3 *1:1 *6:CLK 400"))
+    _, broken, _ = glitch.analyze_corner(cut, libs, engine, tmp_path / "c", pdk_holding(100.0))
+    gaps = {"checked": True, "unannotated_core_drivers": 1, "list": [{"driver": "u_x/Y"}]}
+    seen = glitch.linear_peaks([("fast", broken, gaps)])
+    assert seen["not_measured"]["victim"] == ["SPEF block incomplete"]
+    assert "victim" not in {r["net"] for r in seen["peaks"]}
+    assert seen["unannotated"] == {"fast": gaps}
+    for case in cases:
+        case["receivers"] = [{**r, "margin_v": None} for r in case["receivers"]]
+    seen = glitch.linear_peaks([("fast", cases, None)])
+    assert seen["not_measured"]["victim"] == ["no receiver margin"] and seen["nets_above_margin"] == 0
+    assert glitch.linear_peaks([("fast", [], None)])["nets"] == 0
+
+
 def test_unannotated_core_driver_is_an_unresolved_net(tmp_path):
     libs = [library(tmp_path, vil=1.5, vih=3.5)]
     report = "Found 3 unannotated drivers.\n u_x/Y\n u_q/Y\n in_port\nFound 0 partially unannotated drivers.\n"

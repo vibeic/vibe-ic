@@ -1419,6 +1419,42 @@ def summary(cases, voltage):
             **_standard_b_summary(cases)}
 
 
+def linear_peaks(corners):
+    """Observation, never a verdict: every core net's linear peak (engine_tcl, summed over its aggressors)
+    against its weakest receiver margin, at the worst state and corner. `corners` is [(corner, cases,
+    annotation_gaps())]. It is complete once the extraction is analysed, before any transistor deck runs, so
+    a route that brought nets beside new neighbours is seen first. A net with any case that lacks a driver,
+    complete parasitics, a peak or a margin is named under `not_measured` with the reasons."""
+    worst, missing, drivers = {}, {}, {}
+    for corner, cases, annotation in corners:
+        for case in cases:
+            if case.get("scope") != "core" or case.get("verdict") == "NOT_APPLICABLE":
+                continue
+            peak, margins = case.get("peak_v"), [r.get("margin_v") for r in case.get("receivers") or []]
+            reason = ("no driver" if not (case.get("driver") or case.get("declared_driver")) else
+                      "SPEF block incomplete" if not case.get("spef_complete") else
+                      "not annotated by the SPEF" if not case.get("annotated", True) else
+                      "no linear peak" if peak is None or not math.isfinite(peak) else
+                      "no receiver margin" if not margins or any(not m or m < 0 for m in margins) else None)
+            if reason:
+                missing.setdefault(case["net"], set()).add(reason)
+                continue
+            row = {"net": case["net"], "state": case["state"], "corner": corner, "peak_v": peak,
+                   "margin_v": min(margins), "peak_over_margin": peak / min(margins), "driver": case["driver"]}
+            if case["net"] not in worst or row["peak_over_margin"] > worst[case["net"]]["peak_over_margin"]:
+                worst[case["net"]] = row
+        annotation = annotation or {}
+        if annotation.get("checked") is False or annotation.get("unannotated_core_drivers"):
+            drivers[corner] = annotation
+    rows = sorted(worst.values(), key=lambda row: (-row["peak_over_margin"], row["net"]))
+    return {"basis": "linear peak / receiver margin; observation only, no net passes or fails on it",
+            "nets": len(worst.keys() | missing.keys()), "nets_not_measured": len(missing),
+            "nets_above_margin": sum(row["peak_over_margin"] > 1 for row in rows),
+            "not_measured": {net: sorted(reasons) for net, reasons in sorted(missing.items())},
+            # Drivers whose net the SPEF does not hold at all: no case, so no peak.
+            "unannotated": drivers, "peaks": rows}
+
+
 BOUND_PASSES = ("bound", "linear_bound")
 
 

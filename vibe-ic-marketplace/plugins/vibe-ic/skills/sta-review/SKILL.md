@@ -854,6 +854,11 @@ net is the first to fail at the fast corner (ff, -40 C, margin VDD - VIH about
 waiting for Step 70. A Step 70 that runs without Step 63 in its window leaves the
 rank-1 request (`work/flow/glitch_repair_request.json`); re-enter from Step 63.
 
+After a repair, read `glitch_linear_peaks.json` of the row before its simulations
+end: it names every net's linear peak over its margin on the new route. A reroute
+moves neighbours, so nets that were quiet before can stand at the top. The list is
+an observation: it says where to look, and only the row's own check decides a net.
+
 ## Captured rule — what a glitch PASS by samples or by legal search rests on
 
 - **Margin from a DC sweep.** The unity-gain point lies between two sweep points.
