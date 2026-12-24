@@ -828,8 +828,9 @@ output stage (on SPM-DFT IC the linear estimate said 1.59 of the margin, the
 pad's own circuit 0.39). Without a pad circuit, or with a pad control pin the
 netlist ties to no constant, it is NOT_MEASURED (`no_deck`). Its only repair is
 spacing. Where ngspice cannot complete the circuit of a switching pad, the pad
-is a near step, else an ideal source with its fastest known edge: such a deck can
-clear a case, never fail one (`pad_model`). `pad_model_list` names these cases.
+is a near step: such a deck can clear a case, never fail one (`pad_model`). Do
+not use the library's edge instead: the `gpiov2` circuit is steeper than its own
+Liberty at the smallest load. `pad_model_list` names these cases.
 A net that only pad cells receive has no library noise margin: the row
 observes it and names it under `observed_nets`. Say so in a published record.
 
