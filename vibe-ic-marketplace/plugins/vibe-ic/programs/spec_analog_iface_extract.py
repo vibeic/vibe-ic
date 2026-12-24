@@ -83,8 +83,10 @@ _CONVERTER_TOKEN_RE = re.compile(
     r"delta[ \-–]?sigma|sigma[ \-–]?delta|SAR|successive[ \-]?approximation|"
     # ``pipeline`` alone is ordinary digital-datapath vocabulary.  It names a
     # converter architecture only when it explicitly modifies ADC/converter.
+    # Likewise "incremental" alone is ordinary digital update vocabulary;
+    # demand an explicit converter/ADC or delta-sigma topology.
     r"pipelined?(?:\s+(?:ADC|converter))|dual[ \-]?slope|incremental(?:\s+"
-    r"(?:delta[ \-–]?sigma|converter|ADC))?|delta[ \-–]?sigma\s+modulator)\b",
+    r"(?:delta[ \-–]?sigma|converter|ADC))|delta[ \-–]?sigma\s+modulator)\b",
     re.IGNORECASE)
 
 # RESOLUTION qualifier: "12-bit", "12 bit", "12bit" — an N-bit width. A
