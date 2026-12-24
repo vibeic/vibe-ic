@@ -446,6 +446,13 @@ def _runner_terminal_error(rc, stdout: str, stderr: str) -> str | None:
         return f"RUNNER_WORKER_FAILED: terminated by signal {-rc}"
     if stderr.startswith("Traceback (most recent call last):"):
         return "RUNNER_WORKER_FAILED: " + stderr.splitlines()[-1]
+    if rc == 2:
+        # vibeic_temp reports this exact prefix when run-owned scratch cleanup
+        # fails. Complete native rows are preserved, but the process did not
+        # complete successfully; re-entry must produce fresh evidence.
+        for line in stderr.splitlines():
+            if line.startswith("Temporary cleanup failed for "):
+                return "RUNNER_WORKER_FAILED: " + line
     return None
 
 
@@ -510,6 +517,13 @@ def _runner_reentry_reason(task: dict, result: dict) -> str | None:
     if isinstance(invocation, dict):
         if invocation.get("error"):
             return str(invocation["error"])
+        # Older records may not yet classify a terminal cleanup/process error.
+        # Re-read the recorded process outcome without rewriting its receipt.
+        terminal = _runner_terminal_error(invocation.get("rc"),
+                                          invocation.get("stdout") or "",
+                                          invocation.get("stderr") or "")
+        if terminal:
+            return terminal
         diagnostic = _stored_runner_diagnostics(invocation)
         if diagnostic and diagnostic.get("reason"):
             return str(diagnostic["reason"])
