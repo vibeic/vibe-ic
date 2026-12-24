@@ -331,7 +331,7 @@ def _request(run, task, signed, *, before=_OLD_PROGRAM, after=None, **over):
 
 
 def _case(tmp_path, monkeypatch, *, reviewed=False, exit_step="2",
-          public_parameter=False, native_gate=False):
+          public_parameter=False, native_gate=False, prompt_only=False):
     """The Program-transform entry state (the v1.17.71 fixture, re-pointed).
 
     Built under the OLD Program version so the merged operation's version-pair
@@ -347,15 +347,22 @@ def _case(tmp_path, monkeypatch, *, reviewed=False, exit_step="2",
     if public_parameter:
         rtl.write_text(rtl.read_text().replace(
             "module dut(", "module dut #(parameter MODE = 0)("))
+    if prompt_only:
+        (project / "input/phase1_prompt.md").write_text(
+            "Design a module named dut with input a and output y. "
+            "Output y must always equal input a.\n")
     # The legacy retry fixture also needs the exact public source precondition
     # of its author contract; never infer that source from the later repair.
     bio._stage_public_original(
         "p1", (project / "input/phase1_prompt.md").read_text(),
-        {"dut.v": rtl.read_text()}, project)
+        {} if prompt_only else {"dut.v": rtl.read_text()}, project)
     rtl.write_text(rtl.read_text().replace("y = a", "y = ~a"))
     parent = bd._make_ai_review_task("p1", project,
         fx.bio.collect("rtllm", "p1", project), fx.ROUTING, 0, run, "PROGRAM")
-    fx._write_review(parent, fx._proven_fail_review(parent))
+    review = fx._proven_fail_review(parent)
+    if prompt_only:
+        fx._cite_whole_prompt(parent, review)
+    fx._write_review(parent, review)
     verdict = bd._validate_ai_review(parent)
     assert verdict["status"] == "REPAIR_REQUIRED"
     challenge = verdict["verified_challenge"]
@@ -949,6 +956,24 @@ def test_retry_replaces_frozen_output_from_signed_input_then_normal_review_accep
     accepted = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())
     assert accepted["accepted_ids"] == [old["id"]]
     assert json.loads(Path(new["response_path"]).read_text())["completion"] == Path(new["rtl_paths"][0]).read_text()
+
+
+def test_prompt_only_repair_regates_without_a_source_contract(tmp_path, monkeypatch):
+    run, task, path, _, state = _case(tmp_path, monkeypatch, prompt_only=True)
+    assert "repair_contract" not in task["repair_provenance"]
+    assert _resume(run, path) == 2
+    assert len(state["calls"]) == 1
+    new, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    regate = new["program_regate"]
+    assert regate["status"] == "FRESH_REVIEW_REQUIRED" and regate["accepted"] is False
+    assert json.loads(Path(regate["output_contract_path"]).read_text())["repair_contract"] is None
+    assert bd._verified_program_regate(new) == regate
+    # The new gate run and a fresh review still decide.
+    assert not Path(new["review_path"]).exists() and not Path(new["response_path"]).exists()
+    # Supplied RTL cannot shed its contract by omitting it from the record.
+    supplied = {**new, "public_original_input": {
+        **new["public_original_input"], "status": "PRESENT"}}
+    assert bd._verified_program_regate(supplied) is None
 
 
 def test_plain_resume_keeps_transformed_output_and_requires_real_final_signature(tmp_path, monkeypatch):

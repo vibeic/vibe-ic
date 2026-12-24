@@ -1721,14 +1721,16 @@ def _pre_gate_input_manifest(regate: dict) -> dict | None:
     return preserved
 
 
-def _program_output_repair_contract(author_contract: dict, identity: dict,
-                                    material: dict) -> dict:
+def _program_output_repair_contract(author_contract: dict | None, identity: dict,
+                                    material: dict) -> dict | None:
     """Separate PROGRAM declaration; never edit the author's signed preimage.
 
     Only explicit reentry uses this after validating the original declaration
     and the actual invocation. Keep every source/fragment/configuration
     obligation and bind its candidate hashes to that invocation's output.
     """
+    if author_contract is None:   # prompt-only repair: no supplied RTL to preserve
+        return None
     derived = _strict_json_loads(json.dumps(author_contract))
     derived["author"] = {"kind": "PROGRAM", "program_identity": identity}
     derived["candidate_sha256"] = material["output_rtl_sha256"]
@@ -1820,6 +1822,8 @@ def _verified_program_regate(task: dict) -> dict | None:
         invocation = task["program_verification"]["runner_invocation"]
         author_path = _regate_path(task["repair_provenance"]["path"], run_p)
         author_hash = hashlib.sha256(author_path.read_bytes()).hexdigest()
+        contract = task["repair_provenance"].get("repair_contract")
+        needs_contract = contract is not None or _requires_repair_contract(task)
         if (declaration["schema"] != _PROGRAM_REGATE_SCHEMA
                 or declaration["actor"] != "PROGRAM"
                 or declaration["program_identity"] != regate["program_identity"]
@@ -1828,10 +1832,10 @@ def _verified_program_regate(task: dict) -> dict | None:
                 or declaration["author_record_sha256"] != author_hash
                 or preimage["author_record_sha256"] != author_hash
                 or preimage["signed_input_sha256"] != signed
-                or preimage["validation"]["verdict"] != "PASS"
+                or needs_contract and preimage["validation"]["verdict"] != "PASS"
                 or invocation["status"] != "COMPLETED"
                 or declaration["repair_contract"] != _program_output_repair_contract(
-                    task["repair_provenance"]["repair_contract"],
+                    contract,
                     regate["program_identity"], _candidate_material_snapshot(Path(task["project"])))):
             return None
         diagnostic = _stored_runner_diagnostics(invocation)
@@ -1839,7 +1843,7 @@ def _verified_program_regate(task: dict) -> dict | None:
             return None
         measured = _read_json_regular(archive / "runner_result.json")
         if (measured["runner_invocation"] != invocation
-                or measured["collected"]["repair_contract"]["verdict"] != "PASS"
+                or needs_contract and measured["collected"]["repair_contract"]["verdict"] != "PASS"
                 or not measured["collected"]["ok"]):
             return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -10578,7 +10582,9 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         bio.public_original_input(
             staged, pid, task["prompt_sha256"], expected=task["public_original_input"])
         input_material = _candidate_material_snapshot(staged)
-        preservation = provenance["repair_contract"].get("preservation", {})
+        contract = provenance.get("repair_contract")
+        needs_contract = contract is not None or _requires_repair_contract(task)
+        preservation = (contract or {}).get("preservation", {})
         for row in preservation.get("sources", []):
             source_relative = row["path"][4:] if row["path"].startswith("rtl/") else row["path"]
             expected = row.get("candidate_sha256", preservation.get("candidate_sha256"))
@@ -10588,10 +10594,11 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         # preimage. The historical gate report is not a new runner verdict.
         preimage = bio.collect(
             fmt, pid, staged, supplied_rtl=True,
-            repair_contract=provenance["repair_contract"], require_repair_contract=True,
+            repair_contract=contract, require_repair_contract=needs_contract,
             run_root=run_p,
             required_top=_required_scorer_top(_entry(bench), fmt))
-        if not preimage.get("ok") or (preimage.get("repair_contract") or {}).get("verdict") != "PASS":
+        if not preimage.get("ok") or (needs_contract and (
+                preimage.get("repair_contract") or {}).get("verdict") != "PASS"):
             refuse("author preimage contract failed: " + str(preimage.get("reason")))
         if _candidate_material_snapshot(staged) != input_material:
             refuse("signed preimage changed during contract validation")
@@ -10599,7 +10606,7 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         _write_immutable_json(preimage_path, {
             "schema": _PROGRAM_REGATE_SCHEMA, "signed_input_sha256": signed,
             "author_record_sha256": material[str(record_path)],
-            "input_material": input_material, "validation": preimage["repair_contract"]})
+            "input_material": input_material, "validation": preimage.get("repair_contract")})
         recheck()
         phase2_report = staged / "reports" / "orchestrator" / "phase2_one_shot.json"
         if phase2_report.exists():
@@ -10616,7 +10623,7 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
                 != task["prompt_sha256"]):
             refuse("Program changed bound prompt or Phase-1 inputs")
         diagnostic = _runner_diagnostics(process, argv, staged)
-        output_contract = provenance["repair_contract"]
+        output_contract = contract
         declaration_path = archive / "output_contract.json"
         if not process.error and not (diagnostic and diagnostic.get("reason")):
             invocation = process.invocation
@@ -10624,7 +10631,7 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
             bio.public_original_input(
                 staged, pid, task["prompt_sha256"], expected=task["public_original_input"])
             output_contract = _program_output_repair_contract(
-                provenance["repair_contract"], identity, output_material)
+                contract, identity, output_material)
             _write_immutable_json(declaration_path, {
                 "schema": _PROGRAM_REGATE_SCHEMA, "actor": "PROGRAM",
                 "program_identity": identity, "runner_invocation": invocation,
@@ -10636,7 +10643,7 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         got = _collect_runner_result(
             process, argv, fmt, pid, staged, supplied_rtl=True,
             repair_contract=output_contract,
-            require_repair_contract=True, run_root=run_p)
+            require_repair_contract=needs_contract, run_root=run_p)
         _write_immutable_json(archive / "runner_result.json", {
             "argv": argv, "rc": process.rc, "error": process.error,
             "runner_diagnostics": got.get("runner_diagnostics"),
