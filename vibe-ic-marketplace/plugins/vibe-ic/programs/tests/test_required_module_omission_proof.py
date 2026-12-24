@@ -48,6 +48,11 @@ def test_freeze_positive(tmp_path):
     {"prompt":"Do not "+EXCERPT, "excerpt":EXCERPT},
     {"prompt":"Example: "+EXCERPT, "excerpt":EXCERPT},
     {"prompt":"Implement a module named fresh_link if requested.", "excerpt":"Implement a module named fresh_link if requested."},
+    {"prompt":"Do not complete the fresh_link SystemVerilog module.", "excerpt":"Do not complete the fresh_link SystemVerilog module."},
+    {"prompt":"Complete the fresh_link SystemVerilog module documentation.", "excerpt":"Complete the fresh_link SystemVerilog module documentation."},
+    {"prompt":"Complete module fresh_link testbench.", "excerpt":"Complete module fresh_link testbench."},
+    {"prompt":"Complete the optional fresh_link SystemVerilog module.", "excerpt":"Complete the optional fresh_link SystemVerilog module."},
+    {"prompt":"Complete the fresh_link SystemVerilog module if needed.", "excerpt":"Complete the fresh_link SystemVerilog module if needed."},
     {"excerpt":"to a module named `fresh_link` with input a and output y."},
     {"rtl":NEW},
     {"source":challenge("other")},
@@ -65,14 +70,18 @@ def test_freeze_refuses_invalid_binding(tmp_path,kwargs):
     "Implement module fresh_link with input a and output y.",
     "The enhanced RTL module `fresh_link` should retain the original signal behavior.",
     "Create a new module named fresh_link with the same interface.",
+    "Complete the fresh_link SystemVerilog module retaining its public interface.",
+    "Finish the partial Verilog module named fresh_link with input a and output y.",
+    "Complete module fresh_link with input a and output y.",
 ])
 def test_explicit_affirmative_forms(tmp_path,prompt):
     c,t,s,b=fixture(tmp_path,prompt=prompt,excerpt=prompt)
     assert bd._interface_proof_from_review(b["interface_proof"],t,prompt,s)[1]==[]
 
 @_NEEDS_SIMULATOR
-def test_native_omission_and_fixed_child(tmp_path):
-    c,t,s,b=fixture(tmp_path/"parent")
+@pytest.mark.parametrize("prompt",[PROMPT.strip(), "Complete the fresh_link SystemVerilog module retaining its public interface."])
+def test_native_omission_and_fixed_child(tmp_path,prompt):
+    c,t,s,b=fixture(tmp_path/"parent",prompt=prompt,excerpt=prompt)
     result=bd._run_verification_challenge(c,b)
     assert result["status"]==bd._CHALLENGE_CANDIDATE_BROKEN,result
     assert "Unknown module type" in str(result["execution"])

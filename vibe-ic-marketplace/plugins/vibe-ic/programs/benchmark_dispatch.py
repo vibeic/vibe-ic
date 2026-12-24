@@ -3212,6 +3212,9 @@ def _required_module_sentence(excerpt: str, module: str) -> bool:
             or not text.endswith(".")):
         return False
     name = r"`?(?-i:" + re.escape(module) + r")`?(?![\w`$])"
+    # Explicit completion of a named module is also a required deliverable.
+    # Do not confuse completion of adjacent documentation or tests with RTL.
+    artifact_suffix = r"(?!\s+(?:documentation|docs?|description|testbench|tests?|review|example|diagram|analysis)\b)"
     # The explicit rename/create directive and named modified/new RTL subject
     # declare a required module. The complete sentence is checked at freeze.
     return bool(re.match(
@@ -3219,6 +3222,12 @@ def _required_module_sentence(excerpt: str, module: str) -> bool:
         r"module\s+named\s+" + name, text, re.I)
         or re.match(r"^(?:implement|create|define|provide|add)\s+(?:a\s+|the\s+)?"
                     r"(?:new\s+)?(?:RTL\s+)?module\s+(?:named\s+)?" + name, text, re.I)
+        or re.match(r"^(?:complete|finish)\s+(?:the\s+|a\s+)?(?:partial\s+)?"
+                    r"(?:(?:SystemVerilog|Verilog|RTL)\s+)?module\s+(?:named\s+)?"
+                    + name + artifact_suffix, text, re.I)
+        or re.match(r"^(?:complete|finish)\s+(?:the\s+|a\s+)?(?:partial\s+)?"
+                    + name + r"\s+(?:SystemVerilog|Verilog|RTL)\s+module\b"
+                    + artifact_suffix, text, re.I)
         or re.match(r"^the\s+(?:new|enhanced|modified)\s+(?:RTL\s+)?module\s+"
                     + name + r"\s+(?:must|shall|should)\b", text, re.I))
 
