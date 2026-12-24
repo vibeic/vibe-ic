@@ -6934,6 +6934,19 @@ def _resolve_native_driver_findings(findings, path, design):
                     module.get('ports', {}).get(finding.symbol, {}).get('direction') != 'output'):
                 return False
             net = module.get('netnames', {}).get(finding.symbol)
+            if net is None and finding.rule == 'undriven-wire':
+                # A generate wire is named with its scope. Every net of that name must be driven whole. A memory
+                # has no bits to prove, and an inout of a cell may only read.
+                name = re.compile(r'(?:.*\.)?' + re.escape(finding.symbol) + r'(?:\[-?\d+\])*')
+                same = [n for kind in ('netnames', 'memories') for key, n in module.get(kind, {}).items()
+                        if name.fullmatch(key)]
+                proved = {'0', '1'}.union(
+                    *(p['bits'] for p in module.get('ports', {}).values() if p['direction'] != 'output'),
+                    *(cell['connections'][port] for cell in module.get('cells', {}).values()
+                      for port, way in cell.get('port_directions', {}).items() if way == 'output'))
+                if same and all(proved.issuperset(n.get('bits', 'x')) for n in same):
+                    continue
+                return False
             if net is None:
                 if finding.rule != 'instance-driver-analysis-unresolved':
                     return False
