@@ -62,7 +62,7 @@ def test_text_generation_rejects_every_stale_repair_binding(tmp_path, field):
     assert field in ' '.join(validate(task, path)[1])
 
 
-def test_supplied_source_and_other_routes_still_require_source_contract(tmp_path):
+def test_supplied_source_requires_a_source_contract_on_every_route(tmp_path):
     task, record, path = staged(tmp_path, {'cedar.sv': 'module cedar; endmodule\n'})
     assert task['public_original_input']['status'] == 'PRESENT'
     assert 'lacks repair_contract' in ' '.join(validate(task, path)[1])
@@ -74,5 +74,11 @@ def test_supplied_source_and_other_routes_still_require_source_contract(tmp_path
     other['program_routing']['nature'] = 'rtl_repair'
     assert 'source-bounded repair requires' in ' '.join(validate(other, other_path)[1])
     other['program_routing']['nature'] = 'spec_generation'
+    # Without supplied RTL there is nothing a source contract could bind, on
+    # any route: a demand for one would refuse every repair of such a task.
     other['program_verification']['runner_invocation']['argv'] = ['python3', 'runner.py']
-    assert 'source-bounded repair requires' in ' '.join(validate(other, other_path)[1])
+    assert not validate(other, other_path)[1]
+    # Supplied RTL keeps its contract on that route too.
+    task, _, path = staged(tmp_path / 'supplied', {'cedar.sv': 'module cedar; endmodule\n'})
+    task['program_verification']['runner_invocation']['argv'] = ['python3', 'runner.py']
+    assert 'lacks repair_contract' in ' '.join(validate(task, path)[1])
