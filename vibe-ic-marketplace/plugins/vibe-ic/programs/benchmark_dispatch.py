@@ -456,7 +456,11 @@ def _runner_terminal_error(rc, stdout: str, stderr: str) -> str | None:
     return None
 
 
-def _reference_model_reentry_reason(project: Path, result: dict) -> str | None:
+_REFERENCE_SIM_GATE_NAMES = {"sim", "functional_simulation_and_coverage"}
+
+
+def _reference_model_reentry_reason(project: Path, result: dict, *,
+                                    verified_state: dict | None = None) -> str | None:
     """Why Step 4 must measure unchanged RTL again, or None.
 
     Step 4 hands a missing reference model to the expert and asks for a re-run.
@@ -466,8 +470,17 @@ def _reference_model_reentry_reason(project: Path, result: dict) -> str | None:
     model it measured, so only a different accepted model re-enters, and a
     repeated --resume cannot loop.
     """
-    if (result.get("accepted") or "sim" not in
-            (_required_gate_ledger(result).get("failed_required") or [])):
+    ledger = _required_gate_ledger(result)
+    outstanding = ([*(ledger.get("failed_required") or []),
+                    *(ledger.get("unmeasured_required") or [])])
+    if result.get("accepted") or not _REFERENCE_SIM_GATE_NAMES.intersection(outstanding):
+        return None
+    # The new NOT_MEASURED path uses the same validated live producer
+    # receipt as task dispatch; never reread an unrelated/stale report.
+    if _REFERENCE_SIM_GATE_NAMES.intersection(ledger.get("unmeasured_required") or []):
+        if verified_state and verified_state.get("current_model_sha256"):
+            return ("REFERENCE_MODEL_CHANGED: Step 4 has not measured the current "
+                    f"reference model {verified_state['current_model_sha256']}")
         return None
     try:
         report = _read_json_regular(Path(project) / _PROFESSIONAL_TB_REPORT)
@@ -506,6 +519,100 @@ def _reference_model_next(project) -> dict:
                 "--resume to re-measure the same bytes and submit a fresh AI review; "
                 "an independent semantic PASS does not discharge a required "
                 "in-scope gate failure")}
+
+
+def _reference_model_state(project: Path, invocation: dict | None,
+                           prompt_sha256: str, rtl_sha256: str) -> dict | None:
+    """Bind one native missing-model report to the exact candidate and run.
+
+    A missing task is recoverable only when the selected native simulation
+    row emitted this exact producer-owned handoff. The report is read once,
+    hash-checked against the current Router window, and never used as proof
+    of a passing gate. An unavailable or invalid receipt leaves ordinary
+    reentry and acceptance checks unchanged.
+    """
+    try:
+        project = Path(project).resolve()
+        report_path = project / _PROFESSIONAL_TB_REPORT
+        if not isinstance(invocation, dict) or Path(invocation["project"]).resolve() != project:
+            return None
+        prompt = project / "input/phase1_prompt.md"
+        if (not prompt.is_file() or prompt.resolve() != prompt
+                or _sha256_text(prompt.read_text(errors="replace")) != prompt_sha256):
+            return None
+        native = _require_current_native_gate_evidence(project, invocation)
+        if native["rtl_sha256"] != rtl_sha256:
+            return None
+        rows = _complete_native_window_rows(project)
+        row = next(r for r in rows if r["name"] == "functional_simulation_and_coverage")
+        if row.get("status") != "NOT_MEASURED":
+            return None
+        evidence = row["gate_evidence"]
+        from flow_engine_evidence import rtl_inputs
+        if evidence["rtl"] != rtl_inputs(project):
+            return None
+        if not report_path.is_file() or report_path.resolve() != report_path:
+            return None
+        raw = report_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != evidence["reports"].get(
+                report_path.relative_to(project).as_posix()):
+            return None
+        report = _strict_json_loads(raw)
+        if (not isinstance(report, dict) or report.get("status") != "INCOMPLETE"
+                or report.get("reference_model_tier") != "hook_unfilled"
+                or report.get("reference_model_sha256") is not None):
+            return None
+        handoff = report.get("reference_model_handoff")
+        if (not isinstance(handoff, dict)
+                or handoff.get("schema") != "vibeic.professional.reference_model_handoff.v1"
+                or handoff.get("status") != "REQUIRED"
+                or handoff.get("fallback_skill") != "testbench-gen"):
+            return None
+        # Resolve top without launching a new tool or writing documents.
+        # Native declaration wins; only a unique actual RTL module is the
+        # fallback when no declared module exists.
+        from _design_module_set import module_names_in_text
+        modules = set().union(*(module_names_in_text(p.read_text(errors="replace"))
+                                for p in _rtl_files(project)))
+        def doc(relative):
+            path = project / relative
+            if not path.exists():
+                return {}
+            if path.resolve() != path:
+                raise ValueError("linked top declaration")
+            return _read_json_regular(path)
+        l9 = doc("phase1/generated_docs/L9_INTEGRATION_SPEC.json")
+        l1 = doc("phase1/generated_docs/L1_DATASHEET.json")
+        top = doc("plugin_output/declaration.json").get("top_module")
+        top = top or l9.get("top_module") or (l1.get("tapeout_metadata") or {}).get("top_cell")
+        if not top and len(modules) == 1:
+            top = next(iter(modules))
+        if not isinstance(top, str) or top not in modules or not re.fullmatch(r"[A-Za-z_]\w*", top):
+            return None
+        out = project / "phase2/stage1/sim_professional" / top
+        artifact = out / "expert_reference_tb.py"
+        if (str(out) != report.get("out_dir") or str(artifact) != handoff.get("artifact_path")
+                or out.resolve() != out or artifact.resolve() != artifact
+                or out.exists() and not out.is_dir()):
+            return None
+        import professional_tb_gen as tb
+        identity = tb.reference_model_identity(out)
+        return {"reference_model_handoff": handoff,
+                "current_model_sha256": identity}
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, AttributeError, RuntimeError):
+        return None
+
+
+def _reference_model_task_fields(state: dict | None) -> dict:
+    if not state or state.get("current_model_sha256") is not None:
+        return {}
+    handoff = state["reference_model_handoff"]
+    return {"reference_model_handoff": handoff,
+            "required_next": (
+                "Step 4 requires a usable reference model: author or correct "
+                f"{handoff['artifact_path']} from the visible input, then run "
+                "--resume to re-measure the same bytes and submit a fresh AI review; "
+                "an independent semantic PASS does not discharge a required in-scope gate failure")}
 
 
 def _runner_reentry_reason(task: dict, result: dict) -> str | None:
@@ -2083,6 +2190,8 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                 "the existing public-input and candidate evidence boundary."),
         },
         "program_review_obligations": program_review_obligations,
+        **_reference_model_task_fields(_reference_model_state(
+            project, runner_invocation, prompt_sha, candidate["rtl_sha256"])),
         "review_path": str((run_p / "ai_reviews" / safe /
                             f"{review_key}.json").resolve()),
         "challenge_path": challenge_file,
@@ -9028,7 +9137,11 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                         repair_challenge = challenge
                         repair_output_sha256 = str(working_hash)
         invocation_reason = _runner_reentry_reason(task, result)
+        reference_state = None
         if not invocation_reason and working_hash == task.get("rtl_sha256"):
+            reference_state = _reference_model_state(
+                proj, (task.get("program_verification") or {}).get("runner_invocation"),
+                task.get("prompt_sha256"), task.get("rtl_sha256"))
             invocation = (task.get("program_verification") or {}).get("runner_invocation")
             pending = ((gate_ledger.get("unmeasured_required") or [])
                        + (gate_ledger.get("failed_required") or []))
@@ -9037,9 +9150,12 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                     and (not gate_ledger.get("failed_required") or native_repair)
                     and isinstance(invocation, dict)):
                 if not result.get("accepted") and not gate_ledger.get("failed_required"):
-                    invocation_reason = "Native required tools remain unmeasured"
+                    if not (pending and set(pending) <= _REFERENCE_SIM_GATE_NAMES
+                            and _reference_model_task_fields(reference_state)):
+                        invocation_reason = "Native required tools remain unmeasured"
             if not invocation_reason:
-                invocation_reason = _reference_model_reentry_reason(proj, result)
+                invocation_reason = _reference_model_reentry_reason(
+                    proj, result, verified_state=reference_state)
             if invocation_reason and Path(str(task.get("review_path") or "")).is_file():
                 # Filling a model cannot erase a proven RTL defect or an
                 # unresolved source question. Keep its existing review and
@@ -9647,7 +9763,13 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                 "status": "PROGRAM_GATE_NOT_MEASURED",
                 "reasons": [_gate_status_note(gate_ledger)],
                 "required_gate_ledger": gate_ledger,
-                "required_next": "measure the required native gates, then obtain a fresh review"})
+                "required_next": "measure the required native gates, then obtain a fresh review",
+                **(_reference_model_task_fields(_reference_model_state(
+                    Path(task["project"]),
+                    (task.get("program_verification") or {}).get("runner_invocation"),
+                    task.get("prompt_sha256"), task.get("rtl_sha256")))
+                   if _REFERENCE_SIM_GATE_NAMES.intersection(
+                       gate_ledger.get("unmeasured_required") or []) else {})})
             result.update({"accepted": False, "awaiting_ai": True,
                            "awaiting_ai_review": False, "ai_repair_required": False})
             print(f"  {pid:44s} NOT ACCEPTED -- {_gate_status_note(gate_ledger)}")

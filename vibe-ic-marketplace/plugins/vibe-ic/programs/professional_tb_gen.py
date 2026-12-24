@@ -1167,9 +1167,38 @@ def _load_expert_reference_tb(out: Path) -> Optional[str]:
     Execution/JUnit remains the final authority; these checks reject the
     common placeholder and TestSkip shapes before a simulator is launched.
     """
-    source = Path(reference_model_handoff(out)["artifact_path"])
+    source = Path(reference_model_handoff(out)["artifact_path"]).absolute()
+    # Expert input must be a regular non-linked file, even when the authoring
+    # directory does not exist yet. O_NONBLOCK plus fstat closes the FIFO
+    # race without reading a device/pipe; no unbounded read from user input.
+    import os
+    import stat
     try:
-        text = source.read_text(errors="replace")
+        if ".." in source.parts:
+            return None
+        # Open each ancestor without following links and keep the final
+        # directory descriptor for openat; a concurrent parent rename
+        # cannot redirect the file read to an unapproved directory.
+        parent_fd = os.open(source.anchor, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for component in source.parts[1:-1]:
+                child_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                   dir_fd=parent_fd)
+                os.close(parent_fd)
+                parent_fd = child_fd
+            fd = os.open(source.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+                         dir_fd=parent_fd)
+        finally:
+            os.close(parent_fd)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            limit = 8 * 1024 * 1024
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                return None
+            raw = stream.read(limit + 1)
+            if len(raw) > limit:
+                return None
+        text = raw.decode(errors="replace")
         tree = ast.parse(text)
     except (OSError, SyntaxError, ValueError):
         return None
