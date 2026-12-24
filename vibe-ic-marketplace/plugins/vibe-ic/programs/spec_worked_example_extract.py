@@ -186,11 +186,27 @@ _OUTPUT_LABEL_RE = re.compile(
 # an "Example of Usage" block (it scopes which outputs apply at cycle k); starting
 # a new block there would split the example's Inputs from its Outputs.
 _EXAMPLE_HEADING_RE = re.compile(
-    r"^\s*(?:[#*\-\s]*)?(?:\*{0,2})\s*"
+    r"^[ \t]*(?:[#*\- \t]*)?(?:\*{0,2})[ \t]*"
     r"(?:example(?:\s+(?:of\s+usage|operations?))?|"
-    r"worked\s+example|clock\s+cycle|"
+    r"(?:worked|illustrative|concrete)\s+example|clock\s+cycle|"
     r"initial\s+state)\b",
     re.IGNORECASE | re.MULTILINE)
+# Any other markdown heading that says "example" ("## Second example") starts a
+# block too, unless it labels one side of the example it stands in. A plural
+# ("## Examples") heads a collection and is no example itself.
+_NAMED_EXAMPLE_HEADING_RE = re.compile(
+    r"^[ \t]*#{1,6}[ \t]+(?![^\n]*\b(?:inputs?|outputs?|stimulus|operands?|"
+    r"results?|expected)\b)[^\n]*\bexample\b",
+    re.IGNORECASE | re.MULTILINE)
+# Headings that continue an example whatever their level.
+_EXAMPLE_PART_RE = re.compile(
+    r"\b(?:example|clock\s+cycle|initial\s+state)\b"
+    r"|^(?:expected\s+)?(?:inputs?|outputs?|stimulus|operands?|results?)\s*:?$"
+    r"|\b(?:case|step|cycle|test)\s*#?\d", re.IGNORECASE)
+# Headings that continue an example whose own lead is not a markdown heading.
+_NESTED_PART_RE = re.compile(
+    r"^(?:inputs?|outputs?|stimulus|operands?|results?|expected|parameters?)\b"
+    r"|\b(?:case|step|cycle|test)s?\b", re.IGNORECASE)
 
 
 def _heading_level(line: str) -> int:
@@ -205,21 +221,29 @@ def _block_body_end(seg: str) -> int:
     ends at:
       * the first ``` code-fence line (a partial-code / answer block); OR
       * a markdown heading at a level <= the block's OWN heading level (a sibling
-        or parent section) that is NOT itself an Example / Initial-state heading.
+        or parent section) that does not continue the example. When the example
+        heading is directly followed by one of its own level, the example is
+        written in those siblings and only a parent section ends it; OR
+      * for an example whose lead is not a markdown heading, the first unrelated
+        heading after the example has stated a value.
     A DEEPER sub-heading (`#### Parameters`, `#### Inputs`, `#### Outputs` under a
     `### Example of Usage`) is PART of the example and never terminates it.
     chip-AGNOSTIC: pure markdown-structure grammar."""
     lines = seg.splitlines(keepends=True)
     own_level = _heading_level(lines[0]) if lines else 0
+    body = next((line for line in lines[1:] if line.strip()), "")
+    end_level = own_level - (own_level > 0 and _heading_level(body) == own_level)
     pos = 0
     for idx, line in enumerate(lines):
         s = line.strip()
         if idx > 0 and s.startswith("```"):
             return pos
         lvl = _heading_level(line)
-        if idx > 0 and lvl and own_level and lvl <= own_level:
-            head = s.lstrip("#").strip().lower()
-            if not re.search(r"\bexample|clock\s+cycle|initial\s+state", head):
+        if idx > 0 and lvl:
+            head = s.strip("#* \t")
+            ends = (lvl <= end_level if own_level else
+                    bool(_ASSIGN_RE.search(seg[:pos])) and not _NESTED_PART_RE.search(head))
+            if ends and not _EXAMPLE_PART_RE.search(head):
                 return pos
         pos += len(line)
     return len(seg)
@@ -229,7 +253,18 @@ def _split_blocks(text: str) -> List[Tuple[str, str]]:
     """Slice the prompt at each Example/worked-block heading; return
     (heading_line, block_body) pairs. The body runs to the next example heading,
     bounded by the first code fence / unrelated section heading. chip-AGNOSTIC."""
-    starts = [m.start() for m in _EXAMPLE_HEADING_RE.finditer(text)]
+    plain = {m.start() for m in _EXAMPLE_HEADING_RE.finditer(text)}
+    named = {m.start() for m in _NAMED_EXAMPLE_HEADING_RE.finditer(text)}
+    starts: List[int] = []
+    for at in sorted(plain | named):
+        # A deeper "Step 2 of the example" heading stays in the open example.
+        if at not in plain and starts:
+            block = text[starts[-1]:]
+            outer = _heading_level(block.split("\n", 1)[0])
+            if (0 < outer < _heading_level(text[at:].split("\n", 1)[0])
+                    and at < starts[-1] + _block_body_end(block)):
+                continue
+        starts.append(at)
     if not starts:
         return []
     starts.append(len(text))
