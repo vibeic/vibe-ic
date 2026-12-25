@@ -73,8 +73,10 @@ route a hardware failure here, or choose this delivery for a mixed/ambiguous tas
 
 The separate [/vibe-ic-simulation-model](vibe-ic-simulation-model.md)
 workflow supplies native evidence. The same coordinator input admission and existing AI backup author and
-independent review worklists are used. The initial text-only scope accepts
+independent review worklists are used. The initially verified Shape-B direct-text sample protocol accepts
 one original staged prompt with no external context and one HDL file.
+Other protocols (including Shape C) are blocked until independently
+native-qualified.
 No Flow109 step is entered or reported as passed. The Program has no general
 native timed-model author, so its declared backup authors the file only in
 the separate model directory, freezes exact author bytes, and receives a
@@ -93,7 +95,10 @@ frozen reviewed model against the original source, and publishes only that
 exact model completion through the normal population acceptance. Revalidate
 current native evidence when collecting for score. An extra uploaded diagnostic
 or `INTEGRITY_MATCH_ONLY` result alone is never eligibility. Missing distinct
-review/native evidence, wrong behavior, or scope mismatch blocks. Accepted
+review/native evidence, wrong behavior, or scope mismatch blocks. A frozen
+model that fails native behavior requires a fresh canonical solve/author/freeze
+and independent review with unchanged original source; never edit/reuse the
+rejected frozen model or enter a hardware re-entry. Accepted
 model scope means finite model behavior only, hardware qualification
 **NOT_MEASURED**, unbounded behavior **NOT_PROVEN**. Ordinary hardware
 Flow109 and independent review are unchanged. The existing format adapters

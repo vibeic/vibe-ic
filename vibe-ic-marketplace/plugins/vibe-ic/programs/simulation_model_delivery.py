@@ -77,14 +77,21 @@ def validate_request(source, request, *, image):
     # direct synthesis/FPGA obligation. Limit this textual refusal to clear
     # affirmative requests; unusual or ambiguous language stays subject to
     # the actual full-source coordinator and independent review.
-    for clause in re.split(r"[.;\n。；]", source.decode("utf-8")):
-        if re.search(r"(?i)\b(?:do not|don't|no|not|never|without|non)[ -]+(?:\w+[ -]+){0,3}(?:synthesi[sz](?:e|able|ed|ing|ation)|synthesis|fpga)\b", clause):
-            continue
-        if re.search(r"(?i)\b(?:must|shall|required to|need to|has to)\s+(?:be\s+)?(?:synthesi[sz](?:e|able|ed)|run synthesis)\b|"
-                     r"\b(?:also\s+)?(?:run|perform)\s+synthesis\b|"
-                     r"^\s*(?:also\s+)?synthesi[sz]e\b|"
-                     r"\b(?:write|generate|provide|deliver|implement|create)\s+(?:an?\s+)?synthesi[sz]able\s+(?:RTL|Verilog|SystemVerilog|implementation|design|circuit)\b|"
-                     r"\b(?:implement|deploy|program|map)\b[^,]{0,40}\bFPGA\b", clause):
+    hardware_request = re.compile(
+        r"(?i)\b(?:must|shall|required to|need to|has to)\s+(?:be\s+)?(?:synthesi[sz](?:e|able|ed)|run synthesis)\b|"
+        r"\b(?:also\s+)?(?:run|perform)\s+synthesis\b|"
+        r"^\s*(?:also\s+|then\s+)?synthesi[sz]e\b|"
+        r"\b(?:write|generate|provide|deliver|implement|create)\s+(?:an?\s+)?synthesi[sz]able\s+(?:RTL|Verilog|SystemVerilog|implementation|design|circuit)\b|"
+        r"\b(?:implement|deploy|program|map)\b[^,]{0,40}\bFPGA\b")
+    # A negation belongs to its own obligation, not an entire sentence.
+    # In particular "do not use FPGA, but generate synthesizable RTL"
+    # still contains an affirmative hardware obligation.
+    for clause in re.split(r"(?i)[.;,\n。；，]|\b(?:but|however|yet|nevertheless|instead)\b",
+                           source.decode("utf-8")):
+        for match in hardware_request.finditer(clause):
+            prefix = clause[:match.start()]
+            if re.search(r"(?i)\b(?:do not|don't|not|never|without|no need to)\s*(?:(?:ever|also)\s+)?$", prefix):
+                continue
             raise ValueError("original source explicitly requests synthesis or FPGA delivery")
     if request["model_top"] == request["challenge_top"]:
         raise ValueError("distinct model and challenge required")
@@ -96,16 +103,28 @@ def validate_request(source, request, *, image):
     # text-only entry is conservative; unfamiliar or ambiguous phrasing
     # remains with the live coordinator for clarification, never hardware
     # downgrade. Full-source semantic review remains indispensable.
-    explicit_model = (
-        re.search(r"(?i)\bsimulation[ -]+only\b[^.;]{0,100}\b(model|testbench)\b|"
-                  r"\bonly\b[^.;]{0,100}\bsimulation\s+model\b|"
-                  r"\bsimulation\s+model\b[^.;]{0,40}\bonly\b|"
-                  r"\bnon[ -]+synthesizable\b[^.;]{0,100}\b(model|testbench)\b|"
-                  r"\b(model|testbench)\b[^.;]{0,100}\bnon[ -]+synthesizable\b", excerpt)
-        or re.search(r"(?:僅|只|純)(?:供|用於|提供|做)?(?:模擬|仿真)|(?:模擬|仿真)(?:專用|限定|僅用)|(?:不可|非)(?:綜合|合成)(?:之|的)?(?:模型|測試平台)", excerpt)
-    )
-    if (not explicit_model or re.search(
-            r"(?i)\b(?:not|no|do not|don't)\b[^.;]{0,40}\bsimulation[ -]+only\b", excerpt)):
+    model_phrase = re.compile(
+        r"(?i)\bsimulation[ -]+only\b[^.;]{0,100}\b(model|testbench)\b|"
+        r"\bonly\b[^.;]{0,100}\bsimulation\s+model\b|"
+        r"\bsimulation\s+model\b[^.;]{0,40}\bonly\b|"
+        r"\bnon[ -]+synthesizable\b[^.;]{0,100}\b(model|testbench)\b|"
+        r"\b(model|testbench)\b[^.;]{0,100}\bnon[ -]+synthesizable\b|"
+        r"(?:僅|只|純)(?:供|用於|提供|做)?(?:模擬|仿真)|(?:模擬|仿真)(?:專用|限定|僅用)|(?:不可|非)(?:綜合|合成)(?:之|的)?(?:模型|測試平台)")
+    def negated_model(text, match):
+        # The prefix belongs to this model phrase, not a separate
+        # clause denying synthesis or hardware delivery.
+        prefix = re.split(r"(?i)[.;,\n。；，]|\b(?:but|however|yet|nevertheless|instead)\b",
+                          text[:match.start()])[-1]
+        return re.search(
+            r"(?i)\b(?:do not|don't|must not|shall not|should not|never)\s+"
+            r"(?:(?:provide|deliver|generate|create|write|return|make|use|produce|offer)\s+)?"
+            r"(?:(?:just|only|a|an|the)\s+)*$|"
+            r"\b(?:not|no|without)\s+(?:(?:just|only|a|an|the|such)\s+)*$|"
+            r"(?:不要|不得|並非|不是)(?:提供|製作|產生|交付|使用)?(?:一個|一份)?$",
+            prefix)
+    if (not any(not negated_model(excerpt, match) for match in model_phrase.finditer(excerpt))
+            or any(negated_model(source.decode("utf-8"), match)
+                   for match in model_phrase.finditer(source.decode("utf-8")))):
         raise ValueError("original excerpt does not explicitly request simulation-only delivery")
     return request
 

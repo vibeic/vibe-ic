@@ -66,7 +66,8 @@ def test_ordinary_rtl_archive_unchanged(tmp_path):
 
 
 
-def test_model_route_uses_existing_author_worklist_not_hardware_runner(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bench,supported", [("rtllm", True), ("verilogeval-human", False)])
+def test_model_route_uses_existing_author_worklist_not_hardware_runner(tmp_path, monkeypatch, bench, supported):
     import json
     import hashlib
     import simulation_model_delivery as native
@@ -75,13 +76,17 @@ def test_model_route_uses_existing_author_worklist_not_hardware_runner(tmp_path,
     dataset.mkdir()
     run = tmp_path / "run"
     prompt = "Provide only a simulation model. Output tick starts at zero and toggles five times at 7ns intervals within 90ns."
-    (dataset / "generic_fixture_prompt.txt").write_text(prompt)
+    if supported:
+        (dataset / "generic_fixture").mkdir()
+        (dataset / "generic_fixture" / "design_description.txt").write_text(prompt)
+    else:
+        (dataset / "generic_fixture_prompt.txt").write_text(prompt)
     image = "example.invalid/approved@sha256:" + "a" * 64
     monkeypatch.setenv("VIBEIC_SIMULATION_MODEL_IMAGE", image)
     calls = []
     monkeypatch.setattr(dispatch._RunnerBudget, "run",
                         lambda *_a, **_kw: calls.append(1))
-    dispatch.cmd_solve("verilogeval-human", str(dataset), str(run))
+    dispatch.cmd_solve(bench, str(dataset), str(run))
     route, = dispatch._read_jsonl(run / dispatch._ROUTE_WORKLIST)
     original = Path(route["prompt_path"]).read_bytes()
     nature = "spec_generation"
@@ -105,9 +110,26 @@ def test_model_route_uses_existing_author_worklist_not_hardware_runner(tmp_path,
                 model_top="fixture",challenge_top="challenge",image=image)},
     }
     path = Path(route["response_path"]); path.parent.mkdir(parents=True); path.write_text(json.dumps(response))
-    decision, reasons = dispatch._validate_ai_route(route, run, benchmark="verilogeval-human", dataset=dataset)
+    decision, reasons = dispatch._validate_ai_route(route, run, benchmark=bench, dataset=dataset)
+    if not supported:
+        assert decision is None and any("unsupported for this response protocol" in r for r in reasons)
+        # A mutable run-config relabel cannot convert a sealed Shape-C task
+        # into the verified direct-text Shape-B protocol.
+        config_path = run / ".bench_config.json"
+        original_config = config_path.read_bytes()
+        forged = json.loads(original_config)
+        forged.update(bench="rtllm", format="rtllm")
+        config_path.write_text(json.dumps(forged))
+        forged_decision, forged_reasons = dispatch._validate_ai_route(route, run, benchmark=bench, dataset=dataset)
+        assert forged_decision is None and any("unsupported for this response protocol" in r for r in forged_reasons)
+        config_path.write_bytes(original_config)
+        dispatch.cmd_resume(bench, str(dataset), str(run))
+        assert not calls
+        assert not dispatch._read_jsonl(run / dispatch._BACKUP_WORKLIST)
+        assert not (Path(route["project"]) / "phase2").exists()
+        return
     assert decision is not None, reasons
-    dispatch.cmd_resume("verilogeval-human", str(dataset), str(run))
+    dispatch.cmd_resume(bench, str(dataset), str(run))
     backup, = dispatch._read_jsonl(run / dispatch._BACKUP_WORKLIST)
     assert backup["model_request"] == response["semantic_decision"]["model_request"]
     assert "simulation_models" in Path(backup["write_rtl_to"]).parts
@@ -127,10 +149,21 @@ def test_model_route_uses_existing_author_worklist_not_hardware_runner(tmp_path,
     Path(backup["completion_record_path"]).write_text(json.dumps(author))
     completion, reasons = dispatch._validate_backup_completion(backup, run)
     assert completion is not None, reasons
-    dispatch.cmd_resume("verilogeval-human", str(dataset), str(run))
+    dispatch.cmd_resume(bench, str(dataset), str(run))
     review, = dispatch._read_jsonl(run / dispatch._REVIEW_WORKLIST)
     assert review["model_request"] == backup["model_request"]
     assert Path(review["candidate_snapshot"]["rtl_paths"][0]).read_bytes() == MODEL
+    assert dispatch._model_admission_for_task(review) == review["model_request"]
+    config_path = run / ".bench_config.json"
+    original_config = config_path.read_bytes()
+    forged = json.loads(original_config)
+    forged.update(bench="verilogeval-human", format="verilogeval")
+    config_path.write_text(json.dumps(forged))
+    try:
+        with pytest.raises(ValueError, match="unsupported for this response protocol"):
+            dispatch._model_admission_for_task(review)
+    finally:
+        config_path.write_bytes(original_config)
     assert not calls
     assert not (run / "responses" / f"{backup['id']}.json").exists()
 
@@ -168,3 +201,38 @@ def test_explicit_mixed_synthesis_scope_rejected():
         source=(excerpt+suffix).encode()
         request.update(source_sha256=hashlib.sha256(source).hexdigest())
         native.validate_request(source,request,image=image)
+
+
+@pytest.mark.parametrize("source,excerpt", [
+    ("Provide a simulation-only model. Do not use FPGA, but generate synthesizable RTL.", "Provide a simulation-only model."),
+    ("Provide a simulation-only model. No synthesis is requested for the model, but perform synthesis for the controller.", "Provide a simulation-only model."),
+    ("Do not provide only a simulation model. Build the actual circuit.", "Do not provide only a simulation model."),
+    ("Provide a simulation-only model. Do not provide only a simulation model. Build the actual circuit.", "Provide a simulation-only model."),
+])
+def test_model_scope_negation_cannot_erase_affirmative_hardware(source, excerpt):
+    import hashlib
+    import simulation_model_delivery as native
+    image = "example.invalid/approved@sha256:" + "a" * 64
+    data = source.encode()
+    request = dict(schema=native.SCHEMA,target="simulation_model",
+        hardware_qualification="not_requested",source_sha256=hashlib.sha256(data).hexdigest(),
+        scope_excerpt=excerpt,horizon_ps=90000,model_top="fixture",challenge_top="challenge",image=image)
+    with pytest.raises(ValueError, match="explicitly requests synthesis|does not explicitly request"):
+        native.validate_request(data, request, image=image)
+
+
+def test_negation_of_hardware_is_not_negation_of_model():
+    import hashlib
+    import simulation_model_delivery as native
+    image = "example.invalid/approved@sha256:" + "a" * 64
+    excerpt = "Provide a simulation-only model."
+    for suffix in (" Do not use FPGA, but observe simulated output.",
+                   " No synthesis is requested for the simulation-only model.",
+                   " Do not generate synthesizable RTL.",
+                   " Do not perform synthesis.",
+                   " Do not implement it on FPGA."):
+        data=(excerpt+suffix).encode()
+        request = dict(schema=native.SCHEMA,target="simulation_model",
+            hardware_qualification="not_requested",source_sha256=hashlib.sha256(data).hexdigest(),
+            scope_excerpt=excerpt,horizon_ps=90000,model_top="fixture",challenge_top="challenge",image=image)
+        native.validate_request(data,request,image=image)

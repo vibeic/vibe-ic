@@ -4488,6 +4488,12 @@ def _model_admission_for_task(task: dict) -> dict:
             or original["prompt_path"] != task["prompt_path"]):
         raise ValueError("model scope does not match sealed original admission")
     config = _read_json_regular(run_p / ".bench_config.json")
+    anchor = _read_route_input_anchor(run_p)
+    entry = _entry(anchor["benchmark"])
+    if (config.get("bench") != anchor["benchmark"] or config.get("format") != anchor["format"]
+            or entry.get("shape") != "B" or anchor["format"] == "agentic"
+            or entry.get("scorer", "score_iverilog_tb.py") != "score_iverilog_tb.py"):
+        raise ValueError("model continuation unsupported for this response protocol")
     return native.validate_request(Path(task["prompt_path"]).read_bytes(),
                                    task["model_request"], image=config["simulation_model_image"])
 
@@ -5484,8 +5490,7 @@ def _shape_c_task_binding_reasons(task: dict, run_p: Path,
         reasons.append("review task path differs from solve_report")
 
     if task.get("model_request") is not None:
-        reasons.extend(_gate_publication_reasons(task, solve_result))
-        return reasons
+        return reasons + ["model continuation unsupported for Shape-C publication"]
     verification = task.get("program_verification")
     if not isinstance(verification, dict):
         reasons.append("Program verification record is malformed")
@@ -5633,8 +5638,7 @@ def _export_accepted_shape_c_task(task: dict, samples: Path,
         try:
             emit_attestation.record(
                 samples, destination,
-                gates=["simulation_model_delivery" if task.get("model_request") is not None
-                       else "vibe_ic_one_shot_runner", "program_first_ai_review",
+                gates=["vibe_ic_one_shot_runner", "program_first_ai_review",
                        "shape_c_guard_export"],
                 shape="C", phase1=provenance)
             records = emit_attestation._load(samples)
@@ -7682,8 +7686,11 @@ def _validate_ai_route(task: dict, run_p: Path, *,
             config = _read_json_regular(run_p / ".bench_config.json")
             # The current native sample adapters accept a single HDL text.
             # Other response protocols need their own complete-source adapter.
-            entry_config = _entry(config["bench"])
-            if (task["io_format"] == "agentic" or entry_config.get("shape") not in {"B", "C"}
+            anchor = _read_route_input_anchor(run_p)
+            entry_config = _entry(anchor["benchmark"])
+            if (config.get("bench") != anchor["benchmark"] or config.get("format") != anchor["format"]
+                    or task["io_format"] != anchor["format"] or anchor["format"] == "agentic"
+                    or entry_config.get("shape") != "B"
                     or entry_config.get("scorer", "score_iverilog_tb.py") != "score_iverilog_tb.py"):
                 raise ValueError("model continuation unsupported for this response protocol")
             image = config.get("simulation_model_image")
@@ -10103,8 +10110,11 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                     repairs.append({"id": pid, "project": task["project"],
                         "status": "MODEL_BEHAVIOR_FAIL", "reasons": verdict["reasons"],
                         "native_result": verdict.get("native_result"),
-                        "required_next": "Correct the isolated model and obtain fresh independent timed review; do not enter hardware flow."})
-                    result["ai_repair_required"] = True
+                        "required_next": ("This frozen model failed. Start a fresh canonical --solve run "
+                            "using the same original dataset; obtain a new author, freeze its exact "
+                            "model and obtain fresh independent timed review. Do not edit this frozen "
+                            "candidate, reuse this review, or enter hardware flow.")})
+                    result.update({"ai_repair_required": True, "awaiting_ai_review": False})
             continue
         invocation_reason = _runner_reentry_reason(task, result)
         if result.get("worker_status") == "ERROR" or invocation_reason:
