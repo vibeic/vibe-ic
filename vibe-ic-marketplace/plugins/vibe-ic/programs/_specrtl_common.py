@@ -1198,8 +1198,19 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
                 # including every count expressly coordinated in that clause.
                 if process_obligations and (not obligations or
                         process_obligations[-1].source_span >= obligations[-1].source_span):
-                    span = process_obligations[-1].source_span
-                    process_obligations = [o for o in process_obligations if o.source_span != span]
+                    # The generic gate reader sees raw sentence text. The
+                    # exact process lane must not retire an obligation based
+                    # on an example, quotation or fenced excerpt it masked.
+                    if not example_context and re.fullmatch(
+                            r"(?:this|that|(?:the\s+)?previous)\s+"
+                            r"(?:requirement|restriction|request)\s+"
+                            r"(?:is|has\s+been)\s+"
+                            r"(?:withdrawn|removed|obsolete|superseded|no\s+longer\s+required|not\s+required)"
+                            r"\s*[.!]?", process_sentence, re.I):
+                        span = process_obligations[-1].source_span
+                        process_obligations = [o for o in process_obligations if o.source_span != span]
+                    else:
+                        obligations = obligations[:-1]
                 else:
                     obligations = obligations[:-1]
             continue

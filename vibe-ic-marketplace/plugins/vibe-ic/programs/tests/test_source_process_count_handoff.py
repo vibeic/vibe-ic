@@ -217,3 +217,14 @@ def test_operator_typed_input_is_distinct_from_derived_projection(tmp_path, monk
     assert result.extras["fallback_skill"] == "spec-to-rtl"
     assert result.extras["rejected_emitters"] == [common.DECLARED_LOGIC_OBLIGATION_UNSUPPORTED]
     assert not list(runner._pl.rtl_dir(tmp_path).glob("*"))
+
+@pytest.mark.parametrize("withdrawal", [
+    "> This requirement is withdrawn.",
+    "```text\nThis requirement is withdrawn.\n```",
+    "Example. This requirement is withdrawn.",
+    '"This requirement is withdrawn."',
+])
+def test_inactive_withdrawal_does_not_erase_real_requirement(withdrawal):
+    text = SPEC + "Use two always blocks.\n" + withdrawal
+    rows = common.unsupported_logic_obligations(common.emission_spec_contract(text))
+    assert [(r.family, r.count) for r in rows] == [(("always_family",), 2)]
