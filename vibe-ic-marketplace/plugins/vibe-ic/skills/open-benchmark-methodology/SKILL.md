@@ -103,6 +103,14 @@ extra restrictions. Positive examples alone do not imply iff; test clocks and st
 must obey input assumptions. Rigorously verify every explicit duty and required proof.
 Compatible choices do not justify blanket acceptance, skipped validation or human clarification.
 
+When the visible source explicitly distinguishes synchronous from asynchronous
+reset or gives an edge-sampled state-control obligation, use the mode-specific
+boundary and recovery observations in `testbench-gen` (not a reset-name match
+or solely post-edge assertions) in the prompt-derived challenge or equivalent
+native functional evidence. Keep the source's legal stimulus windows and do not
+add unspecified clock-phase duties. This is evidence for an existing source
+obligation, not a new acceptance requirement.
+
 A structural-only rejection still requires the frozen candidate to PASS the
 prompt-derived functional challenge. Supplied-RTL tasks retain the existing
 source-bound structural contract and Program functional PASS requirement. A
