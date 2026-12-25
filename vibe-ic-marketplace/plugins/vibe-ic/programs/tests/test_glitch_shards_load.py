@@ -431,3 +431,13 @@ def test_a_fail_of_the_aligned_deck_is_never_a_pass_under_a_larger_margin(window
         return glitch.decided_again(standard._case(margin), standard._case(1.00), stored, TWO_STAGE, guards, lambda g: True)
     assert again(1.05) == (None, "a stored FAIL is no longer above a margin")
     assert again(1.01) == (stored, "")
+
+
+def test_a_record_with_a_relaxed_deck_is_simulated_again():
+    """The hold scenarios that did not decide keep no passes, so the error of their relaxed decks could not be counted."""
+    relaxed = {"attempt": "reference_aligned", "retry": True, "rows": 9, "relaxed": {"options": "", "error_v": 0.005}}
+    before, case = _victim("n", 1.1), _victim("n", 1.0)
+    record = _holds(_decided(0.8, numerics="REF-B"), _decided(0.7, numerics="REF-B"))
+    assert glitch_shards.glitch.decided_again(case, before, record, None, GUARDS, lambda guards: True)[0]
+    again, why = glitch_shards.glitch.decided_again(case, before, {**record, "passes": [relaxed]}, None, GUARDS, lambda guards: True)
+    assert again is None and "relaxed" in why

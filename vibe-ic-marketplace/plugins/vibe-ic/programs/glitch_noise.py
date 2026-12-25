@@ -6076,6 +6076,8 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
         return (result, "") if above else (None, "a stored FAIL is no longer above a margin")
     if stored["verdict"] != "PASS":
         return None, "no decision"
+    if relaxed_decks(result):  # a hold scenario that did not decide keeps no passes, so its error is not counted below
+        return None, "a deck ran at the relaxed solver setting"
     if result.get("hold_scenarios"):
         records, decided = [], None
         for index, record in enumerate(result["hold_scenarios"]):
