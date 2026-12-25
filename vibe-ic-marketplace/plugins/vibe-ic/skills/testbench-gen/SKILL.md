@@ -185,6 +185,34 @@ the affected state: do not infer reset mode from its name, constrain separately
 specified asynchronous/combinational outputs, or add a hold requirement when
 the source leaves the timing unspecified.
 
+### Verify specified storage effects and capture boundaries
+
+If the input explicitly requires erasing or retaining named internal storage,
+first populate the affected locations through legal operations with known,
+non-target values. Exercise the stated reset, clear, write or retention
+condition; compare the exact required storage effect and any locations the
+source requires to retain their contents after the specified update window. Prefer a source-defined observable effect
+when it proves the state. If it cannot distinguish erasure from merely
+invalidating a flag, observe the explicitly source-named state in RTL or use
+equivalent native formal evidence. Do not force internal state, infer a storage
+obligation from an implementation name, or claim an unobservable physical
+storage effect from a simulation of public outputs. A neutral check writes
+two distinct nonzero words, clears one named word as required, and verifies both
+its zero value and the other word's preservation. A valid-flag-only clear must
+fail the first comparison; an unintended clear of the other word must fail the
+second.
+
+If the source fixes when an operand is captured and permits later input changes,
+drive a distinct legal value after that capture window before the operation's
+specified result observation. Verify the result derived from the earlier sample
+and any explicitly specified captured state; stable inputs throughout an
+operation do not distinguish capture from live sampling. For example, accept
+a word on a declared load edge, change the input legally, then publish the
+captured word when a source-defined publish control is sampled. A live-input
+implementation fails that comparison. Use source-defined timing or completion
+observations; do not impose an extra latency, overlap, input-transition duty or
+internal register constraint when the source does not specify it.
+
 For SDF gate-level replay, keep each declared clock running at its SDC period
 from its first edge through the end of the observation window. An initial
 stopped-clock reset can run before the first edge. If the input requires a
