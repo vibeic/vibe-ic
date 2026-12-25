@@ -6140,8 +6140,19 @@ def cmd_score(bench: str, run: str, dataset: str | None,
               allow_ungated: bool = False, allow_direct_agent: bool = False,
               capture_golden: bool = False, ai_model: str | None = None,
               golden_db: str | None = None,
-              scorer_root: str | None = None, threads: int = 4):
+              scorer_root: str | None = None, threads: int = 4,
+              fixed_backend: str | None = None, fixed_language: str | None = None,
+              fixed_default_timescale: str | None = None, fixed_source: str | None = None):
     e = _entry(bench)
+    fixed_options = (("--fixed-backend", fixed_backend), ("--fixed-language", fixed_language),
+                     ("--fixed-default-timescale", fixed_default_timescale), ("--fixed-source", fixed_source))
+    if any(value is not None for _, value in fixed_options):
+        if capture_golden:
+            raise SystemExit("fixed invocation cannot be combined with --capture-golden")
+        if (e["shape"] != "B" or e.get("scorer", "score_iverilog_tb.py") != "score_iverilog_tb.py"):
+            raise SystemExit("fixed invocation is unsupported by the selected scorer")
+        if not (fixed_backend and fixed_language and fixed_source):
+            raise SystemExit("fixed invocation requires backend, language and source")
     if _dispatch_format(bench, Path(run).resolve()) == "agentic":
         raise SystemExit("SHAPED_SCORE_REFUSED: Shape D requires its official "
                          "coordinator-side scorer after general AI acceptance; "
@@ -6278,6 +6289,9 @@ def cmd_score(bench: str, run: str, dataset: str | None,
               "Vibe-IC runner.")
     scorer = HARNESS / e.get("scorer", "score_iverilog_tb.py")
     cmd = [sys.executable, str(scorer), "--bench", bench, "--dataset", str(ds_p), "--run", str(run_p)]
+    for option, value in fixed_options:
+        if value is not None:
+            cmd += [option, value]
     print("$ " + " ".join(cmd))
     rc = subprocess.call(cmd)
     if capture_golden:
@@ -11618,6 +11632,10 @@ def main():
     ap.add_argument("--show", action="store_true",
                     help="print the full registry entry for <bench> (#532)")
     ap.add_argument("--score", action="store_true", help="invoke the scorer on an existing run dir")
+    ap.add_argument("--fixed-backend", choices=["iverilog"], help="with --score: fixed host simulator")
+    ap.add_argument("--fixed-language", help="with --score: fixed language mode")
+    ap.add_argument("--fixed-default-timescale", help="with --score: fixed native default timescale")
+    ap.add_argument("--fixed-source", help="with --score: source declaring the selected invocation")
     ap.add_argument("--solve", action="store_true",
                     help="Start the benchmark through the general flow. This is "
                          "the verb that closes the old scaffold-to-score gap: "
@@ -11706,6 +11724,11 @@ def main():
                     help="OPT-IN: score even if the run lacks Vibe-IC runner entry evidence "
                          "(NON-CANONICAL). Default HARD-BLOCKs direct-agent authoring/patching.")
     a = ap.parse_args()
+    fixed_args = {key: getattr(a, key) for key in
+                  ("fixed_backend", "fixed_language", "fixed_default_timescale", "fixed_source")
+                  if getattr(a, key) is not None}
+    if fixed_args and not a.score:
+        ap.error("fixed invocation options require --score")
     if a.shape and not a.solve:
         ap.error("--shape selects I/O at --solve; --resume retains that selection")
     if a.review_correction and (not a.resume or a.solve or a.score or a.show or a.list):
@@ -11762,7 +11785,7 @@ def main():
                   ai_model=a.ai_model,
                   golden_db=a.golden_db,
                   scorer_root=a.scorer_root,
-                  threads=a.threads)
+                  threads=a.threads, **fixed_args)
         return
     if a.resume or a.solve:
         # Main thread, before any worker exists: see `_install_orphan_guard`.

@@ -1620,7 +1620,7 @@ def _score_shape_b(design: str, samples: Path, dataset: Path,
     In every case the verdict is NOT changed (dual report in main(); never inflate
     the pass rate) — only the dataset_defect annotation is added."""
     res = _score_shape_b_impl(design, samples, dataset, layout, args)
-    if res.get("verdict") != "FAIL":
+    if args.get("_fixed") or res.get("verdict") != "FAIL":
         return res
     # vibe-ic#1745: a forged submission was refused BEFORE any simulation, so
     # there is no failure here for the dataset to be blamed for. Skip the
@@ -1676,10 +1676,29 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
         sample_c = str(sample)
         pass_re = re.compile(args["pass_regex"])
         fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
+        fixed = args.get("_fixed")
         try:
-            c, dialect = _compile_with_tb_dialect(
-                [sample_c, str(tb)], tb, binp)
+            if fixed:
+                dialect = fixed["language"]
+                cmd = ["iverilog", f"-{dialect}"]
+                if fixed["default_timescale"]:
+                    options = Path(td) / "native-options.f"
+                    options.write_text(f"+timescale+{fixed['default_timescale']}\n")
+                    cmd += ["-c", str(options)]
+                c = _run(cmd + ["-o", binp, sample_c, str(tb)],
+                         capture_output=True, text=True, timeout=120)
+            else:
+                c, dialect = _compile_with_tb_dialect(
+                    [sample_c, str(tb)], tb, binp)
+        except subprocess.TimeoutExpired:
+            if not fixed:
+                raise
+            return {"design": design, "verdict": "FAIL", "reason": "fixed_compile_timeout",
+                    "measurement_status": "NOT_MEASURED"}
         except FileNotFoundError as e:
+            if fixed:
+                return {"design": design, "verdict": "FAIL", "reason": "fixed_iverilog_absent",
+                        "measurement_status": "NOT_MEASURED", "log": str(e)}
             # #1437 — an ABSENT iverilog raised here. It must NOT fall through to
             # the `returncode != 0` arm below: that arm returns
             # {"verdict": "FAIL", "reason": "compile_error"}, a claim ABOUT THE
@@ -1696,6 +1715,10 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
         clow = (c.stdout + c.stderr).lower()
         tool_gap = ("sorry:" in clow or "internal error" in clow
                     or "i don't know how to elaborate" in clow)
+        if tool_gap and fixed:
+            return {"design": design, "verdict": "FAIL", "reason": "fixed_tool_gap",
+                    "measurement_status": "NOT_MEASURED", "tool": f"iverilog-{dialect}",
+                    "log": (c.stdout + c.stderr)[-400:]}
         if tool_gap:
             v = _verilator_compile_run(
                 design, sample_c, tb,
@@ -1716,8 +1739,16 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
             r = _bounded_vvp(binp, timeout=120, cwd=str(dataset / design) if args.get("cwd_design_dir", True) else _VVP_SCRATCH_CWD)
         except subprocess.TimeoutExpired:
             return {"design": design, "verdict": "FAIL", "reason": "sim_timeout"}
+        except OSError as e:
+            if not fixed:
+                raise
+            return {"design": design, "verdict": "FAIL", "reason": "fixed_runtime_unavailable",
+                    "measurement_status": "NOT_MEASURED", "log": str(e)}
         out = r.stdout + r.stderr
         if "TIMEOUT" in out:
+            if fixed:
+                return {"design": design, "tool": f"iverilog-{dialect}",
+                        "verdict": "FAIL", "reason": "sim_timeout"}
             return {"design": design, "tool": f"iverilog-{dialect}",
                     **_shape_b_timeout_rule(
                         {"verdict": "FAIL", "reason": "sim_timeout"}, out,
@@ -2086,12 +2117,30 @@ def main():
                          "Claude judgment as backup). This file is NOT the close-loop runner — it "
                          "encodes the WHAT, the orchestrator calling Claude calls the HOW. The "
                          "open-benchmark-methodology skill § 1 'program + LLM backup' contract.")
+    ap.add_argument("--fixed-backend", choices=["iverilog"],
+                    help="fixed host simulator; no result-conditioned fallback")
+    ap.add_argument("--fixed-language", choices=["g1995", "g2001", "g2005", "g2005-sv", "g2009", "g2012"],
+                    help="explicit Icarus language mode for the complete run")
+    ap.add_argument("--fixed-default-timescale",
+                    help="native command-file default time unit/precision")
+    ap.add_argument("--fixed-source", help="source declaring the selected invocation")
     a = ap.parse_args()
 
     entry = _load_bench(a.bench)
     shape = entry["shape"]
     layout = entry["layout"]
     args = dict(entry["scorer_args"])
+    fixed = None
+    if any((a.fixed_backend, a.fixed_language, a.fixed_default_timescale, a.fixed_source)):
+        if shape != "B" or not (a.fixed_backend and a.fixed_language and a.fixed_source):
+            ap.error("fixed mode requires Shape B, --fixed-backend, --fixed-language and --fixed-source")
+        if a.fixed_default_timescale and not re.fullmatch(
+                r"(?:1|10|100)(?:s|ms|us|ns|ps|fs)/(?:1|10|100)(?:s|ms|us|ns|ps|fs)",
+                a.fixed_default_timescale):
+            ap.error("invalid fixed native default timescale")
+        fixed = {"backend": a.fixed_backend, "language": a.fixed_language,
+                 "default_timescale": a.fixed_default_timescale, "source": a.fixed_source}
+        args["_fixed"] = fixed
     args["_bench"] = a.bench   # canonical_samples/<bench> lookup (#418 audit)
     dataset, run = Path(a.dataset), Path(a.run)
     samples = run / "samples"
@@ -2134,7 +2183,7 @@ def main():
     # don't count against pass rate, per open-benchmark-methodology § 3. The
     # field lives in BENCHMARK_REGISTRY.json. Empty list (= no gap) is the default.
     gap_ids = set(entry.get("scorer_substitution_gap", []))
-    if gap_ids:
+    if gap_ids and not fixed:
         # vibe-ic#1745: the flip REFUSES a never-attempted row — see
         # apply_scorer_substitution_gap.
         apply_scorer_substitution_gap(results, gap_ids, ident,
@@ -2147,7 +2196,7 @@ def main():
     # report a rigorous "discriminating-only" pass rate that excludes them. Never
     # silently inflate. Only Shape B here; Shape-C VerilogEval TBs are auto-generated
     # from RefModules and are gating by construction, so the audit is opt-in.
-    if args.get("verify_discriminating") and shape == "B":
+    if args.get("verify_discriminating") and shape == "B" and not fixed:
         for r in results:
             if r["verdict"] != "PASS":
                 continue
@@ -2250,16 +2299,21 @@ def main():
         "shape": shape,
         "tool": (f"iverilog {host_iverilog_version} (host) substituting for "
                  "Synopsys VCS / Cadence Xcelium"),
-        "tool_gap_fallback": _TOOL_GAP_FALLBACK_DISCLOSURE,
+        "tool_gap_fallback": "disabled (fixed invocation)" if fixed else _TOOL_GAP_FALLBACK_DISCLOSURE,
+        **({"fixed_invocation": fixed,
+            "fixed_not_measured": sum(r.get("measurement_status") == "NOT_MEASURED" for r in results)}
+           if fixed else {}),
         "tool_substitution_note": "Functional pass@1 only. PPA stage (DC) not scored — would not be apples-to-apples vs the upstream methodology. See open-benchmark-methodology skill § 3.",
         "total": n, "passed": npass, "skipped_scorer_gap": nskip,
         "pass_at_1_pct": round(100.0 * npass / n_eff, 2) if n_eff else 0.0,
         "pass_at_1_pct_no_skip_excluded": round(100.0 * npass / n, 2) if n else 0.0,
-        "non_discriminating_tb_passes": nd_pass,
-        "non_discriminating_tb_designs": [r[ident].split('/')[-1] for r in results
-                                          if r.get("non_discriminating_tb")],
-        "passed_discriminating": npass_disc,
-        "pass_at_1_discriminating_pct": round(100.0 * npass_disc / n_eff_disc, 2) if n_eff_disc else 0.0,
+        "non_discriminating_tb_passes": None if fixed else nd_pass,
+        "non_discriminating_tb_designs": None if fixed else [
+            r[ident].split('/')[-1] for r in results if r.get("non_discriminating_tb")],
+        "passed_discriminating": None if fixed else npass_disc,
+        "pass_at_1_discriminating_pct": (None if fixed else
+            (round(100.0 * npass_disc / n_eff_disc, 2) if n_eff_disc else 0.0)),
+        **({"discrimination_audit_status": "NOT_MEASURED"} if fixed else {}),
         "dataset_defect_count": n_ddef,
         "dataset_defect_problems": [r[ident].split('/')[-1] for r in ddef],
         "pass_at_1_excluding_dataset_defects_pct": round(100.0 * npass / n_eff_satisfiable, 2) if n_eff_satisfiable else 0.0,
@@ -2294,8 +2348,16 @@ def main():
     report = [f"# {entry['title']}", "", f"Passed: {npass}/{n}",
               f"Qualified harness timeouts: {len(timeout_passes)}", "",
               "| Problem | Verdict |", "| --- | --- |"]
+    if fixed:
+        report[3:3] = [f"Fixed invocation: Icarus {host_iverilog_version}, {fixed['language']}, "
+                       f"default timescale {fixed['default_timescale'] or 'native default'}",
+                       f"Source: {fixed['source']}",
+                       f"Not measured (included in denominator): {summary['fixed_not_measured']}",
+                       "Discriminating-only results: NOT_MEASURED"]
     for row in results:
         label = row.get("verdict_label", row["verdict"])
+        if fixed and row.get("measurement_status") == "NOT_MEASURED":
+            label += " (NOT_MEASURED)"
         name = str(row[ident]).replace("|", "\\|").replace("\n", " ")
         report.append(f"| {name} | {label} |")
         if row.get("harness_timeout") and row["verdict"] == "PASS":
