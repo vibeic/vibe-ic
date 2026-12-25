@@ -364,8 +364,10 @@ def _record_authored_top(l9_path: Path, l9: dict, top: str) -> None:
         "artifact": "phase2/stage1/rtl",
         "method": "yosys hierarchy -check",
     }
-    l9_path.parent.mkdir(parents=True, exist_ok=True)
-    l9_path.write_text(json.dumps(l9, indent=2, ensure_ascii=False) + "\n")
+    # Re-earning the hierarchy does not need to rewrite unchanged documents.
+    if _load(l9_path) != l9:
+        l9_path.parent.mkdir(parents=True, exist_ok=True)
+        l9_path.write_text(json.dumps(l9, indent=2, ensure_ascii=False) + "\n")
 
 
 def _value(value: Any) -> Any:
@@ -690,12 +692,17 @@ def _select_rtl_inputs(project: Path, sources: dict,
                             for path in rtl))
     l9_top = l9.get("top_module")
     strategy = l9.get("top_module_extraction_strategy")
-    if (strategy == "l1_ic_name_fallback"
-            or (strategy == "rtl_authoring_yosys_hierarchy" and l9_top not in modules)):
+    if strategy in ("rtl_authoring_yosys_hierarchy", "l1_ic_name_fallback"):
+        # L9 is a writable generated document, not the authority for inferred
+        # topology. Even unchanged RTL bytes do not authenticate a cached
+        # name: an edited value can point at a present child. Re-earn the
+        # unique native root without reading mutable prior inference metadata.
         l9_top = None
     top = (_load(project / "plugin_output/declaration.json").get("top_module")
            or l9_top or tapeout_metadata.get("top_cell"))
     if not top:
+        # Re-earn the unique native root whenever an inferred name is stale;
+        # a retained former root may now be instantiated beneath a new top.
         top = _authored_rtl_top(rtl, container)
         _record_authored_top(l9_path, l9, top)
         sources["DESIGN_NAME"] = "phase2/stage1/rtl (RTL authoring step)"
