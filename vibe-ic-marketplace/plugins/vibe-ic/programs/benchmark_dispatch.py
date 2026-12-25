@@ -2479,7 +2479,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                         "The task's declared native image must be used. The current functional "
                         "challenge and all active inherited challenges must PASS and cover "
                         "every blocking obligation, even without Program functional PASS. "
-                        "Only structures preserved at RTLIL_AFTER_PROC_OPT are measurable; "
+                        "Use the measurement abstraction that matches the declared obligation; "
                         "source-syntax methods are not established by functional equivalence. "
                         "A unique header-only prompt also requires prompt_header_preservation: "
                         "schema='vibeic.prompt_header_preservation.v1', prompt_sha256, module, "
@@ -2506,6 +2506,20 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                         "normal repair must restore every significant original header token and replay "
                         "this same contract. Independent functional PASS and fresh review remain required. "
                         "This additive capability does not rewrite previously issued tasks."),
+                    "_source_process_observation_alternative": (
+                        "For an explicit public requirement on direct top-module source "
+                        "procedure declarations, the same prompt_structural_contract supports "
+                        "abstraction='HDL_SOURCE_CST', scope='top_module_source_processes', "
+                        "expectations={'exact_process_counts': {'always_family': <nonnegative integer>}}. "
+                        "Supported keys are always_family (all always variants), always, "
+                        "always_comb, always_ff, always_latch, initial, final. Only declare "
+                        "counts actually specified by the quoted source; no guessed algorithm "
+                        "or cell mapping. The selected top must match the unique original-input "
+                        "top declaration. The configured native Slang parser measures source "
+                        "syntax, not elaborated process instances or algorithm correctness. "
+                        "Nested/generated processes and unsupported preprocessing are "
+                        "NOT_MEASURED. Keep the independent functional challenge, full "
+                        "semantic judgment, and immutable proof replay unchanged."),
                     "requirement_source": {
                         "path": "input/phase1_prompt.md",
                         "sha256": prompt_sha,
