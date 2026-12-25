@@ -14,6 +14,8 @@ import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from _l10_execution import file_sha256 as file_hash
+
 MARKER = "VIBEIC_INOUT_HARNESS"
 TOP = "vibeic_sim_inout_harness"
 SOURCE = "sim_external_inout.sv"
@@ -232,15 +234,6 @@ _EXECUTION_FILES = _FUNCTIONAL_FILES + (
     "coverage_cocotb.mk", "coverage_cocotb.log", "coverage_results.xml",
     "coverage_build/Vtop", "coverage_build/Vtop__verFiles.dat", "coverage.dat",
 )
-
-
-def file_hash(path: Path) -> str:
-    import hashlib
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def source_hashes(paths) -> dict[str, str]:
