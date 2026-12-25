@@ -109,3 +109,51 @@ def test_absolute_link_with_different_container_target_is_unmapped(tmp_path, mon
     monkeypatch.setattr(dr.subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, str(real) + "\n", ""))
     got = dr.relative_support_path(link, "native", mounts=mounts)
     assert not got.ok and "does not resolve" in got.detail
+
+
+def test_relative_directory_link_inside_enumerated_support(tmp_path, monkeypatch):
+    import subprocess
+    import _container_exec
+    root = tmp_path / "rtl"
+    actual = root / "actual"
+    actual.mkdir(parents=True)
+    (actual / "defs.svh").touch()
+    link = root / "inc"
+    link.symlink_to(actual.name, target_is_directory=True)
+    monkeypatch.setattr(_container_exec, "docker_exec_argv", lambda _, *args: list(args))
+    monkeypatch.setattr(dr.subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, "/container/actual\n", ""))
+    assert dr.relative_support_path(link, "native", mounts=[(root, "/container")], support_root=root).ok
+
+
+def test_directory_link_outside_enumerated_tree_cannot_be_measured(tmp_path):
+    root, external = tmp_path / "rtl", tmp_path / "outside"
+    root.mkdir()
+    external.mkdir()
+    link = root / "inc"
+    link.symlink_to(external, target_is_directory=True)
+    got = dr.relative_support_path(link, "native",
+                                   mounts=[(root, "/container"), (external, str(external))],
+                                   support_root=root)
+    assert not got.ok and "outside the enumerated staged RTL tree" in got.detail
+
+
+def test_dangling_support_link_does_not_open_container_substitute(tmp_path):
+    root = tmp_path / "rtl"
+    root.mkdir()
+    link = root / "inc"
+    link.symlink_to(tmp_path / "unavailable", target_is_directory=True)
+    got = dr.relative_support_path(link, "native", mounts=[(root, "/container")], support_root=root)
+    assert not got.ok and "unresolvable staged RTL support link" in got.detail
+
+
+def test_directory_link_rejects_shadowed_child_even_with_same_root(tmp_path):
+    root = tmp_path / "rtl"
+    actual = root / "actual"
+    actual.mkdir(parents=True)
+    alternate = tmp_path / "outside"
+    alternate.touch()
+    link = root / "inc"
+    link.symlink_to(actual.name, target_is_directory=True)
+    mounts = [(root, "/container"), (alternate, "/container/actual/defs.svh")]
+    got = dr.relative_support_path(link, "native", mounts=mounts, support_root=root)
+    assert not got.ok and "nested bind mount" in got.detail

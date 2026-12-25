@@ -396,16 +396,30 @@ def translate(host_path,
 
 
 def relative_support_path(path: Path, container: str, *,
-                          mounts: Sequence[Tuple[Path, str]]) -> Translation:
+                          mounts: Sequence[Tuple[Path, str]],
+                          support_root: Optional[Path] = None) -> Translation:
     """Validate a known support symlink opened relative to an include root.
 
     Direct argv paths are canonicalized by translate(). An include instead
     opens the link's spelling inside the selected namespace, where an
     absolute symlink target need not have the host's meaning. Ask the native
     namespace to resolve only this known link and invert its effective mount.
+
+    A directory link is measurable only within the already enumerated staged
+    support tree. A walk that does not follow directory links cannot otherwise
+    bind the files opened through it. Its actual container target must be the
+    same mapped directory (including its relative contents), not another alias
+    with a different include context.
     """
     path = Path(path)
-    mapped = translate(path, mounts=mounts)
+    if path.is_symlink() and not (path.is_file() or path.is_dir()):
+        return Translation(None, TR_NONE, f"unresolvable staged RTL support link {path}")
+    directory = path.is_dir()
+    if directory and path.is_symlink():
+        if support_root is None or not path.resolve().is_relative_to(support_root.resolve()):
+            return Translation(None, TR_NONE,
+                               f"support directory link {path} targets outside the enumerated staged RTL tree: {path.resolve()}")
+    mapped = translate(path, mounts=mounts, directory=directory)
     if not mapped.ok or not path.is_symlink():
         return mapped
     parent = translate(path.parent, mounts=mounts)
@@ -421,6 +435,9 @@ def relative_support_path(path: Path, container: str, *,
     actual = container_host_spelling(result.stdout.strip(), mounts=mounts)
     if result.returncode or not actual.ok or Path(actual.path) != path.resolve():
         return Translation(None, TR_NONE, f"container support link {link} does not resolve to {path.resolve()}")
+    if directory and result.stdout.strip() != mapped.path:
+        return Translation(None, TR_NONE,
+                           f"container support directory link {link} uses a different mapped include context")
     return Translation(link, TR_MOUNT_PAIR)
 
 # ---- the INVERSE question: a path a tool reported, spelled for the host -----

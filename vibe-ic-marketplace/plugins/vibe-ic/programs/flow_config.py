@@ -284,7 +284,8 @@ def _load(path: Path) -> dict[str, Any]:
 
 
 def _authored_rtl_top(rtl: list[Path], container: str | None = None, *,
-                      support: list[Path] | None = None) -> str:
+                      support: list[Path] | None = None,
+                      support_root: Path | None = None) -> str:
     """Return the unique root selected by native Yosys hierarchy analysis.
 
     Yosys runs where the caller's other native tools run: on this host when it
@@ -312,7 +313,7 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None, *,
             return mapped.path
         for path in support or ():
             if path.is_symlink():
-                mapped = relative_support_path(path, selected, mounts=mounts)
+                mapped = relative_support_path(path, selected, mounts=mounts, support_root=support_root)
                 if not mapped.ok:
                     raise FileNotFoundError("Native Yosys top resolution is unavailable in the "
                                             f"selected container {selected}: {mapped.detail}")
@@ -723,9 +724,8 @@ def _select_rtl_inputs(project: Path, sources: dict,
     if not top:
         # Re-earn the unique native root whenever an inferred name is stale;
         # a retained former root may now be instantiated beneath a new top.
-        support = [p for p in descendants if p.is_symlink() and
-                   p.suffix.lower() in (".v", ".sv", ".vh", ".svh", ".h")]
-        top = _authored_rtl_top(rtl, container, support=support)
+        support = [p for p in descendants if p.is_symlink()]
+        top = _authored_rtl_top(rtl, container, support=support, support_root=rtl_root)
         _record_authored_top(l9_path, l9, top)
         sources["DESIGN_NAME"] = "phase2/stage1/rtl (RTL authoring step)"
     if not top or top not in modules:

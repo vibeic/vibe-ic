@@ -181,8 +181,11 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
         except FileNotFoundError as exc:
             detail = str(exc)
     if files and top:
-        support = [p for p in owner._pl.rtl_dir(project).rglob("*")
+        support_root = owner._pl.rtl_dir(project)
+        descendants = list(support_root.rglob("*"))
+        support = [p for p in descendants
                    if p.is_file() and p.suffix.lower() in (".v", ".sv", ".vh", ".svh", ".h")]
+        support_links = [p for p in descendants if p.is_symlink()]
         commands = [
             ("verilator", lambda path: ["verilator", "--lint-only", "--timing", "--Wall", "-Wno-fatal",
                            *["-Werror-" + name for name in lint_error_categories],
@@ -197,7 +200,7 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
                           *map(path, files), "--json", path(output / "rom_init_lint.json")],
                          output / "native-rom-init.log"),
         ]
-        measured_paths = [*files, *support]
+        measured_paths = [*files, *support, *(p for p in support_links if p.is_file())]
         try:
             measured_inputs = bound_files(project, measured_paths)
         except (OSError, ValueError):
@@ -229,9 +232,10 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
                     from _container_exec import docker_exec_argv
                     # Relative includes and Python imports also read beyond
                     # argv. Check their directory mounts and every support file.
-                    for path in support:
+                    for path in dict.fromkeys([*support, *support_links]):
                         if path.is_symlink():
-                            link = relative_support_path(path, container, mounts=mounts)
+                            link = relative_support_path(path, container, mounts=mounts,
+                                                         support_root=support_root)
                             if not link.ok:
                                 raise FileNotFoundError(link.detail)
                         else:
