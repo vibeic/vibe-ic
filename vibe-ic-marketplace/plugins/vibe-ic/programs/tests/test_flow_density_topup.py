@@ -970,3 +970,45 @@ def test_floor_findings_alone_never_start_a_trim(driver, tmp_path, monkeypatch):
     step.run_pya_script = never
     views, metrics = density.DensityTopUp.run_magic(step, state)
     assert metrics == {density.MAGIC_METRIC: 1}
+
+
+@pytest.mark.parametrize("dense_errors, documented, adopted",
+                         [(0, True, True), (1, True, False), (0, False, False)])
+def test_short_default_fill_is_refilled_at_the_scripts_denser_pitch(
+        tmp_path, monkeypatch, dense_errors, documented, adopted):
+    """A PDK fill script's documented denser pitch is tried on the layout that
+    was filled, and kept only when the density deck counts fewer errors."""
+    script = tmp_path / "filler.py"
+    script.write_text("# -rd act_gatpoly_dense=true: denser pitch\n" if documented else "# one pitch\n")
+    folder = tmp_path / "klayout_filler"
+    folder.mkdir()
+    for path in (tmp_path / "bare.gds", folder / "unit.gds", tmp_path / "dense.gds"):
+        path.write_bytes(b"layout")
+    bare = State({DesignFormat.GDS: NativePath(str(tmp_path / "bare.gds"))}, metrics={})
+    (folder / "state_in.json").write_text(bare.dumps())
+    seen = []
+
+    class Tool:
+        def __init__(self, config, state):
+            self.config, self.state = config, state
+
+        def start(self, **_):
+            seen.append((dict(self.config), str(self.state[DesignFormat.GDS])))
+            if type(self) is Tool:
+                return State(self.state, metrics={density.METRIC: dense_errors})
+            return State({DesignFormat.GDS: NativePath(str(tmp_path / "dense.gds"))}, metrics={})
+
+    monkeypatch.setattr(density, "Filler", type("Fill", (Tool,), {}))
+    monkeypatch.setattr(density, "Density", Tool)
+    step = SimpleNamespace(config=Config({"KLAYOUT_FILLER_SCRIPT": str(script),
+                                          "KLAYOUT_FILLER_DEFINES": {"no_metal": "1"}}),
+                           step_dir=str(tmp_path), toolbox=None)
+    state = State({DesignFormat.GDS: NativePath(str(folder / "unit.gds"))}, metrics={density.METRIC: 1})
+    views, metrics = density.DenserFill.run(step, state)
+    if documented:
+        assert seen[0][0]["KLAYOUT_FILLER_DEFINES"] == {"no_metal": "1", "act_gatpoly_dense": "true"}
+        assert [path for _, path in seen] == [str(tmp_path / "bare.gds"), str(tmp_path / "dense.gds")]
+    else:
+        assert not seen
+    assert metrics == ({density.METRIC: 0} if adopted else {})
+    assert bool(views) is adopted
