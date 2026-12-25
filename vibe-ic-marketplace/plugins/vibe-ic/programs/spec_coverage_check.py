@@ -290,6 +290,10 @@ class ChecklistItem:
     pulse_max_width_cycles: Optional[int] = None
     pulse_rearm_policy: str = ""
     clock_rate_occurrence: Optional[int] = None
+    clock_source_scope: Optional[dict] = None
+    clock_scope_preceding: List[str] = field(default_factory=list)
+    clock_rate_spans: List[List[int]] = field(default_factory=list)
+    clock_evidence_occurrences: List[dict] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -2111,6 +2115,9 @@ def extract_checklist(spec_text: str) -> List[ChecklistItem]:
                     evidence=str(d.get("evidence", ""))[:200],
                     coverage_tokens=list(d.get("coverage_tokens", []) or []),
                     clock_rate_occurrence=d.get("clock_rate_occurrence"),
+                    clock_source_scope=d.get("clock_source_scope"),
+                    clock_scope_preceding=list(d.get("clock_scope_preceding") or []),
+                    clock_rate_spans=list(d.get("clock_rate_spans") or []),
                     provenance=str(d.get("provenance", "STRUCTURAL")),
                     block_eligible=bool(d.get("block_eligible", True)),
                     unresolved_operand=bool(d.get("unresolved_operand", False))))
@@ -2175,6 +2182,9 @@ def _item_key(it: ChecklistItem) -> tuple:
     scope = ()
     if it.kind == "clock_frequency":
         scope = (_clock_requirement_role(it.evidence),)
+        if it.clock_source_scope:
+            owner = it.clock_source_scope
+            scope += (owner.get("role"), owner.get("heading"), owner.get("source_start"))
         named_scope, name, direction = _clock_target_named_scope(it)
         if named_scope == "named":
             scope += ("named", _clock_subject_key(name), direction)
@@ -2215,7 +2225,16 @@ def extract_chain(stations: dict) -> List[ChecklistItem]:
                 it.coverage_tokens = ["unsigned"]
                 it.evidence += "; " + selected.group(0)
             k = _item_key(it)
+            if it.kind == "clock_frequency":
+                for rate_span in it.clock_rate_spans:
+                    it.clock_evidence_occurrences.append({
+                        "station": st, "rate_span": rate_span,
+                        "evidence": it.evidence,
+                        "rate_occurrence": it.clock_rate_occurrence})
             if k in merged:
+                for occurrence in it.clock_evidence_occurrences:
+                    if occurrence not in merged[k].clock_evidence_occurrences:
+                        merged[k].clock_evidence_occurrences.append(occurrence)
                 if st not in merged[k].stations:
                     merged[k].stations.append(st)
                 # ORGANIC #780 (#770 r7, R8C1) — a worked_example identified as a
@@ -3236,6 +3255,28 @@ def _clock_target_named_scope(item: ChecklistItem, *, bound_ports=None) -> tuple
     if selected is None:
         return "unresolved", None, None
 
+    # A preceding unparsed rate row can carry shared conditional context.
+    # A section heading alone cannot authorize a later standalone label
+    # to discard that context. Re-use this exact bounded grammar for every
+    # earlier rate row, without treating its proof result as this one's.
+    for row in item.clock_scope_preceding:
+        prior_rates = list(re.finditer(
+            r"(?<![\w.])(\d+(?:[_,]\d+)*(?:\.\d+)?)\s*(ghz|mhz|khz|hz)\b",
+            row, re.I))
+        if not prior_rates:
+            return "unresolved", None, None
+        for index, prior in enumerate(prior_rates):
+            matches = [k for k in prior_rates
+                       if (k.group(1), k.group(2).lower()) ==
+                          (prior.group(1), prior.group(2).lower())]
+            occurrence = (matches.index(prior) if len(matches) > 1 else None)
+            source = ChecklistItem(kind="clock_frequency", requirement="preceding source owner",
+                                   evidence=row, coverage_tokens=[prior.group(1), prior.group(2)],
+                                   clock_rate_occurrence=occurrence,
+                                   clock_source_scope=item.clock_source_scope)
+            if _clock_target_named_scope(source)[0] == "unresolved":
+                return "unresolved", None, None
+
     def subject(text):
         text = text.strip().lower()
         group = re.fullmatch(
@@ -3263,6 +3304,49 @@ def _clock_target_named_scope(item: ChecklistItem, *, bound_ports=None) -> tuple
                                     "all", "both", "each", "and", "or"}:
                 return "unresolved", None, None
             return "named", name, direction
+        return "unresolved", None, None
+
+    # A structural field label owns one exact rate and optional matching
+    # parenthesized port identifier. A conflicting label is not a rename.
+    label = re.fullmatch(
+        r"(?:[-+]\s+)?(?P<label>.+?)\s+frequenc(?:y|ies)\s*"
+        r"\((?P<port>[A-Za-z_]\w*)\)\s*:\s*"
+        r"(?P<rate>\d+(?:[_,]\d+)*(?:\.\d+)?\s*(?:ghz|mhz|khz|hz))\s*[.;]?",
+        evidence, re.I)
+    if label and item.clock_source_scope:
+        label_scope, label_name, label_direction = subject(label.group("label"))
+        port_scope, port_name, _ = subject(label.group("port"))
+        if (label.span("rate") != target.span() or port_scope != "named"
+                or label_scope not in {"named", "unnamed"}
+                or (label_scope == "named"
+                    and _clock_subject_key(label_name) != _clock_subject_key(port_name))):
+            return "unresolved", None, None
+        return "named", port_name, label_direction
+
+    # A caption is evidence for explicit contiguous test conditions only.
+    # Every comma-delimited field must be a complete named rate assignment;
+    # do not turn a free-form caption or an unrelated observation into proof.
+    caption = re.fullmatch(r"(?:diagram|figure|waveform)\s+caption:\s*(?P<body>.+?)\s*[.;]?",
+                           evidence, re.I)
+    if caption and item.clock_source_scope:
+        body = caption.group("body")
+        entry_re = re.compile(
+            r"\s*(?P<port>[A-Za-z_]\w*)\s*=\s*"
+            r"(?P<rate>\d+(?:\.\d+)?\s*(?:ghz|mhz|khz|hz))\s*(?:,|$)", re.I)
+        cursor, selected_port = 0, None
+        while cursor < len(body):
+            entry = entry_re.match(body, cursor)
+            if not entry or entry.end() == cursor:
+                return "unresolved", None, None
+            parsed = subject(entry.group("port"))
+            if parsed[0] != "named":
+                return "unresolved", None, None
+            span = tuple(x + caption.start("body") for x in entry.span("rate"))
+            if span == target.span():
+                selected_port = parsed[1]
+            cursor = entry.end()
+        if selected_port is not None:
+            return "named", selected_port, None
         return "unresolved", None, None
 
     # The subject parser above establishes a complete noun phrase. For clause
