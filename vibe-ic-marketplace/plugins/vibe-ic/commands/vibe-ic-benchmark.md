@@ -59,6 +59,45 @@ python3 ${CLAUDE_PLUGIN_ROOT}/programs/benchmark_dispatch.py <bench> \
     --score --dataset <path-to-dataset> --run <run-dir>
 ```
 
+## Explicit simulation-only model tasks (live host continuation)
+
+During the existing input-only handoff, **before** returning a hardware route
+for this case or starting its design runner, the actual live IC Expert coordinator checks
+the entire original visible input. When it explicitly requests only a finite
+simulation model with no hardware obligations, execute the existing
+[/vibe-ic-simulation-model](vibe-ic-simulation-model.md) workflow. Do not map
+model-only evidence onto a hardware step or use a hardware failure to choose
+this delivery. Ambiguous or mixed hardware obligations stay on the ordinary
+clarification/hardware path. Never insert simulation intent into a source.
+Other independently admitted cases can progress while this one remains pending.
+
+For the initial single-file text response path, use the exact staged prompt
+bytes as `source.txt` (no supplied external context; if present, stop and
+request the appropriate complete-source adapter). Keep the task and a fresh
+`simulation-model-delivery` result under a separate model directory outside
+hardware projects and scorer inputs. Follow the existing live-author,
+independent reviewer and current native invocation instructions verbatim.
+After the current native run, the host may obtain the exact reviewed model
+text, not the negative/challenge or rewritten RTL, with:
+
+```bash
+python3 ${CLAUDE_PLUGIN_ROOT}/programs/simulation_model_host_integrity.py \
+  MODEL_TASK MODEL_RESULT --image OWN_PINNED_IMAGE \
+  --expected-request HOST_REQUEST_SHA --expected-review ACTUAL_REVIEW_RESPONSE_SHA \
+  --expected-receipt CURRENT_NATIVE_RECEIPT_SHA --expected-invocation CURRENT_INVOCATION_ID \
+  --benchmark-source EXACT_STAGED_PROMPT
+```
+
+This returns the single-file `completion` in the existing integrity result,
+only when the exact original source and native artifacts match. The command
+does not write a response or mark the model as accepted. If genuine live
+host observation is absent, the result remains diagnostic only. The current
+dispatcher does not have a host-owned scoring continuation for simulation
+models; do not put this text in ordinary `responses/`, fabricate a route
+receipt, or use a scoring override. Report the model's actual native result
+separately and leave canonical scoring blocked until the live host scoring
+continuation is available. Ordinary RTL evaluation is unchanged.
+
 ## Mandatory AI task-nature handoff
 
 The canonical sequence for every dispatchable protocol is:

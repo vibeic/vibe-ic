@@ -11,7 +11,7 @@ import re
 import simulation_model_delivery as native
 
 def verify(task, result, *, image, expected_request, expected_review,
-           expected_receipt, expected_invocation):
+           expected_receipt, expected_invocation, source_path=None):
     task=native.deny_link_path(task).resolve()
     result=native.deny_link_path(result).resolve()
     request,review,files,source,raw,review_raw,payload=native.admit(task,image=image)
@@ -35,9 +35,12 @@ def verify(task, result, *, image, expected_request, expected_review,
         raise ValueError("native scope, current invocation or source mismatches")
     expected_files={"source.txt":source,"request.json":raw,"review.json":review_raw}
     expected_files.update({f"inputs/{g}/{n}":v for (g,n),v in files.items()})
-    for name,data in expected_files.items():
-        if native.read_file(result/name)!=data:
-            raise ValueError("native archived source or reviewed inputs changed")
+    checks=[(result/name,data) for name,data in expected_files.items()]
+    if source_path is not None:
+        checks.append((source_path,source))
+    for path,data in checks:
+        if native.read_file(path)!=data:
+            raise ValueError("native archived source, staged original or reviewed inputs changed")
     observer = native.read_file(result/"inputs/vibeic_time_observer.sv")
     required_observer = ('`timescale 1ps/1ps\nmodule vibeic_time_observer;\n'
                 'final $display("VIBEIC_MODEL_OBSERVED_PS=%0t",$time);\n'
@@ -85,11 +88,34 @@ def verify(task, result, *, image, expected_request, expected_review,
         or sorted(witnesses)!=sorted(o["witness"].encode() for o in review["obligations"])
         or b"FATAL:" not in logs["negative-run"] or b"exceeded declared horizon" in logs["negative-run"]):
         raise ValueError("current native observed horizon/witness/negative failure differs")
+    transport={}
+    if source_path is not None:
+        models=[(name,data) for (group,name),data in files.items() if group=="model"]
+        if len(models) != 1:
+            raise ValueError("model benchmark transport currently requires one HDL source file")
+        name, model = models[0]
+        if not name.endswith((".v", ".sv")):
+            raise ValueError("model benchmark transport requires one .v or .sv source")
+        transport["completion"] = model.decode("utf-8")
     return {"status":"INTEGRITY_MATCH_ONLY","product_acceptance":"NOT_QUALIFIED_BY_THIS_TOOL",
             "scope":"simulation_model_behavior","hardware_qualification":"NOT_MEASURED",
             "request_sha256":expected_request,"review_sha256":expected_review,
             "receipt_sha256":expected_receipt,"invocation_id":expected_invocation,
-            "finite_horizon_ps":request["horizon_ps"]}
+            "finite_horizon_ps":request["horizon_ps"], **transport}
+
+def benchmark_completion(task, result, *, source_path, image, expected_request,
+                         expected_review, expected_receipt, expected_invocation):
+    """Return exact single-file model bytes for a live host's format adapter.
+
+    This is a transport operation, not benchmark acceptance. The command host
+    must observe the author/reviewer events itself. No response file or
+    hardware evidence is created; ordinary --score still validates its own
+    evidence. Multi-file delivery requires the corresponding format adapter.
+    """
+    return verify(task, result, image=image, expected_request=expected_request,
+                  expected_review=expected_review, expected_receipt=expected_receipt,
+                  expected_invocation=expected_invocation, source_path=source_path)
+
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
@@ -97,11 +123,16 @@ def main(argv=None):
     p.add_argument("result",type=Path)
     for field in ("image","expected-request","expected-review","expected-receipt","expected-invocation"):
         p.add_argument("--"+field,required=True)
+    p.add_argument("--benchmark-source",type=Path,
+                   help="return exact reviewed single-file model text for an original staged prompt; diagnostic transport only")
     a=p.parse_args(argv)
+    args = dict(image=a.image,expected_request=a.expected_request,
+                expected_review=a.expected_review,expected_receipt=a.expected_receipt,
+                expected_invocation=a.expected_invocation)
     try:
-        print(json.dumps(verify(a.task,a.result,image=a.image,expected_request=a.expected_request,
-             expected_review=a.expected_review,expected_receipt=a.expected_receipt,
-             expected_invocation=a.expected_invocation),indent=2))
+        evidence = (benchmark_completion(a.task,a.result,source_path=a.benchmark_source,**args)
+                    if a.benchmark_source is not None else verify(a.task,a.result,**args))
+        print(json.dumps(evidence,indent=2))
         return 0
     except (ValueError,TypeError,KeyError,OSError) as e:
         print("INTEGRITY_REJECTED:",e)

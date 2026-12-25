@@ -56,6 +56,48 @@ def test_neutral_own_image_and_integrity(tmp_path):
     match=integrity.verify(task,result,**arguments)
     assert match["status"]=="INTEGRITY_MATCH_ONLY"
     assert match["product_acceptance"]=="NOT_QUALIFIED_BY_THIS_TOOL"
+    # A normal benchmark host may transport exact reviewed text, but this
+    # helper cannot establish actor identity or publish a score.
+    source_path=tmp_path/"original-staged-prompt.txt"
+    source_path.write_bytes((task/"source.txt").read_bytes())
+    transport=dict(source_path=source_path,**arguments)
+    completion=integrity.benchmark_completion(task,result,**transport)
+    assert completion["completion"].encode()==(task/"model/transient_probe.v").read_bytes()
+    assert completion["status"]=="INTEGRITY_MATCH_ONLY"
+    assert completion["product_acceptance"]=="NOT_QUALIFIED_BY_THIS_TOOL"
+    assert completion["hardware_qualification"]=="NOT_MEASURED"
+    assert not (tmp_path/"responses").exists()
+    original=source_path.read_bytes()
+    source_path.write_bytes(original+b" Also deliver hardware.")
+    with pytest.raises(ValueError,match="staged original"):
+        integrity.benchmark_completion(task,result,**transport)
+    source_path.write_bytes(original)
+    with pytest.raises((OSError,ValueError)):
+        integrity.benchmark_completion(task,tmp_path/"not-run",**transport)
+    with pytest.raises(ValueError):
+        integrity.benchmark_completion(task,result,**{**transport,"expected_review":"0"*64})
+    with pytest.raises(ValueError):
+        integrity.benchmark_completion(task,result,**{**transport,"expected_invocation":"other-session"})
+    reviewed_candidate=task/"model/transient_probe.v"
+    saved_candidate=reviewed_candidate.read_bytes()
+    reviewed_candidate.write_bytes(saved_candidate+b"// changed")
+    try:
+        with pytest.raises(ValueError,match="changed model"):
+            integrity.benchmark_completion(task,result,**transport)
+    finally:
+        reviewed_candidate.write_bytes(saved_candidate)
+    # The actual native wrong-width result cannot be transported under its
+    # own bindings, nor can it be substituted for the current positive result.
+    bad_task=tmp_path/"wrong-width"
+    bad_result=tmp_path/"wrong-width-run"/"simulation-model-delivery"
+    bad_raw=(bad_result/"model-behavior-receipt.json").read_bytes()
+    bad=native.load_json(bad_raw)
+    with pytest.raises(ValueError):
+        integrity.benchmark_completion(bad_task,bad_result,source_path=source_path,
+            image=image,expected_request=bad["request_sha256"],expected_review=bad["review_sha256"],
+            expected_receipt=native.digest(bad_raw),expected_invocation=bad["invocation_id"])
+    with pytest.raises(ValueError):
+        integrity.benchmark_completion(bad_task,result,**transport)
     for key,change in (("expected_invocation","different"),("expected_review","0"*64)):
         with pytest.raises(ValueError):
             integrity.verify(task,result,**{**arguments,key:change})
@@ -70,3 +112,16 @@ def test_neutral_own_image_and_integrity(tmp_path):
     foreign=result/"hardware-pass.json"; foreign.write_text("{}")
     with pytest.raises(ValueError):
         integrity.verify(task,result,**arguments)
+
+
+def test_benchmark_host_wiring_stops_before_scoring_or_hardware():
+    command=(PROGRAMS.parent/"commands/vibe-ic-benchmark.md").read_text()
+    assert "/vibe-ic-simulation-model" in command
+    assert "--benchmark-source EXACT_STAGED_PROMPT" in command
+    assert "leave canonical scoring blocked" in command
+    assert "Ambiguous or mixed hardware obligations stay" in command
+    import task_nature_route as route
+    source="Generate synthesizable Verilog for a combinational AND gate."
+    accepted=route.route_decision_receipt(source,nature="spec_generation",
+        requested_evidence="lint_validated",delivery_target="rtl")
+    assert accepted
