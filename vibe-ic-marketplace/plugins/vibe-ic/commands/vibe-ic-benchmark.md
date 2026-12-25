@@ -18,8 +18,9 @@ per the registry at `${CLAUDE_PLUGIN_ROOT}/benchmark/BENCHMARK_REGISTRY.json`.
 For every problem, general Program code in `task_nature_route` makes an
 input-only advisory proposal from the visible prompt and supplied-RTL state.
 `--solve` then stops with `needs_ai_routing.jsonl`; a named AI actor must confirm
-or override that proposal before any design runner starts. `--resume` validates
-all hash-bound AI decisions. The saved runner argv enters
+or override that proposal before that design runner starts. `--resume` validates
+all available hash-bound AI decisions and starts only individually validated
+routes. The saved runner argv enters
 `vibe_ic_one_shot_runner.py` with the Router-selected `--entry-step` and
 `--exit-step` window. That public entry always uses `flow_engine.py` and
 `flow/steps.json`. Benchmark name,
@@ -45,8 +46,8 @@ python3 ${CLAUDE_PLUGIN_ROOT}/programs/benchmark_dispatch.py <bench> \
 python3 ${CLAUDE_PLUGIN_ROOT}/programs/benchmark_dispatch.py <bench> \
     --shape D --solve --dataset <agentic-jsonl-dir> --run <fresh-run-dir>
 
-# 4. After a named AI actor completes needs_ai_routing.jsonl, validate every
-#    route and run Program First. Repeat --resume for declared AI backup,
+# 4. After a named AI actor responds to needs_ai_routing.jsonl, validate available
+#    routes and run Program First for validated records. Repeat --resume for declared AI backup,
 #    exact-candidate semantic review, and any evidence-backed repair.
 python3 ${CLAUDE_PLUGIN_ROOT}/programs/benchmark_dispatch.py <bench> \
     --resume --dataset <path-to-dataset> --run <run-dir>
@@ -69,7 +70,7 @@ benchmark_io_adapter.stage (visible prompt/context only; B/C/D)
   -> task_nature_route Program proposal
   -> needs_ai_routing.jsonl
   -> named AI CONFIRM / OVERRIDE / NEEDS_CLARIFICATION / SOURCE_CONTRADICTION / SOURCE_UNDERDETERMINATION (full native B/C only)
-  -> --resume validates the complete route population
+  -> --resume validates the fixed route population and starts individually validated routes
   -> normal runner entry/evidence exit
   -> Program candidate or declared AI backup
   -> independent AI semantic review of the exact candidate hash
@@ -95,8 +96,9 @@ snapshot, and current nature/entry/evidence tables by SHA-256. It also names the
 AI model, states that no oracle was accessed, and supplies a rationale. An
 `OVERRIDE` additionally cites an exact visible-input excerpt whose claim names
 the selected nature. A missing, stale, unattributed, ungrounded, or
-`NEEDS_CLARIFICATION` response keeps the whole issued batch pending and launches
-zero design runners.
+`NEEDS_CLARIFICATION` response keeps that record pending; it launches no runner for that record.
+Other validated records may checkpoint normal native work. Author/review handoffs and
+scoring remain blocked until the full original route population is resolved.
 
 For a full native B/C run, a genuine independent source-only reviewer may
 instead return `SOURCE_CONTRADICTION` in the existing route response, with

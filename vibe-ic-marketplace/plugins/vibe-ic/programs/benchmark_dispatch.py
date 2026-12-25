@@ -909,9 +909,19 @@ def _checkpointed_solve_map(problem_rows, worker, jobs, *, run_p, binding):
     if root.is_symlink():
         raise ValueError("SOLVE_CHECKPOINT_MISMATCH: checkpoint root is a symlink")
     root.mkdir(exist_ok=True)
-    bound = _sha256_text(json.dumps(binding, sort_keys=True))
     committed = {}
     ids = [str(row[1]["id"]) for row in problem_rows]
+    decisions = binding["decisions"]
+    ready = set(decisions)
+    if not ready <= set(ids):
+        raise ValueError("SOLVE_CHECKPOINT_INVALID: decision outside issued population")
+
+    def bound(pid):
+        # The entire issued input population stays fixed. Only the admitted
+        # decision for this worker belongs in its checkpoint binding, so
+        # resolving another route cannot invalidate completed native work.
+        return _sha256_text(json.dumps({**binding, "decisions": {
+            pid: decisions[pid]}}, sort_keys=True))
 
     def checkpoint_path(pid):
         return root / (_sha256_text(pid) + ".json")
@@ -924,8 +934,9 @@ def _checkpointed_solve_map(problem_rows, worker, jobs, *, run_p, binding):
         try:
             record = _read_json_regular(path)
             payload = record.get("outcome")
-            if (record.get("schema") != "vibeic.benchmark.solve_checkpoint.v1"
-                    or record.get("binding_sha256") != bound
+            if (pid not in ready
+                    or record.get("schema") != "vibeic.benchmark.solve_checkpoint.v1"
+                    or record.get("binding_sha256") != bound(pid)
                     or not isinstance(payload, dict)
                     or record.get("outcome_sha256") != _sha256_text(
                         json.dumps(payload, sort_keys=True))):
@@ -947,6 +958,10 @@ def _checkpointed_solve_map(problem_rows, worker, jobs, *, run_p, binding):
         for pid in ids:
             if pid in committed:
                 results.append(_strict_json_loads(committed[pid].result_json))
+            elif pid not in ready:
+                results.append({"id": pid, "accepted": False, "ok": False,
+                                "candidate_ready": False,
+                                "worker_status": "ROUTE_PENDING"})
             else:
                 phases = _phase_error_attribution()
                 for phase in phases.values():
@@ -956,7 +971,9 @@ def _checkpointed_solve_map(problem_rows, worker, jobs, *, run_p, binding):
                                 "worker_status": "NOT_MEASURED",
                                 "phases": phases})
         solve.update(results=results, solved=sum(bool(r.get("ok")) for r in results),
-                     accepted=0, routing_phase="PENDING", route_confirmed=len(ids),
+                     accepted=0, routing_phase="PENDING",
+                     route_confirmed=sum(row.get("disposition")
+                         not in _TERMINAL_SOURCE_DISPOSITIONS for row in decisions.values()),
                      solve_execution_status=status,
                      committed_ids=[pid for pid in ids if pid in committed],
                      remaining_ids=[pid for pid in ids if pid not in committed])
@@ -964,17 +981,18 @@ def _checkpointed_solve_map(problem_rows, worker, jobs, *, run_p, binding):
         _atomic_write_json(run_p / _ACCEPTANCE_REPORT, {
             "schema": _ACCEPTANCE_SCHEMA, "status": "PENDING", "accepted": 0,
             "total": len(ids), "accepted_ids": [],
-            "pending_execution": len(ids) - len(committed)})
+            "pending_execution": len(ready) - len(committed),
+            "pending_routing": len(ids) - len(ready)})
 
     def commit(outcome):
         pid = outcome.problem_id
         payload = dict(vars(outcome))
         result = _strict_json_loads(outcome.result_json)
-        if pid not in ids or result.get("id") != pid or result.get("accepted") is not False:
+        if pid not in ready or result.get("id") != pid or result.get("accepted") is not False:
             raise ValueError("SOLVE_CHECKPOINT_INVALID: " + pid)
         _atomic_write_json(checkpoint_path(pid), {
             "schema": "vibeic.benchmark.solve_checkpoint.v1",
-            "binding_sha256": bound, "outcome": payload,
+            "binding_sha256": bound(pid), "outcome": payload,
             "outcome_sha256": _sha256_text(json.dumps(payload, sort_keys=True)),
             "project_tree": _regate_project_tree(
                 run_p / "projects" / _safe_problem_id(pid))})
@@ -997,7 +1015,8 @@ def _checkpointed_solve_map(problem_rows, worker, jobs, *, run_p, binding):
             previous[sig] = signal.getsignal(sig)
             signal.signal(sig, interrupted)
     try:
-        remaining = [row for row in problem_rows if str(row[1]["id"]) not in committed]
+        remaining = [row for row in problem_rows
+                     if str(row[1]["id"]) in ready and str(row[1]["id"]) not in committed]
         _ordered_parallel_map(remaining, worker, jobs, on_complete=commit)
     except BaseException:
         publish("INTERRUPTED")
@@ -1005,7 +1024,7 @@ def _checkpointed_solve_map(problem_rows, worker, jobs, *, run_p, binding):
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    return [committed[pid] for pid in ids]
+    return [committed[pid] for pid in ids if pid in committed]
 
 
 @dataclass(frozen=True)
@@ -8134,9 +8153,9 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
 
     task_by_route_id = {str(task["id"]): task for task in routed_tasks}
     if (route_decisions is None
-            or set(route_decisions) != set(problem_ids)
+            or not set(route_decisions) <= set(problem_ids)
             or len(task_by_route_id) != len(routed_tasks)):
-        print("ERROR: AI routes do not cover the issued input set", file=sys.stderr)
+        print("ERROR: AI routes differ from the issued input set", file=sys.stderr)
         return 2
 
     source_records = {pid: decision for pid, decision in route_decisions.items()
@@ -8420,6 +8439,15 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
             backlog.append(_strict_json_loads(outcome.backup_task_json))
         print(outcome.log_line)
 
+    if len(route_decisions) < len(problem_ids):
+        # Checkpoints already publish every issued ID (including ROUTE_PENDING).
+        # Hold author/review worklists until routing is complete, because their
+        # project mutations would invalidate the still-active solve checkpoints.
+        print(f"{len(problem_ids) - len(route_decisions)}/{len(problem_ids)} "
+              "AI routes pending; validated native workers checkpointed, "
+              "no candidate accepted or exported")
+        return 2
+
     if backlog:
         # THE HAND-OFF. A program cannot call a language model, so the honest
         # shape is not "the solver silently did nothing" but a WORK-LIST plus a
@@ -8586,8 +8614,10 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             for pid, reasons in pending:
                 print(f"  {pid}: {'; '.join(reasons)}")
             print(f"{len(pending)}/{len(route_tasks)} AI route(s) pending; "
-                  "zero design runners launched")
-            return 2
+                  + ("run only individually validated routes" if decisions
+                     else "zero design runners launched"))
+            # Even an empty current decision set must revalidate existing
+            # checkpoints before reporting the population pending.
         return _cmd_solve_locked(
             bench, dataset, run, limit=int(config.get("diagnostic_limit") or 0),
             jobs=jobs, heavy_jobs=heavy_jobs, worker_threads=worker_threads,
