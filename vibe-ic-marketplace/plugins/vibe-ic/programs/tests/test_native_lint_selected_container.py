@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import flow_engine_frontend as frontend
 import flow_config
+import _designs_root
 
 
 def test_selected_container_lints_when_host_verilator_is_absent(tmp_path, monkeypatch):
@@ -21,6 +22,8 @@ def test_selected_container_lints_when_host_verilator_is_absent(tmp_path, monkey
     monkeypatch.setenv("EDA_CONTAINER", "selected-native-runtime")
     monkeypatch.delenv("VIBEIC_A4_FRESH_PROBES", raising=False)
     original_which, original_run = frontend.shutil.which, frontend.subprocess.run
+    monkeypatch.setattr(_designs_root, "container_mounts", lambda _: [
+        (tmp_path, str(tmp_path)), (Path(frontend.__file__).parent, str(Path(frontend.__file__).parent))])
     calls = []
 
     def available(tool):
@@ -113,7 +116,7 @@ def _authored_project(tmp_path):
     return source
 
 
-def _runtime(monkeypatch, *, host_yosys, docker):
+def _runtime(monkeypatch, *, host_yosys, docker, mounts=()):
     import shutil
     original = shutil.which
 
@@ -125,6 +128,7 @@ def _runtime(monkeypatch, *, host_yosys, docker):
         return original(tool, *args, **kwargs)
 
     monkeypatch.setattr(shutil, "which", available)
+    monkeypatch.setattr(_designs_root, "container_mounts", lambda _: mounts)
     monkeypatch.delenv("VIBEIC_A4_FRESH_PROBES", raising=False)
     monkeypatch.delenv("VIBEIC_EDA_CONTAINER", raising=False)
     monkeypatch.setenv("EDA_CONTAINER", "selected-native-runtime")
@@ -136,7 +140,7 @@ def test_selected_container_resolves_the_authored_top_when_host_yosys_is_absent(
     container that lints the same files had been selected: only the top
     resolver ignored the selection."""
     source = _authored_project(tmp_path)
-    _runtime(monkeypatch, host_yosys=False, docker=True)
+    _runtime(monkeypatch, host_yosys=False, docker=True, mounts=[(tmp_path, str(tmp_path))])
     calls = []
 
     def invoke(argv, **kwargs):
@@ -194,7 +198,7 @@ def test_inside_the_runtime_the_top_is_resolved_without_nested_docker(tmp_path, 
 def test_an_unreachable_selected_container_is_unavailable_not_a_design_verdict(
         tmp_path, monkeypatch):
     _authored_project(tmp_path)
-    _runtime(monkeypatch, host_yosys=False, docker=True)
+    _runtime(monkeypatch, host_yosys=False, docker=True, mounts=[(tmp_path, str(tmp_path))])
     monkeypatch.setattr(flow_config.subprocess, "run", lambda argv, **kw: (
         subprocess.CompletedProcess(argv, 1, "", "Error response from daemon: No such container")))
     try:
@@ -208,7 +212,7 @@ def test_an_unreachable_selected_container_is_unavailable_not_a_design_verdict(
 def test_a_native_hierarchy_error_in_the_container_keeps_its_own_diagnostic(
         tmp_path, monkeypatch):
     _authored_project(tmp_path)
-    _runtime(monkeypatch, host_yosys=False, docker=True)
+    _runtime(monkeypatch, host_yosys=False, docker=True, mounts=[(tmp_path, str(tmp_path))])
     monkeypatch.setattr(flow_config.subprocess, "run", lambda argv, **kw: (
         subprocess.CompletedProcess(argv, 1, "", "ERROR: Module `\\missing' not found")))
     try:
@@ -217,3 +221,71 @@ def test_a_native_hierarchy_error_in_the_container_keeps_its_own_diagnostic(
         assert "could not resolve the RTL-authored top" in str(exc) and "missing" in str(exc)
     else:
         raise AssertionError("a failed hierarchy check must not yield a top")
+
+def test_authored_top_uses_measured_alias_for_rtl_include_and_cwd(tmp_path, monkeypatch):
+    source = _authored_project(tmp_path)
+    _runtime(monkeypatch, host_yosys=False, docker=True,
+             mounts=[(tmp_path, "/foss/designs")])
+    calls = []
+    def invoke(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, _HIERARCHY, "")
+    monkeypatch.setattr(flow_config.subprocess, "run", invoke)
+    assert flow_config.resolve_rtl_inputs(tmp_path).top == "unit"
+    command = calls[0]
+    alias = "/foss/designs/" + source.relative_to(tmp_path).as_posix()
+    assert alias in command[-1] and "-I" + str(Path(alias).parent) in command[-1]
+    assert command[command.index("-w", command.index("-u")) + 1] == str(Path(alias).parent)
+    assert str(tmp_path) not in command[-1]
+
+
+def test_authored_top_unmounted_does_not_run_yosys(tmp_path, monkeypatch):
+    _authored_project(tmp_path)
+    _runtime(monkeypatch, host_yosys=False, docker=True)
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Unmapped host RTL must not be dispatched")
+    monkeypatch.setattr(flow_config.subprocess, "run", unexpected)
+    try:
+        flow_config.resolve_rtl_inputs(tmp_path)
+    except FileNotFoundError as exc:
+        assert "no bind mount covers" in str(exc)
+    else:
+        raise AssertionError("unmapped RTL must not resolve")
+
+
+def test_lint_maps_typed_paths_and_diagnostic_file_to_host(tmp_path, monkeypatch):
+    source = _authored_project(tmp_path)
+    root = Path(frontend.__file__).parent
+    monkeypatch.setattr(flow_config, "resolve_rtl_inputs", lambda _, container: ([source], "unit", {}))
+    _runtime(monkeypatch, host_yosys=False, docker=True,
+             mounts=[(tmp_path, "/foss/designs"), (root, "/native/plugin")])
+    calls = []
+    alias = "/foss/designs/" + source.relative_to(tmp_path).as_posix()
+    def invoke(argv, **kwargs):
+        calls.append(argv)
+        warning = f"%Warning-LATCH: {alias}:1:2: Inferred latch\n"
+        return subprocess.CompletedProcess(argv, 0, warning if "verilator" in argv else "", "")
+    monkeypatch.setattr(frontend.subprocess, "run", invoke)
+    result = frontend.native_lint(tmp_path)
+    assert result.extras["metrics"]["blocking_lint_diagnostics"] == 1
+    verilator, hygiene, rom = calls
+    assert alias in verilator and "-I" + str(Path(alias).parent) in verilator
+    for command, script, output in (
+            (hygiene, "rtl_hygiene_lint.py", "rtl_hygiene.json"),
+            (rom, "rom_init_lint.py", "rom_init_lint.json")):
+        assert "/native/plugin/" + script in command and alias in command
+        assert command[-1] == "/foss/designs/reports/phase2/lint/" + output
+        assert command[command.index("-w", command.index("-u")) + 1] == "/foss/designs"
+
+
+def test_lint_unmapped_project_does_not_dispatch_tools(tmp_path, monkeypatch):
+    source = _authored_project(tmp_path)
+    monkeypatch.setattr(flow_config, "resolve_rtl_inputs", lambda _, container: ([source], "unit", {}))
+    _runtime(monkeypatch, host_yosys=False, docker=True)
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Unmapped host paths must not be dispatched")
+    monkeypatch.setattr(frontend.subprocess, "run", unexpected)
+    result = frontend.native_lint(tmp_path)
+    assert result.status == "NOT_MEASURED"
+    assert all(not row["ran"] for row in result.extras["native_steps"])
+    assert "no bind mount covers" in (tmp_path / "reports/phase2/lint/native-verilator.log").read_text()

@@ -184,17 +184,17 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
         support = [p for p in owner._pl.rtl_dir(project).rglob("*")
                    if p.is_file() and p.suffix.lower() in (".v", ".sv", ".vh", ".svh", ".h")]
         commands = [
-            ("verilator", ["verilator", "--lint-only", "--timing", "--Wall", "-Wno-fatal",
+            ("verilator", lambda path: ["verilator", "--lint-only", "--timing", "--Wall", "-Wno-fatal",
                            *["-Werror-" + name for name in lint_error_categories],
                            "--top-module", top,
                            *parameter_args(parameters, "verilator"),
-                           *["-I" + str(p) for p in sorted({p.parent for p in support})],
-                           *map(str, files)], output / "native-verilator.log"),
-            ("rtl_hygiene", [sys.executable, str(Path(__file__).with_name("rtl_hygiene_lint.py")),
-                             *map(str, files), "--top", top, "--severity", "ERROR",
-                             "--json", str(output / "rtl_hygiene.json")], output / "native-hygiene.log"),
-            ("rom_init", [sys.executable, str(Path(__file__).with_name("rom_init_lint.py")),
-                          *map(str, files), "--json", str(output / "rom_init_lint.json")],
+                           *["-I" + path(p) for p in sorted({p.parent for p in support})],
+                           *map(path, files)], output / "native-verilator.log"),
+            ("rtl_hygiene", lambda path: [sys.executable, path(Path(__file__).with_name("rtl_hygiene_lint.py")),
+                             *map(path, files), "--top", top, "--severity", "ERROR",
+                             "--json", path(output / "rtl_hygiene.json")], output / "native-hygiene.log"),
+            ("rom_init", lambda path: [sys.executable, path(Path(__file__).with_name("rom_init_lint.py")),
+                          *map(path, files), "--json", path(output / "rom_init_lint.json")],
                          output / "native-rom-init.log"),
         ]
         measured_paths = [*files, *support]
@@ -202,7 +202,18 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
             measured_inputs = bound_files(project, measured_paths)
         except (OSError, ValueError):
             measured_inputs = None
-        for name, command, log in commands:
+        if container:
+            from _designs_root import container_mounts, translate, host_spelling
+            mounts = container_mounts(container)
+
+            def runtime_path(path):
+                mapped = translate(path, mounts=mounts)
+                if not mapped.ok:
+                    raise FileNotFoundError(mapped.detail)
+                return mapped.path
+
+        for name, build_command, log in commands:
+            command = build_command(str)
             # A structured result from an older tool invocation is not output
             # of this one, even when the child fails to create a replacement.
             if name != "verilator":
@@ -212,13 +223,14 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
                              "status": "NOT_MEASURED", "tool_seconds": 0.0})
                 continue
             beginning = time.monotonic()
-            if container:
-                from _container_exec import docker_exec_argv
-                if command[0] == sys.executable:
-                    command[0] = "python3"
-                command = docker_exec_argv(container, *command,
-                    opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", str(project)))
             try:
+                if container:
+                    from _container_exec import docker_exec_argv
+                    command = build_command(runtime_path)
+                    if command[0] == sys.executable:
+                        command[0] = "python3"
+                    command = docker_exec_argv(container, *command,
+                        opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", runtime_path(project)))
                 result = subprocess.run(command, cwd=project, capture_output=True, text=True, check=False)
             except OSError as exc:
                 if not container:
@@ -244,6 +256,12 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
                 code = result.returncode
                 parsed = lint.parse_transcript(text, calibrate=False)
                 diagnostics = parsed["diagnostics"]
+                if container:
+                    for row in diagnostics:
+                        if row["file"] and Path(row["file"]).is_absolute():
+                            host = host_spelling(row["file"], mounts=mounts)
+                            if host.ok:
+                                row["file"] = host.path
                 if lint_error_categories and any(
                         row["severity"] == "ERROR" and not row.get("file")
                         and row["message"].startswith("Unknown warning specified:")

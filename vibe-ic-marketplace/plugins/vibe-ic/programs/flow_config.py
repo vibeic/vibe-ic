@@ -297,25 +297,37 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None) -> str:
                 or os.environ.get("EDA_CONTAINER", "")).strip()
     in_container = bool(selected) and shutil.which("yosys") is None \
         and not no_container_route()
+    def runtime_path(path):
+        return str(path)
+
+    if in_container:
+        from _designs_root import container_mounts, translate
+        mounts = container_mounts(selected)
+        def runtime_path(path):
+            mapped = translate(path, mounts=mounts)
+            if not mapped.ok:
+                raise FileNotFoundError("Native Yosys top resolution is unavailable in the "
+                                        f"selected container {selected}: {mapped.detail}")
+            return mapped.path
     with tempfile.TemporaryDirectory(prefix="flow-authored-top-",
                                      dir=os.environ.get("TMPDIR") or None) as raw:
         output = Path(raw) / "hierarchy.json"
         reads = []
         for path in rtl:
-            include = " ".join("-I" + shlex.quote(str(parent)) for parent in
+            include = " ".join("-I" + shlex.quote(runtime_path(parent)) for parent in
                                {path.parent, *(p.parent for p in rtl)})
-            reads.append("read_verilog -sv " + include + " " + shlex.quote(str(path)))
+            reads.append("read_verilog -sv " + include + " " + shlex.quote(runtime_path(path)))
         # Only the hierarchy is read here. `proc` can stop on an RTL defect, such as a latch
         # in always_comb, before the root has a name; lint and synthesis report that defect.
         analysis = [*reads, "hierarchy -check", "delete =*/p:*"]
         if in_container:
-            # The container reads the RTL at the paths native lint already
-            # hands it; the hierarchy comes back on stdout, so no scratch
-            # path has to exist on both sides.
+            # RTL and include paths use the measured container namespace.
+            # The hierarchy comes back on stdout, so no scratch output path
+            # has to exist on both sides.
             command = docker_exec_argv(
                 selected, "yosys", "-Q", "-T", "-q", "-p",
                 "; ".join([*analysis, "write_json /dev/stdout"]),
-                opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", str(rtl[0].parent)))
+                opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", runtime_path(rtl[0].parent)))
         else:
             command = ["yosys", "-Q", "-T", "-p",
                        "; ".join([*analysis, "write_json " + shlex.quote(str(output))])]
