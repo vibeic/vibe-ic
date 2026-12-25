@@ -124,13 +124,22 @@ def _cocotb_activity(files, bench, top, directory, commands):
     files = list(map(Path, files))
     simulator = "icarus" if shutil.which("iverilog") and shutil.which("vvp") else "verilator"
     run = directory / simulator
-    comparison_report = sim_activity_dump.new_comparison_report(directory)
-    completed = cocotb_run(run, bench, files, top, commands, simulator,
-                           sorted({Path(f).parent for f in files}), waves=True,
-                           comparison_report=comparison_report, full_suite=True)
+    activity = {"status": "NOT_MEASURED", "tb": str(bench), "dut_module": top}
+    import _sim_inout_harness as inout
+    try:
+        harness_requested = inout.requested(bench)
+        if harness_requested and simulator != "icarus":
+            raise ValueError("Explicit tri-net activity requires the four-state Icarus simulator")
+        comparison_report = sim_activity_dump.new_comparison_report(directory)
+        completed = cocotb_run(run, bench, files, top, commands, simulator,
+                               sorted({Path(f).parent for f in files}), waves=True,
+                               comparison_report=comparison_report, full_suite=True)
+    except (OSError, ValueError) as exc:
+        activity["reason"] = str(exc)
+        sim_activity_dump.write_json(directory / sim_activity_dump.MANIFEST, activity)
+        return activity
     junit = run / "results.xml"
     summary = parse_junit(junit)
-    activity = {"status": "NOT_MEASURED", "tb": str(bench), "dut_module": top}
     if completed is None:
         activity["reason"] = "The native cocotb executable is unavailable."
     elif completed.returncode or summary and (summary["failures"] or summary["errors"]):
@@ -159,7 +168,9 @@ def _cocotb_activity(files, bench, top, directory, commands):
         for trace in [*sorted(run.rglob("*.vcd")), *sorted(run.rglob("*.fst"))]:
             scopes = sim_activity_dump.vcd_scopes(trace)
             matching = [s for s in scopes if s.split("/")[-1] == top]
-            if not matching and simulator == "verilator" and "TOP" in scopes:
+            if harness_requested:
+                matching = [s for s in matching if s == f"{inout.TOP}/{top}"]
+            if not harness_requested and not matching and simulator == "verilator" and "TOP" in scopes:
                 matching = ["TOP"]
             if matching:
                 scope = min(matching, key=lambda s: s.count("/"))

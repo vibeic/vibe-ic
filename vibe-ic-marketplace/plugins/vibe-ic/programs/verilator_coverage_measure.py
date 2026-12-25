@@ -408,26 +408,83 @@ def verilate_professional_tb_and_run(
     # Paths in the generated file are relative to the consumer cwd so the same
     # file works under host and container bind-mount spellings.
     import os  # noqa: PLC0415
+    import _sim_inout_harness as inout
+    simulation_top = plan["top"]
+    harness_requested = inout.requested(tb)
+    compile_sources = list(rtl_files)
+    if harness_requested:
+        from flow_config import design_parameters
+        project = _cov_project_root({"rtl_sources": [str(tb)]})
+        if project is None:
+            raise SystemExit("Canonical project is required for the inout harness parameter binding")
+        def native_interface(argv, cwd):
+            rc, out, err = exec_fn(argv, str(cwd))
+            (run_dir / "inout_native_interface.log").write_text((out or "") + (err or ""))
+            return rc
+        try:
+            declared_rtl = inout.source_hashes(rtl_files)
+            model_hash = inout.file_hash(tb)
+            wrapper = inout.prepare(run_dir, rtl_files, plan["top"],
+                                    design_parameters(project, top=plan["top"]), native_interface)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from exc
+        compile_sources.append(str(wrapper))
+        simulation_top = inout.TOP
     rel = lambda p: os.path.relpath(str(p), str(run_dir))
-    sources = " \\\n\t".join(rel(p) for p in rtl_files)
+    sources = " \\\n\t".join(rel(p) for p in compile_sources)
     flags = " ".join(COVERAGE_INSTRUMENTATION_FLAGS)
-    includes = " ".join(dict.fromkeys(rel(Path(p).parent) for p in rtl_files))
+    includes = " ".join(dict.fromkeys(rel(Path(p).parent) for p in compile_sources))
     makefile = run_dir / "coverage_cocotb.mk"
+    sim_build = run_dir / "coverage_build" if harness_requested else build / "obj_dir"
     makefile.write_text(
         "SIM = verilator\nTOPLEVEL_LANG = verilog\n"
         f"VERILOG_SOURCES = $(abspath {sources})\n"
-        f"TOPLEVEL = {plan['top']}\nMODULE = {tb.stem}\n"
+        f"TOPLEVEL = {simulation_top}\nMODULE = {tb.stem}\n"
         f"VERILOG_INCLUDE_DIRS = $(abspath {includes})\n"
         f"COMPILE_ARGS += --timing {flags} -Wno-fatal -Wno-lint\n"
-        f"SIM_BUILD = {rel(build / 'obj_dir')}\n"
+        f"SIM_BUILD = {rel(sim_build)}\n"
         f"CUSTOM_COMPILE_DEPS += {makefile.name}\n"
         "COCOTB_RESULTS_FILE = coverage_results.xml\n"
-        f"export PYTHONPATH := $(abspath {rel(tb.parent)}):$(PYTHONPATH)\n"
+        f"export PYTHONPATH := "
+        + ("$(PWD):" if harness_requested else "")
+        + f"$(abspath {rel(tb.parent)}):$(PYTHONPATH)\n"
         "include $(shell cocotb-config --makefiles)/Makefile.sim\n")
     # Only the new attempt's files can satisfy this measurement.
     junit = run_dir / "coverage_results.xml"
     dat = run_dir / "coverage.dat"
-    command = ["make", "-f", str(makefile), f"-j{max(1, build_jobs)}"]
+    full_suite = ["COCOTB_TEST_FILTER=", "COCOTB_TESTCASE=", "TESTCASE="] if harness_requested else []
+    if harness_requested:
+        # The independent four-state proof uses the exact same wrapper,
+        # original source closure and model, not a previous simulation receipt.
+        functional_make = run_dir / "functional_cocotb.mk"
+        functional_make.write_text(makefile.read_text()
+            .replace("SIM = verilator", "SIM = icarus", 1)
+            .replace(f"COMPILE_ARGS += --timing {flags} -Wno-fatal -Wno-lint\n",
+                     "COMPILE_ARGS += -Mall=functional_rtl_dependencies.txt\n", 1)
+            .replace(f"SIM_BUILD = {rel(sim_build)}", "SIM_BUILD = functional_build", 1)
+            .replace(makefile.name, functional_make.name)
+            .replace("coverage_results.xml", "functional_results.xml", 1))
+        irc, iout, ierr = exec_fn(["make", "-f", str(functional_make),
+                                  f"-j{max(1, build_jobs)}", *full_suite], str(run_dir))
+        (run_dir / "functional_cocotb.log").write_text((iout or "") + "\n" + (ierr or ""))
+        if irc != 0 or not (run_dir / "functional_build/sim.vvp").is_file():
+            raise SystemExit("PROFESSIONAL_COVERAGE_FOUR_STATE_RUN_REFUSED")
+        try:
+            if inout.source_hashes(declared_rtl) != declared_rtl:
+                raise ValueError("Original selected RTL changed during four-state simulation")
+            functional_dependencies = inout.dependency_hashes(
+                run_dir, declared_rtl, project, inout.icarus_dependencies(run_dir))
+            functional_artifacts = inout.execution_artifacts(run_dir, functional_only=True)
+            from _sim_results_bridge import parse_junit as _parse_four_state
+            fs = _parse_four_state(run_dir / "functional_results.xml", testcase_classname=tb.stem)
+            if (not fs or fs["tests"] <= 0 or any(fs[k] for k in ("failures", "errors", "skipped"))
+                    or "Running on Icarus Verilog version " not in (run_dir / "functional_cocotb.log").read_text()
+                    or inout.file_hash(tb) != model_hash
+                    or any(inout.file_hash(Path(p)) != digest for p, digest in audit["python_source_sha256"].items())):
+                raise ValueError("Independent four-state functional model/receipt is missing, changed or failed")
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"PROFESSIONAL_COVERAGE_FOUR_STATE_SOURCE_REFUSED: {exc}") from exc
+    command = ["make", "-f", str(makefile), f"-j{max(1, build_jobs)}", *full_suite]
     rc, out, err = exec_fn(command, str(run_dir))
     (run_dir / "coverage_cocotb.log").write_text((out or "") + "\n" + (err or ""))
     import _sim_results_bridge as _srb  # noqa: PLC0415
@@ -448,9 +505,26 @@ def verilate_professional_tb_and_run(
             or summary["errors"] or summary["skipped"]):
         raise SystemExit(f"PROFESSIONAL_COVERAGE_SIMULATION_REFUSED: {tb}: "
                          f"rc={rc}, instrumented_junit={summary}")
+    if harness_requested:
+        functional_junit = run_dir / "functional_results.xml"
+        if not inout.same_passing_suite(functional_junit, junit, tb.stem):
+            raise SystemExit("PROFESSIONAL_COVERAGE_FOUR_STATE_SUITE_REFUSED")
     if not dat.is_file():
         raise SystemExit(f"PROFESSIONAL_COVERAGE_DAT_ABSENT: {tb}")
-    activity = _professional_input_activity(dat, plan["top"], audit["driven"])
+    if harness_requested:
+        try:
+            if (inout.file_hash(tb) != model_hash
+                    or any(inout.file_hash(Path(p)) != digest for p, digest in audit["python_source_sha256"].items())):
+                raise ValueError("Reference model changed during paired execution")
+            execution["inout_execution"] = inout.bind_execution(
+                run_dir, tb, plan["top"], project, declared_rtl, functional_dependencies,
+                functional_artifacts, irc, rc)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise SystemExit(f"PROFESSIONAL_COVERAGE_PAIRED_EVIDENCE_REFUSED: {exc}") from exc
+        execution_path.write_text(json.dumps(execution, indent=2) + "\n")
+    activity = (_professional_input_activity(dat, plan["top"], audit["driven"], harness=True,
+                    rtl_sources=execution["inout_execution"]["rtl_dependencies_sha256"])
+                if harness_requested else _professional_input_activity(dat, plan["top"], audit["driven"]))
     if audit["decidable"] and not activity:
         raise SystemExit(f"PROFESSIONAL_COVERAGE_INPUT_ACTIVITY_UNOBSERVED: {tb}")
     import hashlib  # noqa: PLC0415
@@ -463,8 +537,104 @@ def verilate_professional_tb_and_run(
     return str(dat)
 
 
+def _harness_input_activity(dat: Path, top: str, inputs: Sequence[str], *, rtl_sources=None) -> Dict[str, int]:
+    """Observe external drive contribution and original DUT pad activity.
+
+    Native zero/one-drive indicator toggles prove what the external driver
+    actually supplies; masked data changes do not count. For an inout, retain
+    independently observed binary movement of the corresponding DUT lane.
+    Report **external contribution indicator** toggles, not a causal claim
+    that the host caused particular resolved-pad transitions. Wrapper points
+    never enter the original silicon coverage denominator.
+    """
+    from _sim_inout_harness import TOP, SOURCE, file_hash, native_aliases
+    try:
+        native_interface = dat.parent / "inout_native_interface.json"
+        report = json.loads(native_interface.read_text())
+        if rtl_sources is None:
+            receipt = json.loads((dat.parent / "coverage_cocotb_execution.json").read_text())
+            bound = receipt["inout_execution"]
+            if file_hash(native_interface) != bound["artifacts_sha256"]["inout_native_interface.json"]:
+                return {}
+            rtl_sources = bound["rtl_dependencies_sha256"].keys()
+        sources = {Path(p).resolve() for p in rtl_sources}
+        wrapper = (dat.parent / SOURCE).resolve()
+        sources.discard(wrapper)
+        ports = report["modules"][top]["ports"]
+        port_ranges = {}
+        for name, row in ports.items():
+            bits, offset = row["bits"], row.get("offset", 0)
+            if (not isinstance(bits, list) or not bits or type(offset) is not int
+                    or row["direction"] not in ("input", "output", "inout")):
+                return {}
+            port_ranges[name] = (len(bits), offset)
+        inouts = {name for name, row in ports.items() if row["direction"] == "inout"}
+        controls = {name + suffix: name for name in inouts
+                    for suffix in ("__driving_zero", "__driving_one")}
+        all_names = set(ports) | {name + suffix for name in inouts for suffix in
+                                  ("__drive_en", "__drive_data", "__is_z", "__bus",
+                                   "__driving_zero", "__driving_one")}
+        aliases = native_aliases(all_names)
+        top_aliases = native_aliases((top, TOP))
+        expected_top = [a for a, name in top_aliases.items() if name == top]
+        child_scopes = {(f"v_toggle/{page}", h) for page in expected_top for a in expected_top
+                        for h in (f"{TOP}.{a}", f"TOP.{TOP}.{a}")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    host_hits, dut_hits, seen = {}, {}, set()
+    for raw in dat.read_text(errors="replace").splitlines():
+        record = COVERAGE_LINE_RE.match(raw)
+        if not record:
+            continue
+        fields = dict(pair.split("\x02", 1) for pair in record[1].split("\x01") if "\x02" in pair)
+        if fields.get("t") != "toggle":
+            continue
+        transition = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_$]*)(?:\[(-?\d+)\])?:(0->1|1->0)",
+                                  fields.get("o", ""))
+        if not transition:
+            continue
+        name = aliases.get(transition[1])
+        if name not in ports and name not in controls:
+            continue
+        port = controls.get(name, name)
+        width, offset = port_ranges[port]
+        lane = int(transition[2]) if transition[2] is not None else (offset if width == 1 else None)
+        if lane is None or not offset <= lane < offset + width:
+            continue
+        scope = (fields.get("page"), fields.get("h"))
+        native_source = Path(fields.get("f", ""))
+        native_source = (dat.parent / native_source).resolve()
+        count = int(record[2])
+        if name in controls and scope in {(f"v_toggle/{TOP}", TOP), (f"v_toggle/{TOP}", f"TOP.{TOP}")}:
+            if native_source != wrapper:
+                return {}
+            target, key = host_hits, (port, lane)
+            identity = ("host", name, lane, transition[3])
+        elif (scope in child_scopes and name in inputs and name in ports
+              and ports[name]["direction"] in ("input", "inout")):
+            if native_source not in sources:
+                return {}
+            target, key = dut_hits, (name, lane)
+            identity = ("dut", name, lane, transition[3])
+        else:
+            continue
+        # Do not sum duplicate logical scope records or pathname aliases.
+        if identity in seen:
+            return {}
+        seen.add(identity)
+        target[key] = target.get(key, 0) + count
+    credited = {}
+    for (name, lane), count in dut_hits.items():
+        if count <= 0:
+            continue
+        observed = host_hits.get((name, lane), 0) if name in inouts else count
+        if observed > 0:
+            credited[name] = credited.get(name, 0) + observed
+    return credited
+
+
 def _professional_input_activity(dat: Path, top: str,
-                                 inputs: Sequence[str]) -> Dict[str, int]:
+                                 inputs: Sequence[str], *, harness=False, rtl_sources=None) -> Dict[str, int]:
     """Actual top-input transitions from this tool-generated v5 coverage data.
 
     AST assignment is only a dispatch contract. Here the tool must also have
@@ -472,6 +642,8 @@ def _professional_input_activity(dat: Path, top: str,
     unreachable assignment cannot satisfy that observation. No denominator is
     changed: the original data continues to feed all existing coverage metrics.
     """
+    if harness:
+        return _harness_input_activity(dat, top, inputs, rtl_sources=rtl_sources)
     hits = {}
     for raw in dat.read_text(errors="replace").splitlines():
         match = COVERAGE_LINE_RE.match(raw)
@@ -488,7 +660,7 @@ def _professional_input_activity(dat: Path, top: str,
     return hits
 
 
-def _check_professional_execution(tb: Path, dat: Path) -> Optional[str]:
+def _check_professional_execution(tb: Path, dat: Path, *, rtl_sources=None) -> Optional[str]:
     """Consume the instrumented bundle's own JUnit and top-input observations."""
     import hashlib  # noqa: PLC0415
     import _sim_results_bridge as _srb  # noqa: PLC0415
@@ -504,10 +676,41 @@ def _check_professional_execution(tb: Path, dat: Path) -> Optional[str]:
                 or summary["failures"] or summary["errors"] or summary["skipped"]
                 or summary != record.get("test_denominator")):
             return "instrumented Python source/JUnit is missing, changed, failed, skipped or zero-test"
-        activity = _professional_input_activity(dat, plan["top"], audit["driven"])
+        import _sim_inout_harness as inout
+        harness_requested = inout.requested(tb)
+        if harness_requested:
+            if (dat.resolve(strict=True) != dat.absolute() or tb.resolve(strict=True) != tb.absolute()
+                    or record.get("top") != plan["top"]
+                    or record.get("reference_model_tier") != plan["reference_model_tier"]
+                    or record.get("measurement_status") != "MEASURED" or record.get("exit_code") != 0
+                    or record.get("coverage_dat") != str(dat)
+                    or record.get("instrumented_junit") != str(dat.parent / "coverage_results.xml")
+                    or record.get("instrumentation_flags") != list(COVERAGE_INSTRUMENTATION_FLAGS)):
+                return "paired inout coverage execution is absent, failed or not measured"
+            project = _cov_project_root({"rtl_sources": [str(tb)]})
+            if project is None:
+                return "canonical project required to verify paired source closure"
+            if rtl_sources is None:
+                rtl_sources, _ = discover_measure_testbenches(project)
+            declared = inout.source_hashes(rtl_sources)
+            saved = record.get("inout_execution")
+            if (not isinstance(saved, dict) or not declared
+                    or saved.get("declared_rtl_sha256") != declared
+                    or list(saved["declared_rtl_sha256"]) != list(declared)):
+                return "paired inout source closure/order missing or changed"
+            # Recompute exactly the existing execution's native source and
+            # artifact binding. A passing interchangeable JUnit is insufficient.
+            bound = inout.bind_execution(dat.parent, tb, plan["top"], project, declared,
+                saved.get("rtl_dependencies_sha256"), inout.functional_snapshot(saved.get("artifacts_sha256", {})),
+                saved.get("functional_exit_code"), record.get("exit_code"))
+            if saved != bound:
+                return "paired inout native execution artifacts changed"
+        activity = (_professional_input_activity(dat, plan["top"], audit["driven"], harness=True,
+                    rtl_sources=bound["rtl_dependencies_sha256"])
+                    if harness_requested else _professional_input_activity(dat, plan["top"], audit["driven"]))
         if audit["decidable"] and (not activity or activity != record.get("observed_functional_input_toggles")):
             return "tool data recorded no matching top-level functional-input movement"
-    except (SystemExit, OSError, ValueError, TypeError) as exc:
+    except (SystemExit, OSError, ValueError, TypeError, KeyError) as exc:
         return str(exc)
     return None
 
@@ -2334,7 +2537,10 @@ def _professional_python_audit(tb: Path) -> Dict[str, Any]:
            "stimulus_language": "cocotb-python"}
     try:
         plan = _professional_bundle(tb)
-        tree = ast.parse(tb.read_text())
+        text = tb.read_text()
+        tree = ast.parse(text)
+        import _sim_inout_harness as inout
+        harness_requested = inout.opted_in(text)
         import hashlib  # noqa: PLC0415
         out["python_source_sha256"] = {
             str(tb): hashlib.sha256(tb.read_bytes()).hexdigest()}
@@ -2378,12 +2584,27 @@ def _professional_python_audit(tb: Path) -> Dict[str, Any]:
         return None
 
     inputs = {p["name"] for p in ports if p.get("dir") == "input"}
+    inouts = {p["name"] for p in ports if str(p.get("raw", {}).get("dir")
+             or p.get("raw", {}).get("direction") or p.get("raw", {}).get("mode")).lower() == "inout"} if harness_requested else set()
+    inputs |= inouts
+    drive_helpers = {alias.asname or alias.name for node in tree.body
+                     if isinstance(node, ast.ImportFrom) and node.module == "_inout_observation"
+                     for alias in node.names if alias.name == "drive"} if harness_requested else set()
     infrastructure = {cr.get("clk"), cr.get("rst")}
     data_inputs = inputs - infrastructure
     values = {name: set() for name in data_inputs}
     dynamic = set()
     reads = set()
     for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in drive_helpers and len(node.args) == 4
+                and isinstance(node.args[0], ast.Name) and node.args[0].id in roots
+                and isinstance(node.args[1], ast.Constant) and node.args[1].value in inouts):
+            name = node.args[1].value
+            try:
+                values[name].add(repr((ast.literal_eval(node.args[2]), ast.literal_eval(node.args[3]))))
+            except (ValueError, TypeError):
+                dynamic.add(name)
         if isinstance(node, ast.Attribute) and node.attr == "value" and isinstance(node.ctx, ast.Load):
             name = signal(node.value)
             if name:
@@ -2395,6 +2616,11 @@ def _professional_python_audit(tb: Path) -> Dict[str, Any]:
             if not isinstance(target, ast.Attribute) or target.attr != "value":
                 continue
             name = signal(target.value)
+            if harness_requested and name:
+                for suffix in ("__drive_en", "__drive_data"):
+                    if name.endswith(suffix) and name.removesuffix(suffix) in inouts:
+                        name = name.removesuffix(suffix)
+                        break
             if name in inputs & infrastructure:
                 out["clock_reset"].append(name)
             if name not in data_inputs:
@@ -2629,7 +2855,12 @@ def cmd_check(args: argparse.Namespace) -> int:
                 continue
             _one_dat = ((data.get("per_testbench") or {}).get(_one_tb) or {}).get(
                 "coverage_dat", data.get("coverage_dat"))
-            _refusal = _check_professional_execution(Path(_one_tb), Path(_one_dat or ""))
+            from _sim_inout_harness import requested as _harness_requested
+            try:
+                _opts = ({"rtl_sources": data.get("rtl_sources")} if _harness_requested(Path(_one_tb)) else {})
+                _refusal = _check_professional_execution(Path(_one_tb), Path(_one_dat or ""), **_opts)
+            except (OSError, ValueError) as exc:
+                _refusal = str(exc)
             if _refusal:
                 print(f"[check] PROFESSIONAL_COVERAGE_EVIDENCE_REFUSED: {_one_tb}: {_refusal}")
                 return 1

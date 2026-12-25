@@ -80,6 +80,39 @@ It **combines open-source** frameworks rather than re-inventing them: **cocotb**
   `tests>0, passed>0, failures==0, errors==0`. The marker never credits a case
   on its own.
 
+  **Bidirectional, four-state top-level ports in the RTL reference.** If the
+  interface requires actual high-impedance observations or external drive/release,
+  explicitly opt in at module scope in the persistent expert model:
+  ```python
+  VIBEIC_INOUT_HARNESS = True
+  from _inout_observation import drive, observe
+  # drive(dut, port_name, enable_mask, data)
+  # await the protocol's settled observation phase
+  # observe(dut, port_name, expected_z_mask, expected_binary_data)
+  ```
+  The producer elaborates the native interface and generates an external,
+  simulation-only tri-net wrapper. Normal ports retain their names; the
+  bidirectional port is now a read-only resolved sample with separate
+  `<port>__drive_en`, `<port>__drive_data`, and `<port>__is_z` controls.
+  Release is an actual disabled external HDL driver, not assigning binary zero
+  or treating a Verilator VPI read as four-state. Use the helper to compare the
+  expected Z mask and every driven binary bit on both backends; Icarus also
+  directly checks actual native Z and rejects X where a binary bit is expected.
+  Exercise opposing values at ownership boundaries to expose contention;
+  equal-value simultaneous drivers cannot be distinguished from the resolved
+  wire alone. Do not remove or weaken existing binary or protocol assertions.
+  Complete passing Icarus and Verilator suites plus original-DUT coverage are
+  required; there is no Verilator-only substitute. Standalone coverage retains
+  each native run's distinct build, log, JUnit, actual source dependency closure
+  and output artifacts. For inout stimulus, native active external zero/one
+  drive indicator movement is measured separately from the original resolved
+  DUT pin's binary movement on that lane; disabled drive-data changes are inert.
+  These are independent observations, not proof that a particular host transition
+  caused a particular DUT pin transition. Wrapper activity is not silicon coverage.
+  The separate SDF gate-level
+  shim does not yet support this opt-in RTL interface: retain an independently
+  valid timing-oriented bench where that consumer is required.
+
   In a benchmark run, an AI backup task whose evidence window reaches Step 4
   names this path in `reference_model_handoff`. Fill it before `--resume` so the
   first re-gate measures it. A model filled or replaced later is measured by the
