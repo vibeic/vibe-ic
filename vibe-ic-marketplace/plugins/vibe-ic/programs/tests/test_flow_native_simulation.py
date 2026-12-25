@@ -994,3 +994,151 @@ def test_container_cpus_is_the_affinity_capped_by_the_cgroup_quota(monkeypatch, 
     assert adapters.container_cpus() == 1
     # Side-by-side single-threaded processes use the whole grant, not the tool-thread budget.
     assert adapters.container_cpus(thread_budget=False) == expected
+
+
+def test_changed_top_regenerates_the_managed_professional_bench(tmp_path):
+    """The actual Step21 consumer must not reuse a generated prior-top smoke."""
+    if not all(shutil.which(name) for name in
+               ("iverilog", "verilator", "verilator_coverage", "cocotb-config", "yosys")):
+        pytest.skip("Native simulation and hierarchy tools are required")
+    import flow_native_adapters as adapters
+    rtl_dir = tmp_path / "phase2/stage1/rtl"
+    rtl_dir.mkdir(parents=True)
+    old = rtl_dir / "leaf.v"
+    old.write_text("module leaf(input a, output z); assign z=~a; endmodule\n")
+    spec = tmp_path / "phase1/generated_docs"
+    spec.mkdir(parents=True)
+    # No declared top: the production resolver must infer the root.
+    request = {"adapter": "simulation"}
+    first = execute(tmp_path, tmp_path / "first", request, {})
+    old_dir = tmp_path / "phase2/stage1/sim_professional/leaf"
+    old_bench = old_dir / "tb_leaf.py"
+    old_plan = old_dir / "verification_plan.json"
+    assert first["ran"] is False and "expert_reference_tb.py" in first["detail"]
+    assert old_bench.is_file() and old_plan.is_file()
+    original = {path: path.read_bytes() for path in old_dir.iterdir() if path.is_file()}
+
+    # A real new root retains the old helper, which must remain an RTL child.
+    wrapper = rtl_dir / "root.v"
+    wrapper.write_text("module root(input a, output z); leaf u(a,z); endmodule\n")
+    current = execute(tmp_path, tmp_path / "second", request, {})
+    current_dir = tmp_path / "phase2/stage1/sim_professional/root"
+    current_interface = tmp_path / "reports/phase2/professional_interface/interface.json"
+    modules = json.loads(current_interface.read_text())["modules"]
+    assert int(modules["root"]["attributes"]["top"], 2) == 1
+    current_hook = current_dir / "expert_reference_tb.py"
+    assert not current["ran"] and str(current_hook) in current["detail"], current
+    assert str(old_bench) in current["detail"]
+    assert "retained on disk" in current["detail"]
+    assert all(path.read_bytes() == data for path, data in original.items())
+
+    # Deliberately selecting the old top and generated bench still reaches
+    # its own normal reference handoff, not the automatic stale exclusion.
+    explicit = execute(tmp_path, tmp_path / "explicit_old", {
+        "adapter": "simulation", "top": "leaf", "rtl": [str(old), str(wrapper)],
+        "testbenches": [str(old_bench)]}, {})
+    assert not explicit["ran"] and str(old_dir / "expert_reference_tb.py") in explicit["detail"], explicit
+    assert "retained on disk" not in explicit["detail"]
+    assert old_bench.read_bytes() == original[old_bench]
+    assert old_plan.read_bytes() == original[old_plan]
+    # Explicit prior-top regeneration may legitimately update its Makefile's
+    # RTL closure; snapshot that intentional generation before automatic replay.
+    original = {path: path.read_bytes() for path in old_dir.iterdir() if path.is_file()}
+
+    expert = ("import cocotb\nfrom cocotb.triggers import Timer\n"
+              "@cocotb.test()\nasync def check(dut):\n"
+              "    for a in (0, 1):\n"
+              "        dut.a.value = a\n        await Timer(1, unit='ns')\n"
+              "        assert int(dut.z.value) == (1-a)\n"
+              "    print('PROFESSIONAL_TB PASS')\n")
+    current_hook.write_text(expert)
+    # Keep genuine authored benches including a user-named test in the old
+    # directory. Only the producer's exact old-top output is stale.
+    authored = old_dir / "tb_additional_user.py"
+    authored.write_text(expert)
+    result = execute(tmp_path, tmp_path / "third", request, {})
+    assert result["metrics"]["assertion_failures"] == 0, result
+    assert [s["status"] for s in result["native_steps"] if ".Functional" in s["name"]] == ["PASS", "PASS"]
+    assert str(old_bench) in result["detail"]
+    assert authored.read_text() == expert
+    assert all(path.read_bytes() == data for path, data in original.items())
+    modules = json.loads(current_interface.read_text())["modules"]
+    assert int(modules["root"]["attributes"]["top"], 2) == 1
+    assert adapters.testbenches(tmp_path, {"testbenches": [str(old_bench)]}) == [old_bench]
+
+
+def test_prior_smoke_exclusion_requires_exact_current_producer_bytes(tmp_path):
+    from flow_native_adapters import _obsolete_professional_bench
+    from professional_tb_gen import generate
+    if not shutil.which("yosys"):
+        pytest.skip("Native hierarchy tool is required")
+    rtl_dir = tmp_path / "phase2/stage1/rtl"
+    rtl_dir.mkdir(parents=True)
+    leaf = rtl_dir / "leaf.v"
+    root = rtl_dir / "root.v"
+    leaf.write_text("module leaf(input a, output z); assign z=~a; endmodule\n")
+    generated = generate(tmp_path, rtl=[leaf], top="leaf")
+    out = Path(generated["out_dir"])
+    bench = out / "tb_leaf.py"
+    plan = out / "verification_plan.json"
+    before = bench.read_bytes()
+    plan_before = plan.read_bytes()
+    leaf_before = leaf.read_bytes()
+    report_dir = tmp_path / "reports/phase2/professional_interface"
+    report_before = {path: path.read_bytes() for path in report_dir.iterdir()}
+    root.write_text("module root(input a, output z); leaf u(a,z); endmodule\n")
+    files = [leaf, root]
+    assert _obsolete_professional_bench(tmp_path, bench, "root", files)
+    assert not _obsolete_professional_bench(tmp_path, bench, "leaf", files)
+    assert not _obsolete_professional_bench(tmp_path, bench, None, files)
+    for addition in (b"\nassert False, 'edited user assertion'\n",
+                     b"\nthis is invalid Python syntax !\n"):
+        bench.write_bytes(before + addition)
+        assert not _obsolete_professional_bench(tmp_path, bench, "root", files)
+    bench.write_bytes(before)
+    for malformed in (b"not json", b"[]", b'{"top":"leaf"}',
+                      b'{"top":"leaf","dut_kind":"generic","reference_model_tier":"hook_unfilled"}'):
+        plan.write_bytes(malformed)
+        assert not _obsolete_professional_bench(tmp_path, bench, "root", files)
+    plan.write_bytes(plan_before)
+    expert = out / "expert_reference_tb.py"
+    expert.write_text("# distinguish authored pending reference from generated smoke")
+    assert not _obsolete_professional_bench(tmp_path, bench, "root", files)
+    expert.unlink()
+    leaf.write_text("module leaf(input a, input b, output z); assign z=a^b; endmodule\n")
+    assert not _obsolete_professional_bench(tmp_path, bench, "root", files)
+    assert not _obsolete_professional_bench(tmp_path, bench, "root", [root])
+    leaf.write_bytes(leaf_before)
+    assert _obsolete_professional_bench(tmp_path, bench, "root", files)
+    assert bench.read_bytes() == before and plan.read_bytes() == plan_before
+    assert set(report_dir.iterdir()) == set(report_before)
+    assert all(path.read_bytes() == data for path, data in report_before.items())
+
+
+def test_modified_old_generated_bench_remains_in_native_population(tmp_path):
+    if not all(shutil.which(name) for name in ("iverilog", "verilator",
+                                              "verilator_coverage", "cocotb-config", "yosys")):
+        pytest.skip("Native simulation and hierarchy tools are required")
+    from professional_tb_gen import generate
+    rtl_dir = tmp_path / "phase2/stage1/rtl"
+    rtl_dir.mkdir(parents=True)
+    leaf = rtl_dir / "leaf.v"
+    leaf.write_text("module leaf(input a, output z); assign z=~a; endmodule\n")
+    prior = Path(generate(tmp_path, rtl=[leaf], top="leaf")["out_dir"]) / "tb_leaf.py"
+    # Preserve the generated header and all previous text. A real appended
+    # user assertion must remain selected rather than being recognized as
+    # the original unfilled smoke and silently omitted.
+    with prior.open("a") as stream:
+        stream.write("\n@cocotb.test()\nasync def explicit_user_check(dut):\n"
+                     "    dut.a.value = 0\n    await Timer(1, unit='ns')\n"
+                     "    assert int(dut.z.value) == 0, 'deliberately failing user check'\n")
+    old_bytes = prior.read_bytes()
+    root = rtl_dir / "root.v"
+    root.write_text("module root(input a, output z); leaf u(a,z); endmodule\n")
+    result = execute(tmp_path, tmp_path / "output", {"adapter": "simulation"}, {})
+    assert result["ran"] and "retained on disk" not in result["detail"]
+    assert prior.read_bytes() == old_bytes
+    xmls = [Path(path) for path in result["reports"] if Path(path).name == "results.xml"]
+    import xml.etree.ElementTree as ET
+    assert any(case.get("name") == "explicit_user_check" and case.find("failure") is not None
+               for xml in xmls for case in ET.parse(xml).iter("testcase")), result
