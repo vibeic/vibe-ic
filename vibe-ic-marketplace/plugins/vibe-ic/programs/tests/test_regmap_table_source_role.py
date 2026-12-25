@@ -73,7 +73,7 @@ def test_native_status_proof_no_phantom_register_obligations(tmp_path):
     candidate={"rtl_paths":[str(rtl)]}
     challenges=[{"path":str(tb),"sha256":hashlib.sha256(tb.read_bytes()).hexdigest()}]
     report=_program_review_coverage_result(STATUS,candidate,challenges)
-    assert report["status"]=="PASS" and not report["blocking_gap_items"]
     rtl.write_text(RTL.replace("4'h9","4'h8"))
     assert subprocess.run(command,capture_output=True,timeout=20).returncode==0
     assert subprocess.run(["vvp",str(sim)],capture_output=True,timeout=20).returncode!=0
+    assert report["status"]=="PASS" and not report["blocking_gap_items"]
