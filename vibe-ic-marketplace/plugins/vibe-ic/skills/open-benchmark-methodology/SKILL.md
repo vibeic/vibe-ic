@@ -107,9 +107,13 @@ When the visible source explicitly distinguishes synchronous from asynchronous
 reset or gives an edge-sampled state-control obligation, use the mode-specific
 boundary and recovery observations in `testbench-gen` (not a reset-name match
 or solely post-edge assertions) in the prompt-derived challenge or equivalent
-native functional evidence. Keep the source's legal stimulus windows and do not
-add unspecified clock-phase duties. This is evidence for an existing source
-obligation, not a new acceptance requirement.
+native functional evidence. For explicitly required storage erasure/retention
+or captured-input semantics, use the source-bound storage and operand-capture
+observations in the same skill; distinguish an actual storage effect from flag
+invalidation and a captured operand from a live input. Keep the source's legal
+stimulus windows and do not add unspecified clock-phase, latency or white-box
+duties. This is evidence for existing source obligations, not a new acceptance
+requirement.
 
 A structural-only rejection still requires the frozen candidate to PASS the
 prompt-derived functional challenge. Supplied-RTL tasks retain the existing
