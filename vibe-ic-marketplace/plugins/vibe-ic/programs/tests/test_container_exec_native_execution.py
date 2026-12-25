@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import subprocess
 
 import pytest
 
@@ -46,9 +47,75 @@ def native_exec(monkeypatch, tmp_path):
 
 def test_selected_container_and_exec_options_are_preserved(native_exec):
     assert ce.docker_exec_argv("selected", "cat", "/work/result", opts=("-w", "/work")) == [
-        "docker", "exec", *ce._vtmp.container_env(), "-w", str(ce._vtmp.scratch()),
+        "docker", "exec", *ce._vtmp.container_env(),
         "-w", "/work", "selected", "cat", "/work/result"
     ]
+
+
+@pytest.mark.parametrize("flag", ["-w", "--workdir"])
+def test_explicit_workdir_runs_native_command_with_one_cwd(native_exec, tmp_path, flag):
+    explicit = tmp_path / "caller"
+    explicit.mkdir()
+    argv = ce.docker_exec_argv("selected", "pwd", opts=("-u", "1000:1000", flag, str(explicit)))
+    assert sum(token in {"-w", "--workdir"} for token in argv) == 1
+    completed = subprocess.run(argv, capture_output=True, text=True, check=True)
+    assert completed.stdout.strip() == str(explicit)
+
+
+@pytest.mark.parametrize("option", ["--workdir=/work", "-w=/work", "-w/work"])
+def test_explicit_workdir_inline_form_keeps_caller_option(native_exec, option):
+    argv = ce.docker_exec_argv("selected", "pwd", opts=(option,))
+    assert argv[-3:] == [option, "selected", "pwd"]
+    assert "-w" not in argv
+
+
+def test_no_explicit_workdir_keeps_scratch_default(native_exec):
+    argv = ce.docker_exec_argv("selected", "pwd", opts=("-e", "MARK=-w"))
+    assert argv[argv.index("-w") + 1] == str(ce._vtmp.scratch())
+    assert argv.count("-w") == 1
+
+
+def test_other_option_value_is_not_workdir_flag(native_exec):
+    argv = ce.docker_exec_argv("selected", "pwd", opts=("--env-file", "-w"))
+    assert argv[-6:] == ["-w", str(ce._vtmp.scratch()), "--env-file", "-w", "selected", "pwd"]
+
+
+@pytest.mark.parametrize("opts", [
+    ("-iw", "/work"),
+    ("-itw/work",),
+    ("-ditw=/work",),
+    ("-di", "-tw", "/work"),
+    ("-ie", "MARK=-w", "-uwho", "-tw", "/work"),
+])
+def test_clustered_workdir_suppresses_only_scratch_default(native_exec, opts):
+    argv = ce.docker_exec_argv("selected", "pwd", opts=opts)
+    assert argv == ["docker", "exec", *ce._vtmp.container_env(), *opts, "selected", "pwd"]
+
+
+@pytest.mark.parametrize("opts", [
+    ("-ie", "-w"),
+    ("-ite-w",),
+    ("-iu", "-w"),
+    ("--env=-w",),
+    ("--env-file", "-w"),
+    ("--", "-w"),
+])
+def test_workdir_like_values_and_terminator_keep_scratch_default(native_exec, opts):
+    argv = ce.docker_exec_argv("selected", "pwd", opts=opts)
+    assert argv == ["docker", "exec", *ce._vtmp.container_env(), "-w", str(ce._vtmp.scratch()),
+                    *opts, "selected", "pwd"]
+
+
+def test_multiple_caller_workdirs_remain_ordered(native_exec):
+    opts = ("-w", "/first", "-itw/second")
+    assert ce.docker_exec_argv("selected", "pwd", opts=opts) == [
+        "docker", "exec", *ce._vtmp.container_env(), *opts, "selected", "pwd"]
+
+
+def test_command_arguments_do_not_choose_docker_exec_workdir(native_exec):
+    assert ce.docker_exec_argv("selected", "printf", "-w", "/work") == [
+        "docker", "exec", *ce._vtmp.container_env(), "-w", str(ce._vtmp.scratch()),
+        "selected", "printf", "-w", "/work"]
 
 
 @pytest.mark.parametrize("native_rc", [0, 7, 125])

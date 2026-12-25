@@ -119,7 +119,39 @@ def docker_exec_argv(container: str, *rest: str,
                          opts: Sequence[str] = ()) -> list:
     """Build an exec command, or a fresh run with the selected image and mounts."""
     if os.environ.get("VIBEIC_A4_FRESH_PROBES") != "1":
-        return ["docker", "exec", *_vtmp.container_env(), "-w", str(_vtmp.scratch()), *opts, container, *rest]
+        # Docker's exec CLI accepts stacked boolean shorthands (d/i/t)
+        # before a value-taking shorthand (e/u/w).  Walk the option tokens
+        # without rewriting them or validating unrelated options, so a
+        # value such as "-w" is never mistaken for an explicit workdir.
+        explicit_workdir = False
+        value_options = {"--env", "--env-file", "--user", "--detach-keys"}
+        option_iter = iter(opts)
+        for option in option_iter:
+            if option == "--" or not option.startswith("-") or option == "-":
+                break
+            if option.startswith("--"):
+                flag, separator, _ = option.partition("=")
+                if flag == "--workdir":
+                    explicit_workdir = True
+                    break
+                if flag in value_options and not separator:
+                    next(option_iter, None)
+                continue
+            cluster = option[1:]
+            for index, shorthand in enumerate(cluster):
+                if shorthand in "dit":
+                    continue
+                if shorthand == "w":
+                    explicit_workdir = True
+                elif shorthand in "eu" and index + 1 == len(cluster):
+                    next(option_iter, None)
+                # Value-taking or unknown shorthand owns the rest of this
+                # token; the native CLI remains the authority on validity.
+                break
+            if explicit_workdir:
+                break
+        default_workdir = [] if explicit_workdir else ["-w", str(_vtmp.scratch())]
+        return ["docker", "exec", *_vtmp.container_env(), *default_workdir, *opts, container, *rest]
     # Fleet policy: keep the selected image and bind mounts, and run each
     # probe in a fresh container. The canonical A4 corner launcher is unchanged.
     inspected = subprocess.run(
