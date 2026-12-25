@@ -57,9 +57,11 @@ became a 0.6 V power rail because a heading contained the word "supplies"), so
 this one refuses to derive anything from row shape alone: the design must
 already have declared the clock, in L8, by name.
 
-A prose line may also bind an explicit "clock period is <value> <unit>"
-statement when it names exactly one declared clock. Denied, unnamed, zero,
-multiple-period and conflicting statements remain unresolved.
+A prose line may bind only a complete positive named clock-period declaration.
+A table must have an explicit nominal/target column and a complete source-owned
+clock field. Unrecognized enclosing prose, conditions, comparisons or table
+roles remain unresolved. Explicit simulation-only and mixed physical/context
+observations keep the existing nonphysical status; they cannot set the scalar.
 
 COMPRESSED ENUMERATIONS
 =======================
@@ -142,17 +144,32 @@ _RE_COMPRESSED_ENUM = re.compile(
 #: Identifier-ish token, for scanning a row for declared clock names.
 _RE_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-# A positive period statement must name exactly one already-declared clock
-# on its own line. No anonymous default, range, negation, or cross-line guess.
+# Admit complete, explicit positive period clauses. The qualifier alternatives
+# are the existing physical/context-only authority forms, not free-form prose.
+_IDENT = r"[A-Za-z_]\w*"
+_PHYSICAL_SUFFIX = r"(?:for|as)\s+(?:the\s+|a\s+)?physical\s+(?:implementation|sign-?off)(?:\s+(?:clock\s+)?(?:target|constraint))?"
+_CONTEXT_SUFFIX = r"for\s+(?:lint(?:\s+and\s+simulation)?|simulation(?:\s+and\s+lint)?)\s+(?:context|purposes?|only)"
 _PERIOD_STATEMENT = re.compile(
-    r"\bclock\s+period\s+(?:is|=|:)\s*(\d+(?:\.\d+)?)\s*(ps|ns|us)\b",
-    re.IGNORECASE)
-
-# Count all time values, not only repetitions of the full period phrase.
-_TIME_LITERAL = re.compile(
-    r"(?<![\w.])[+-]?\d+(?:\.\d+)?\s*(?:ps|ns|us|µs|μs|ms|s)\b", re.IGNORECASE)
-_PERIOD_ALTERNATIVE = re.compile(
-    r"(?:\b(?:or|to|min|max|minimum|maximum)\b|[-–—/])\s*[+-]?\d", re.IGNORECASE)
+    rf"(?:(?:the\s+)?(?P<name>{_IDENT})\s+clock\s+period|"
+    rf"(?P<label>{_IDENT})\s*:\s*(?:the\s+)?clock\s+period|"
+    rf"named\s+(?P<context_name>{_IDENT})\.\s+the\s+clock\s+period)"
+    rf"(?:\s+is\s+|\s*[:=]\s*)(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>ps|ns|us)"
+    rf"(?P<suffix>\s+(?:{_PHYSICAL_SUFFIX}|{_CONTEXT_SUFFIX})(?:\s+and\s+{_PHYSICAL_SUFFIX})?)?\s*\.?",
+    re.I)
+# The table's role columns, not any numeric mention in its notes, own the
+# nominal value. A complete name/role note can identify compressed clocks;
+# anything else (including a condition or a comparison) is unresolved.
+_TABLE_ID = {"spec", "parameter", "signal", "clock", "name"}
+_TABLE_TARGET = {"target", "nominal", "rate", "frequency"}
+_TABLE_NOTE = {"note", "description"}
+_TABLE_SCOPE = re.compile(
+    r"(?:design\s+|clock\s+|timing\s+)?(?:spec(?:ification)?s?|constraints?|requirements?|targets?)",
+    re.I)
+_HEADING = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*$")
+_NOTE_CLOCK = re.compile(
+    rf"(?:(?:{_IDENT})\s+)?clock(?:\s*\((?P<names>{_IDENT}(?:\s*/\s*(?:{_IDENT}|\d+))*)\))?(?:\s*\(est\))?",
+    re.I)
+_RANGE_CELL = re.compile(r"\d+(?:\.\d+)?\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?", re.I)
 
 _MD_TABLE_SEP = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$")
 
@@ -297,8 +314,8 @@ def _doc_roots(project: Path) -> List[Path]:
     `phase1/input_doc/*.txt`; a project may carry either or both, and the
     line numbers are per-file so the evidence stays exact whichever is used.
     """
-    roots = [project / "phase1" / "input_doc",
-             project / "input" / "docs",
+    roots = [project / "input" / "docs",
+             project / "phase1" / "input_doc",
              project / "input_doc"]
     return [r for r in roots if r.is_dir()]
 
@@ -308,20 +325,107 @@ def _iter_docs(project: Path) -> List[Path]:
     files: List[Path] = []
     for root in _doc_roots(project):
         for p in sorted(root.rglob("*")):
-            if not p.is_file():
+            if not p.is_file() or p.suffix.lower() not in (".md", ".txt", ".markdown"):
                 continue
-            if p.suffix.lower() not in (".md", ".txt", ".markdown"):
-                continue
-            # Dedup by STEM, not by full name: Phase 1 stages
-            # `input/docs/X.md` as `phase1/input_doc/X.txt`, and scanning
-            # both would double-count the same table and make the evidence
-            # path depend on directory-walk order.
+            # Preserve the existing staged-copy stem rule. Read the admitted
+            # original documents first, including distinct same-stem files;
+            # a staged copy is only a fallback when no original is present.
             key = p.stem.lower()
-            if key in seen:
+            if root != project / "input" / "docs" and key in seen:
                 continue
             seen.add(key)
             files.append(p)
     return files
+
+
+def _authority_text(value):
+    """Remove balanced formatting only; never splice identifier fragments."""
+    value = value.strip()
+    for marker in ("**", chr(96), "*"):
+        if value.startswith(marker) and value.endswith(marker) and len(value)>2*len(marker):
+            value = value[len(marker):-len(marker)].strip()
+            break
+    return re.sub(r"(?<![\w`])`([A-Za-z_]\w*(?:\s*/\s*\d+)*)`(?![\w`])", r"\1", value)
+
+
+def _target_row(cells, header, declared):
+    """Return the one positive explicit target and named clocks, if admitted."""
+    clean = [_authority_text(c) for c in cells]
+    if (is_denied(" ".join(clean), ignore_bracketed=False)
+            or not header or len(clean) != len(header) or len(set(header)) != len(header)
+            or len(set(header) & _TABLE_ID) != 1
+            or len(set(header) & _TABLE_TARGET) != 1
+            or set(header) - (_TABLE_ID | _TABLE_TARGET | _TABLE_NOTE | {"range", "unit"})):
+        return None
+    identity_column = next(i for i, h in enumerate(header) if h in _TABLE_ID)
+    identity = clean[identity_column]
+    if not re.fullmatch(rf"{_IDENT}(?:\s*/\s*(?:{_IDENT}|\d+))*", identity):
+        return None
+    target = clean[next(i for i, h in enumerate(header) if h in _TABLE_TARGET)]
+    target_cells = [target]
+    if "unit" in header:
+        unit = clean[header.index("unit")]
+        if not _RE_UNIT_ONLY.fullmatch(unit):
+            return None
+        if _RE_BARE_NUMBER.fullmatch(target):
+            target_cells.append(unit)
+        elif not (_RE_NUM_UNIT.fullmatch(target) and
+                  _RE_NUM_UNIT.fullmatch(target).group(2).lower() == unit.lower()):
+            return None
+    elif not _RE_NUM_UNIT.fullmatch(target):
+        return None
+    if "range" in header and not _RANGE_CELL.fullmatch(clean[header.index("range")]):
+        return None
+    owners = [identity]
+    explicit_identity = set(_row_clock_names([identity], declared))
+    # A Clock/Signal/Name column claims the clock identity itself. Only a
+    # parameter/spec label can defer naming to an explicit clock note.
+    if header[identity_column] in {"clock", "signal", "name"} and not explicit_identity:
+        return None
+    for i,h in enumerate(header):
+        if h not in _TABLE_NOTE or not clean[i]:
+            continue
+        note = _NOTE_CLOCK.fullmatch(clean[i])
+        if not note:
+            if re.fullmatch(rf"{_IDENT}(?:\s*/\s*(?:{_IDENT}|\d+))*", clean[i]) and _row_clock_names([clean[i]], declared):
+                owners.append(clean[i])
+                continue
+            return None
+        if note.group("names"):
+            note_names = set(_row_clock_names([note.group("names")], declared))
+            if not note_names or (explicit_identity and explicit_identity != note_names):
+                return None
+            owners.append(note.group("names"))
+    names = _row_clock_names(owners, declared)
+    if explicit_identity and set(names) != explicit_identity:
+        return None
+    freqs = _row_frequencies(target_cells)
+    if not names or len(freqs) != 1 or freqs[0][0] <= 0:
+        return None
+    return names, freqs[0]
+
+
+def _period_row(line, declared):
+    if line != line.lstrip() or is_denied(line, ignore_bracketed=False):
+        return None
+    value = re.sub(r"^(?:[-*+] |\d+[.)] )", "", line)
+    match = _PERIOD_STATEMENT.fullmatch(_authority_text(value))
+    if not match:
+        return None
+    name = match.group("name") or match.group("label") or match.group("context_name")
+    clock = declared.get(name.lower())
+    ns = float(match.group("value")) * {"ps": 0.001, "ns": 1.0, "us": 1000.0}[match.group("unit").lower()]
+    status = _clock_provenance.physical_target_status(line)
+    if (not clock or ns <= 0
+            or (match.group("context_name") and status == _clock_provenance.PHYSICAL_TARGET_DECLARED)):
+        return None
+    return [clock], (1e9 / ns, match.group("value") + " " + match.group("unit"))
+
+
+def _source_occurrence(rel, idx, start, raw, matched):
+    return {"file": str(rel), "line": idx, "quote": raw.rstrip("\r\n"),
+            "source_span": [start, start + len(raw.rstrip("\r\n"))],
+            "matched_text": matched}
 
 
 def derive(project: Path) -> Dict[str, Any]:
@@ -354,95 +458,112 @@ def derive(project: Path) -> Dict[str, Any]:
     for doc in _iter_docs(project):
         result["documents_scanned"] += 1
         try:
-            lines = doc.read_text(errors="replace").splitlines()
-        except Exception:
+            raw_source = doc.read_bytes()
+            text = raw_source.decode("utf-8")
+        except (OSError, UnicodeError):
             continue
+        lines = text.splitlines(keepends=True)
         rel = doc
         try:
             rel = doc.relative_to(project)
         except ValueError:
             pass
-        in_table = False
-        for idx, line in enumerate(lines, start=1):
+        in_table, header, pending_header = False, None, None
+        table_context_clear = True
+        headings, start = {}, 0
+        for idx, raw in enumerate(lines, start=1):
+            line = raw.rstrip("\r\n")
+            occurrence_start, start = start, start + len(raw)
+            heading = _HEADING.fullmatch(line)
+            if heading:
+                level = len(heading.group(1))
+                headings = {k:v for k,v in headings.items() if k < level}
+                parent = next((v.rstrip("\r\n") for v in reversed(lines[:idx-1]) if v.strip()), "")
+                parent_boundary = (not parent or bool(_HEADING.fullmatch(parent))
+                                   or bool(_period_row(parent, declared))
+                                   or bool(in_table and _target_row(_split_row(parent), header, declared)))
+                headings[level] = bool(parent_boundary and _TABLE_SCOPE.fullmatch(_authority_text(heading.group(2))))
+            scope_clear = all(headings.values())
             cells = _split_row(line)
             if not cells:
-                in_table = False
-                periods = list(_PERIOD_STATEMENT.finditer(line))
+                in_table, header, pending_header = False, None, None
+                target = _period_row(line, declared)
                 names = _row_clock_names([line], declared)
-                if (len(periods) != 1 or len(names) != 1 or is_denied(line)
-                        or len(_TIME_LITERAL.findall(line)) != 1
-                        or _PERIOD_ALTERNATIVE.search(line)):
-                    continue
-                match = periods[0]
-                ns = float(match[1]) * {"ps": 0.001, "ns": 1.0, "us": 1000.0}[match[2].lower()]
-                if ns <= 0:
-                    continue
-                freqs = [(1e9 / ns, match[0])]
-                cells = [line]
+                # A bare line inside a prose block can be a dependent clause.
+                # Preserve the existing explicit context-only observation but
+                # never grant an unconditional physical target to such a line.
+                status = _clock_provenance.physical_target_status(line)
+                def independent(other):
+                    value = other.rstrip("\r\n")
+                    return (not value.strip() or _HEADING.fullmatch(value)
+                            or _period_row(value, declared))
+                neighboring_prose = any(not independent(other)
+                    for other in (lines[idx-2] if idx>1 else "", lines[idx] if idx<len(lines) else ""))
+                parent = next((v for v in reversed(lines[:idx-1]) if v.strip()), "")
+                if (target and status == _clock_provenance.PHYSICAL_TARGET_DECLARED and
+                        (neighboring_prose or not independent(parent))):
+                    target = None
+                relevant = bool(re.search(r"\bclock\s+period\b", line, re.I) and names)
             elif _MD_TABLE_SEP.match(line):
-                # Header separator — the row above was a header.
-                if not in_table:
+                if not in_table and pending_header:
                     in_table = True
+                    header = pending_header
                     result["tables_seen"] += 1
                 continue
+            elif not in_table:
+                pending_header = [_authority_text(c).lower() for c in cells]
+                parent = next((v for v in reversed(lines[:idx-1]) if v.strip()), "")
+                table_context_clear = (not parent.strip()
+                                       or bool(_HEADING.fullmatch(parent.rstrip("\r\n")))
+                                       or bool(_period_row(parent.rstrip("\r\n"), declared)))
+                continue
             else:
-                if not in_table:
+                frequencies = _row_frequencies(cells)
+                if not frequencies:
                     continue
-                freqs = _row_frequencies(cells)
-            if not freqs:
+                names = _row_clock_names(cells, declared)
+                target = _target_row(cells, header, declared)
+                relevant = bool(names)
+                status = _clock_provenance.physical_target_status(line)
+            if not target and not relevant:
+                if cells:
+                    result["rows_with_frequency"] += 1
                 continue
             result["rows_with_frequency"] += 1
-            names = _row_clock_names(cells, declared)
-            if not names:
+            if not scope_clear or (cells and not table_context_clear) or target is None:
+                if names:
+                    result["ambiguous_rows"].append({
+                        "file": str(rel), "line": idx, "row": line,
+                        "clocks_named": names,
+                        "reason": "source clock target or enclosing scope is not a complete positive declaration",
+                        "occurrences": [_source_occurrence(rel, idx, occurrence_start, raw, None)],
+                    })
                 continue
-            row_text = " | ".join(_strip_md(c) for c in cells)
-            if len(freqs) != 1 or freqs[0][0] <= 0:
-                result["ambiguous_rows"].append({
-                    "file": str(rel), "line": idx, "row": row_text,
-                    "frequencies_hz": [f for f, _ in freqs],
-                    "clocks_named": names,
-                    "reason": ("the row resolves %d different frequencies; "
-                               "which column the design meant is not "
-                               "derivable, so nothing is bound"
-                               % len(freqs)),
-                })
-                continue
-            hz, matched = freqs[0]
-            target_status = _clock_provenance.physical_target_status(row_text)
+            names, (hz, matched) = target
+            row_text = " | ".join(_strip_md(c) for c in cells) if cells else _strip_md(line)
+            occurrence = _source_occurrence(rel, idx, occurrence_start, raw, matched)
             for nm in names:
                 prev = bindings.get(nm)
                 if (prev is not None
                         and (prev["freq_hz"] != hz
-                             or prev["physical_target_status"] != target_status)):
+                             or prev["physical_target_status"] != status)):
                     result["ambiguous_rows"].append({
                         "file": str(rel), "line": idx, "row": row_text,
                         "clocks_named": [nm],
-                        "reason": ("two rows state different frequency or "
-                                   "physical-target authority for this clock "
-                                   "(%g Hz/%s at %s:%d, %g Hz/%s here); "
-                                   "nothing is bound"
-                                   % (prev["freq_hz"],
-                                      prev["physical_target_status"],
-                                      prev["file"], prev["line"], hz,
-                                      target_status)),
+                        "reason": "two source declarations state different frequency or target authority",
+                        "occurrences": prev["occurrences"] + [occurrence],
                     })
                     bindings.pop(nm, None)
                     continue
                 if prev is not None:
-                    # Same frequency restated elsewhere: keep the FIRST
-                    # citation so the evidence path is stable, not
-                    # directory-walk dependent.
+                    prev["occurrences"].append(occurrence)
                     continue
                 bindings[nm] = {
-                    "clock": nm,
-                    "freq_hz": hz,
-                    "freq_mhz": hz / 1.0e6,
+                    "clock": nm, "freq_hz": hz, "freq_mhz": hz / 1.0e6,
                     "period_ns": 1.0e9 / hz,
-                    "file": str(rel),
-                    "line": idx,
-                    "row": row_text,
-                    "matched_text": matched,
-                    "physical_target_status": target_status,
+                    "file": str(rel), "line": idx, "row": row_text,
+                    "matched_text": matched, "physical_target_status": status,
+                    "occurrences": [occurrence],
                 }
 
     ambiguous_clocks = {
@@ -506,15 +627,20 @@ def _apply(project: Path, derived: Dict[str, Any]) -> Dict[str, Any]:
                     "matched_text": b["matched_text"], "row": b["row"],
                     _clock_provenance.PHYSICAL_TARGET_STATUS_KEY:
                         b["physical_target_status"],
+                    "occurrences": b["occurrences"],
                 }
                 rec["derived_by"] = PROGRAM
                 # The later scaffold cleaner consumes the standard layer
                 # evidence map, not the per-record frequency citation.
-                evidence = {"label": "document clock period/frequency",
-                            "literal": b["matched_text"], "line": b["line"]}
-                items = d.setdefault("extraction_evidence", {}).setdefault(b["file"], [])
-                if evidence not in items:
-                    items.append(evidence)
+                for occurrence in b["occurrences"]:
+                    evidence = {"label": "document clock period/frequency",
+                                "literal": occurrence["matched_text"],
+                                "line": occurrence["line"],
+                                "quote": occurrence["quote"],
+                                "source_span": occurrence["source_span"]}
+                    items = d.setdefault("extraction_evidence", {}).setdefault(occurrence["file"], [])
+                    if evidence not in items:
+                        items.append(evidence)
                 report["records_filled"] += 1
                 changed = True
         # The scalar SHORT-CIRCUITS the per-record values in the consumer
