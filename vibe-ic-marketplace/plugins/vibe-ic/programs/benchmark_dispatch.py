@@ -2347,6 +2347,9 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                             "absent, use kind='module_omission'; omit port/direction/width. "
                             "Quote the full affirmative public requirement sentence, bind "
                             "all hashes and directly instantiate the required module; "
+                            "cite the same complete normative requirement in semantic_review "
+                            "and verification_test prompt_evidence for source judgment "
+                            "outside the narrow positive phrase grammar; "
                             "only native missing-module diagnostics naming that module "
                             "alone can authorize repair, never runtime FAIL or PASS."),
                         "module": "<module the public input names>",
@@ -3327,7 +3330,7 @@ def _declared_ports(source: str, module: str) -> set[str] | None:
         "localparam", "bit", "integer", "real", "genvar", "tri", "wand", "wor"}
 
 
-def _required_module_sentence(excerpt: str, module: str) -> bool:
+def _required_module_sentence(excerpt: str, module: str, *, semantic_claim: bool = False) -> bool:
     """Narrow affirmative public module requirement, not an arbitrary mention."""
     from _prose_polarity import is_denied
     text = " ".join(excerpt.split())
@@ -3339,8 +3342,15 @@ def _required_module_sentence(excerpt: str, module: str) -> bool:
     # Explicit completion of a named module is also a required deliverable.
     # Do not confuse completion of adjacent documentation or tests with RTL.
     artifact_suffix = r"(?!\s+(?:documentation|docs?|description|testbench|tests?|review|example|diagram|analysis)\b)"
-    # The explicit rename/create directive and named modified/new RTL subject
-    # declare a required module. The complete sentence is checked at freeze.
+    # In a normal semantic review the AI already owns whether this exact
+    # source clause requires the RTL module. Do not require a second positive
+    # phrase classifier to agree. The Program still checks lexical binding,
+    # the existing negative/optional exclusions and artifact-role exclusions.
+    if semantic_claim:
+        return bool(re.search(r"\bmodule\b" + artifact_suffix, text, re.I)
+                    and re.search(r"(?<![\w`$])" + name + artifact_suffix, text, re.I))
+    # Legacy callers without the source-bound semantic review still require
+    # the narrow explicit directive. Complete sentence checked at freeze.
     return bool(re.match(
         r"^(?:modify|rename|convert|transform)\b.*?\b(?:to|into)\s+(?:a|the)\s+"
         r"module\s+named\s+" + name, text, re.I)
@@ -3356,11 +3366,11 @@ def _required_module_sentence(excerpt: str, module: str) -> bool:
                     + name + r"\s+(?:must|shall|should)\b", text, re.I))
 
 
-def _required_module_source_sentence(prompt: str, excerpt: str, module: str) -> bool:
+def _required_module_source_sentence(prompt: str, excerpt: str, module: str, *, semantic_claim: bool = False) -> bool:
     # Reject a cropped positive phrase inside a denial or optional example.
     quote = " ".join(excerpt.split())
     sentences = [" ".join(x.split()) for x in re.split(r"(?<=[.!?])\s+|\n\s*\n", prompt)]
-    return quote in sentences and _required_module_sentence(quote, module)
+    return quote in sentences and _required_module_sentence(quote, module, semantic_claim=semantic_claim)
 
 
 def _module_omission_shape(candidate_text: str, challenge_source: str, module: str) -> bool:
@@ -3403,7 +3413,7 @@ def _missing_module_only_diagnostics(errors: str, module: str) -> bool:
                 and summaries == [(module, len(names))])
 
 
-def _interface_proof_internal_reasons(proof) -> list:
+def _interface_proof_internal_reasons(proof, *, semantic_claim: bool = False) -> list:
     """The proof's own bindings that hold WITHOUT reading the public input.
 
     ONE implementation, called from both halves. The freeze-time validator has
@@ -3435,7 +3445,8 @@ def _interface_proof_internal_reasons(proof) -> list:
         return reasons
     if kind == "module_omission":
         if not _required_module_sentence(str(proof.get("excerpt") or ""),
-                                         str(proof.get("module") or "")):
+                                         str(proof.get("module") or ""),
+                                         semantic_claim=semantic_claim):
             reasons.append("interface_proof.excerpt must explicitly require the named new module")
         return reasons
     if kind != "port_omission":
@@ -3471,7 +3482,7 @@ def _interface_proof_internal_reasons(proof) -> list:
 
 
 def _interface_proof_from_review(raw, task: dict, prompt_text: str,
-                                 challenge_source: str,
+                                 challenge_source: str, *, semantic_evidence=None,
                                  ) -> tuple[dict | None, list[str]]:
     """Validate a prompt-bound omitted-port/non-overridable-parameter proof.
 
@@ -3557,6 +3568,9 @@ def _interface_proof_from_review(raw, task: dict, prompt_text: str,
     verified = _verified_prompt_evidence(
         [{"excerpt": raw.get("excerpt"),
           "supports": raw.get("supports") or ""}], prompt_text)
+    semantic_claim = module_proof and any(
+        e["excerpt"] == " ".join(str(raw.get("excerpt") or "").split())
+        for e in _verified_prompt_evidence(semantic_evidence or [], prompt_text))
     if not verified:
         reasons.append("interface_proof.excerpt must be an exact prompt "
                        "excerpt of at least 8 characters with a stated claim "
@@ -3564,7 +3578,7 @@ def _interface_proof_from_review(raw, task: dict, prompt_text: str,
     else:
         # The prompt-free rules come from the SHARED helper, so the compile-time
         # half cannot end up asking a weaker question than this one does.
-        reasons.extend(_interface_proof_internal_reasons(raw))
+        reasons.extend(_interface_proof_internal_reasons(raw, semantic_claim=semantic_claim))
     candidate_text = "\n".join(
         Path(p).read_text(errors="replace")
         for p in (task.get("rtl_paths") or []) if Path(p).is_file())
@@ -3574,7 +3588,8 @@ def _interface_proof_from_review(raw, task: dict, prompt_text: str,
                 or _sha256_text(prompt_path.read_text(errors="replace")) != task.get("prompt_sha256")
                 or _sha256_text(prompt_text) != task.get("prompt_sha256")):
             reasons.append("interface_proof prompt source is absent or changed")
-        if not _required_module_source_sentence(prompt_text, str(raw.get("excerpt") or ""), module):
+        if not _required_module_source_sentence(prompt_text, str(raw.get("excerpt") or ""), module,
+                                                semantic_claim=semantic_claim):
             reasons.append("interface_proof must quote the complete affirmative module requirement")
         if not _module_omission_shape(candidate_text, challenge_source, module):
             reasons.append("candidate must omit and challenge must directly instantiate the required module")
@@ -3708,8 +3723,17 @@ def _challenge_from_review(task: dict, review: dict,
     # exactly as before; supplying an invalid one is a refusal, not a
     # downgrade to the old behaviour, so a malformed proof can never buy a
     # weaker result than no proof at all.
+    semantic = review.get("semantic_review") or {}
+    semantic_evidence = []
+    if isinstance(semantic, dict) and semantic.get("verdict") == "FAIL":
+        # Consume the same exact existing source citation in the semantic
+        # finding and the executable challenge. No new review/receipt.
+        cited = {e["excerpt"] for e in _verified_prompt_evidence(
+            semantic.get("prompt_evidence") or [], prompt_text)}
+        semantic_evidence = [e for e in verified_evidence if e["excerpt"] in cited]
     interface_proof, proof_reasons = _interface_proof_from_review(
-        raw.get("interface_proof"), task, prompt_text, source)
+        raw.get("interface_proof"), task, prompt_text, source,
+        semantic_evidence=semantic_evidence)
     reasons.extend(proof_reasons)
     if reasons:
         return None, reasons
@@ -3922,7 +3946,7 @@ def _interface_omission_reason(candidate: dict, challenge: dict,
     # itself -- so they are re-asked here, through the same helper the freeze
     # uses. Without this, a proof reaching this boundary directly could have the
     # attributed record assert an interface the excerpt does not support.
-    if _interface_proof_internal_reasons(proof):
+    if not module_proof and _interface_proof_internal_reasons(proof):
         return None
     if module_proof:
         try:
@@ -3934,7 +3958,8 @@ def _interface_omission_reason(candidate: dict, challenge: dict,
         _, reasons = _interface_proof_from_review(
             proof, {**candidate, "prompt_path": str(prompt_path),
                     "prompt_sha256": challenge.get("prompt_sha256")},
-            prompt_text, test_source)
+            prompt_text, test_source,
+            semantic_evidence=challenge.get("prompt_evidence"))
         if reasons or not _missing_module_only_diagnostics(errors, module):
             return None
         return (f"joint compile reports explicitly REQUIRED public module {module!r} "
