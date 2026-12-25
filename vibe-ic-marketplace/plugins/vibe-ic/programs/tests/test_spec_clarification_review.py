@@ -120,6 +120,23 @@ def test_two_source_review_accepts_verbatim_and_whitespace_normalized_evidence()
     assert review == original, "validation must not rewrite the supplied review"
 
 
+@pytest.mark.parametrize("variation", ["exact", "metadata", "whitespace", "quote"])
+def test_duplicate_observable_readings_are_not_distinct(variation):
+    review = _review()
+    readings = review["requests"][0]["readings"]
+    readings[1] = copy.deepcopy(readings[0])
+    if variation == "metadata":
+        readings[1]["extra"] = "Different dictionary metadata"
+    elif variation == "whitespace":
+        readings[1]["supports"] = "  " + readings[0]["supports"].replace(" ", "  \n ")
+    elif variation == "quote":
+        readings[1]["excerpt"] = "Reset during operation clears alarm."
+    result = _validate(review)
+    assert result["status"] == "INVALID"
+    assert any("two different readings" in error for error in result["errors"])
+    assert result["requests"] == []
+
+
 def test_identical_sources_under_two_labels_need_one_distinct_hash():
     sources = {"input/docs/control.md": CONTROL, "copy.md": CONTROL}
     result = _validate(_review(sources), sources)
