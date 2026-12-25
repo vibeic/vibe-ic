@@ -236,3 +236,33 @@ def test_negation_of_hardware_is_not_negation_of_model():
             hardware_qualification="not_requested",source_sha256=hashlib.sha256(data).hexdigest(),
             scope_excerpt=excerpt,horizon_ps=90000,model_top="fixture",challenge_top="challenge",image=image)
         native.validate_request(data,request,image=image)
+
+
+def test_canonical_semantic_scope_preserves_standalone_and_explicit_floors():
+    """Synthetic interface control, not evidence of a genuine route/reviewer."""
+    import simulation_model_delivery as native
+    image = "example.invalid/approved@sha256:" + "a" * 64
+    source = ("Create module fixture. Input ports: none. Output port pulse. "
+              "Initially pulse is zero. Toggle pulse every 11 ns.")
+    def request_for(text):
+        raw=text.encode()
+        req=dict(schema=native.SCHEMA,target="simulation_model",
+            hardware_qualification="not_requested",source_sha256=native.digest(raw),
+            scope_excerpt=text,horizon_ps=100000,model_top="fixture",
+            challenge_top="challenge",image=image)
+        scope=dict(delivery_target="simulation_model",requested_evidence="simulation_model_behavior",model_request=req)
+        return raw,req,scope
+    raw,req,scope=request_for(source)
+    with pytest.raises(ValueError,match="does not explicitly request"):
+        native.validate_request(raw,req,image=image)
+    # Only the existing canonical authenticated caller may supply this
+    # context in production; native acceptance here remains diagnostic.
+    assert native.validate_request(raw,req,image=image,model_scope=scope)==req
+    with pytest.raises(ValueError,match="does not explicitly request"):
+        native.validate_request(raw,req,image=image,model_scope={**scope,"delivery_target":"rtl"})
+    for text in (source+" Deliver GDSII.", source+" Generate synthesizable RTL.",
+                 "Do not provide only a simulation model. "+source,
+                 source+" Do not use FPGA, but generate synthesizable RTL."):
+        raw,req,scope=request_for(text)
+        with pytest.raises(ValueError):
+            native.validate_request(raw,req,image=image,model_scope=scope)

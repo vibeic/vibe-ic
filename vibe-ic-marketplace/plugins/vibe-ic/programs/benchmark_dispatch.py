@@ -4495,7 +4495,8 @@ def _model_admission_for_task(task: dict) -> dict:
             or entry.get("scorer", "score_iverilog_tb.py") != "score_iverilog_tb.py"):
         raise ValueError("model continuation unsupported for this response protocol")
     return native.validate_request(Path(task["prompt_path"]).read_bytes(),
-                                   task["model_request"], image=config["simulation_model_image"])
+                                   task["model_request"], image=config["simulation_model_image"],
+                                   model_scope=receipt)
 
 
 def _validate_model_review(task: dict, review: dict, reasons: list[str]) -> dict:
@@ -4561,7 +4562,8 @@ def _validate_model_review(task: dict, review: dict, reasons: list[str]) -> dict
         observed = []
         rc = native.run(proof, result, image=request["image"], cpus=cpus,
                         memory=os.environ.get("VIBEIC_DOCKER_MEMORY") or None,
-                        observe=lambda *values: observed.append(values))
+                        observe=lambda *values: observed.append(values),
+                        model_scope=task["model_route_receipt"])
         if rc != 0:
             return {"status": "REPAIR_REQUIRED", "reasons": ["native timed model behavior FAIL"],
                     "native_result": str(result), "hardware_qualification": "NOT_MEASURED"}
@@ -4573,7 +4575,8 @@ def _validate_model_review(task: dict, review: dict, reasons: list[str]) -> dict
         verified = integrity.benchmark_completion(proof, result, source_path=Path(task["prompt_path"]),
             image=request["image"], expected_request=receipt["request_sha256"],
             expected_review=receipt["review_sha256"], expected_receipt=receipt_bytes,
-            expected_invocation=receipt["invocation_id"])
+            expected_invocation=receipt["invocation_id"],
+            model_scope=task["model_route_receipt"])
         if (verified["completion"].encode() != data
                 or Path(task["review_path"]).read_bytes() != raw_review):
             raise ValueError("current model review or transport changed after native verification")
@@ -7703,15 +7706,22 @@ def _validate_ai_route(task: dict, run_p: Path, *,
             image = config.get("simulation_model_image")
             if not isinstance(image, str) or not model.IMAGE.fullmatch(image):
                 raise ValueError("model continuation requires operator-selected immutable image")
-            request = model.validate_request(prompt.read_bytes(), semantic["model_request"], image=image)
+            request = semantic["model_request"]
             evidence = _verified_prompt_evidence(response.get("prompt_evidence"), prompt_text)
-            if not any(item["excerpt"] == request["scope_excerpt"] for item in evidence):
+            if not isinstance(request,dict) or not any(item["excerpt"] == request.get("scope_excerpt") for item in evidence):
                 raise ValueError("model request needs exact source scope evidence")
+            # The live route actor must explicitly establish the source's
+            # model-only behavior (not infer it from missing hardware).
+            # The same admitted decision is revalidated under the existing
+            # independent review. No literal phrase is required in the
+            # source if the actual semantic review establishes timed scope.
             model_admission = {"delivery_target": "simulation_model",
                 "requested_evidence": "simulation_model_behavior",
                 "source_sha256": task["prompt_sha256"],
                 "semantic_payload_sha256": task["semantic_payload_sha256"],
                 "model_request": request}
+            model.validate_request(prompt.read_bytes(), request, image=image,
+                                   model_scope=model_admission)
             return {"nature": nature, "entry_nature": nature, "source":
                 "ai_confirmed" if disposition == "CONFIRM" else "ai_override",
                 "needs_ai_parse": False, **route_response_binding,

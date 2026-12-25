@@ -68,8 +68,16 @@ requested finite simulation-only HDL model with no synthesis, FPGA, physical,
 or PPA obligations may select `delivery_target=simulation_model` and
 `requested_evidence=simulation_model_behavior`, accompanied by an existing
 typed `simulation_model_delivery` request in `semantic_decision.model_request`.
-Cite the exact source scope excerpt. Never add simulation intent to a source,
-route a hardware failure here, or choose this delivery for a mixed/ambiguous task.
+Cite the exact source scope excerpt and explain why those explicit
+requirements establish model-only delivery. Under the existing live semantic
+route authority, an initialized declared output with explicitly autonomous
+recurring physical-time behavior and a positively stated absent driving
+input is one possible source-owned model contract; no literal model label is
+required. The actual independent reviewer must confirm the full source
+scope, including any contrary clause, and not infer autonomy by silence.
+Standalone diagnostic admission keeps its existing lexical requirements.
+Never add simulation intent to a source, route a hardware failure here, or
+choose this delivery for a mixed/ambiguous task.
 
 The separate [/vibe-ic-simulation-model](vibe-ic-simulation-model.md)
 workflow supplies native evidence. The same coordinator input admission and existing AI backup author and

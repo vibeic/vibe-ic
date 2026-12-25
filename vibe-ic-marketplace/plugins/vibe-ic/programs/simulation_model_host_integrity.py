@@ -11,10 +11,10 @@ import re
 import simulation_model_delivery as native
 
 def verify(task, result, *, image, expected_request, expected_review,
-           expected_receipt, expected_invocation, source_path=None):
+           expected_receipt, expected_invocation, source_path=None, model_scope=None):
     task=native.deny_link_path(task).resolve()
     result=native.deny_link_path(result).resolve()
-    request,review,files,source,raw,review_raw,payload=native.admit(task,image=image)
+    request,review,files,source,raw,review_raw,payload=native.admit(task,image=image,model_scope=model_scope)
     receipt_raw=native.read_file(result/"model-behavior-receipt.json")
     receipt=native.load_json(receipt_raw)
     if native.digest(raw)!=expected_request or native.digest(review_raw)!=expected_review:
@@ -112,7 +112,7 @@ def verify(task, result, *, image, expected_request, expected_review,
             "finite_horizon_ps":request["horizon_ps"], **transport}
 
 def benchmark_completion(task, result, *, source_path, image, expected_request,
-                         expected_review, expected_receipt, expected_invocation):
+                         expected_review, expected_receipt, expected_invocation, model_scope=None):
     """Return exact single-file model bytes for a live host's format adapter.
 
     This is a transport operation, not benchmark acceptance. The command host
@@ -122,7 +122,7 @@ def benchmark_completion(task, result, *, source_path, image, expected_request,
     """
     return verify(task, result, image=image, expected_request=expected_request,
                   expected_review=expected_review, expected_receipt=expected_receipt,
-                  expected_invocation=expected_invocation, source_path=source_path)
+                  expected_invocation=expected_invocation, source_path=source_path, model_scope=model_scope)
 
 
 def main(argv=None):
