@@ -1356,6 +1356,9 @@ def _review_obligation_id(item: dict) -> str:
         "kind": str(item.get("kind") or ""),
         "requirement": str(item.get("requirement") or ""),
         "evidence": str(item.get("evidence") or ""),
+        **({"clock_rate_occurrence": item["clock_rate_occurrence"]}
+           if item.get("kind") == "clock_frequency"
+           and item.get("clock_rate_occurrence") is not None else {}),
     }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return _sha256_text(material)[:16]
 
@@ -1555,6 +1558,9 @@ def _program_review_obligation_contract(prompt_text: str,
             "requirement": item.get("requirement"),
             "evidence": item.get("evidence"),
             "coverage_tokens": item.get("coverage_tokens") or [],
+            **({"clock_rate_occurrence": item["clock_rate_occurrence"]}
+               if item.get("kind") == "clock_frequency"
+               and item.get("clock_rate_occurrence") is not None else {}),
         }
         row["id"] = _review_obligation_id(row)
         obligations.append(row)
@@ -1645,6 +1651,9 @@ def _program_review_coverage_result(prompt_text: str, candidate: dict,
             "evidence": item.get("evidence"),
             "coverage_tokens": item.get("coverage_tokens") or [],
             "coverage_note": item.get("coverage_note"),
+            **({"clock_rate_occurrence": item["clock_rate_occurrence"]}
+               if item.get("kind") == "clock_frequency"
+               and item.get("clock_rate_occurrence") is not None else {}),
         }
         row["id"] = _review_obligation_id(row)
         gaps.append(row)
