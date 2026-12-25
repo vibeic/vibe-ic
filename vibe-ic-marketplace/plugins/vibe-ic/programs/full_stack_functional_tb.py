@@ -1376,7 +1376,9 @@ def generate(project: Path, container: Optional[str] = None,
     dut_mod = top["module"] if top["pad_ring"] else core_mod
     _dut_ports = (_tbg._parse_ports(top_text, top["module"])
                   if top["pad_ring"] else core_ports)
-    rec["dut_ports"] = [{"name": n, "direction": d}
+    # The inout pad of a core input is driven by the bench, as `drive_inout_inputs` does.
+    driven = {n for d, _w, n in core_ports if d == "input"} if top["pad_ring"] else set()
+    rec["dut_ports"] = [{"name": n, "direction": "input" if d == "inout" and n in driven else d}
                         for d, _w, n in _dut_ports or []]
     rec["sources"] = [{"path": _rel(project, s), "sha256": sha256_file(s)}
                       for s in sources]

@@ -118,3 +118,19 @@ def test_documents_a_bus_functional_value_is_not_replicated_into_every_bit(tmp_p
     assert "11" not in shipped, f"mode shipped as {shipped} for a declared functional value of 1"
     assert head["status"] == "REFUSED" and head["undriven_input"] == "mode"
     assert "multi-bit" in head["reason"]
+
+
+def test_a_case_outside_the_step5_verdict_owes_no_pattern(tmp_path, monkeypatch):
+    def row(name, disposition, blocking, state="no_oracle"):
+        return {"name": name, "state": state, "reason": "no oracle",
+                "step5_disposition": {"disposition": disposition, "blocking": blocking}}
+    rows = [row("absent_option", "design_declared_na", False), row("ruled_out", "excluded_by_ruling", False),
+            row("open_case", "not_measured", True), row("credited", "isa_credited", False),
+            row("still_blocking", "design_declared_na", True), row("failed_case", "design_declared_na", False, "failed")]
+    monkeypatch.setattr(ATE, "load_step5", lambda project: {"cases": rows})
+    record = tmp_path / ATE.STEP5_RECORD_REL
+    record.parent.mkdir(parents=True)
+    record.write_text("{}")
+    out = ATE.emit(tmp_path, tmp_path / "patterns", [r["name"] for r in rows])
+    assert [r["case"] for r in out["excluded"]] == ["absent_option", "ruled_out"]
+    assert [r["case"] for r in out["not_converted"]] == ["open_case", "credited", "still_blocking", "failed_case"]
