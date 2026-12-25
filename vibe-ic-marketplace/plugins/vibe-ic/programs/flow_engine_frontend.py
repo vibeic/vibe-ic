@@ -188,7 +188,7 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
                            *["-Werror-" + name for name in lint_error_categories],
                            "--top-module", top,
                            *parameter_args(parameters, "verilator"),
-                           *["-I" + path(p) for p in sorted({p.parent for p in support})],
+                           *["-I" + path(p, directory=True) for p in sorted({p.parent for p in support})],
                            *map(path, files)], output / "native-verilator.log"),
             ("rtl_hygiene", lambda path: [sys.executable, path(Path(__file__).with_name("rtl_hygiene_lint.py")),
                              *map(path, files), "--top", top, "--severity", "ERROR",
@@ -203,17 +203,18 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
         except (OSError, ValueError):
             measured_inputs = None
         if container:
-            from _designs_root import container_mounts, translate, host_spelling
+            from _designs_root import (container_mounts, translate, container_host_spelling,
+                                       relative_support_path)
             mounts = container_mounts(container)
 
-            def runtime_path(path):
-                mapped = translate(path, mounts=mounts)
+            def runtime_path(path, *, directory=False):
+                mapped = translate(path, mounts=mounts, directory=directory)
                 if not mapped.ok:
                     raise FileNotFoundError(mapped.detail)
                 return mapped.path
 
         for name, build_command, log in commands:
-            command = build_command(str)
+            command = build_command(lambda path, **_: str(path))
             # A structured result from an older tool invocation is not output
             # of this one, even when the child fails to create a replacement.
             if name != "verilator":
@@ -226,8 +227,20 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
             try:
                 if container:
                     from _container_exec import docker_exec_argv
+                    # Relative includes and Python imports also read beyond
+                    # argv. Check their directory mounts and every support file.
+                    for path in support:
+                        if path.is_symlink():
+                            link = relative_support_path(path, container, mounts=mounts)
+                            if not link.ok:
+                                raise FileNotFoundError(link.detail)
+                        else:
+                            runtime_path(path)
+                    for directory in {path.parent for path in support}:
+                        runtime_path(directory, directory=True)
                     command = build_command(runtime_path)
                     if command[0] == sys.executable:
+                        runtime_path(Path(__file__).resolve().parent, directory=True)
                         command[0] = "python3"
                     command = docker_exec_argv(container, *command,
                         opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", runtime_path(project)))
@@ -256,18 +269,18 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
                 code = result.returncode
                 parsed = lint.parse_transcript(text, calibrate=False)
                 diagnostics = parsed["diagnostics"]
-                if container:
-                    for row in diagnostics:
-                        if row["file"] and Path(row["file"]).is_absolute():
-                            host = host_spelling(row["file"], mounts=mounts)
-                            if host.ok:
-                                row["file"] = host.path
                 if lint_error_categories and any(
                         row["severity"] == "ERROR" and not row.get("file")
                         and row["message"].startswith("Unknown warning specified:")
                         for row in diagnostics):
                     runs[-1]["status"] = "NOT_MEASURED"
                     continue
+                if container:
+                    for row in diagnostics:
+                        if row["file"] and Path(row["file"]).is_absolute():
+                            # Never interpret a container-only location as a
+                            # similarly spelled host file when attributing warnings.
+                            row["file"] = container_host_spelling(row["file"], mounts=mounts).path
                 metrics.update({
                     "design__lint_error__count": parsed["exiting_errors"] if parsed["exiting_errors"] is not None
                         else sum(item["severity"] == "ERROR" for item in diagnostics),

@@ -283,7 +283,8 @@ def _load(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
-def _authored_rtl_top(rtl: list[Path], container: str | None = None) -> str:
+def _authored_rtl_top(rtl: list[Path], container: str | None = None, *,
+                      support: list[Path] | None = None) -> str:
     """Return the unique root selected by native Yosys hierarchy analysis.
 
     Yosys runs where the caller's other native tools run: on this host when it
@@ -297,24 +298,30 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None) -> str:
                 or os.environ.get("EDA_CONTAINER", "")).strip()
     in_container = bool(selected) and shutil.which("yosys") is None \
         and not no_container_route()
-    def runtime_path(path):
+    def runtime_path(path, *, directory=False):
         return str(path)
 
     if in_container:
-        from _designs_root import container_mounts, translate
+        from _designs_root import container_mounts, translate, relative_support_path
         mounts = container_mounts(selected)
-        def runtime_path(path):
-            mapped = translate(path, mounts=mounts)
+        def runtime_path(path, *, directory=False):
+            mapped = translate(path, mounts=mounts, directory=directory)
             if not mapped.ok:
                 raise FileNotFoundError("Native Yosys top resolution is unavailable in the "
                                         f"selected container {selected}: {mapped.detail}")
             return mapped.path
+        for path in support or ():
+            if path.is_symlink():
+                mapped = relative_support_path(path, selected, mounts=mounts)
+                if not mapped.ok:
+                    raise FileNotFoundError("Native Yosys top resolution is unavailable in the "
+                                            f"selected container {selected}: {mapped.detail}")
     with tempfile.TemporaryDirectory(prefix="flow-authored-top-",
                                      dir=os.environ.get("TMPDIR") or None) as raw:
         output = Path(raw) / "hierarchy.json"
         reads = []
         for path in rtl:
-            include = " ".join("-I" + shlex.quote(runtime_path(parent)) for parent in
+            include = " ".join("-I" + shlex.quote(runtime_path(parent, directory=True)) for parent in
                                {path.parent, *(p.parent for p in rtl)})
             reads.append("read_verilog -sv " + include + " " + shlex.quote(runtime_path(path)))
         # Only the hierarchy is read here. `proc` can stop on an RTL defect, such as a latch
@@ -685,7 +692,8 @@ def _select_rtl_inputs(project: Path, sources: dict,
     rtl = silicon_rtl_selection(rtl_root)
     canonical_modules = set().union(*(module_names_in_text(path.read_text(errors="replace"))
                                      for path in rtl))
-    for directory in sorted(path for path in rtl_root.rglob("*") if path.is_dir()):
+    descendants = sorted(rtl_root.rglob("*"))
+    for directory in (path for path in descendants if path.is_dir()):
         for path in silicon_rtl_selection(directory):
             names = module_names_in_text(path.read_text(errors="replace"))
             # The producer's flat sources win over nested copies. A mixed file
@@ -715,7 +723,9 @@ def _select_rtl_inputs(project: Path, sources: dict,
     if not top:
         # Re-earn the unique native root whenever an inferred name is stale;
         # a retained former root may now be instantiated beneath a new top.
-        top = _authored_rtl_top(rtl, container)
+        support = [p for p in descendants if p.is_symlink() and
+                   p.suffix.lower() in (".v", ".sv", ".vh", ".svh", ".h")]
+        top = _authored_rtl_top(rtl, container, support=support)
         _record_authored_top(l9_path, l9, top)
         sources["DESIGN_NAME"] = "phase2/stage1/rtl (RTL authoring step)"
     if not top or top not in modules:
