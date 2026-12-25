@@ -1777,6 +1777,26 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             return commands.result(reports=list((directory / "native_sdc").glob("*.log")), detail=str(exc))
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
+    model_files = list(closure["files"])
+    zero_delay_models = {}
+    if compiled_simulator:  # zero-delay: the models' literal primitive delays are left out of copies
+        from cell_model_zero_delay import zero_delay
+        reduced, kept = {}, {}
+        for path in model_files:
+            report = {}
+            text_without, removed = zero_delay(model_sources[path], report)
+            kept.update(report["modules_kept"])
+            if removed:
+                reduced[path] = text_without
+        if reduced and kept:  # one delay left between two that are gone would reorder the clock and the data
+            zero_delay_models = {"copies": {}, "delays_kept_because_of": kept}
+        elif reduced:
+            for index, path in enumerate(model_files):
+                if path in reduced:
+                    copy = directory / f"zero_delay_{index}_{Path(path).name}"
+                    copy.write_text(f'`line 1 "{path}" 0\n' + reduced[path])  # messages name the original
+                    model_files[index] = str(copy)
+                    zero_delay_models.setdefault("copies", {})[path] = str(copy)
     rows, reports = [], [stub_file]
     # Owner plan WP3: a final replay may take an identical published case (gls_case_reuse).
     reuse_from = tool.get("reuse_cases_from") if arm.owns_timing and not compiled_simulator else None
@@ -1865,12 +1885,12 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             and previous["activity"].get("scope_verified") for previous in rows))
         # The chip-pin waveform of the suite at one named corner (the functional tester program's source).
         port_trace = tool.get("trace_ports") == corner
-        models = [str(signal_netlist), *closure["files"], str(stub_file)]
+        models = [str(signal_netlist), *model_files, str(stub_file)]
         flags = (["-Wno-fatal", "--threads", str(min(tool.get("simulation_threads", 1), container_cpus())), "-DFUNCTIONAL"]
                  if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
         if power_up is not None:
             flags.append("-DUSE_POWER_PINS")
-        for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in models)]):
+        for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in [*models, *closure["files"]])]):
             flags.extend(["-I" + parent] if compiled_simulator else ["-I", parent])
         if bench.suffix == ".py":
             from _specrtl_common import parse_rtl_ports
@@ -2576,6 +2596,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
     incomplete = any(not row["ran"] and not row.get("reused_from") for row in rows)
     summary = directory / "gls.json"
     summary.write_text(json.dumps({"runs": rows, "cell_models": closure,
+        **({"zero_delay_models": zero_delay_models} if zero_delay_models else {}),
         "macro_instances_simulated_from_their_own_netlist": macro_instances,
         "physical_only_types_omitted": physical,
         "sdf_cell_coverage": sdf_cell_coverage,

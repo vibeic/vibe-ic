@@ -70,9 +70,8 @@ from typing import List, Optional, Tuple
 from librelane.common import Path
 from librelane.config import Variable
 from librelane.state import DesignFormat, State
-from librelane.steps.common_variables import dpl_variables
 from librelane.steps.odb import OdbpyStep
-from librelane.steps.openroad import OpenROADStep
+from librelane.steps.openroad import OpenROADStep, dpl_variables
 from librelane.steps.step import MetricsUpdate, Step, StepError, StepException, ViewsUpdate
 
 __all__ = ["InsertSpareCells", "GateLevelSim", "TestPatternReplay",
