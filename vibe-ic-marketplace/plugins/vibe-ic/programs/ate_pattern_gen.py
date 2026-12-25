@@ -729,8 +729,10 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
     Returns {"patterns": [...], "not_converted": [...], "excluded": [...],
     "step5_record": {...}}. A seed is converted only when Step 5 PASSED it and
     recorded a verified trace whose bytes still hash to the record. A seed Step
-    5 EXCLUDED as a non-functional acceptance (a coverage figure) is listed with
-    Step 5's reason; every other seed without a pattern is `not_converted`."""
+    5 EXCLUDED as a non-functional acceptance (a coverage figure), or placed
+    outside its verdict because the design declares the option absent or a named
+    ruling excludes the case, is listed with Step 5's reason; every other seed
+    without a pattern is `not_converted`."""
     project = Path(project)
     res: Dict[str, Any] = {"patterns": [], "not_converted": [],
                            "excluded": [], "step5_record": None}
@@ -767,6 +769,13 @@ def emit(project: Path, out_dir: Path, seeds: List[str], *, sdc: Optional[Path] 
         case = cases[0]
         if case.get("state") == "excluded":
             res["excluded"].append({"case": seed, "reason": case.get("reason")})
+            continue
+        disposition = case.get("step5_disposition")
+        if (case.get("state") == "no_oracle" and isinstance(disposition, dict) and disposition.get("blocking") is False
+                and disposition.get("disposition") in ("design_declared_na", "excluded_by_ruling")):
+            res["excluded"].append({"case": seed, "reason": (
+                f"Step 5: {disposition['disposition']}: "
+                f"{disposition.get('note') or disposition.get('ruling') or case.get('reason')}")})
             continue
         if case.get("state") != "passed":
             res["not_converted"].append({"case": seed, "reason": (
