@@ -311,7 +311,9 @@ def _resolve_tb_width(project: Path, ports: List[dict]) -> int:
 # DUT shape classification
 # --------------------------------------------------------------------------
 def _native_top_ports(project: Path, *, rtl: Optional[List[Path]] = None,
-                      top: Optional[str] = None) -> Tuple[Optional[str], List[dict], Optional[str]]:
+                      top: Optional[str] = None,
+                      interface_dir: Optional[Path] = None
+                      ) -> Tuple[Optional[str], List[dict], Optional[str]]:
     """Read the authored interface with Yosys when prose supplied no port names."""
     from _cdc_netlist import yosys_script
     from flow_config import resolve_rtl_inputs, design_parameters
@@ -324,7 +326,7 @@ def _native_top_ports(project: Path, *, rtl: Optional[List[Path]] = None,
             parameters = design_parameters(project, top=top)
     except (FileNotFoundError, ValueError) as error:
         return None, [], str(error)
-    directory = project / "reports/phase2/professional_interface"
+    directory = interface_dir if interface_dir is not None else project / "reports/phase2/professional_interface"
     directory.mkdir(parents=True, exist_ok=True)
     output = directory / "interface.json"
     output.unlink(missing_ok=True)
@@ -345,7 +347,8 @@ def _native_top_ports(project: Path, *, rtl: Optional[List[Path]] = None,
 
 
 def classify_dut(project: Path, ic_class: str, *, rtl: Optional[List[Path]] = None,
-                 top: Optional[str] = None
+                 top: Optional[str] = None,
+                 interface_dir: Optional[Path] = None
                  ) -> Tuple[Optional[dict], Optional[str]]:
     """Return (shape, reason_if_none). shape kinds:
       * "parallel_arith"  — c = a OP b, all full-width  (closed-form ref)
@@ -358,7 +361,8 @@ def classify_dut(project: Path, ic_class: str, *, rtl: Optional[List[Path]] = No
     native_top = top
     top = documented_top
     if authored_interface:
-        top, ports, why = _native_top_ports(project, rtl=rtl, top=native_top)
+        top, ports, why = _native_top_ports(project, rtl=rtl, top=native_top,
+                                           interface_dir=interface_dir)
         if not top or not ports:
             return None, why or "no usable native top ports"
     cr = _load_clock_reset(project, ports)
@@ -1302,9 +1306,11 @@ def _rtl_files(project: Path, top: str) -> List[str]:
 
 
 def generate(project: Path, out_dir: Optional[Path] = None, *,
-             rtl: Optional[List[Path]] = None, top: Optional[str] = None) -> dict:
+             rtl: Optional[List[Path]] = None, top: Optional[str] = None,
+             interface_dir: Optional[Path] = None) -> dict:
     ic_class = _detect_ic_class(project)
-    shape, why = classify_dut(project, ic_class, rtl=rtl, top=top)
+    shape, why = classify_dut(project, ic_class, rtl=rtl, top=top,
+                              interface_dir=interface_dir)
     if shape is None:
         if _memory_signature_rows(project):
             return {"status": "INCOMPLETE", "reason": why,

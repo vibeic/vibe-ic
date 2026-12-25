@@ -854,6 +854,47 @@ def _simulation_failures(text):
     return None
 
 
+def _obsolete_professional_bench(project, bench, top, files):
+    """Exclude only an exact regenerated unfilled smoke of a former top.
+
+    A real test, an altered smoke, or an old interface that cannot be re-earned
+    is still a discovered bench. The generator's normal ownership is reused;
+    no evidence or author files are modified here.
+    """
+    old_top = bench.parent.name
+    if (not top or old_top == top
+            or bench.parent.parent != project / "phase2/stage1/sim_professional"
+            or bench.name != f"tb_{old_top}.py"):
+        return False
+    try:
+        plan_path = bench.parent / "verification_plan.json"
+        expert = bench.parent / "expert_reference_tb.py"
+        if bench.is_symlink() or plan_path.is_symlink() or expert.is_symlink() or expert.exists():
+            return False
+        prior_plan = plan_path.read_bytes()
+        plan = json.loads(prior_plan)
+        if (not isinstance(plan, dict) or plan.get("top") != old_top
+                or plan.get("dut_kind") != "generic"
+                or plan.get("reference_model_tier") != "hook_unfilled"):
+            return False
+        from professional_tb_gen import generate
+        # Regenerate only into execution-owned scratch. The current producer
+        # must exactly reproduce BOTH original files for the old top. A new
+        # root, changed interface, changed source meaning or edited test must
+        # not silently turn an observed bench into an omitted smoke.
+        with tempfile.TemporaryDirectory(prefix="prior-professional-") as scratch:
+            prior = Path(scratch)
+            generated = generate(project, out_dir=prior, rtl=files, top=old_top,
+                                 interface_dir=prior / "native_interface")
+            return (generated.get("status") == "PASS"
+                    and generated.get("dut_kind") == "generic"
+                    and generated.get("reference_model_tier") == "hook_unfilled"
+                    and prior_plan == (prior / plan_path.name).read_bytes()
+                    and bench.read_bytes() == (prior / bench.name).read_bytes())
+    except (OSError, ValueError):
+        return False
+
+
 def simulation(project, directory, tool, commands):
     import verilator_coverage_measure as coverage
     from _sim_results_bridge import parse_junit
@@ -866,6 +907,12 @@ def simulation(project, directory, tool, commands):
             return commands.result(detail="Declared scenario producer needs author input: "
                                    + json.dumps(scenarios))
     benches = testbenches(project, tool)
+    obsolete = ([] if tool.get("testbenches") else
+                [bench for bench in benches if _obsolete_professional_bench(project, bench, top, files)])
+    benches = [bench for bench in benches if bench not in obsolete]
+    obsolete_detail = (" Prior generated professional bench(es) for another top were retained "
+                       "on disk, not selected for current top " + str(top) + ": "
+                       + ", ".join(map(str, obsolete)) + ".") if obsolete else ""
     if files and emitted > 0 and tool.get("testbenches"):
         from testbench_gen import is_unit_tb
         unit_dir = project / "phase2/stage1/sim/tb"
@@ -875,12 +922,12 @@ def simulation(project, directory, tool, commands):
         from arith_oracle_tb_gen import generate as arithmetic
         from professional_tb_gen import _detect_ic_class
         arithmetic(project, _detect_ic_class(project))
-        benches = testbenches(project, tool)
+        benches = [bench for bench in testbenches(project, tool) if bench not in obsolete]
     producer_report = project / "reports/phase2/gates/professional_tb.json"
     professional = project / "phase2/stage1/sim_professional" / str(top)
     managed = (professional / "verification_plan.json").is_file() and any(
         bench.parent == professional for bench in benches)
-    if files and (not benches or managed or (not tool.get("testbenches")
+    if files and (not benches or managed or obsolete or (not tool.get("testbenches")
             and (professional / "expert_reference_tb.py").is_file())):
         from professional_tb_gen import generate
         generated = generate(project, rtl=files, top=top)
@@ -892,11 +939,11 @@ def simulation(project, directory, tool, commands):
             Path(handoff["artifact_path"]).parent.mkdir(parents=True, exist_ok=True)
             return commands.result(reports=[producer_report], detail=
                 "The existing professional testbench producer requires its reference model: "
-                + json.dumps(handoff))
-        benches = testbenches(project, tool)
+                + json.dumps(handoff) + obsolete_detail)
+        benches = [bench for bench in testbenches(project, tool) if bench not in obsolete]
     if not files or not benches:
         return commands.result(reports=[producer_report] if producer_report.is_file() else [],
-            detail="Produced RTL and a program-generated testbench are required.")
+            detail="Produced RTL and a program-generated testbench are required." + obsolete_detail)
     silicon_files = files
     files, include_dirs = simulation_sources(project, files, top, benches)
     reports, dats, assertions, native_steps = [], [], [], []
@@ -937,7 +984,8 @@ def simulation(project, directory, tool, commands):
         frontend_record = len(commands.records)
         if tb.suffix == ".py":
             if not top or not shutil.which("cocotb-config"):
-                return commands.result(reports=reports, detail="Cocotb and the declared top are required.")
+                return commands.result(reports=reports,
+                    detail="Cocotb and the declared top are required." + obsolete_detail)
             functional = cocotb_run(run / "functional", tb, files, top, commands, "icarus", include_dirs,
                                     parameters=parameters, full_suite=True)
             report = run / "functional/results.xml"
@@ -1050,7 +1098,7 @@ def simulation(project, directory, tool, commands):
             reports.append(merged)
     detail = (f"Verilator produced coverage data for {len(dats)} of {len(benches)} testbenches."
               if len(dats) != len(benches) else "")
-    result = commands.result(metrics, reports, detail)
+    result = commands.result(metrics, reports, detail + obsolete_detail)
     result["exit_code"] = next((r["exit_code"] for i, r in enumerate(commands.records)
                                 if i not in frontend_failures and r["exit_code"]),
                                0 if commands.records else None)
