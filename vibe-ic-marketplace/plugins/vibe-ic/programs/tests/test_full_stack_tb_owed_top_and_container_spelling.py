@@ -114,6 +114,8 @@ def test_a_bench_drives_the_inout_input_pads_of_the_chip(tmp_path):
     text = full_stack.drive_inout_inputs(bench, "chip", top, ports)
     assert ".q(q)" in text and ".clk(clk)" not in text and ".d(d)" not in text
     assert full_stack.drive_inout_inputs(bench, "chip", top.replace("inout", "input"), ports) == bench
+    unread = bench.replace("chip u_dut", "chip #(.W(2)) u_dut")
+    assert full_stack.drive_inout_inputs(unread, "chip", top, ports) == unread
     if not (shutil.which("iverilog") and shutil.which("vvp")):
         return
     (tmp_path / "top.v").write_text(top)
