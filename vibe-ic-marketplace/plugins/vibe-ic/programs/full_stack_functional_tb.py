@@ -398,6 +398,23 @@ def retarget_instance(text: str, core: str, top: str,
             f"core `{core}` instance retargeted to the full-stack top `{top}`")
 
 
+def drive_inout_inputs(text: str, top: str, top_text: str,
+                       core_ports: List[Tuple[str, str, str]]) -> str:
+    """Drive the chip's inout pads of core inputs through nets.
+
+    A pad ring declares an input pad as inout, and Verilog refuses a testbench
+    variable on an inout port. The gate-level replay's bridge puts a net that
+    follows the variable between them; stimulus and checks stay as authored."""
+    from _specrtl_common import parse_rtl_ports
+    from sdf_gate_sim import bridge_bench_inputs
+    inputs = {name for direction, _width, name in core_ports if direction == "input"}
+    _module, ports = parse_rtl_ports(top_text, top)
+    pads = {port.name: port.width for port in ports
+            if port.direction == "inout" and port.name in inputs}
+    instance = dut_instance_name(text, top)
+    return bridge_bench_inputs(text, top, instance, pads, top_text)[0] if pads and instance else text
+
+
 # ---------------------------------------------------------------------------
 # TRANSCRIPT SCORING — shared with the gate, which re-scores the logs
 # ---------------------------------------------------------------------------
@@ -1529,7 +1546,7 @@ def generate(project: Path, container: Optional[str] = None,
                 entry.update(state=NO_ORACLE, reason=rwhy,
                              tb=_rel(project, path))
                 continue
-            text = new
+            text = drive_inout_inputs(new, top["module"], (project / top["source"]).read_text(errors="replace"), core_ports)
             path.write_text(text)
             entry["retarget"] = rwhy
         entry["tb"] = _rel(project, path)
@@ -1733,6 +1750,7 @@ def _datapath_case(project: Path, core_mod: str, core_ports: list,
         if text is None:
             entry.update(state=NO_ORACLE, reason=rwhy)
             return entry
+        text = drive_inout_inputs(text, top["module"], top_text, core_ports)
         entry["retarget"] = rwhy
     path = fdir / f"{name}.v"
     path.write_text(text)
