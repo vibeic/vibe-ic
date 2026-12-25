@@ -164,7 +164,7 @@ def test_mixed_normal_case_is_not_hidden(disposition,source_text,tmp_path,monkey
         bd._require_program_first_ai_acceptance(run)
 
 
-@pytest.mark.parametrize("failure",["ordinary_clarification","bad_source","missing_finding","duplicate_readings","native_started","candidate_exists"])
+@pytest.mark.parametrize("failure",["ordinary_clarification","bad_source","missing_finding","duplicate_readings","duplicate_metadata","duplicate_whitespace","duplicate_excerpt","native_started","candidate_exists"])
 @pytest.mark.parametrize("disposition,source_text", SOURCE_CASES)
 def test_terminal_source_refuses_unproved_or_started_work(disposition,source_text,tmp_path,monkeypatch,capsys,failure):
     data=tmp_path/"data";run=tmp_path/"run";path=data/"p1"/"design_description.txt"
@@ -177,9 +177,17 @@ def test_terminal_source_refuses_unproved_or_started_work(disposition,source_tex
         response["spec_clarification"]["source_sha256"]=["0"*64]
     elif failure=="missing_finding":
         del response["spec_clarification"]
-    elif failure=="duplicate_readings":
+    elif failure.startswith("duplicate_"):
         request=response["spec_clarification"]["requests"][0]
         request["readings"][1]=copy.deepcopy(request["readings"][0])
+        if failure == "duplicate_metadata":
+            request["readings"][1]["extra"] = "Different dictionary metadata"
+        elif failure == "duplicate_whitespace":
+            claim = request["readings"][0]["supports"]
+            request["readings"][1]["supports"] = "  " + claim.replace(" ", "  \n ")
+        elif failure == "duplicate_excerpt":
+            request["readings"][1]["excerpt"] = "Design module dut"
+
     elif failure=="native_started":
         admit=bd._route_admission_path(run,task)
         admit.parent.mkdir();admit.write_text("{}")

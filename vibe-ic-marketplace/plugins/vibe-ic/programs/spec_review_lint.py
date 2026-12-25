@@ -971,6 +971,7 @@ def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict
         if not isinstance(readings, list) or len(readings) != 2:
             errors.append(f"{prefix}.readings must contain exactly two source-bound readings")
             readings = []
+        observable_readings = []
         for number, reading in enumerate(readings):
             label = f"{prefix}.readings[{number}]"
             if not isinstance(reading, dict):
@@ -984,7 +985,11 @@ def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict
                 errors.append(f"{label}.excerpt must quote its bound source")
             if not isinstance(reading.get("supports"), str) or not reading["supports"].strip():
                 errors.append(f"{label}.supports must describe the observable reading")
-        if len(readings) == 2 and readings[0] == readings[1]:
+            else:
+                observable_readings.append(" ".join(reading["supports"].split()))
+        # Two copies of the same observable claim are not two readings;
+        # different quotes or incidental dictionary fields cannot distinguish them.
+        if len(observable_readings) == 2 and observable_readings[0] == observable_readings[1]:
             errors.append(f"{prefix}.readings must describe two different readings")
         requests.append({key: request.get(key) for key in (
             "source_sha256", "excerpt", "missing_information", "question", "readings")})
