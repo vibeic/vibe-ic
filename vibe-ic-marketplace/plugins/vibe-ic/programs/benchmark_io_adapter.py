@@ -241,12 +241,15 @@ def _stage_public_original(problem_id: str, prompt: str, context: dict,
 
 
 def public_original_input(project: Path, problem_id: str, prompt_sha256: str,
-                          expected: dict | None = None) -> dict:
+                          expected: dict | None = None, *,
+                          verified_files: dict[str, bytes] | None = None) -> dict:
     """BLOCKING on dropped/stale inputs; legacy missing is NOT_MEASURED.
 
     Consumers may allow only paths derived from this verified public manifest.
     A text-generation task explicitly staged without context is NOT_PROVIDED,
-    never a fabricated baseline copied from its current RTL.
+    never a fabricated baseline copied from its current RTL. When requested,
+    return the same authenticated bytes via verified_files after the entire
+    existing manifest check succeeds, so a consumer need not reopen them.
     """
     root = Path(project).resolve() / "input" / "public_original"
     missing = {"schema": "vibeic.public_original_input.v1",
@@ -274,6 +277,7 @@ def public_original_input(project: Path, problem_id: str, prompt_sha256: str,
         names = [item["relative_path"] for item in files]
         if names != sorted(set(names)):
             raise ValueError("source file set is duplicated or unsorted")
+        authenticated = {}
         for item in files:
             path = root / "files" / _public_relative(item["relative_path"])
             if path.is_symlink() or any(p.is_symlink() for p in path.parents):
@@ -282,6 +286,10 @@ def public_original_input(project: Path, problem_id: str, prompt_sha256: str,
             if (hashlib.sha256(data).hexdigest() != item["sha256"]
                     or len(data) != item["bytes"]):
                 raise ValueError("source bytes differ from the staged manifest")
+            if verified_files is not None:
+                authenticated[item["relative_path"]] = data
+        if verified_files is not None:
+            verified_files.update(authenticated)
         return record
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise ValueError(f"PUBLIC_INPUT_HANDOFF_INVALID: {exc}") from exc
