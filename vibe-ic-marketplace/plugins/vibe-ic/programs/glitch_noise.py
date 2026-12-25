@@ -6326,7 +6326,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         spent, earlier = [], []  # earlier: this scenario's finished legal searches, candidate numerics first
         distributed = bool(case.get("endpoint_gaps"))
         io_pads = io_pad_aggressors(case, spef, libs, power, ground) | set(case.get("pad_aggressors") or ())
-        relaxed = PAD_RELAXED.get(Path(tech_dir).parent.parent.name)
+        # Its error was measured with the pad as a neighbour, not with a pad that holds the net.
+        relaxed = None if case.get("pad_driven") else PAD_RELAXED.get(Path(tech_dir).parent.parent.name)
         reference_numerics = {"tmax": "2p", "options": REFERENCE_OPTIONS, **({"relaxed": relaxed} if relaxed else {})}
         precision = reference_numerics if distributed else None
         reach = HOLD_DEVIATION * core_supply(libs)

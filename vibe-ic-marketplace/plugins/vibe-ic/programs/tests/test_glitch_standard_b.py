@@ -780,9 +780,13 @@ def test_every_sample_beside_a_pad_that_was_given_up_is_a_near_step(tmp_path, mo
     assert case["verdict"] == "PASS" and result["aggressor_model"]["model"] == glitch.PAD_STEP
 
 
-@pytest.mark.parametrize("pdk", ["sky130A", "gf180mcuD"])
-def test_ref_b_has_a_relaxed_setting_only_where_its_error_was_measured(tmp_path, monkeypatch, pdk):
+@pytest.mark.parametrize("pdk, held_by_pad", [("sky130A", False), ("gf180mcuD", False), ("sky130A", True)])
+def test_ref_b_has_a_relaxed_setting_only_where_its_error_was_measured(tmp_path, monkeypatch, pdk, held_by_pad):
+    """Measured on sky130A with the pad as a neighbour; not on a deck in which a pad holds the net."""
     case, spef, libs, slews = _pad_neighbour()
+    if held_by_pad:
+        case = {**case, "pad_driven": True}
+    offered = pdk == "sky130A" and not held_by_pad
     seen = []
 
     def simulate(case, *args, numerics=None, **options):
@@ -801,10 +805,10 @@ def test_ref_b_has_a_relaxed_setting_only_where_its_error_was_measured(tmp_path,
                                        folder=tmp_path, run=None, seconds=None, workers=1,
                                        prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list)
     assert len(seen) == 4 and {numerics["options"] for numerics in seen} == {glitch.REFERENCE_OPTIONS}
-    assert [numerics.get("relaxed") for numerics in seen] == [glitch.PAD_RELAXED.get(pdk)] * 4
+    assert [numerics.get("relaxed") for numerics in seen] == [glitch.PAD_RELAXED[pdk] if offered else None] * 4
     glitch._decide(case := {**case, "pad_aggressors": ["b"]}, result)
-    assert case["verdict"] == "PASS" and glitch.relaxed_decks(result) == (4 if pdk == "sky130A" else 0)
-    assert ("relaxed_decks" in case) == (pdk == "sky130A")
+    assert case["verdict"] == "PASS" and glitch.relaxed_decks(result) == (4 if offered else 0)
+    assert ("relaxed_decks" in case) == offered
 
 
 def test_a_legal_search_clears_no_peak_of_a_pad_on_its_library_edge(tmp_path, monkeypatch):
