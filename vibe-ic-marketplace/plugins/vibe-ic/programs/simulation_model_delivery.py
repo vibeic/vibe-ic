@@ -70,6 +70,14 @@ def admit(task, *, image):
             raise ValueError("invalid top")
     if request["image"] != image:
         raise ValueError("native tool image not approved by operator")
+    # Reuse the ordinary source-owned physical-delivery floor. A model-only
+    # declaration cannot erase a hardware delivery the original source already
+    # requests. The live reviewer still owns the full semantic scope judgment.
+    from task_nature_route import prompt_delivery_requirements
+    original_delivery = prompt_delivery_requirements(source.decode("utf-8"))
+    if (original_delivery.get("minimum_target")
+            or original_delivery.get("status") == "CONFLICT"):
+        raise ValueError("original source requires physical delivery, not model-only scope")
     if request["model_top"] == request["challenge_top"]:
         raise ValueError("distinct model and challenge required")
     excerpt = request["scope_excerpt"]

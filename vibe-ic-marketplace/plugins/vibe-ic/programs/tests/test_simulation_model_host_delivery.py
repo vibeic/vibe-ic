@@ -125,3 +125,48 @@ def test_benchmark_host_wiring_stops_before_scoring_or_hardware():
     accepted=route.route_decision_receipt(source,nature="spec_generation",
         requested_evidence="lint_validated",delivery_target="rtl")
     assert accepted
+
+
+def test_native_model_scope_cannot_erase_original_physical_delivery(tmp_path):
+    import json
+    import simulation_model_delivery as native
+
+    model = b"`timescale 1ns/1ps\nmodule fixture(output reg tick=0); initial repeat(5) #7 tick=~tick; endmodule\n"
+    image = "example.invalid/approved@sha256:" + "a" * 64
+    source = b"Provide only a simulation model. Output starts low. No hardware qualification requested."
+    def make(text):
+        (tmp_path / "source.txt").write_bytes(text)
+        request = dict(schema=native.SCHEMA, target="simulation_model",
+            hardware_qualification="not_requested", source_sha256=native.digest(text),
+            scope_excerpt="Provide only a simulation model.", horizon_ps=3000,
+            model_top="fixture", challenge_top="challenge", image=image)
+        request_bytes = json.dumps(request).encode()
+        (tmp_path / "request.json").write_bytes(request_bytes)
+        files = {}
+        for group, filename, body in (
+            ("model", "fixture.sv", model),
+            ("negative", "fixture.sv", model.replace(b"#7", b"#8")),
+            ("challenge", "challenge.sv", b"module challenge; endmodule\n")):
+            native.write(tmp_path/group/filename, body)
+            files[group] = {filename: native.digest(body)}
+        review = dict(schema=native.SCHEMA, request_sha256=native.digest(request_bytes),
+            source_sha256=native.digest(text),
+            scope_decision="explicit_simulation_model_only_no_hardware_obligations",
+            coverage_decision="finite_horizon_challenges_cover_obligations",
+            obligations=[dict(source_excerpt="Output starts low.", challenge_observation="Observe low initial output", witness="initial_level")],
+            negative_control_reason="A deliberately wrong interval", files=files)
+        (tmp_path / "review.json").write_text(json.dumps(review))
+    # Admission only: no claim of actual independent reviewer or native proof.
+    make(source)
+    native.admit(tmp_path, image=image)
+    # An ambiguous route-family mention is not a positive physical floor.
+    # The actual full-source reviewer owns any unresolved scope question.
+    for suffix in (b" Do not deliver GDSII.", b" Output is a model, not GDSII.",
+                   b" Do not generate a hardmacro."):
+        make(source + suffix)
+        native.admit(tmp_path, image=image)
+    for suffix in (b" Deliver GDSII.", b" Deliver a tapeout-ready GDS.",
+                   b" Final output must be a hardmacro.", b" Deliver a foundry handoff package."):
+        make(source + suffix)
+        with pytest.raises(ValueError, match="physical delivery"):
+            native.admit(tmp_path, image=image)
