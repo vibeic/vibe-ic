@@ -375,6 +375,15 @@ def pad_power_setup(netlist, config, views):
     return result, inputs
 
 
+def stated_rail_voltage(config, rail):
+    """The voltage the design's own rail table states for `rail`, or None."""
+    if not config.get("DESIGN_DIR"):
+        return None
+    from l21_doc_supply_rail_synth import derive
+    return next((row["voltage_v"] for row in derive(Path(config["DESIGN_DIR"]))["rails"]
+                 if str(row["rail"]).casefold() == rail.casefold()), None)
+
+
 def power_setup(text, config, netlist=None):
     views = []
     for key in ("LIB", "PAD_LIBS", "EXTRA_LIBS"):
@@ -420,6 +429,9 @@ def power_setup(text, config, netlist=None):
         value = voltages.get(name, nominal if name == supplies[0] else None)
         if value is None:
             value = original.get(name)
+        if value is None:
+            # No library characterizes an on-chip regulator's output; the design states it.
+            value = stated_rail_voltage(config, name)
         if value is None:
             raise ValueError(f"No PDK Liberty voltage or CVC power declaration for {name}")
         name = "/" + name if "/" + name in domains else name

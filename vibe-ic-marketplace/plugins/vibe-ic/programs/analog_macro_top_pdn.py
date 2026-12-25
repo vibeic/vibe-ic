@@ -207,6 +207,44 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
     Path(destination).write_text("\n".join(lines)+"\n")
 
 
+def drop_vias_inside_pads(block, rails):
+    """Remove supply vias drawn where one pad pin already covers both of their metals.
+
+    The pad joins those metals with its own cuts, which its LEF does not show to
+    pdngen; a second set of cuts over them breaks the via size and space rules."""
+    pins = {}
+    for inst in block.getInsts():
+        if not inst.getMaster().isPad():
+            continue
+        for term in inst.getITerms():
+            if term.getNet() and term.getNet().getName() in rails:
+                layers = {}
+                for layer, rect in geometries(term):
+                    layers.setdefault(layer.getName(), []).append(box(rect))
+                pins.setdefault(term.getNet().getName(), []).append((box(inst.getBBox()), layers))
+
+    def covers(rects, cut):
+        return any(r[0] <= cut[0] and r[1] <= cut[1] and cut[2] <= r[2] and cut[3] <= r[3] for r in rects)
+
+    dropped = 0
+    for rail, terms in pins.items():
+        for wire in block.findNet(rail).getSWires():
+            for shape in list(wire.getWires()):
+                if not shape.isVia():
+                    continue
+                x, y = shape.getViaXY()
+                boxes = (shape.getBlockVia() or shape.getTechVia()).getBoxes()
+                cuts = [q for q in boxes if q.getTechLayer().getRoutingLevel() == 0]
+                metals = {q.getTechLayer().getName() for q in boxes} - {q.getTechLayer().getName() for q in cuts}
+                cut = (x + min(q.xMin() for q in cuts), y + min(q.yMin() for q in cuts),
+                       x + max(q.xMax() for q in cuts), y + max(q.yMax() for q in cuts))
+                if any(b[0] < cut[2] and cut[0] < b[2] and b[1] < cut[3] and cut[1] < b[3]
+                       and all(covers(layers.get(metal, ()), cut) for metal in metals) for b, layers in terms):
+                    type(shape).destroy(shape)
+                    dropped += 1
+    return dropped
+
+
 def connect_pad_ties(db, intent, config):
     import odb
     block, tech = db.getChip().getBlock(), db.getTech()
@@ -273,6 +311,7 @@ def finish(odb_path, intent, config, directory):
             bp = odb.dbBPin.create(bt); bp.setPlacementStatus("FIRM")
             odb.dbBox.create(bp,layer,*box(rect))
             odb.dbSBox.create(sw,layer,*box(rect),"STRIPE")
+    drop_vias_inside_pads(block, intent["rails"])
     connect_pad_ties(db,intent,config)
     odb.write_db(db,str(odb_path))
     odb.write_def(block,str(Path(odb_path).with_suffix(".def")))

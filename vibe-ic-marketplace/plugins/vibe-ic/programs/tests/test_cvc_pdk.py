@@ -121,6 +121,22 @@ def test_uncharacterized_label_does_not_invent_an_unresolved_supply(tmp_path):
                          "VDD_NETS": ["VCORE", "VIO"], "GND_NETS": ["GND"]})
 
 
+def test_regulator_output_takes_the_voltage_the_design_states(tmp_path):
+    core = tmp_path / "core.lib"
+    core.write_text('library(core) {\nnom_voltage : 1.2;\nvoltage_map(VCORE, 1.2);\nvoltage_map(GND, 0);\n}\n')
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "constraints.md").write_text("## Supplies\n| Rail | Voltage |\n|---|---|\n"
+                                         "| VCORE | 1.1 V |\n| VREG | 0.9 V |\n")
+    config = {"LIB": [str(core)], "VDD_NETS": ["VCORE", "VREG"], "GND_NETS": ["GND"], "DESIGN_DIR": str(tmp_path)}
+    result = power_setup("", config).splitlines()
+    assert "VREG power 0.9" in result
+    assert "VCORE power 1.2" in result
+    (docs / "constraints.md").write_text("VREG is the regulator output.\n")
+    with pytest.raises(ValueError, match="for VREG"):
+        power_setup("", config)
+
+
 def pad_domain_fixture(tmp_path, *, supply_voltage=3.3):
     liberty = tmp_path / "pad.lib"
     liberty.write_text(f'''library(pads) {{

@@ -117,3 +117,35 @@ def test_native_supply_pin_reaches_the_core_grid(tmp_path, horizontal, pad_acces
     for name in ("SUPPLY", "RETURN"):
         assert f"All shapes on net {name} are connected." in ran.stdout
     assert misaligned_cuts(odb, tmp_path / "pdn.odb") == []
+
+
+@pytest.mark.parametrize("upper_covers", [True, False])
+def test_a_supply_via_inside_a_pad_pin_is_not_drawn_twice(tmp_path, upper_covers):
+    """The pad already joins its own pin's metals; its LEF does not show the cuts."""
+    odb = pytest.importorskip("odb")
+    lef = tmp_path / "pad.lef"
+    lef.write_text(f"""VERSION 5.8 ;
+UNITS DATABASE MICRONS 1000 ; END UNITS
+LAYER lower TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 1 ; END lower
+LAYER cut TYPE CUT ; END cut
+LAYER upper TYPE ROUTING ; DIRECTION VERTICAL ; PITCH 1 ; WIDTH 1 ; END upper
+VIA join DEFAULT LAYER lower ; RECT -1 -1 1 1 ; LAYER cut ; RECT -.5 -.5 .5 .5 ; LAYER upper ; RECT -1 -1 1 1 ; END join
+MACRO bond CLASS PAD ; ORIGIN 0 0 ; SIZE 20 BY 20 ;
+PIN VP DIRECTION INOUT ; USE POWER ; PORT LAYER lower ; RECT 0 0 20 20 ;
+LAYER upper ; RECT 0 0 {20 if upper_covers else 4} 20 ; END END VP
+END bond
+END LIBRARY
+""")
+    db = odb.dbDatabase.create()
+    odb.read_lef(db, str(lef))
+    block = odb.dbBlock.create(odb.dbChip.create(db, db.getTech()), "pad_top")
+    inst = odb.dbInst.create(block, db.findMaster("bond"), "pad_supply")
+    inst.setPlacementStatus("FIRM")
+    net = odb.dbNet.create(block, "SUPPLY")
+    net.setSigType("POWER")
+    inst.findITerm("VP").connect(net)
+    wire = odb.dbSWire.create(net, "ROUTED")
+    for x in (10000, 40000):  # inside the pad, and out in the core
+        odb.dbSBox.create(wire, db.getTech().findVia("join"), x, 10000, "STRIPE")
+    assert pdn.drop_vias_inside_pads(block, {"SUPPLY": "POWER"}) == upper_covers
+    assert sorted(shape.getViaXY()[0] for shape in wire.getWires()) == ([40000] if upper_covers else [10000, 40000])

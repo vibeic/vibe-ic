@@ -450,6 +450,7 @@ def test_pad_only_rail_preserves_each_declared_supply_landing(monkeypatch, tmp_p
     monkeypatch.setitem(sys.modules, "odb", odb)
     monkeypatch.setattr(pdn, "loaded_rails", lambda *args: set())
     monkeypatch.setattr(pdn, "connect_pad_ties", lambda *args: None)
+    monkeypatch.setattr(pdn, "drop_vias_inside_pads", lambda *args: 0)
     landings = {"pad_supply_a": (0, 0, 2, 2), "pad_supply_b": (10, 0, 12, 2)}
     monkeypatch.setattr(pdn, "bond_geometry", lambda name, side: ("metal", landings[name]))
     monkeypatch.setattr(pdn, "box", lambda rect: rect)
