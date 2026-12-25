@@ -380,12 +380,34 @@ def _looks_like_register_name(tok: str) -> bool:
     return True
 
 
+def _inline_prose_lines(text: str) -> List[str]:
+    """Do not reinterpret any Markdown table as an inline register list.
+
+    The existing table reader owns column semantics. In particular a hex
+    status/value cell in a non-register table is not an offset merely because
+    its text resembles NAME (0xNN). Keep all non-table lines unchanged.
+    """
+    lines = text.splitlines()
+    i = 0
+    while i + 1 < len(lines):
+        if ("|" not in lines[i] or "|" not in lines[i + 1]
+                or not _is_delim_row(lines[i + 1])):
+            i += 1
+            continue
+        end = i + 2
+        while end < len(lines) and "|" in lines[end]:
+            end += 1
+        lines[i:end] = [""] * (end - i)
+        i = end
+    return lines
+
+
 def _extract_inline(text: str) -> List[dict]:
     """Emit one item per inline offset-bearing register line. Each item's
     evidence is the exact source line. Dedupe on (name, offset)."""
     items: List[dict] = []
     seen = set()
-    lines = text.splitlines()
+    lines = _inline_prose_lines(text)
 
     def _emit(name: str, offset: str, evidence: str, reset: str = ""):
         if not _looks_like_register_name(name):
