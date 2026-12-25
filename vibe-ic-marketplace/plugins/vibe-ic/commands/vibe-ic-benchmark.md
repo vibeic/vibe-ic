@@ -51,7 +51,8 @@ python3 ${CLAUDE_PLUGIN_ROOT}/programs/benchmark_dispatch.py <bench> \
 python3 ${CLAUDE_PLUGIN_ROOT}/programs/benchmark_dispatch.py <bench> \
     --resume --dataset <path-to-dataset> --run <run-dir>
 
-# 5. B/C score only after program_first_ai_review_acceptance.json says COMPLETE.
+# 5. B/C score only after program_first_ai_review_acceptance.json says COMPLETE
+#    or COMPLETE_WITH_SOURCE_FAILURES (the original no-sample FAIL rows count).
 #    Shape-D official scoring is external/NOT_MEASURED; --score refuses agentic runs.
 python3 ${CLAUDE_PLUGIN_ROOT}/programs/benchmark_dispatch.py <bench> \
     --score --dataset <path-to-dataset> --run <run-dir>
@@ -67,7 +68,7 @@ Shape D: agentic_jsonl_to_shape_d.extract_dataset / extract_row
 benchmark_io_adapter.stage (visible prompt/context only; B/C/D)
   -> task_nature_route Program proposal
   -> needs_ai_routing.jsonl
-  -> named AI CONFIRM / OVERRIDE / NEEDS_CLARIFICATION
+  -> named AI CONFIRM / OVERRIDE / NEEDS_CLARIFICATION / SOURCE_CONTRADICTION (full native B/C only)
   -> --resume validates the complete route population
   -> normal runner entry/evidence exit
   -> Program candidate or declared AI backup
@@ -96,6 +97,26 @@ AI model, states that no oracle was accessed, and supplies a rationale. An
 the selected nature. A missing, stale, unattributed, ungrounded, or
 `NEEDS_CLARIFICATION` response keeps the whole issued batch pending and launches
 zero design runners.
+
+For a full native B/C run, a genuine independent source-only reviewer may
+instead return `SOURCE_CONTRADICTION` in the existing route response, with
+the existing two-reading `spec_clarification` and rationale explaining why
+mandatory source requirements conflict and no recognized convention resolves
+them. The coordinator observes the independent reviewer; the ordinary named
+actor field is cooperative attribution, not a new identity credential. Ordinary
+ambiguity stays pending. This disposition applies before any candidate work,
+does not accept a design, and never emits RTL. Accepted candidates still use the
+normal Program gates and independent review. The unchanged scorer records
+missing submissions as FAIL with the full original denominator. The coordinator
+keeps the original dataset and any standard `problems.list` immutable outside
+the workers (read-only mount at execution/scoring); check the scorer's actual
+full denominator and no-sample rows before reporting. Do not rewrite these input
+paths or count an interrupted ordinary case as a source contradiction.
+For Shape B, the existing native scorer can resolve a missing leaf filename
+through its module-name alias. If that resolver finds any sample for a
+terminal-source case, scoring is refused rather than crediting another
+candidate. Such a population is unsupported by the current scorer.
+
 
 For Shape D, the coordinator owns `<run-dir>.shape_d_scorer/` beside the run
 directory. Only extracted prompt/context/supplied RTL reaches

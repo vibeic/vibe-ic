@@ -5091,6 +5091,55 @@ def _four_phase_rollup(fpa, results: list[dict]) -> dict:
     return out
 
 
+def _source_terminal_row(pid: str, decision: dict) -> dict:
+    return {"id": pid, "worker_status": "TERMINAL_SOURCE_FAIL", "accepted": False,
+            "ok": False, "candidate_ready": False, "candidate_origin": "NONE",
+            "awaiting_ai": False, "awaiting_ai_review": False,
+            "awaiting_ai_backup": False, "awaiting_spec_clarification": False,
+            "ai_repair_required": False, "completeness": "SOURCE_CONTRADICTION",
+            "routing_verdict": decision,
+            "program_first_ai_review": {"status": "SOURCE_CONTRADICTION"},
+            "phases": {}}
+
+
+def _source_terminal_population(run_p: Path, solve: dict) -> dict:
+    """Project existing source-only route dispositions into the result census."""
+    rows = solve.get("results") or []
+    terminal = {str(row["id"]): row for row in rows
+                if row.get("worker_status") == "TERMINAL_SOURCE_FAIL"}
+    if not terminal:
+        return {}
+    bench = solve["bench"]
+    dataset = Path(solve["dataset"]).resolve()
+    config = _read_json_regular(run_p / ".bench_config.json")
+    if config.get("full_dataset") is not True or config.get("diagnostic_limit") != 0:
+        raise ValueError("source contradiction scoring requires full dataset")
+    tasks = _read_jsonl(run_p / _ROUTE_WORKLIST)
+    fmt = _dispatch_format(bench, run_p)
+    _validate_route_input_anchor(bench, fmt, dataset, run_p, tasks)
+    # The existing issued route population owns the denominator. The host
+    # keeps the original dataset and ordinary scorer input list read-only;
+    # no second scorer population or path authority is created here.
+    ids = [str(t["id"]) for t in tasks]
+    if (len(set(ids)) != len(ids)
+            or set(ids) != {str(r["id"]) for r in rows}
+            or len(ids) != len(rows) or solve.get("total") != len(rows)):
+        raise ValueError("source contradiction result population differs from issued dataset")
+    records = {}
+    for task in tasks:
+        pid = str(task["id"])
+        if pid not in terminal:
+            continue
+        decision, reasons = _validate_ai_route(task, run_p, benchmark=bench, dataset=dataset)
+        if (not decision or decision.get("disposition") != "SOURCE_CONTRADICTION"
+                or {k:v for k,v in terminal[pid].items() if k != "export_guard_notes"}
+                != _source_terminal_row(pid, decision)):
+            raise ValueError("source contradiction disposition differs from existing independent route review: "
+                             + "; ".join(reasons))
+        records[pid] = decision
+    return records
+
+
 def _require_program_first_ai_acceptance(run_p: Path) -> bool:
     run_p = Path(run_p).resolve()
     solve_p = run_p / "solve_report.json"
@@ -5117,8 +5166,12 @@ def _require_program_first_ai_acceptance(run_p: Path) -> bool:
     except (OSError, ValueError) as exc:
         raise SystemExit("Program First + AI Review acceptance BLOCKED: "
                          f"unreadable {acc_p}: {exc}")
+    try:
+        terminal = _source_terminal_population(run_p, solve)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise SystemExit(f"Program First + AI Review acceptance BLOCKED: {exc}") from exc
     if (acceptance.get("schema") != _ACCEPTANCE_SCHEMA
-            or acceptance.get("status") != "COMPLETE"):
+            or acceptance.get("status") != ("COMPLETE_WITH_SOURCE_FAILURES" if terminal else "COMPLETE")):
         raise SystemExit("Program First + AI Review acceptance BLOCKED: "
                          "acceptance status is "
                          f"{acceptance.get('status', 'INVALID')}, not COMPLETE")
@@ -5126,23 +5179,34 @@ def _require_program_first_ai_acceptance(run_p: Path) -> bool:
     tasks = _read_jsonl(run_p / _REVIEW_WORKLIST)
     expected = [str(r.get("id")) for r in solve.get("results") or []]
     by_id = {str(t.get("id")): t for t in tasks}
-    if len(by_id) != len(tasks) or sorted(by_id) != sorted(expected):
+    expected_accepted = set(expected) - set(terminal)
+    if (len(by_id) != len(tasks) or len(set(expected)) != len(expected)
+            or set(by_id) != expected_accepted):
         raise SystemExit("Program First + AI Review acceptance BLOCKED: "
                          "review worklist ids do "
                          "not exactly match solve_report results")
     accepted_ids = [str(pid) for pid in acceptance.get("accepted_ids") or []]
-    if (sorted(accepted_ids) != sorted(expected)
-            or acceptance.get("accepted") != len(expected)
+    if (sorted(accepted_ids) != sorted(expected_accepted)
+            or acceptance.get("accepted") != len(expected_accepted)
+            or set(acceptance.get("terminal_source_failure_ids") or []) != set(terminal)
             or acceptance.get("total") != len(expected)):
         raise SystemExit("Program First + AI Review acceptance BLOCKED: "
                          "COMPLETE report does "
                          "not account for every solve_report result")
+    if terminal and (any(acceptance.get(k) != 0 for k in (
+            "pending_backup", "pending_repair", "pending_spec_clarification",
+            "not_measured", "pending_review"))
+            or acceptance.get("not_measured_detail")
+            or any(_read_jsonl(run_p / name) for name in (
+                _BACKUP_WORKLIST, _REPAIR_WORKLIST, _CLARIFICATION_WORKLIST))):
+        raise SystemExit("Program First + AI Review acceptance BLOCKED: pending normal work remains")
     failures = []
     for result in solve.get("results") or []:
         pid = str(result.get("id"))
-        failures.extend(f"{pid}: {reason}"
-                        for reason in _gate_publication_reasons(by_id[pid], result))
-    for pid in expected:
+        if pid not in terminal:
+            failures.extend(f"{pid}: {reason}"
+                            for reason in _gate_publication_reasons(by_id[pid], result))
+    for pid in expected_accepted:
         task = by_id[pid]
         verdict = _validate_ai_review(task)
         if verdict["status"] != "ACCEPTED":
@@ -5407,6 +5471,21 @@ def _export_accepted_shape_c_task(task: dict, samples: Path,
                       "program_first_ai_review", "shape_c_guard_export"]}
 
 
+def _all_source_failure_empty_samples(run_p: Path, solve: dict, terminal: dict) -> bool:
+    """No submission is emitted or attested when every issued source failed."""
+    rows = solve.get("results") or []
+    if not terminal or set(terminal) != {str(r["id"]) for r in rows}:
+        return False
+    if not _require_program_first_ai_acceptance(run_p):
+        raise SystemExit("all-source failure export BLOCKED: complete adjudication required")
+    samples = run_p / "samples"
+    if samples.is_symlink() or (samples.exists() and
+            (not samples.is_dir() or any(samples.iterdir()))):
+        raise SystemExit("all-source failure export BLOCKED: samples directory is not empty")
+    samples.mkdir(exist_ok=True)
+    return True
+
+
 def _export_accepted_shape_c_samples(bench: str, run_p: Path) -> None:
     """Export accepted frozen Shape-C candidates through their sole emit.
 
@@ -5438,9 +5517,6 @@ def _export_accepted_shape_c_samples(bench: str, run_p: Path) -> None:
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             raise SystemExit(
                 f"accepted Shape-C sample export setup failed: {exc}") from exc
-        if not tasks:
-            raise SystemExit("accepted Shape-C sample export BLOCKED: review "
-                             "worklist is empty")
         if not isinstance(solve, dict):
             raise SystemExit("accepted Shape-C sample export BLOCKED: "
                              "solve_report root is not an object")
@@ -5449,16 +5525,21 @@ def _export_accepted_shape_c_samples(bench: str, run_p: Path) -> None:
                 or any(not isinstance(row, dict) for row in solve_results)):
             raise SystemExit("accepted Shape-C sample export BLOCKED: "
                              "solve_report results are malformed")
+        terminal = _source_terminal_population(run_p, solve)
         solve_by_id = {str(row.get("id")): row for row in solve_results}
         task_ids = [str(task.get("id")) for task in tasks]
         if (len(solve_by_id) != len(solve_results)
                 or len(set(task_ids)) != len(task_ids)
-                or sorted(task_ids) != sorted(solve_by_id)):
+                or set(task_ids) != set(solve_by_id) - set(terminal)):
             raise SystemExit("accepted Shape-C sample export BLOCKED: review "
                              "worklist does not exactly match solve_report")
 
+        if not tasks:
+            if _all_source_failure_empty_samples(run_p, solve, terminal):
+                return
+            raise SystemExit("accepted Shape-C sample export BLOCKED: review worklist is empty")
         failures = []
-        guard_notes_by_id: dict[str, list[str]] = {}
+        guard_notes_by_id: dict[str, list[str]] = {pid: [] for pid in terminal}
         # Validate and emit every task into a private transaction first. A
         # failure in task N must not leave task 1..N-1 visible to the scorer.
         with tempfile.TemporaryDirectory(
@@ -5582,12 +5663,19 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
     if (not isinstance(solve_results, list)
             or any(not isinstance(row, dict) for row in solve_results)):
         raise SystemExit("accepted Shape-B sample export BLOCKED: solve_report results are malformed")
+    terminal = _source_terminal_population(run_p, solve)
     by_id = {str(task.get("id")): task for task in tasks}
     solve_ids = [str(row.get("id")) for row in solve_results]
-    if (not tasks or len(by_id) != len(tasks) or len(set(solve_ids)) != len(solve_ids)
-            or sorted(by_id) != sorted(solve_ids)):
+    if (len(by_id) != len(tasks) or len(set(solve_ids)) != len(solve_ids)
+            or set(by_id) != set(solve_ids) - set(terminal)):
         raise SystemExit("accepted Shape-B sample export BLOCKED: review worklist does not exactly match solve_report")
+    if not tasks:
+        if _all_source_failure_empty_samples(run_p, solve, terminal):
+            return
+        raise SystemExit("accepted Shape-B sample export BLOCKED: review worklist is empty")
     for row in solve_results:
+        if str(row.get("id")) in terminal:
+            continue
         reasons = _gate_publication_reasons(by_id[str(row.get("id"))], row)
         if reasons:
             raise SystemExit("accepted Shape-B sample export BLOCKED: " + "; ".join(reasons))
@@ -5619,7 +5707,7 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
     if failures:
         raise SystemExit("accepted Shape-B sample export BLOCKED:\n  " + "\n  ".join(failures))
 
-    guard_notes_by_id: dict[str, list[str]] = {}
+    guard_notes_by_id: dict[str, list[str]] = {pid: [] for pid in terminal}
     samples = run_p / "samples"
     for task in tasks:
         pid = str(task["id"])
@@ -5649,6 +5737,20 @@ def _export_accepted_shape_b_samples(bench: str, dataset: Path,
     if failures:
         raise SystemExit("accepted Shape-B sample export BLOCKED:\n  "
                          + "\n  ".join(failures))
+    if terminal:
+        # Use the unchanged scorer's actual filename/module-alias resolver.
+        # The absence of a leaf file alone is not absence of a submission.
+        # A collision makes this source failure unsupported by the current
+        # scorer; do not fabricate failed RTL, move another sample, or score.
+        sys.path.insert(0, str(HARNESS))
+        from score_iverilog_tb import _resolve_sample_b
+        for pid in terminal:
+            problem = problems.get(pid)
+            if problem is None:
+                raise SystemExit("source failure has no original dataset input")
+            design = Path(problem["root"]).relative_to(dataset).as_posix()
+            if _resolve_sample_b(design, samples, dataset, _entry(bench)["layout"]) is not None:
+                raise SystemExit("source failure resolves to a sample in the native scorer; cannot score this population")
     _record_export_guard_notes(run_p, solve, guard_notes_by_id)
     print(f"Program First export: {len(tasks)}/{len(tasks)} accepted frozen "
           f"candidate(s) passed Shape-B emit -> {samples}")
@@ -5821,6 +5923,8 @@ def cmd_score(bench: str, run: str, dataset: str | None,
     if not _require_program_first_ai_acceptance(run_p):
         raise SystemExit("Program First + AI Review acceptance is incomplete; "
                          "complete the general solve and independent review before scoring")
+    solve = _read_json_regular(run_p / "solve_report.json")
+    terminal = _source_terminal_population(run_p, solve)
     # Front-door clean-room gate (ORGANIC-20260604): refuse to score a run that
     # inherited prior samples / scores / memory. The published pass@1 must come
     # from a clean-room run ('一定是重跑', user directive 2026-06-04).
@@ -5909,7 +6013,10 @@ def cmd_score(bench: str, run: str, dataset: str | None,
     # default, exactly like the clean-room + blindness guards; --allow-ungated opts an
     # exploratory direct-author run out (its RESULT.md MUST then disclose NON-CANONICAL).
     emit_chk = Path(__file__).resolve().parent / "emit_attestation_check.py"
-    if emit_chk.is_file():
+    empty_all_source = _all_source_failure_empty_samples(run_p, solve, terminal)
+    if empty_all_source:
+        print("No scoreable samples exist: all original IDs are independently adjudicated source FAILs.")
+    elif emit_chk.is_file():
         rc = subprocess.call([sys.executable, str(emit_chk), "--samples",
                               str(run_p / "samples")] + ([] if allow_ungated else ["--strict"]))
         if rc != 0 and not allow_ungated:
@@ -6874,7 +6981,17 @@ def _make_ai_route_task(problem_id: str, project: Path, staged: dict,
             "schema": _AI_ROUTE_SCHEMA,
             "bindings": ["id", "task_sha256", "prompt_sha256",
                          "source_sha256", "routing_contract_sha256"],
-            "disposition": "CONFIRM, OVERRIDE, or NEEDS_CLARIFICATION",
+            "disposition": "CONFIRM, OVERRIDE, NEEDS_CLARIFICATION, or SOURCE_CONTRADICTION",
+            "spec_clarification": (
+                "Only for SOURCE_CONTRADICTION, use the existing "
+                "vibeic.spec_clarification.v1 two-reading finding over all visible "
+                "original sources. The trusted coordinator must have a separate "
+                "source-only IC reviewer (not the original claimant) write this "
+                "normal route response after ruling out consistent readings and "
+                "recognized industry conventions. The rationale explains why "
+                "both requirements are mandatory and incompatible. Ordinary "
+                "ambiguity stays NEEDS_CLARIFICATION. No candidate, oracle, "
+                "testbench or score may inform the source decision."),
             "ai_nature": "one allowed_natures member for CONFIRM or OVERRIDE",
             "author": {"kind": "AI", "model": "<named model>"},
             "blind": {"oracle_accessed": False},
@@ -7214,7 +7331,7 @@ def _validate_ai_route(task: dict, run_p: Path, *,
             reasons.append("AI_ROUTE_INVALID: route rationale too short")
         disposition = response.get("disposition")
         if (not isinstance(disposition, str)
-                or disposition not in {"CONFIRM", "OVERRIDE", "NEEDS_CLARIFICATION"}):
+                or disposition not in {"CONFIRM", "OVERRIDE", "NEEDS_CLARIFICATION", "SOURCE_CONTRADICTION"}):
             reasons.append("AI_ROUTE_INVALID: unknown disposition")
         semantic = response.get("semantic_decision")
         typed_route = isinstance(semantic, dict)
@@ -7248,7 +7365,7 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                      or not isinstance(item.get("supports"), str)
                      for item in prompt_evidence):
                 reasons.append("AI_ROUTE_INVALID: prompt evidence fields must be strings")
-        if disposition != "NEEDS_CLARIFICATION":
+        if disposition not in {"NEEDS_CLARIFICATION", "SOURCE_CONTRADICTION"}:
             if nature not in tnr.NATURE_ENTRY:
                 reasons.append("AI_ROUTE_INVALID: ai_nature is not a product nature")
             if requested_evidence is not None and requested_evidence not in tnr.EVIDENCE_EXIT:
@@ -7285,6 +7402,45 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                 reasons.append("AI_ROUTE_INVALID: prompt evidence or detailed rationale required")
         if reasons:
             return None, reasons
+        if disposition == "SOURCE_CONTRADICTION":
+            # The existing source-only route reviewer, not a second policy
+            # lane, owns this semantic finding. The host actually observes
+            # independent adjudication; the normal actor field is cooperative
+            # attribution, not cryptographic proof of identity.
+            from spec_review_lint import validate_spec_clarification
+            config = _read_json_regular(run_p / ".bench_config.json")
+            if benchmark is None or dataset is None:
+                raise ValueError("source contradiction requires the current full dataset")
+            entry = _entry(benchmark)
+            if (entry.get("shape") not in {"B", "C"}
+                    or entry.get("scorer", "score_iverilog_tb.py") != "score_iverilog_tb.py"
+                    or _BENCH_FORMAT.get(benchmark) in {"cvdp", "agentic"}
+                    or config.get("full_dataset") is not True
+                    or config.get("diagnostic_limit") != 0):
+                raise ValueError("source contradiction unsupported for this scoring protocol")
+            if (semantic or response.get("ai_nature") is not None
+                    or _route_admission_path(run_p, task).exists()
+                    or _route_admission_path(run_p, task).is_symlink()
+                    or {p.name for p in project.iterdir()} != {"input"}
+                    or (run_p / "responses" / f"{_safe_problem_id(str(task['id']))}.json").exists()
+                    or (run_p / "candidate_snapshots" / _safe_problem_id(str(task["id"]))).exists()
+                    or (run_p / "ai_reviews" / _safe_problem_id(str(task["id"]))).exists()
+                    or any(str(row.get("id")) == str(task["id"])
+                           for name in (_BACKUP_WORKLIST, _REVIEW_WORKLIST, _REPAIR_WORKLIST,
+                                        _CLARIFICATION_WORKLIST)
+                           for row in _read_jsonl(run_p / name))):
+                raise ValueError("source contradiction cannot replace commenced candidate work")
+            # Read the very same original context already delivered in the
+            # current, authenticated semantic payload, not a new path reader.
+            sources = {**(semantic_payload.get("context") or {}).get("supplied_context", {}),
+                       str(prompt): prompt_text}
+            finding = validate_spec_clarification(response.get("spec_clarification"), sources)
+            if finding["status"] != "SPEC_CLARIFICATION_REQUIRED":
+                raise ValueError("source contradiction needs two original source readings: "
+                                 + "; ".join(finding["errors"]))
+            return {"disposition": disposition, "author": author,
+                    "rationale": response["rationale"],
+                    "spec_clarification": response["spec_clarification"]}, []
         if disposition == "NEEDS_CLARIFICATION":
             return None, ["AI_ROUTE_NEEDS_CLARIFICATION: AI could not select a route"]
         entry = tnr.NATURE_ENTRY[nature]
@@ -7977,9 +8133,16 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
         print("ERROR: AI routes do not cover the issued input set", file=sys.stderr)
         return 2
 
+    source_records = {pid: decision for pid, decision in route_decisions.items()
+                      if decision.get("disposition") == "SOURCE_CONTRADICTION"}
     def _solve_one(row) -> _SolveWorkerOutcome:
         index, prob = row
         pid = str(prob.get("id", f"problem-{index}"))
+        if pid in source_records:
+            return _SolveWorkerOutcome(index=index, problem_id=pid,
+                result_json=json.dumps(_source_terminal_row(pid, source_records[pid])),
+                review_task_json=None, backup_task_json=None,
+                log_line=f"  {pid}: terminal source FAIL, no native run or submission")
         proj = run_p / "projects" / re.sub(r"[^\w.-]", "_", pid)
         staged_chars = 0
         nature = "NOT_MEASURED"
@@ -8282,7 +8445,8 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
         "bench": bench, "format": fmt, "dataset": str(ds),
         "solved": sum(1 for r in results if r["ok"]),
         "accepted": 0, "total": len(results),
-        "routing_phase": "COMPLETE", "route_confirmed": len(results),
+        "routing_phase": "COMPLETE", "route_confirmed": len(results) - len(source_records),
+        **({"terminal_source_failure_ids": sorted(source_records)} if source_records else {}),
         "solve_execution_status": "COMPLETE",
         "acceptance_policy": {
             "required": True,
@@ -8323,7 +8487,7 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
           + f" -> {run_p}/solve_report.json")
     # 2 = handed off, not failed. Even when every PROGRAM candidate exists, no
     # response is accepted until the blind AI review agrees.
-    return 2 if results and (waiting == len(results) or unmeasured) else 1
+    return 2 if results and (waiting + len(source_records) == len(results) or unmeasured) else 1
 
 
 def cmd_solve(bench: str, dataset: str, run: str, limit: int = 0,
@@ -8433,6 +8597,11 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    try:
+        source_records = _source_terminal_population(run_p, solve)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"ERROR: source adjudication refused: {exc}", file=sys.stderr)
+        return 2
     results = solve.get("results") or []
     result_by_id = {str(r.get("id")): r for r in results}
     task_by_id = {str(t.get("id")): t for t in review_tasks}
@@ -8561,6 +8730,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
     phase1_blocked: dict[str, str] = {}
     for result in results:
         pid = str(result.get("id"))
+        if pid in source_records:
+            continue
         if (result.get("worker_status") == "ERROR"
                 and result.get("worker_retryable") is True):
             # There is no Program outcome to guard yet: this result is owed
@@ -9856,9 +10027,10 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         or any(isinstance(row, Mapping) and row.get("status") == "NOT_MEASURED"
                for row in (r.get("phases") or {}).values())
         for r in results)
-    complete = (total > 0 and len(accepted_ids) == total
-                and len(ordered_tasks) == total and not remaining_backup
+    complete = (total > 0 and len(accepted_ids) + len(source_records) == total
+                and len(ordered_tasks) == len(accepted_ids) and not remaining_backup
                 and not repairs and not unmeasured_pending)
+    complete_status = "COMPLETE_WITH_SOURCE_FAILURES" if source_records else "COMPLETE"
     solve.update({
         "solved": sum(1 for r in results if r.get("candidate_ready")),
         "accepted": len(accepted_ids),
@@ -9868,7 +10040,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
     _atomic_write_json(solve_p, solve)
     acceptance = {
         "schema": _ACCEPTANCE_SCHEMA,
-        "status": "COMPLETE" if complete else "PENDING",
+        "status": complete_status if complete else "PENDING",
+        **({"terminal_source_failure_ids": sorted(source_records)} if source_records else {}),
         "accepted": len(accepted_ids), "total": total,
         "accepted_ids": accepted_ids,
         "review_outcomes": review_outcomes,
