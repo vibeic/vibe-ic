@@ -319,14 +319,21 @@ def _register_map_section(lines: List[str], before: int) -> bool:
     return False
 
 
-def _combined_suffix(value: str) -> Optional[str]:
-    """Recognized access suffixes are part of the source register label."""
-    match = re.fullmatch(
-        r"\s*(?:\[(RW|RO|WO|R/W|R/O|W/O)\]|\((RW|RO|WO|R/W|R/O|W/O)\))?"
-        r"\s*(?:(?:[:–—-])\s*.*)?", value, re.I)
-    if match is None:
-        return None
-    return _canon_access(match.group(1) or match.group(2) or "")
+def _combined_access(value: str) -> str:
+    """Optional display metadata never decides the row's address authority."""
+    match = re.match(r"\s*(?:\[([^\]]+)\]|\(([^)]+)\))", value)
+    return _canon_access(match.group(1) or match.group(2)) if match else ""
+
+
+def _unresolved_address(name: str, evidence: str, claims: List[str]) -> dict:
+    return {
+        "kind": KIND_REGISTER,
+        "requirement": f"conflicting register address declaration for {name}: " + ", ".join(claims),
+        "evidence": evidence.strip(), "name": name,
+        "coverage_tokens": [], "covered": None,
+        "coverage_note": "source register address declaration unresolved",
+        "stations": ["user_prompt"],
+    }
 
 
 def _extract_table(text: str) -> List[dict]:
@@ -343,7 +350,8 @@ def _extract_table(text: str) -> List[dict]:
             cells = _split_row(lines[j])
             offset_cell = _cell(cells, cols, "offset")
             name_cell = _cell(cells, cols, "name")
-            off_m = _OFFSET_RE.search(_strip_md(offset_cell))
+            address_literals = list(_OFFSET_RE.finditer(_strip_md(offset_cell)))
+            off_m = address_literals[0] if address_literals else None
             name = _strip_md(name_cell)
             # Combined NAME (offset) is allowed only in a source-owned register
             # column or alongside an explicit agreeing address column.
@@ -353,28 +361,32 @@ def _extract_table(text: str) -> List[dict]:
             if combined or reverse:
                 match = combined or reverse
                 stated_name, stated_offset = (match.group(1),match.group(2)) if combined else (match.group(2),match.group(1))
-                combined_access = _combined_suffix(name[match.end():])
-                if combined_access is None:
-                    continue
+                tail = name[match.end():]
                 if "offset" in cols:
-                    if off_m is None or int(off_m.group(0),16) != int(stated_offset,16):
-                        claimed = off_m.group(0) if off_m else "missing"
-                        # A source-owned register row with inconsistent address
-                        # claims is not silently filtered into an empty checklist.
-                        # Existing empty-token structural coverage stays unresolved.
-                        items.append({
-                            "kind": KIND_REGISTER,
-                            "requirement": (f"conflicting register address declaration for {stated_name}: "
-                                            f"name cell {stated_offset}, offset cell {claimed}"),
-                            "evidence": lines[j].strip(), "name": stated_name,
-                            "coverage_tokens": [], "covered": None,
-                            "coverage_note": "source register address declaration unresolved",
-                            "stations": ["user_prompt"],
-                        })
+                    # Agreeing independent address and register identity own
+                    # the row. Descriptive suffixes cannot veto that fact.
+                    if (off_m is None
+                            or len({int(m.group(),16) for m in address_literals}) != 1
+                            or int(off_m.group(),16) != int(stated_offset,16)):
+                        claims = ["name cell " + stated_offset,
+                                  "offset cell " + (offset_cell or "missing")]
+                        items.append(_unresolved_address(stated_name, lines[j], claims))
                         continue
-                elif "combined_name_offset" in cols:
+                    extra_claims = [m.group(1) for m in _INLINE_ADDR_LINE.finditer(tail)]
+                else:
+                    # Without an independent offset column, a second distinct
+                    # hex in the name cell has no proven independent role.
+                    extra_claims = _OFFSET_RE.findall(tail)
                     off_m = _OFFSET_RE.search(stated_offset)
+                if any(int(value,16) != int(stated_offset,16) for value in extra_claims):
+                    items.append(_unresolved_address(
+                        stated_name, lines[j], ["name cell " + stated_offset] + extra_claims))
+                    continue
+                combined_access = _combined_access(tail)
                 name = stated_name
+            elif len({int(m.group(),16) for m in address_literals}) > 1 and name:
+                items.append(_unresolved_address(name, lines[j], ["offset cell " + offset_cell]))
+                continue
             # §4.05: a body row counts ONLY when it carries a real `0xNN` offset
             # AND a non-empty name. Anything else (note row, blank) is skipped.
             if off_m and name:

@@ -123,3 +123,40 @@ def test_register_owner_precedence_access_and_explicit_section(text):
 def test_generic_table_outside_exact_register_map_section_is_not_owned(heading):
     text=heading+"\n\n| Name | Description |\n|---|---|\n| Ready (0x09) | State |\n"
     assert source.extract(text)==[]
+
+
+@pytest.mark.parametrize("suffix,width,access",[
+    ("(read-only)","32","RO"),
+    ("[31:0]","32","RO"),
+    ("(implementation detail)","32","RO"),
+    ("(reset value 0x00)","32","RO"),
+])
+def test_agreeing_independent_offset_cannot_be_vetoed_by_descriptive_suffix(suffix,width,access):
+    text=f"| Register | Offset | Width | Access |\n|---|---|---|---|\n| STATUS (0x1C) {suffix} | 0x1C | {width} | {access} |\n"
+    rows=source.extract(text)
+    assert [(r["name"],r["offset"],r["width"],r["access"]) for r in rows]==[("STATUS","0x1C",width,access)]
+
+
+def test_combined_owned_cell_access_metadata_not_address_policy():
+    rows=source.extract("| Register |\n|---|\n| STATUS (0x1C) (read-only) |\n")
+    assert [(r["name"],r["offset"],r["access"]) for r in rows]==[("STATUS","0x1C","RO")]
+
+
+@pytest.mark.parametrize("row",[
+    "| STATUS (0x1C) (read-only) | 0x20 | RO |",
+    "| STATUS (0x1C) [31:0] | 0x20 | RO |",
+    "| STATUS (0x1C) | 0x1C / 0x20 | RO |",
+    "| STATUS (0x1C) (Address: 0x20) | 0x1C | RO |",
+])
+def test_conflict_visible_before_suffix_handling(row):
+    text="| Register | Offset | Access |\n|---|---|---|\n"+row+"\n"
+    rows=source.extract(text)
+    assert len(rows)==1 and rows[0]["coverage_tokens"]==[]
+    assert "conflicting register address" in rows[0]["requirement"]
+    assert coverage.run({"user_prompt":text},RTL,TB,None,True)["blocking_gaps"]==1
+
+
+def test_ambiguous_combined_only_second_hex_remains_unresolved():
+    text="| Register |\n|---|\n| STATUS (0x1C) (0x20) |\n"
+    rows=source.extract(text)
+    assert len(rows)==1 and rows[0]["coverage_tokens"]==[]
