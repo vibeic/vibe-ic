@@ -6274,7 +6274,8 @@ def _rtl_delivery_target(receipt: dict | None) -> str | None:
 
 def _solver_argv(runner: Path, proj: Path, entry, exit_step,
                  delivery_route: str = "ip", input_contract: str = "structured",
-                 delivery_target: str | None = None) -> list:
+                 delivery_target: str | None = None,
+                 lint_obligations=()) -> list:
     """One problem's runner argv, assembled from the routing verdict.
 
     Open RTL evaluations deliver IP/module evidence, so explicitly choose the
@@ -6293,6 +6294,9 @@ def _solver_argv(runner: Path, proj: Path, entry, exit_step,
             "--no-dashboard"]
     if delivery_target == "rtl":
         argv += ["--delivery-target", "rtl"]
+    if lint_obligations:
+        argv += ["--lint-error-categories", ",".join(
+            item["category"] for item in tnr.lint_error_obligations(list(lint_obligations)))]
     if input_contract == "original":
         argv += ["--rtl-input", "original"]
     elif input_contract != "structured":
@@ -6324,7 +6328,8 @@ def _solver_argv(runner: Path, proj: Path, entry, exit_step,
 def _resume_solver_argv(runner: Path, proj: Path, supplied_rtl: bool,
                         entry, exit_step, delivery_route: str = "ip",
                         input_contract: str = "structured",
-                        delivery_target: str | None = None) -> list:
+                        delivery_target: str | None = None,
+                        lint_obligations=()) -> list:
     """Re-enter one routed problem without losing its declared exit.
 
     AI backup/repair supplies RTL, so it resumes at the first RTL-validation
@@ -6333,7 +6338,7 @@ def _resume_solver_argv(runner: Path, proj: Path, supplied_rtl: bool,
     """
     effective_entry = "2" if supplied_rtl and str(exit_step) != "1" else entry
     return _solver_argv(runner, proj, effective_entry, exit_step, delivery_route,
-                        input_contract, delivery_target)
+                        input_contract, delivery_target, lint_obligations)
 
 
 def _phase1_native_status(project: Path) -> str:
@@ -7028,6 +7033,9 @@ def _make_ai_route_task(problem_id: str, project: Path, staged: dict,
                 "nature": "one allowed_natures member",
                 "requested_evidence": "optional evidence class; the Program maps it to a step",
                 "delivery_target": "optional delivery target; the Program maps it to a step",
+                "lint_error_obligations": ("optional list of {category, excerpt}; use actual Verilator "
+                    "category names only for explicit source requirements to eliminate those lint findings, "
+                    "with a verbatim original prompt clause for each. Unspecified warnings remain advisory."),
                 "semantic_payload_sha256": semantic_payload["semantic_payload_sha256"],
                 "step_fields_forbidden": ["entry_step", "answer_step", "verify_through"],
             },
@@ -7373,6 +7381,11 @@ def _validate_ai_route(task: dict, run_p: Path, *,
         nature = semantic.get("nature", response.get("ai_nature"))
         requested_evidence = semantic.get("requested_evidence")
         delivery_target = semantic.get("delivery_target")
+        try:
+            lint_obligations = tnr.lint_error_obligations(semantic.get("lint_error_obligations"), prompt_text)
+        except ValueError as exc:
+            lint_obligations = []
+            reasons.append("AI_ROUTE_INVALID: " + str(exc))
         if nature is not None and not isinstance(nature, str):
             reasons.append("AI_ROUTE_INVALID: ai_nature must be a string")
         if ("requested_evidence" in semantic
@@ -7492,7 +7505,8 @@ def _validate_ai_route(task: dict, run_p: Path, *,
             # separately by the task/coordinator binding and its digest.
             source_sha256=str(task["prompt_sha256"]),
             explicit_user_evidence=explicit_ultra,
-            context=semantic_payload.get("context"))
+            context=semantic_payload.get("context"),
+            lint_obligations=lint_obligations)
         return {
             "nature": nature, "entry_nature": nature,
             "route": entry["route"], "plugin_entry": entry["plugin_entry"],
@@ -7888,7 +7902,7 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
         Path(invocation["argv"][1]), project, state["effective_entry"],
         state["exit_step"], state["delivery_route"],
         str(receipt.get("input_contract") or "structured"),
-        _rtl_delivery_target(receipt))
+        _rtl_delivery_target(receipt), receipt.get("lint_error_obligations", ()))
     expected[0] = invocation["argv"][0]
     if "--container" not in invocation["argv"] and "--container" in expected:
         # Historical runners inherited their selection through the environment.
@@ -8268,7 +8282,7 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
                 argv = _solver_argv(
                     runner, proj, effective_entry, exit_step,
                     str(verdict.get("delivery_route") or "ip"), input_contract,
-                    _rtl_delivery_target(route_receipt))
+                    _rtl_delivery_target(route_receipt), route_receipt.get("lint_error_obligations", ()))
                 process = runner_budget.run(argv)
                 if process.error is not None:
                     raise RuntimeError(process.error)
@@ -8887,7 +8901,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         argv = _resume_solver_argv(
             runner, proj, supplied_rtl, state["effective_entry"],
             state["exit_step"], state["delivery_route"],
-            input_contract, _rtl_delivery_target(state["route_receipt"]))
+            input_contract, _rtl_delivery_target(state["route_receipt"]),
+            state["route_receipt"].get("lint_error_obligations", ()))
         rows = [None]
         if supplied_rtl and "--flow" in argv:
             closed = state["route_receipt"]["verify_closed_steps"]
@@ -8895,7 +8910,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         for step in rows:
             if step is not None:
                 argv = _solver_argv(runner, proj, step, step, state["delivery_route"],
-                                    input_contract, _rtl_delivery_target(state["route_receipt"]))
+                                    input_contract, _rtl_delivery_target(state["route_receipt"]),
+                                    state["route_receipt"].get("lint_error_obligations", ()))
             _require_route_admission(run_p, state["task"], state["route_receipt"])
             process = runner_budget.run(argv, **({"expected_repaired_output_sha256": expected_repaired_output_sha256}
                                                 if expected_repaired_output_sha256 is not None else {}))
@@ -10982,7 +10998,8 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
             runner, staged, True, admission["entry_step"],
             admission["exit_step"], admission["delivery_route"],
             input_contract=str(admission["route_receipt"].get("input_contract") or "structured"),
-            delivery_target=_rtl_delivery_target(admission["route_receipt"]))
+            delivery_target=_rtl_delivery_target(admission["route_receipt"]),
+            lint_obligations=admission["route_receipt"].get("lint_error_obligations", ()))
         process = _RunnerBudget(1, 1, worker_threads).run(argv)
         if (ea.phase1_provenance(staged) != task["phase1_provenance"]
                 or _sha256_text((staged / "input" / "phase1_prompt.md").read_text())
