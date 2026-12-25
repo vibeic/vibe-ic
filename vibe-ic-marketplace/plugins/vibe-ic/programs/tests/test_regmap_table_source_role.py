@@ -13,10 +13,10 @@ from benchmark_dispatch import _program_review_coverage_result
 
 STATUS = """A combinational status display maps its input to a status code.
 
-| Condition | Status |
-| --- | --- |
-| enabled | Ready (0x09) |
-| disabled | Idle (0x00) |
+| Condition | Expected status | Previously observed status |
+| --- | --- | --- |
+| enabled | Ready (0x09) | Incorrect (0x02) |
+| disabled | Idle (0x00) | Idle (0x00) |
 """
 PIPELESS = """Condition | Status
 --- | ---
