@@ -29,6 +29,7 @@ The output parity is 1 exactly when the input bits differ.
     ("Exactly two final blocks are required.", "final", 2),
     ("- Use exactly two always blocks.", "always_family", 2),
     ("## Implementation\n- Use exactly two always blocks.", "always_family", 2),
+    ("Architecture\nUse exactly two always blocks.", "always_family", 2),
     ("The module must contain no initial blocks.", "initial", 0),
     ("The implementation must use exactly one `always_comb` block.", "always_comb", 1),
 ])
@@ -49,6 +50,7 @@ def test_exact_counts_keep_source_span_and_owner(clause, family, count):
 @pytest.mark.parametrize("clause", [
     "The module may use two always blocks.",
     "Use two always blocks. This requirement is withdrawn.",
+    "The module must use two always blocks. The two always blocks are no longer required.",
     "The module uses two always blocks as an example.",
     "Use two always blocks (recommended, not mandatory).",
     "The module uses two always blocks at most.",
@@ -183,3 +185,35 @@ def test_derived_fake_or_foreign_rows_cannot_override_source(tmp_path, monkeypat
     assert runner._source_process_generation_refusals(tmp_path, SPEC) == []
     contract = common.emission_spec_contract(SPEC, json.dumps(declaration), "parity_cell")
     assert not common.unsupported_logic_obligations(contract)
+
+
+def test_explicit_withdrawal_only_removes_matching_count():
+    text = SPEC + ("Use two always blocks and one initial block. "
+                   "The two always blocks are no longer required.")
+    rows = common.unsupported_logic_obligations(common.emission_spec_contract(text))
+    assert [(row.family, row.count) for row in rows] == [(("initial",), 1)]
+
+
+@pytest.mark.parametrize("with_prose", [False, True])
+def test_operator_typed_input_is_distinct_from_derived_projection(tmp_path, monkeypatch, with_prose):
+    target = tmp_path / "input" / "rtl_spec.json"
+    target.parent.mkdir()
+    if with_prose:
+        (target.parent / "phase1_prompt.md").write_text(SPEC)
+    clause = "Use two always blocks."
+    row = {"kind": "source_process_count", "family": ["always_family"], "count": 2,
+           "source_sentence": clause, "source_span": [0, len(clause)], "module": "parity_cell"}
+    target.write_text(json.dumps({"module": "parity_cell",
+                                  "inputs": [{"name": "a"}], "outputs": [{"name": "parity"}],
+                                  "rows": [{"in": "0", "out": "0"}], "default": "1",
+                                  "logic_obligations": [row]}))
+    monkeypatch.setattr(runner._pl, "rtl_input", lambda project: "structured")
+    monkeypatch.setattr(runner, "_lookup_class",
+                        lambda _: {"rtl_gen": "unexpected_class_generator.py"})
+    monkeypatch.setattr(runner, "_typed_rtl_dispatch", lambda *a: pytest.fail("typed emission"))
+    monkeypatch.setattr(chain, "try_emit_ex", lambda *a: pytest.fail("chain emission"))
+    result = runner.step_rtl_gen(tmp_path, "neutral_logic")
+    assert result.status == "PASS_WITH_WAIVERS"
+    assert result.extras["fallback_skill"] == "spec-to-rtl"
+    assert result.extras["rejected_emitters"] == [common.DECLARED_LOGIC_OBLIGATION_UNSUPPORTED]
+    assert not list(runner._pl.rtl_dir(tmp_path).glob("*"))

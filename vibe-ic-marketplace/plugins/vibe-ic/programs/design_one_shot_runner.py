@@ -2676,6 +2676,28 @@ def _source_process_generation_refusals(project: Path, text: str):
                     if row.kind == "source_process_count")
     except ValueError:
         pass  # existing full contract reader reports invalid input
+    if _pl.rtl_input(project) == "structured":
+        # input/rtl_spec is an operator-owned typed source, unlike generated
+        # L9 or phase2 projections. Reuse the same strict typed reader rather
+        # than treat a generated obligation list as independent authority.
+        import deterministic_rtl_dispatcher as dispatcher
+        for suffix in (".json", ".yaml", ".yml"):
+            path = project / "input" / ("rtl_spec" + suffix)
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                data = dispatcher.strict_decode(path.read_bytes(), suffix)
+                if not isinstance(data, dict):
+                    continue
+                # An actual interface/family is a selected typed spec. A
+                # bare record sidecar cannot override a separate prose spec.
+                if text.strip() and not (data.get("ports") or dispatcher.project_family(data)):
+                    continue
+                typed = emission_spec_contract(json.dumps(data), top=data.get("module"))
+                rows.extend(row for row in unsupported_logic_obligations(typed)
+                            if row.kind == "source_process_count")
+            except (OSError, ValueError, TypeError, dispatcher.Handoff):
+                continue  # existing typed source refusal owns invalid input
     if not rows:
         return []
     return [(DECLARED_LOGIC_OBLIGATION_UNSUPPORTED,

@@ -971,7 +971,7 @@ _PROCESS_COUNT = (r"(?P<count>" + _COUNT + r")\s+"
                   r"\s+(?:procedural\s+)?blocks?\b")
 _PROCESS_REQUEST = re.compile(
     r"^(?:(?:#{1,6}\s+(?:implementation|architecture)(?:\s+requirements)?\s+)"
-    r"|(?:(?:implementation|architecture)\s*:\s*))?(?:[-*]\s+)?"
+    r"|(?:(?:implementation|architecture)(?:\s*:\s*|\s+)))?(?:[-*]\s+)?"
     r"(?:(?:for\s+module\s+`?(?P<scope>[A-Za-z_]\w*)`?\s*,\s*)?"
     r"(?:use|implement(?:\s+(?:it|the\s+(?:module|design|circuit)))?\s+using)"
     r"|(?:the\s+)?(?:module(?:\s+`?(?P<module>[A-Za-z_]\w*)`?)?|design|circuit|implementation|rtl)"
@@ -995,6 +995,19 @@ _PROCESS_CONTINUATION = re.compile(
     re.I)
 
 
+_PROCESS_WITHDRAWN = re.compile(
+    r"^(?:the\s+)?" + _PROCESS_COUNT
+    + r"\s+(?:is|are)\s+(?:no\s+longer\s+required|not\s+required|withdrawn)\s*[.!]?$",
+    re.I)
+
+
+def _process_count_fields(match):
+    raw = match.group("count").lower()
+    count = int(raw) if raw.isdigit() else 0 if raw == "no" else _COUNT_WORDS.get(raw, 1)
+    family = match.group("family").lower()
+    return ("always_family" if family == "always" else family, count)
+
+
 def _source_process_counts(sentence: str):
     """Recognize affirmative exact counts, including a coordinated list.
 
@@ -1007,10 +1020,8 @@ def _source_process_counts(sentence: str):
     named = match.groupdict().get("scope") or match.groupdict().get("module")
     result = []
     while match:
-        raw = match.group("count").lower()
-        count = int(raw) if raw.isdigit() else 0 if raw == "no" else _COUNT_WORDS.get(raw, 1)
-        family = match.group("family").lower()
-        result.append(("always_family" if family == "always" else family, count, named))
+        family, count = _process_count_fields(match)
+        result.append((family, count, named))
         end = match.end()
         match = _PROCESS_CONTINUATION.match(sentence, end)
         if match is None and not _PROCESS_END.fullmatch(sentence[end:]):
@@ -1158,6 +1169,11 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
             example_context = True
         elif re.match(r"^(?:#{1,6}\s+)?(?:implementation|architecture)(?:\s+requirements)?(?:\s*:\s*|\s+)", process_sentence, re.I):
             example_context = False
+        withdrawal = None if example_context else _PROCESS_WITHDRAWN.fullmatch(process_sentence)
+        if withdrawal:
+            removed_family, removed_count = _process_count_fields(withdrawal)
+            process_obligations = [row for row in process_obligations
+                if (row.family, row.count, row.module) != ((removed_family,), removed_count, scoped_owner)]
         for family, count, named in ([] if example_context else _source_process_counts(process_sentence)):
             if named is None or named == scoped_owner:
                 process_obligations.append(LogicObligation(
