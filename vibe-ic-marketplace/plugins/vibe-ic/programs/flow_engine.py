@@ -814,6 +814,11 @@ class NativeChain:
 
                 if script := filled_pitch_pdn(self.project, config, destination):
                     config = config.copy(PDN_CFG=NativePath(str(script)))
+            if name == "KLayout.SealRing":
+                from flow_chip_seal_geometry import outside_frame
+
+                if frame := outside_frame(self.project, config.to_raw_dict(), destination / "footprint"):
+                    config = config.copy(DIE_AREA=frame)
             step = ObservedStep(config, self.state)
             metric_name = getattr(step, "metric_name", None)
             if (metric_name and any((not item["ran"] or item.get("exit_code"))
