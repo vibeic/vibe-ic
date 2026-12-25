@@ -365,7 +365,7 @@ def test_route_confirmation_does_not_unlock_score(tmp_path, monkeypatch):
         bd._require_program_first_ai_acceptance(run)
 
 
-def test_batch_waits_for_every_route_then_resumes_without_restaging(
+def test_batch_runs_valid_routes_then_resumes_without_restaging(
         tmp_path, monkeypatch):
     dataset, run = _dataset(tmp_path), tmp_path / "run"
     (dataset / "generic_second_prompt.txt").write_text(
@@ -384,7 +384,8 @@ def test_batch_waits_for_every_route_then_resumes_without_restaging(
               for task in tasks}
     _write_answer(tasks[0], _answer(tasks[0], "spec_generation"))
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
-    assert calls == []
+    assert len(calls) == 1
+    assert Path(calls[0][2]).name == tasks[0]["id"]
     assert json.loads((run / "solve_report.json").read_text())["routing_phase"] == "PENDING"
     second = _answer(tasks[1], "spec_generation")
     second["prompt_evidence"] = []
@@ -910,3 +911,75 @@ def test_resume_reports_native_retained_rtl_refusal(tmp_path, capsys, monkeypatc
     _export_human_sample(run, review_task)
     if shape == "unreadable":
         assert (bad / "keep.txt").read_bytes() == b"unchanged\n"
+
+
+def test_independent_valid_route_progresses_while_other_route_pending(tmp_path, monkeypatch):
+    dataset, run = tmp_path / "dataset", tmp_path / "run"
+    dataset.mkdir()
+    for name in ("first", "second"):
+        (dataset / f"{name}_prompt.txt").write_text(PROMPT)
+    calls = []
+    # Coordinator scheduling control. Native execution is separately exercised
+    # with the public runner, without substituting its process or tool reports.
+    def run_worker(self, argv, **kwargs):
+        calls.append(Path(argv[2]).name)
+        return bd._ProcessOutcome(rc=1, error="neutral worker stopped")
+    monkeypatch.setattr(bd._RunnerBudget, "run", run_worker)
+    assert bd.cmd_solve("verilogeval-human", str(dataset), str(run)) == 2
+    first, second = bd._read_jsonl(run / bd._ROUTE_WORKLIST)
+    _write_answer(first, _answer(first, first["program_proposal"]["entry_nature"]))
+    for pending in ("missing", "malformed", "unsupported"):
+        if pending == "malformed":
+            _write_raw_answer(second, "{bad JSON")
+        elif pending == "unsupported":
+            response = _answer(second, second["program_proposal"]["entry_nature"])
+            response["semantic_decision"] = {"nature":"spec_generation",
+                "requested_evidence":"unsupported_scope", "delivery_target":"rtl"}
+            _write_answer(second, response)
+        assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
+        assert calls == [first["id"]]
+        report = json.loads((run / "solve_report.json").read_text())
+        assert report["total"] == 2 and report["routing_phase"] == "PENDING"
+        assert report["committed_ids"] == [first["id"]]
+        assert report["results"][1]["worker_status"] == "ROUTE_PENDING"
+        assert bd._read_jsonl(run / bd._BACKUP_WORKLIST) == []
+        assert bd._read_jsonl(run / bd._REVIEW_WORKLIST) == []
+        with pytest.raises(SystemExit, match="acceptance status"):
+            bd._require_program_first_ai_acceptance(run)
+        assert not (run / "samples").exists()
+    checkpoint, = (run / "solve_checkpoints").glob("*.json")
+    before = checkpoint.read_bytes()
+    _write_answer(second, _answer(second, second["program_proposal"]["entry_nature"]))
+    bd.cmd_resume("verilogeval-human", str(dataset), str(run))
+    assert calls == [first["id"], second["id"]]
+    assert checkpoint.read_bytes() == before
+    report = json.loads((run / "solve_report.json").read_text())
+    assert report["total"] == 2 and report["routing_phase"] == "COMPLETE"
+    assert [row["id"] for row in report["results"]] == [first["id"], second["id"]]
+
+
+def test_changed_committed_route_is_not_reused_or_run(tmp_path, monkeypatch, capsys):
+    dataset, run = tmp_path / "dataset", tmp_path / "run"
+    dataset.mkdir()
+    for name in ("first", "second"):
+        (dataset / f"{name}_prompt.txt").write_text(PROMPT)
+    calls = []
+    def run_worker(self, argv, **kwargs):
+        calls.append(Path(argv[2]).name)
+        return bd._ProcessOutcome(rc=1, error="neutral worker stopped")
+    monkeypatch.setattr(bd._RunnerBudget, "run", run_worker)
+    assert bd.cmd_solve("verilogeval-human", str(dataset), str(run)) == 2
+    first, second = bd._read_jsonl(run / bd._ROUTE_WORKLIST)
+    response = _answer(first, first["program_proposal"]["entry_nature"])
+    _write_answer(first, response)
+    assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
+    Path(first["response_path"]).unlink()
+    assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
+    assert "SOLVE_CHECKPOINT_MISMATCH" in capsys.readouterr().err
+    assert calls == [first["id"]]
+    response["rationale"] += " Changed after native execution."
+    _write_answer(first, response)
+    _write_answer(second, _answer(second, second["program_proposal"]["entry_nature"]))
+    assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
+    assert calls == [first["id"]]
+    assert json.loads((run / "solve_report.json").read_text())["routing_phase"] == "PENDING"
