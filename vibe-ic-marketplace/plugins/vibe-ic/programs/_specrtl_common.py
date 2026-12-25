@@ -964,13 +964,14 @@ _COUNT_WORDS = {word: i for i, word in enumerate(
     ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
      "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
      "sixteen", "seventeen", "eighteen", "nineteen", "twenty"))}
-_COUNT = r"(?:[0-9]+|" + "|".join(_COUNT_WORDS) + r"|(?:a\s+)?single)"
+_COUNT = r"(?:[0-9]+|" + "|".join(_COUNT_WORDS) + r"|no|(?:a\s+)?single)"
 _PROCESS_COUNT = (r"(?P<count>" + _COUNT + r")\s+"
                   r"(?:(?:combinational|clocked|sequential|procedural)\s+)?"
                   r"`?(?P<family>always(?:_comb|_ff|_latch)?|initial|final)`?"
                   r"\s+(?:procedural\s+)?blocks?\b")
 _PROCESS_REQUEST = re.compile(
-    r"^(?:[-*]\s+)?(?:(?:implementation|architecture)\s*:\s*)?"
+    r"^(?:(?:#{1,6}\s+(?:implementation|architecture)(?:\s+requirements)?\s+)"
+    r"|(?:(?:implementation|architecture)\s*:\s*))?(?:[-*]\s+)?"
     r"(?:(?:for\s+module\s+`?(?P<scope>[A-Za-z_]\w*)`?\s*,\s*)?"
     r"(?:use|implement(?:\s+(?:it|the\s+(?:module|design|circuit)))?\s+using)"
     r"|(?:the\s+)?(?:module(?:\s+`?(?P<module>[A-Za-z_]\w*)`?)?|design|circuit|implementation|rtl)"
@@ -981,14 +982,14 @@ _PROCESS_REQUIRED = re.compile(r"^(?:[-*]\s+)?(?:exactly\s+)?" + _PROCESS_COUNT
                                + r"\s+(?:is|are)\s+required\b", re.I)
 
 
-_PROCESS_NONEXACT_TAIL = re.compile(
-    r"\s*(?:[,;]\s*)?(?:or\s+(?:more|fewer|less|another|" + _COUNT + r")\b|"
-    r"at\s+(?:most|least)\b|or\s+(?:equal|greater|smaller)\b|"
-    r"(?:are|is)\s+(?:not\s+required|optional)\b|"
-    r"(?:if|unless|when\s+possible)\b|(?:in|for)\s+(?:the\s+)?"
-    r"(?:old|prior|previous|example|reference)\s+(?:design|implementation|module)\b|"
-    r"as\s+an?\s+example\b|(?:\(\s*)?(?:optional|recommended|not\s+(?:mandatory|required))\b|"
-    r"but\s+(?:(?:this|it|that)\s+is\s+)?(?:optional|not\s+(?:mandatory|required))\b)", re.I)
+# Closed tail grammar. A count may end here, coordinate another exact
+# count, or have a simple purpose for the target operation/output. Never
+# interpret an unknown qualifier, alternative, bound, or external scope
+# as an unqualified exact-count assertion.
+_PROCESS_END = re.compile(
+    r"\s*(?:to\s+(?:compute|produce|generate|update|drive|calculate)\s+"
+    r"(?:the\s+)?[A-Za-z_]\w*|to\s+perform\s+the\s+[A-Za-z_]\w*\s+operation)?"
+    r"\s*[.!]?$", re.I)
 _PROCESS_CONTINUATION = re.compile(
     r"\s*(?:,\s*(?:and\s+)?|and\s+)(?:exactly\s+|only\s+)?" + _PROCESS_COUNT,
     re.I)
@@ -1006,15 +1007,15 @@ def _source_process_counts(sentence: str):
     named = match.groupdict().get("scope") or match.groupdict().get("module")
     result = []
     while match:
-        tail = sentence[match.end():]
-        if _PROCESS_NONEXACT_TAIL.match(tail):
-            return []
         raw = match.group("count").lower()
-        count = int(raw) if raw.isdigit() else _COUNT_WORDS.get(raw, 1)
+        count = int(raw) if raw.isdigit() else 0 if raw == "no" else _COUNT_WORDS.get(raw, 1)
         family = match.group("family").lower()
         result.append(("always_family" if family == "always" else family, count, named))
-        # Use the original string and pos so subsequent spans remain absolute.
-        match = _PROCESS_CONTINUATION.match(sentence, match.end())
+        end = match.end()
+        match = _PROCESS_CONTINUATION.match(sentence, end)
+        if match is None and not _PROCESS_END.fullmatch(sentence[end:]):
+            return []
+
     return result
 
 
@@ -1131,6 +1132,7 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
         r"(?ms)^[ \t]*(?:`{3,}|~{3,})[^\n]*\n.*?^[ \t]*(?:`{3,}|~{3,})[^\n]*(?:\n|$)"
         r"|(?m:^[ \t]*>[^\n]*)",
         lambda m: "".join("\n" if c == "\n" else " " for c in m.group(0)), prose)
+    example_context = False
     for match in re.finditer(r"[^.!?]+", prose):
         raw = match.group(0)
         lo, hi = match.start() + len(raw) - len(raw.lstrip()), match.end() - len(raw) + len(raw.rstrip())
@@ -1149,7 +1151,14 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
             scoped_owner = explicit.group(1) or explicit.group(2)
         if scoped_owner != owner:
             continue
-        for family, count, named in _source_process_counts(" ".join(process_prose[lo:hi].split())):
+        process_sentence = " ".join(process_prose[lo:hi].split())
+        # A labeled example is not target authority until an implementation
+        # heading explicitly returns to the target requirements.
+        if re.match(r"^(?:#{1,6}\s+)?examples?\s*[.:]?(?:$|\s+)", process_sentence, re.I):
+            example_context = True
+        elif re.match(r"^(?:#{1,6}\s+)?(?:implementation|architecture)(?:\s+requirements)?(?:\s*:\s*|\s+)", process_sentence, re.I):
+            example_context = False
+        for family, count, named in ([] if example_context else _source_process_counts(process_sentence)):
             if named is None or named == scoped_owner:
                 process_obligations.append(LogicObligation(
                     "source_process_count", (family,), (lo, hi),

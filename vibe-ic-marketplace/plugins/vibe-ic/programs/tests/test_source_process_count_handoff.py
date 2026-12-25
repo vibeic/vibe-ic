@@ -28,6 +28,8 @@ The output parity is 1 exactly when the input bits differ.
     ("The module parity_cell must use zero initial blocks.", "initial", 0),
     ("Exactly two final blocks are required.", "final", 2),
     ("- Use exactly two always blocks.", "always_family", 2),
+    ("## Implementation\n- Use exactly two always blocks.", "always_family", 2),
+    ("The module must contain no initial blocks.", "initial", 0),
     ("The implementation must use exactly one `always_comb` block.", "always_comb", 1),
 ])
 def test_exact_counts_keep_source_span_and_owner(clause, family, count):
@@ -50,6 +52,14 @@ def test_exact_counts_keep_source_span_and_owner(clause, family, count):
     "The module uses two always blocks as an example.",
     "Use two always blocks (recommended, not mandatory).",
     "The module uses two always blocks at most.",
+    "The module uses two always blocks at minimum.",
+    "The module uses two always blocks for the reference model.",
+    "The module uses two always blocks in the previous release.",
+    "The module uses two always blocks for illustration only.",
+    "Example. Use two always blocks.",
+    "Use two always blocks or use three always blocks.",
+    "Use two always blocks (or equivalent).",
+    "The module uses two always blocks for the testbench.",
     "The old implementation used two always blocks.",
     "Two always blocks are not required.",
     "The module does not use two always blocks.",
