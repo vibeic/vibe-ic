@@ -11,7 +11,7 @@ import re
 import simulation_model_delivery as native
 
 def verify(task, result, *, image, expected_request, expected_review,
-           expected_receipt, expected_invocation):
+           expected_receipt, expected_invocation, source_path=None):
     task=native.deny_link_path(task).resolve()
     result=native.deny_link_path(result).resolve()
     request,review,files,source,raw,review_raw,payload=native.admit(task,image=image)
@@ -35,9 +35,12 @@ def verify(task, result, *, image, expected_request, expected_review,
         raise ValueError("native scope, current invocation or source mismatches")
     expected_files={"source.txt":source,"request.json":raw,"review.json":review_raw}
     expected_files.update({f"inputs/{g}/{n}":v for (g,n),v in files.items()})
-    for name,data in expected_files.items():
-        if native.read_file(result/name)!=data:
-            raise ValueError("native archived source or reviewed inputs changed")
+    checks=[(result/name,data) for name,data in expected_files.items()]
+    if source_path is not None:
+        checks.append((source_path,source))
+    for path,data in checks:
+        if native.read_file(path)!=data:
+            raise ValueError("native archived source, staged original or reviewed inputs changed")
     observer = native.read_file(result/"inputs/vibeic_time_observer.sv")
     required_observer = ('`timescale 1ps/1ps\nmodule vibeic_time_observer;\n'
                 'final $display("VIBEIC_MODEL_OBSERVED_PS=%0t",$time);\n'
@@ -85,11 +88,20 @@ def verify(task, result, *, image, expected_request, expected_review,
         or sorted(witnesses)!=sorted(o["witness"].encode() for o in review["obligations"])
         or b"FATAL:" not in logs["negative-run"] or b"exceeded declared horizon" in logs["negative-run"]):
         raise ValueError("current native observed horizon/witness/negative failure differs")
+    transport={}
+    if source_path is not None:
+        models=[(name,data) for (group,name),data in files.items() if group=="model"]
+        if len(models) != 1:
+            raise ValueError("model benchmark transport currently requires one HDL source file")
+        name, model = models[0]
+        if not name.endswith((".v", ".sv")):
+            raise ValueError("model benchmark transport requires one .v or .sv source")
+        transport["completion"] = model.decode("utf-8")
     return {"status":"INTEGRITY_MATCH_ONLY","product_acceptance":"NOT_QUALIFIED_BY_THIS_TOOL",
             "scope":"simulation_model_behavior","hardware_qualification":"NOT_MEASURED",
             "request_sha256":expected_request,"review_sha256":expected_review,
             "receipt_sha256":expected_receipt,"invocation_id":expected_invocation,
-            "finite_horizon_ps":request["horizon_ps"]}
+            "finite_horizon_ps":request["horizon_ps"], **transport}
 
 def benchmark_completion(task, result, *, source_path, image, expected_request,
                          expected_review, expected_receipt, expected_invocation):
@@ -100,30 +112,9 @@ def benchmark_completion(task, result, *, source_path, image, expected_request,
     hardware evidence is created; ordinary --score still validates its own
     evidence. Multi-file delivery requires the corresponding format adapter.
     """
-    evidence = verify(task, result, image=image, expected_request=expected_request,
-                      expected_review=expected_review, expected_receipt=expected_receipt,
-                      expected_invocation=expected_invocation)
-    result = native.deny_link_path(result).resolve()
-    original = native.read_file(source_path)
-    archive = native.read_file(result / "source.txt")
-    review_bytes = native.read_file(result / "review.json")
-    request_bytes = native.read_file(result / "request.json")
-    if (original != archive or native.digest(review_bytes) != expected_review
-            or native.digest(request_bytes) != expected_request):
-        raise ValueError("staged original source or reviewed request differs")
-    request = native.load_json(request_bytes)
-    if native.digest(original) != request["source_sha256"]:
-        raise ValueError("original source is not the reviewed source")
-    manifest = native.load_json(review_bytes)["files"]["model"]
-    if len(manifest) != 1:
-        raise ValueError("model benchmark transport currently requires one HDL source file")
-    name, expected_sha = next(iter(manifest.items()))
-    if not native.NAME.fullmatch(name) or not name.endswith((".v", ".sv")):
-        raise ValueError("model benchmark transport requires one .v or .sv source")
-    model = native.read_file(result / "inputs" / "model" / name)
-    if native.digest(model) != expected_sha:
-        raise ValueError("native model bytes changed")
-    return {**evidence, "completion": model.decode("utf-8")}
+    return verify(task, result, image=image, expected_request=expected_request,
+                  expected_review=expected_review, expected_receipt=expected_receipt,
+                  expected_invocation=expected_invocation, source_path=source_path)
 
 
 def main(argv=None):
