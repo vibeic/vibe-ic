@@ -5,7 +5,8 @@ import subprocess
 import pytest
 
 from cpu_boot_latency_oracle_tb_gen import bind_gls_boot_reset, emit_case_oracle_from_ports
-from sdf_gate_sim import bench_input_delays, bind_bench_clock, bridge_bench_inputs, declared_sdc_clocks
+from sdf_gate_sim import (bench_input_delays, bind_bench_clock, bridge_bench_inputs, declared_sdc_clocks,
+                          delay_bench_start)
 from testbench_gen import stamp_generated
 
 
@@ -123,3 +124,64 @@ def test_native_boot_deadline(tmp_path, reset, asserted, activity_cycle, period,
     }
     assert expected[activity_cycle] in run.stdout
     assert (run.returncode == 0) == (activity_cycle == 10)
+
+
+def _started_bench(tmp_path, period, inputs, declared, body, dut):
+    """The output of `body` around `core u_dut` in the timing replay, and the record of its start."""
+    if not (shutil.which("iverilog") and shutil.which("vvp")):
+        pytest.skip("requires Icarus")
+    ports = ", ".join(f".{name}({name})" for name in ("clk", *inputs))
+    bench = (f"`timescale 1ns/1ps\nmodule bench;\n  reg clk = 0; wire [7:0] q; {declared}\n  core u_dut ({ports}, .q(q));\n"
+             f"  initial #100000 $finish;\n{body}\nendmodule\n")
+    sdc = (f"set_units -time ns\ncreate_clock -name c -period {period} [get_ports {{clk}}]\n"
+           f"set_input_delay {period / 5} -clock [get_clocks {{c}}] [get_ports {{{' '.join(inputs)}}}]\n")
+    (tmp_path / "c.sdc").write_text(sdc)
+    clocks = declared_sdc_clocks(tmp_path / "c.sdc", [])
+    text, clock = bind_bench_clock(bench, "u_dut", clocks)
+    delays = bench_input_delays(text, clocks, sdc)
+    text, start = delay_bench_start(text, "u_dut", clock)
+    text, _ = bridge_bench_inputs(text, "core", "u_dut", inputs, dut, delays)
+    (tmp_path / "b.v").write_text(text + dut)
+    subprocess.run(["iverilog", "-g2012", "-s", "bench", "-o", tmp_path / "s", tmp_path / "b.v"], check=True)
+    return subprocess.run(["vvp", tmp_path / "s"], capture_output=True, text=True, check=True).stdout, start
+
+
+@pytest.mark.parametrize("toggle", ["clk = ~clk", "clk <= !clk"])
+def test_values_set_at_time_zero_keep_the_declared_setup(tmp_path, toggle):
+    """An input stable from time 0 arrives after its SDC delay, with a full period less that delay before the first edge."""
+    # The path from the pin needs 14 ns: more than half a period, less than a period without the input delay.
+    out, start = _started_bench(
+        tmp_path, 20, {"d": 2}, "reg [1:0] d = 2;", f"  always #5 {toggle};\n"
+        "  initial begin repeat (3) @(posedge clk); $finish; end",
+        "module core(input clk, input [1:0] d, output [7:0] q); wire [1:0] s; assign #14 s = d;\n"
+        "  always @(posedge clk) if (s !== 2) $display(\"UNSETTLED at %0t\", $time);\nendmodule\n")
+    assert start["bound"] and start["wait"] == "20" and "UNSETTLED" not in out
+
+
+RESET = "repeat (4) @(posedge clk); $display(\"%s\", q === 8'h2b ? \"PASS\" : \"FAIL\"); $finish;"
+
+
+@pytest.mark.parametrize("period", [10, 20, 24])
+@pytest.mark.parametrize("stimulus", [
+    f"initial begin #20 rst_n = 1; {RESET} end",
+    f"initial fork begin repeat (100) @(posedge clk); $finish; end begin #20 rst_n = 1; {RESET} end join",
+    f"initial begin wait (!rst_n); #20 rst_n = 1; {RESET} end",
+    f"initial repeat (1) begin #20 rst_n = 1; {RESET} end",
+    f"task tick; @(posedge clk); endtask initial begin #20 rst_n = 1; tick; tick; #1; {RESET} end",
+    f"initial begin #20 rst_n = 1; {RESET} end always @(posedge clk) if ($time > 25 && ^q === 1'bx) $display(\"FAIL\");"])
+def test_a_reset_held_for_a_fixed_time_still_spans_a_clock_edge(tmp_path, period, stimulus):
+    """The whole bench starts later: a `#20` reset keeps its place among the clock edges."""
+    out, _ = _started_bench(
+        tmp_path, period, {"rst_n": 1}, "reg rst_n = 0;", f"  always #5 clk = ~clk;\n  {stimulus}",
+        "module core(input clk, input rst_n, output reg [7:0] q = 0); reg done;\n"
+        "  always @(posedge clk) if (!rst_n) done <= 0; else if (!done) begin q <= 8'h2b; done <= 1; end\nendmodule\n")
+    assert "PASS" in out and "FAIL" not in out
+
+
+@pytest.mark.parametrize("extra", ["always @(posedge clk) if ($time > 25) d = 1;", "assign #25 por = 1;",
+                                   "wire #25 late = 1;", "por u_por (.rst_n(por));"])
+def test_a_bench_with_time_the_start_cannot_hold_runs_as_authored(extra):
+    bench = (f"module bench;\n  reg clk = 0, d = 0; wire por;\n  always #5 clk = ~clk;\n"
+             f"  core u_dut (.clk(clk), .d(d));\n  {extra}\nendmodule\n")
+    text, start = delay_bench_start(bench, "u_dut", {"clocks": [{"signal": "clk", "bench_half_period": "5"}]})
+    assert text == bench and not start["bound"]

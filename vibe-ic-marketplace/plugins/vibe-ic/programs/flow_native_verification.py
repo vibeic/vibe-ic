@@ -2262,6 +2262,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         tb_text, row["output_samples"] = native.bind_bench_output_samples(
                             tb_text, instance, clocks, sdc_text,
                             producer_text=bench.read_text(), port_ranges=load_port_ranges)
+                        if input_delays and not boot_reset and power_up is None:
+                            tb_text, row["bench_start"] = native.delay_bench_start(tb_text, instance, row["clock"])
                 bound_to_chip = row.get("dut_binding") or {}
                 if instance and not (plan or generated) and not arm.owns_timing and bound_to_chip.get("rebound"):
                     # A compiled simulator's replay of a routed chip: its input pads are inout ports, which

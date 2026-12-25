@@ -2644,6 +2644,37 @@ def bind_bench_clock(tb_text: str, dut_instance: str, declared: Dict[str, object
                      "clocks": info}
 
 
+def delay_bench_start(tb_text: str, instance: str, clock: Dict[str, object]) -> Tuple[str, Dict[str, object]]:
+    """Give the values a bench sets at time 0 a full clock period before the first edge.
+
+    The declared input delay counts from the edge before the capturing one. A
+    generator that starts at time 0 has its first edge half a period later, so
+    initial input values reach the pins with less setup than the SDC states.
+    The bench's processes start one (longest) period later, together, with the
+    initial values held. A bench that compares absolute time, or holds a second
+    module, stays as authored."""
+    from _hdl_code_text import strip_hdl_comments_and_strings
+    from decimal import Decimal
+    from pad_ring_power_up import hold_start
+    halves = [Decimal(row["bench_half_period"]) for row in clock.get("clocks", [])]
+    code = strip_hdl_comments_and_strings(tb_text)
+    dut = next((m for m in _INSTANCE_STMT_RE.finditer(code) if m[2].lstrip("\\") == instance), None)
+    if not halves or dut is None:
+        return tb_text, {}
+    printed = r"\$f?(?:display|write|strobe|monitor|info|warning|error|atal)\w*\s*\([^;]*;"
+    if re.search(r"\$(?:real|s)?time\b|\b(?:assign|wire)\s*#", re.sub(printed, "", code)):
+        return tb_text, {"bound": False, "reason": "the bench uses absolute time"}
+    if len(re.findall(r"(?<!#)\(\s*\.[A-Za-z_\\]", code)) > 1:
+        return tb_text, {"bound": False, "reason": "another module of the bench keeps its own time"}
+    valid = "flow_bench_start"
+    tb_text, start = hold_start(tb_text, dut.start(), valid)
+    if start["bound"]:
+        start["wait"] = f"{2 * max(halves):f}"
+        declared = f"reg {valid} = 1'b0;"
+        tb_text = tb_text.replace(declared, f"{declared} initial #{start['wait']} {valid} = 1'b1;", 1)
+    return tb_text, start
+
+
 # ---------------------------------------------------------------------------
 # F21 — every SDF record the simulator refused, by class.
 #
