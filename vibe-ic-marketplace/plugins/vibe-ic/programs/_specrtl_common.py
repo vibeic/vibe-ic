@@ -941,6 +941,7 @@ class LogicObligation:
     source_span: Tuple[int, int]
     source_sentence: str
     module: Optional[str] = None
+    count: Optional[int] = None
 
     @property
     def clause(self) -> str:
@@ -955,6 +956,80 @@ _COST_TERM = re.compile(r"\b(gates?|literals?|cells?|transistors?|area|expressio
 _GATE_TERM = re.compile(r"\b(nand|nor|xor|xnor|multiplexers?|mux(?:es)?|inverters?|and|or|not)\b", re.I)
 
 
+# An exact source-process count is an implementation obligation, not a cell
+# count or an observable I/O behavior. Emitters do not yet claim this contract.
+_PROCESS_FAMILIES = frozenset({"always_family", "always_comb", "always_ff",
+                               "always_latch", "initial", "final"})
+_COUNT_WORDS = {word: i for i, word in enumerate(
+    ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+     "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+     "sixteen", "seventeen", "eighteen", "nineteen", "twenty"))}
+_COUNT = r"(?:[0-9]+|" + "|".join(_COUNT_WORDS) + r"|no|(?:a\s+)?single)"
+_PROCESS_COUNT = (r"(?P<count>" + _COUNT + r")\s+"
+                  r"(?:(?:combinational|clocked|sequential|procedural)\s+)?"
+                  r"`?(?P<family>always(?:_comb|_ff|_latch)?|initial|final)`?"
+                  r"\s+(?:procedural\s+)?blocks?\b")
+_PROCESS_REQUEST = re.compile(
+    r"^(?:(?:#{1,6}\s+(?:implementation|architecture)(?:\s+requirements)?\s+)"
+    r"|(?:(?:implementation|architecture)(?:\s*:\s*|\s+)))?(?:[-*]\s+)?"
+    r"(?:(?:for\s+module\s+`?(?P<scope>[A-Za-z_]\w*)`?\s*,\s*)?"
+    r"(?:use|implement(?:\s+(?:it|the\s+(?:module|design|circuit)))?\s+using)"
+    r"|(?:the\s+)?(?:module(?:\s+`?(?P<module>[A-Za-z_]\w*)`?)?|design|circuit|implementation|rtl)"
+    r"\s+(?:(?:must|shall|has\s+to)\s+(?:use|contain|consist\s+of)|"
+    r"(?:uses|contains|consists\s+of)|(?:is|must\s+be|shall\s+be)\s+implemented\s+using)"
+    r")\s+(?:exactly\s+|only\s+)?" + _PROCESS_COUNT, re.I)
+_PROCESS_REQUIRED = re.compile(r"^(?:[-*]\s+)?(?:exactly\s+)?" + _PROCESS_COUNT
+                               + r"\s+(?:is|are)\s+required\b", re.I)
+
+
+# Closed tail grammar. A count may end here, coordinate another exact
+# count, or have a simple purpose for the target operation/output. Never
+# interpret an unknown qualifier, alternative, bound, or external scope
+# as an unqualified exact-count assertion.
+_PROCESS_END = re.compile(
+    r"\s*(?:to\s+(?:compute|produce|generate|update|drive|calculate)\s+"
+    r"(?:the\s+)?[A-Za-z_]\w*|to\s+perform\s+the\s+[A-Za-z_]\w*\s+operation)?"
+    r"\s*[.!]?$", re.I)
+_PROCESS_CONTINUATION = re.compile(
+    r"\s*(?:,\s*(?:and\s+)?|and\s+)(?:exactly\s+|only\s+)?" + _PROCESS_COUNT,
+    re.I)
+
+
+_PROCESS_WITHDRAWN = re.compile(
+    r"^(?:the\s+)?" + _PROCESS_COUNT
+    + r"\s+(?:is|are)\s+(?:no\s+longer\s+required|not\s+required|withdrawn)\s*[.!]?$",
+    re.I)
+
+
+def _process_count_fields(match):
+    raw = match.group("count").lower()
+    count = int(raw) if raw.isdigit() else 0 if raw == "no" else _COUNT_WORDS.get(raw, 1)
+    family = match.group("family").lower()
+    return ("always_family" if family == "always" else family, count)
+
+
+def _source_process_counts(sentence: str):
+    """Recognize affirmative exact counts, including a coordinated list.
+
+    Scope applies to the entire list; an alternative, bound or qualification
+    is not an exact count. No inference from recommendations or examples.
+    """
+    match = _PROCESS_REQUEST.match(sentence) or _PROCESS_REQUIRED.match(sentence)
+    if not match:
+        return []
+    named = match.groupdict().get("scope") or match.groupdict().get("module")
+    result = []
+    while match:
+        family, count = _process_count_fields(match)
+        result.append((family, count, named))
+        end = match.end()
+        match = _PROCESS_CONTINUATION.match(sentence, end)
+        if match is None and not _PROCESS_END.fullmatch(sentence[end:]):
+            return []
+
+    return result
+
+
 def logic_obligations_from_records(rows, source_text: Optional[str] = None) -> List[LogicObligation]:
     """Read the shared structured field, preserving its exact source sentence."""
     if not isinstance(rows, (list, tuple)):
@@ -963,16 +1038,20 @@ def logic_obligations_from_records(rows, source_text: Optional[str] = None) -> L
     for row in rows:
         if isinstance(row, LogicObligation):
             row = {"kind": row.kind, "family": row.family, "source_span": row.source_span,
-                   "source_sentence": row.source_sentence, "module": row.module}
+                   "source_sentence": row.source_sentence, "module": row.module, "count": row.count}
         if not isinstance(row, dict):
             raise ValueError("logic obligation must be an object")
         kind = row.get("kind")
-        allowed = _LOGIC_FAMILIES if kind == "logic_basis" else _COST_FAMILIES if kind == "logic_minimization" else None
+        allowed = (_LOGIC_FAMILIES if kind == "logic_basis" else
+                   _COST_FAMILIES if kind == "logic_minimization" else
+                   _PROCESS_FAMILIES if kind == "source_process_count" else None)
         family = row.get("family")
         span, sentence = row.get("source_span"), row.get("source_sentence")
-        module = row.get("module")
+        module, count = row.get("module"), row.get("count")
         if (allowed is None or not isinstance(family, (list, tuple)) or not family
                 or any(not isinstance(v, str) or v not in allowed for v in family)
+                or (kind == "source_process_count" and (len(family) != 1 or type(count) is not int or count < 0))
+                or (kind != "source_process_count" and count is not None)
                 or not isinstance(span, (list, tuple)) or len(span) != 2
                 or any(type(v) is not int for v in span)
                 or not 0 <= span[0] < span[1]
@@ -984,7 +1063,14 @@ def logic_obligations_from_records(rows, source_text: Optional[str] = None) -> L
         if source_text is not None and (span[1] > len(source_text)
                                        or source_text[span[0]:span[1]] != sentence):
             raise ValueError("logic obligation source span does not match the spec")
-        obligation = LogicObligation(kind, tuple(sorted(set(family))), tuple(span), sentence, module)
+        if kind == "source_process_count":
+            # A typed record is not authority to turn optional or historical
+            # prose into a mandatory count. Re-read its exact source clause.
+            stated = _source_process_counts(" ".join(sentence.split()))
+            if not any(f == family[0] and n == count and
+                       (named is None or named == module) for f, n, named in stated):
+                continue
+        obligation = LogicObligation(kind, tuple(sorted(set(family))), tuple(span), sentence, module, count)
         if obligation not in result:
             result.append(obligation)
     return result
@@ -1001,7 +1087,7 @@ def unsupported_logic_obligations(contract: SpecContract) -> Tuple[LogicObligati
     return tuple(row for row in contract.logic_obligations
                  if (contract.source != 'json' or row.module is None
                      or contract.module is None or row.module == contract.module)
-                 and (row.kind == "logic_minimization" or not {"and", "or", "not"}.issubset(row.family)))
+                 and (row.kind in {"logic_minimization", "source_process_count"} or not {"and", "or", "not"}.issubset(row.family)))
 
 
 def _gate_families(sentence: str) -> Tuple[str, ...]:
@@ -1052,6 +1138,12 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
     for section in reversed(sections):
         prose = prose[:section.start()] + '.' + ' ' * (section.end() - section.start() - 1) + prose[section.end():]
     obligations: List[LogicObligation] = []
+    process_obligations: List[LogicObligation] = []
+    process_prose = re.sub(
+        r"(?ms)^[ \t]*(?:`{3,}|~{3,})[^\n]*\n.*?^[ \t]*(?:`{3,}|~{3,})[^\n]*(?:\n|$)"
+        r"|(?m:^[ \t]*>[^\n]*)",
+        lambda m: "".join("\n" if c == "\n" else " " for c in m.group(0)), prose)
+    example_context = False
     for match in re.finditer(r"[^.!?]+", prose):
         raw = match.group(0)
         lo, hi = match.start() + len(raw) - len(raw.lstrip()), match.end() - len(raw) + len(raw.rstrip())
@@ -1070,6 +1162,23 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
             scoped_owner = explicit.group(1) or explicit.group(2)
         if scoped_owner != owner:
             continue
+        process_sentence = " ".join(process_prose[lo:hi].split())
+        # A labeled example is not target authority until an implementation
+        # heading explicitly returns to the target requirements.
+        if re.match(r"^(?:#{1,6}\s+)?examples?\s*[.:]?(?:$|\s+)", process_sentence, re.I):
+            example_context = True
+        elif re.match(r"^(?:#{1,6}\s+)?(?:implementation|architecture)(?:\s+requirements)?(?:\s*:\s*|\s+)", process_sentence, re.I):
+            example_context = False
+        withdrawal = None if example_context else _PROCESS_WITHDRAWN.fullmatch(process_sentence)
+        if withdrawal:
+            removed_family, removed_count = _process_count_fields(withdrawal)
+            process_obligations = [row for row in process_obligations
+                if (row.family, row.count, row.module) != ((removed_family,), removed_count, scoped_owner)]
+        for family, count, named in ([] if example_context else _source_process_counts(process_sentence)):
+            if named is None or named == scoped_owner:
+                process_obligations.append(LogicObligation(
+                    "source_process_count", (family,), (lo, hi),
+                    text[lo:hi], scoped_owner, count))
         family = _gate_families(sentence)
         costs = tuple(sorted({"expression" if m.group(1).lower().startswith("expression")
                               else "area" if m.group(1).lower() == "area"
@@ -1085,7 +1194,25 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
             elif family:
                 obligations = [o for o in obligations if o.kind != "logic_basis" or o.family != family]
             elif re.search(r"\b(?:this|that|previous)\s+(?:requirement|restriction|request)\b", sentence, re.I):
-                obligations = obligations[:-1]
+                # A deictic withdrawal refers to the latest requirement,
+                # including every count expressly coordinated in that clause.
+                if process_obligations and (not obligations or
+                        process_obligations[-1].source_span >= obligations[-1].source_span):
+                    # The generic gate reader sees raw sentence text. The
+                    # exact process lane must not retire an obligation based
+                    # on an example, quotation or fenced excerpt it masked.
+                    if not example_context and re.fullmatch(
+                            r"(?:this|that|(?:the\s+)?previous)\s+"
+                            r"(?:requirement|restriction|request)\s+"
+                            r"(?:is|has\s+been)\s+"
+                            r"(?:withdrawn|removed|obsolete|superseded|no\s+longer\s+required|not\s+required)"
+                            r"\s*[.!]?", process_sentence, re.I):
+                        span = process_obligations[-1].source_span
+                        process_obligations = [o for o in process_obligations if o.source_span != span]
+                    else:
+                        obligations = obligations[:-1]
+                else:
+                    obligations = obligations[:-1]
             continue
         exclusive = _EXCLUSIVE.search(sentence)
         if exclusive:
@@ -1108,7 +1235,7 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
             allowed = _gate_families(allowed_clause)
             if allowed:
                 obligations.append(LogicObligation("logic_basis", allowed, (lo, hi), text[lo:hi], owner))
-    return obligations
+    return obligations + process_obligations
 
 
 def declared_logic_obligations(text: str, top: Optional[str] = None, *,
@@ -1128,8 +1255,15 @@ def _apply_interface_logic_obligations(contract: SpecContract, interface_text: s
         if isinstance(interface, dict) and "logic_obligations" in interface:
             declared = logic_obligations_from_records(interface['logic_obligations'])
             module = interface.get('module') or interface.get('top_module')
+            # A generated interface cannot erase an explicit original source
+            # process count simply by omitting it from its derived rows.
+            process_rows = [row for row in contract.logic_obligations
+                            if row.kind == "source_process_count"]
             contract.logic_obligations = [row for row in declared
-                                          if row.module is None or module is None or row.module == module]
+                                          if (row.module is None or module is None or row.module == module)
+                                          and (row.kind != "source_process_count" or row in process_rows)]
+            contract.logic_obligations.extend(row for row in process_rows
+                                              if row not in contract.logic_obligations)
 
 
 def prose_emission_spec_contract(text: str, interface_text: str = "",

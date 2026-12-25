@@ -2659,6 +2659,51 @@ def retained_rtl_refusal(project: Path, candidates: List[Path] | OSError) -> tup
     return None
 
 
+def _source_process_generation_refusals(project: Path, text: str):
+    """Reuse the shared unsupported obligation contract before any producer.
+
+    Dedicated/typed/class generators run outside the prose emitter chain.
+    None currently owns exact source process counts. Keep authored/supplied
+    RTL untouched and use the existing author handoff for generation only.
+    """
+    from _specrtl_common import (DECLARED_LOGIC_OBLIGATION_UNSUPPORTED,
+        emission_spec_contract, unsupported_logic_obligations)
+
+    rows = []
+    try:
+        contract = emission_spec_contract(text, top=_phase1_declared_module_name(text))
+        rows.extend(row for row in unsupported_logic_obligations(contract)
+                    if row.kind == "source_process_count")
+    except ValueError:
+        pass  # existing full contract reader reports invalid input
+    if _pl.rtl_input(project) == "structured":
+        # input/rtl_spec is an operator-owned typed source, unlike generated
+        # L9 or phase2 projections. Reuse the same strict typed reader rather
+        # than treat a generated obligation list as independent authority.
+        import deterministic_rtl_dispatcher as dispatcher
+        for suffix in (".json", ".yaml", ".yml"):
+            path = project / "input" / ("rtl_spec" + suffix)
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                data = dispatcher.strict_decode(path.read_bytes(), suffix)
+                if not isinstance(data, dict):
+                    continue
+                # An actual interface/family is a selected typed spec. A
+                # bare record sidecar cannot override a separate prose spec.
+                if text.strip() and not (data.get("ports") or dispatcher.project_family(data)):
+                    continue
+                typed = emission_spec_contract(json.dumps(data), top=data.get("module"))
+                rows.extend(row for row in unsupported_logic_obligations(typed)
+                            if row.kind == "source_process_count")
+            except (OSError, ValueError, TypeError, dispatcher.Handoff):
+                continue  # existing typed source refusal owns invalid input
+    if not rows:
+        return []
+    return [(DECLARED_LOGIC_OBLIGATION_UNSUPPORTED,
+             list(dict.fromkeys(f"{row.kind}: {row.clause}" for row in rows)))]
+
+
 def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = None) -> StepResult:
     """Try the existing deterministic producers before handing off to an author."""
     import canonical_primitive_synth as primitive
@@ -2744,8 +2789,9 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                           "Source ambiguity requires an AI author to choose a reading." + hint,
                           extras={"fallback_skill": skill, "program_first": True,
                                   "spec_clarification": declaration, **extras})
-    declined: list = []
-    if not supplied and _pl.rtl_input(project) == "structured":
+    declined = _source_process_generation_refusals(project, gathered.text) if not supplied else []
+    process_declined = bool(declined)
+    if not supplied and not process_declined and _pl.rtl_input(project) == "structured":
         # A watchdog can own generation only when it covers the whole design.
         try:
             watchdog = primitive.declared_watchdog(project)
@@ -2814,7 +2860,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                                   "refusal": ORIGINAL_PUBLIC_TOP_NOT_UNIQUE, **extras})
     top = top or "chip_top"
     rejected: list = []
-    if not supplied:
+    if not supplied and not process_declined:
         kind, rtl, rejected = chain.try_emit_ex(text, interface_text, top)
         if not rtl and not rejected:
             shape = primitive.detect_shape(text)

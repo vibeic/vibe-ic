@@ -43,13 +43,13 @@ _FIELD_NOTE = {
     "logic_obligations": (
         "Review ALL source sentences, including obligations missed by the parser. "
         "Return a list of active design implementation obligations, or [] when none apply. "
-        "Each row has kind ('logic_basis' or 'logic_minimization'), family (a list of "
+        "Each row has kind ('logic_basis', 'logic_minimization', or 'source_process_count'), family (a list of "
         "normalized gate families nand/nor/xor/xnor/and/or/not/mux, or implementation costs "
-        "gates/literals/cells/transistors/area/expression), source_span ([start,end], "
+        "gates/literals/cells/transistors/area/expression, or one source process family always_family/always_comb/always_ff/always_latch/initial/final), source_span ([start,end], "
         "zero-based half-open character offsets into the complete evidence), "
-        "source_sentence (the exact evidence slice), and optional module. "
+        "source_sentence (the exact evidence slice), and optional module. For source_process_count only, count is the explicitly mandated exact nonnegative integer, not a guess or a cell count. "
         "Only design obligations count; exclude library facts, NAND flash, latency-only "
-        "optimization, withdrawn/denied restrictions, foreign modules and opaque HDL strings. "
+        "optimization, withdrawn/denied restrictions, optional or historical implementations, examples, foreign modules and opaque HDL strings. "
         "The structured rows replace the parser's candidates even when its list is empty. "
         "Do not infer that functional correctness proves gate basis or optimal cost."),
     "fsm_output_style": (
