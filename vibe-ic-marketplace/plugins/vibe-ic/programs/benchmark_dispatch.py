@@ -5247,6 +5247,8 @@ def _validate_ai_review(task: dict, *,
             inherited_challenge_results.append(result)
             continue
         inherited_challenge_results.append(result)
+        omission = result.get("interface_proof")
+        fresh = challenge_result or {}
         if result.get("status") == _CHALLENGE_UNAVAILABLE:
             unmeasurable.append(
                 "an inherited immutable verification test could not be RUN on "
@@ -5258,6 +5260,24 @@ def _validate_ai_review(task: dict, *,
             # agree that this intermediate repair is still wrong.  That is
             # additional repair evidence, not a malformed review.  A claimed
             # PASS over the same failure remains rejected below.
+            pass
+        elif (semantic_verdict == "FAIL" and not prompt_structural
+              and result.get("status") == fresh.get("status") == _CHALLENGE_CANDIDATE_BROKEN
+              and isinstance(omission, dict) and omission.get("schema") == _INTERFACE_PROOF_SCHEMA
+              and omission.get("port") and omission.get("kind") is None
+              and omission == fresh.get("interface_proof") == inherited.get("interface_proof")
+              == (challenge or {}).get("interface_proof")
+              and omission.get("public_source_sha256") == (task.get("public_original_input") or {}).get("source_sha256")
+              and all(any(command.get("stage") == "compile"
+                          and type(command.get("returncode")) is int and command["returncode"] > 0
+                          and command["returncode"] not in {124, 126, 127}
+                          and not command.get("stalled")
+                          for command in (measured.get("execution") or {}).get("commands", []))
+                      for measured in (fresh, result))):
+            # Both actual compiles independently re-earned the same frozen
+            # public port omission. Permit another repair, not a runtime FAIL
+            # or a PASS. Like inherited runtime failures, the proof remains
+            # active and must actually PASS on the corrected candidate.
             pass
         elif (result.get("status") == "INVALID"
               and semantic_verdict == "FAIL" and not prompt_structural
