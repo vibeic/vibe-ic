@@ -3524,6 +3524,168 @@ def _missing_module_only_diagnostics(errors: str, module: str) -> bool:
                 and summaries == [(module, len(names))])
 
 
+def _interface_packed_width(proof) -> tuple[bool, int | None]:
+    """Resolve an exact ordinary packed declaration, not prose numerals.
+
+    A selected HDL-looking packed excerpt cannot fall back to the legacy
+    arbitrary-number test when its formal, owner, or arithmetic is unknown.
+    Use the existing owned header and bounded integer evaluators. A standalone
+    literal formal is supported only after the freeze re-earns its real owner.
+    """
+    import module_port_audit as audit
+    from _specrtl_common import (_owning_parameter_segments, _bounded_decimal_atom,
+                                 _bounded_packed_expr, _PARAM_HEAD)
+    text = str(proof.get("excerpt") or "").strip()
+    module = str(proof.get("module") or "")
+    port = str(proof.get("port") or "")
+    direction = str(proof.get("direction") or "").lower()
+    full = bool(re.match(r"module\s+[A-Za-z_]\w*\s*(?:#\s*\(|\()", text))
+    formal = bool(re.fullmatch(
+        r"(?:input|output|inout)\s+(?:(?:wire|reg|logic|signed|unsigned)\s*)*"
+        r"(?:\[[^\]]+\]\s*)+[A-Za-z_]\w*(?:\s*\[[^\]]+\])*\s*;?", text))
+    if not (formal or full and "[" in text):
+        return False, None
+    # Whitespace-normalized excerpts cannot safely preserve line comments,
+    # macro branches or source string semantics. Unknown forms stay refused.
+    if not re.fullmatch(r"[A-Za-z_]\w*", module) or re.search(
+            r"//|/\*|\(\*|[\x22\x60\\]|\bdefparam\b", text):
+        return True, None
+    if formal:
+        text = f"module {module} ({text.rstrip(';')}); endmodule"
+    elif text.endswith(";"):
+        text += " endmodule"  # framing only, never a new source quotation
+    issues = []
+    rows = list(audit.module_regions(text, issues))
+    if issues or len(rows) != 1 or rows[0][0] != module:
+        return True, None
+    _, start, body_start, body_end = rows[0]
+    if text[:start].strip() or text[body_end:].strip() != "endmodule":
+        return True, None
+    header = text[start:body_start]
+    ports = audit.parse_port_list_ansi(header, "<public excerpt>", 1, issues)
+    selected = ports.get(port)
+    if issues or not selected or selected.direction != direction or selected.data_type or selected.unpacked_dims:
+        return True, None
+    if not selected.width_expr and not formal:
+        return False, None  # the selected ordinary scalar keeps legacy evidence
+    packed = re.fullmatch(r"\[([^\[\]:]+):([^\[\]:]+)\]", selected.width_expr)
+    if packed is None:
+        return True, None  # only one ordinary packed dimension
+    atoms = {}
+    if re.search(r"#\s*\(", header):
+        segments, complete = _owning_parameter_segments(text)
+        if not complete:
+            return True, None
+        for segment in segments:
+            decl = _PARAM_HEAD.match(segment)
+            if (not decl or decl["decl"].strip() or decl["name"] in atoms
+                    or not segment.startswith("parameter")):
+                return True, None
+            value = _bounded_decimal_atom(segment[decl.end():].strip())
+            if value is None:
+                return True, None
+            atoms[decl["name"]] = value
+    elif re.search(r"\b(?:parameter|localparam)\b", text):
+        return True, None
+    high, low = (_bounded_packed_expr(bound, atoms) for bound in packed.groups())
+    if high is None or low is None:
+        return True, None
+    width = abs(high - low) + 1
+    return True, width if width <= 0x7fffffff else None
+
+
+def _interface_packed_plain_source(source: str) -> bool:
+    """No preprocessing that could select another owner or alter diagnostics.
+
+    A standalone ordinary timescale only controls simulation time; all other
+    directives, macro invocations and escaped identifiers remain unsupported.
+    Check before the port parser masks attributes or chooses module regions.
+    """
+    import module_port_audit as audit
+    try:
+        clean = audit.lexical_mask(source)
+    except ValueError:
+        return False
+    clean = re.sub(
+        r"(?m)^[ \t]*\x60timescale[ \t]+(?:1|10|100)[ \t]*(?:s|ms|us|ns|ps|fs)"
+        r"[ \t]*/[ \t]*(?:1|10|100)[ \t]*(?:s|ms|us|ns|ps|fs)[ \t]*$",
+        "", clean)
+    return not re.search(r"[\x60\\]", clean)
+
+
+def _interface_packed_instance(challenge_source: str, module: str,
+                               port: str) -> tuple[str, int, int] | None:
+    """One direct named default-parameter instance and its source line span."""
+    import module_port_audit as audit
+    if not _interface_packed_plain_source(challenge_source):
+        return None
+    try:
+        rows = audit.parse_modules(challenge_source, "<challenge>")
+        regions = list(audit.module_regions(challenge_source))
+    except ValueError:
+        return None
+    if (len(rows) != 1 or len(regions) != 1 or rows[0].name != "vibeic_ai_challenge_tb"
+            or rows[0].discovery_issues):
+        return None
+    body = rows[0].body
+    if re.search(rf"\b{re.escape(module)}\s*#|\bdefparam\b", body):
+        return None
+    instances = [item for item in rows[0].instances if item.module_name == module]
+    if len(instances) != 1:
+        return None
+    item = instances[0]
+    instance_name = re.escape(item.instance_name)
+    if (sum(other.instance_name == item.instance_name for other in rows[0].instances) != 1
+            or len(re.findall(rf"\b{instance_name}\s*(?:\[[^\]]*\]\s*)*\(", body)) != 1):
+        return None
+    matches = list(re.finditer(rf"\b{re.escape(module)}\s+{instance_name}\s*\(", body))
+    # The parser discovers also generate-contained instances. The first
+    # narrow admission requires a direct top-level declaration before any
+    # ambiguous conditional/procedural scope, not a guessed active branch.
+    if len(matches) != 1 or re.search(
+            r"\b(?:generate|if|for|case|begin|fork|function|task)\b", body[:matches[0].start()]):
+        return None
+    connections = [conn for conn in item.connections if conn.port_name == port and conn.wire_expr.strip()]
+    if item.is_implicit or item.positional_actuals or item.has_mixed_connections or item.malformed_connections or len(connections) != 1:
+        return None
+    balanced = audit.extract_balanced(body, matches[0].end() - 1)
+    if balanced is None:
+        return None
+    body_start = regions[0][2]
+    first = challenge_source.count("\n", 0, body_start + matches[0].start()) + 1
+    last = challenge_source.count("\n", 0, body_start + balanced[1]) + 1
+    return item.instance_name, first, last
+
+
+def _interface_packed_diagnostic(errors: str, port: str,
+                                instance: tuple[str, int, int], path: str) -> bool:
+    """Identical native missing-port diagnostics at the real named instance site."""
+    name, first, last = instance
+    if not path:
+        return False
+    count = 0
+    matched_line = None
+    summary = []
+    for raw in errors.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        reported = re.fullmatch(r"(\d+) error\(s\) during elaboration\.", line)
+        if reported:
+            summary.append(reported[1])
+            continue
+        diagnostic = re.fullmatch(re.escape(path) + r":(\d+): error: port \x60\x60"
+                                  + re.escape(port) + r"'' is not a port of "
+                                  + re.escape(name) + r"\.", line)
+        if diagnostic is None or not first <= int(diagnostic[1]) <= last:
+            return False
+        if matched_line is not None and line != matched_line:
+            return False
+        matched_line = line
+        count += 1
+    return count > 0 and (summary == [str(count)] or (count == 1 and not summary))
+
+
 def _interface_proof_internal_reasons(proof, *, semantic_claim: bool = False) -> list:
     """The proof's own bindings that hold WITHOUT reading the public input.
 
@@ -3585,7 +3747,12 @@ def _interface_proof_internal_reasons(proof, *, semantic_claim: bool = False) ->
     # A width the excerpt never states is a number the proof invented. Width 1
     # is exempt because a bare `inout wire io_line` states it by saying nothing,
     # which is how the public input in vibe-ic#2210 expresses it.
-    if (isinstance(width, int) and not isinstance(width, bool) and width > 1
+    packed, derived = _interface_packed_width(proof)
+    if packed:
+        if derived is None or derived != width:
+            reasons.append(f"interface_proof.width {width} is not established by the "
+                           "owned packed declaration")
+    elif (isinstance(width, int) and not isinstance(width, bool) and width > 1
             and not re.search(rf"\b{width}\b", excerpt)):
         reasons.append(f"interface_proof.width {width} is not stated by the "
                        f"excerpt that supports the port")
@@ -3743,6 +3910,36 @@ def _interface_proof_from_review(raw, task: dict, prompt_text: str,
             "candidate_rtl_sha256": task.get("rtl_sha256"),
             "challenge_sha256": _sha256_text(challenge_source),
         }, []
+    packed, derived = _interface_packed_width(raw)
+    owned, source_width = _interface_packed_width({**raw, "excerpt": prompt_text})
+    packed_prompt_path = None
+    if owned and source_width is not None and not packed:
+        reasons.append("an owned packed formal needs its actual declaration, not a cropped literal claim")
+    if packed:
+        # The exact quoted formal must also belong to the entire authoritative
+        # raw HDL source, not a cropped example or some other module's declaration.
+        # Non-HDL prose ownership remains outside this narrow extension.
+        prompt_path = Path(str(task.get("prompt_path") or ""))
+        if (not owned or derived is None or source_width != derived
+                or not prompt_path.is_file() or prompt_path.is_symlink()
+                or _sha256_text(prompt_path.read_text(errors="replace")) != task.get("prompt_sha256")
+                or _sha256_text(prompt_text) != task.get("prompt_sha256")):
+            reasons.append("packed interface proof needs the exact current owned public HDL source")
+        else:
+            packed_prompt_path = str(prompt_path.resolve())
+        if _interface_packed_instance(challenge_source, module, port) is None:
+            reasons.append("packed interface proof needs a unique default-parameter named challenge instance")
+        import module_port_audit as audit
+        try:
+            owners = [item for item in audit.parse_modules(candidate_text, "<candidate>")
+                      if item.name == module]
+        except ValueError:
+            owners = []
+        if (not _interface_packed_plain_source(candidate_text)
+                or len(owners) != 1 or owners[0].discovery_issues
+                or port in owners[0].ports
+                or _sha256_text(candidate_text) != task.get("rtl_sha256")):
+            reasons.append("packed interface proof needs the exact unique omitted candidate formal")
     ports = _declared_ports(candidate_text, module) if module else None
     if ports is None:
         reasons.append(f"the candidate declares no module {module!r}, so this "
@@ -3762,6 +3959,7 @@ def _interface_proof_from_review(raw, task: dict, prompt_text: str,
         "port": port,
         "direction": direction,
         "width": width,
+        **({"prompt_path": packed_prompt_path} if packed else {}),
         "excerpt": verified[0]["excerpt"],
         "supports": verified[0]["supports"],
         "prompt_sha256": task.get("prompt_sha256"),
@@ -4000,7 +4198,7 @@ def _ports_absent_from_dut(errors: str) -> list:
 
 
 def _interface_omission_reason(candidate: dict, challenge: dict,
-                               errors: str) -> str | None:
+                               errors: str, *, diagnostic_path: str | None = None) -> str | None:
     """The attributable interface defect this compile proves, or None.
 
     v1.20.9 established WHICH ports the compiler says are absent and stated,
@@ -4112,6 +4310,22 @@ def _interface_omission_reason(candidate: dict, challenge: dict,
                 f"excerpt {proof.get('excerpt')!r}, current prompt, candidate, "
                 "challenge, module declaration and native localparam diagnostic "
                 "were re-earned; this is CANDIDATE_BROKEN, not runtime FAIL")
+    packed, _ = _interface_packed_width(proof)
+    if packed or proof.get("prompt_path"):
+        try:
+            prompt_path = Path(str(proof.get("prompt_path") or ""))
+            prompt_text = prompt_path.read_text(errors="replace")
+            test_source = Path(challenge["path"]).read_text(errors="replace")
+        except (OSError, KeyError):
+            return None
+        _, reasons = _interface_proof_from_review(
+            proof, {**candidate, "prompt_path": str(prompt_path),
+                    "prompt_sha256": challenge.get("prompt_sha256")},
+            prompt_text, test_source)
+        instance = _interface_packed_instance(test_source, module, port)
+        if reasons or instance is None or not _interface_packed_diagnostic(
+                errors, port, instance, diagnostic_path or str(challenge.get("path") or "")):
+            return None
     if port not in _ports_absent_from_dut(errors):
         return None
     try:
@@ -4123,13 +4337,14 @@ def _interface_omission_reason(candidate: dict, challenge: dict,
     declared = _declared_ports(source, module)
     if declared is None or port in declared:
         return None
+    provenance = ("owned packed declaration, exact current prompt and default instance re-earned"
+                  if packed else "excerpt provenance established when the proof was frozen "
+                  "against the reviewed prompt; every other binding re-earned on this run")
     return (f"joint compile failed on a REQUIRED public interface the "
             f"candidate omits: module {module!r} must declare "
             f"{proof.get('direction')} port {port!r} of width "
             f"{proof.get('width')}, evidenced by the public input excerpt "
-            f"{proof.get('excerpt')!r} (excerpt provenance established when "
-            f"the proof was frozen against the reviewed prompt; every other "
-            f"binding re-earned on this run); the compiler reports it is not a "
+            f"{proof.get('excerpt')!r} ({provenance}); the compiler reports it is not a "
             f"port of the instantiated candidate")
 
 
@@ -4374,7 +4589,7 @@ def _run_verification_challenge(candidate: dict, challenge: dict) -> dict:
                 # still open is whether the COMPILER actually says this port
                 # is missing, which only the real diagnostics can answer.
                 proven = _interface_omission_reason(
-                    candidate, challenge, errors)
+                    candidate, challenge, errors, diagnostic_path=mapped(test_path))
                 if proven is not None:
                     return finish({"status": _CHALLENGE_CANDIDATE_BROKEN,
                             "interface_proof": challenge["interface_proof"],
