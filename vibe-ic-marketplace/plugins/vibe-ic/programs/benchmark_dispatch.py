@@ -11194,6 +11194,14 @@ def cmd_resume(bench: str, dataset: str, run: str, jobs: int = 1,
                                     else _REGATE_REFUSED))
         with _run_root_coordinator_lock(Path(run), "resume"):
             _guard_program_regate_journals(Path(run).resolve())
+            if review_correction is not None or program_regate is not None:
+                # Early review tasks may be issued from immutable solve
+                # checkpoints. Correction/regate would mutate their lineage
+                # before the ordinary complete-routing handoff owns it.
+                solve_path = Path(run).resolve() / "solve_report.json"
+                if solve_path.is_file() and _read_json_regular(solve_path).get("routing_phase") == "PENDING":
+                    token = (_CORRECTION_REFUSED if review_correction is not None else _REGATE_REFUSED)
+                    raise ValueError(f"{token}: routing remains PENDING; resume all routes before mutation")
             if review_correction is not None:
                 try:
                     for request in corrections:

@@ -289,8 +289,9 @@ python3 programs/benchmark_dispatch.py <bench> \
 # While unresolved routes remain, the coordinator exposes only frozen-candidate
 # independent reviews whose challenge/review paths are outside project trees.
 # Write those exact review/challenge files, not candidate RTL or reference
-# models. Backup authoring and all acceptance/export wait until routing is
-# complete. Correct only pending routes and repeat --resume without restaging
+# models. Review correction, Program re-entry, backup authoring and all
+# acceptance/export wait until routing is complete. Correct only pending
+# routes and repeat --resume without restaging
 # inputs or re-authoring completed route responses:
 python3 programs/benchmark_dispatch.py <bench> \
   --resume --dataset <DATASET> --run <FRESH_RUN>

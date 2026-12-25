@@ -172,3 +172,43 @@ def test_pending_route_issues_only_immutable_reviews(tmp_path, monkeypatch):
     assert len(bd._read_jsonl(run / bd._REVIEW_WORKLIST))==2
     assert len(bd._read_jsonl(run / bd._BACKUP_WORKLIST))==1
     assert {p:p.read_bytes() for p in saved} == saved
+
+
+@pytest.mark.parametrize("operation", ["review_correction", "program_regate", "program_retry"])
+def test_pending_route_refuses_mutating_mode_before_touching_early_review(tmp_path, capsys, operation):
+    """A valid existing correction cannot erase a checkpointed review lineage."""
+    from test_ai_review_correction import _clarification_case
+    run, task, request, _, _ = _clarification_case(tmp_path, supplemental=True)
+    solve_path = run / "solve_report.json"
+    solve = json.loads(solve_path.read_text())
+    solve["routing_phase"] = "PENDING"
+    bd._atomic_write_json(solve_path, solve)
+    # Lock metadata is diagnostic; seed the same public resume owner so that
+    # every run-root byte and directory can be compared without excluding it.
+    with bd._run_root_coordinator_lock(run, "resume"):
+        pass
+    def tree():
+        return {p.relative_to(run).as_posix(): p.read_bytes() if p.is_file() else None
+                for p in run.rglob("*")}
+    original = tree()
+    kwargs = {operation: str(request)}
+    assert bd.cmd_resume("rtllm", "/unused", str(run), **kwargs) == 2
+    outcome = capsys.readouterr()
+    token = bd._CORRECTION_REFUSED if operation == "review_correction" else bd._REGATE_REFUSED
+    assert f"{token}: routing remains PENDING" in outcome.err
+    assert "APPLIED" not in outcome.out
+    assert tree() == original
+    assert not (run / "review_corrections").exists()
+    assert not (run / "program_regates").exists()
+    assert bd._read_jsonl(run / bd._REVIEW_WORKLIST) == [task]
+    if operation == "review_correction":
+        # Exactly the same valid request becomes available through the
+        # unchanged ordinary correction once routing owns the full worklist.
+        solve["routing_phase"] = "COMPLETE"
+        bd._atomic_write_json(solve_path, solve)
+        assert bd.cmd_resume("rtllm", "/unused", str(run), **kwargs) == 2
+        current, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+        assert current["review_path"] != task["review_path"]
+        assert current["candidate_snapshot"] == task["candidate_snapshot"]
+        assert Path(current["review_correction"]["archive_path"]).is_dir()
+        assert not Path(current["response_path"]).exists()
