@@ -40,16 +40,60 @@ def test_native_control_uses_runtime_resources_without_machine_specific_cores():
         "cpus":"2-3","memory":"512m"}
     assert control.resource_options({},affinity=set())=={"cpus":None,"memory":None}
 
-def test_neutral_own_image_and_integrity(tmp_path):
+@pytest.mark.parametrize("mask", [0o077, 0o002])
+def test_scratch_input_permissions_are_local_to_readonly_bind(tmp_path, mask):
+    # A child process sets its own creation mask, not the test process's.
+    script = """
+import sys
+from pathlib import Path
+import tempfile
+sys.path.insert(0, sys.argv[1])
+import simulation_model_delivery as m
+with tempfile.TemporaryDirectory(dir=sys.argv[2]) as scratch:
+    outer = Path(scratch)
+    sibling = outer / "private"
+    sibling.write_bytes(b"private")
+    sibling.chmod(0o600)
+    stage = outer / "inputs"
+    files = {("model", "fixture.sv"): b"candidate",
+             ("model", "params.vh"): b"header",
+             ("negative", "fixture.sv"): b"mutant",
+             ("challenge", "fixture.sv"): b"challenge"}
+    m._stage_inputs(stage, files, b"observer")
+    mode = lambda p: p.stat().st_mode & 0o777
+    assert mode(outer) == 0o700 and mode(sibling) == 0o600
+    assert sibling.read_bytes() == b"private"
+    for directory in [stage, stage/"model", stage/"negative", stage/"challenge"]:
+        assert mode(directory) == 0o755
+    for (group, name), data in files.items():
+        path = stage / group / name
+        assert mode(path) == 0o644 and path.read_bytes() == data
+    observer = stage/"vibeic_time_observer.sv"
+    assert mode(observer) == 0o644 and observer.read_bytes() == b"observer"
+    after = outer/"after"
+    after.write_bytes(b"private")
+    assert mode(after) == 0o666 & ~int(sys.argv[3], 8)
+assert not outer.exists()
+"""
+    subprocess.run([sys.executable, "-c", script, str(PROGRAMS),
+                    str(tmp_path), oct(mask)], check=True, umask=mask)
+
+
+@pytest.mark.parametrize("mask", [0o077, 0o002])
+def test_neutral_own_image_and_integrity(tmp_path, mask):
     image=os.environ.get("VIBEIC_SIMULATION_MODEL_TEST_IMAGE")
     if not image:
         pytest.skip("set VIBEIC_SIMULATION_MODEL_TEST_IMAGE to own pinned native image")
     assert native.IMAGE.fullmatch(image)
     control=PROGRAMS/"simulation_model_delivery_native_control.py"
     completed=subprocess.run([sys.executable,str(control),str(PROGRAMS),str(tmp_path),image],
-                             capture_output=True,text=True,timeout=180)
+                             capture_output=True,text=True,timeout=180,umask=mask)
     assert completed.returncode==0,completed.stdout+completed.stderr
     result=tmp_path/"positive-run"/"simulation-model-delivery"; task=tmp_path/"positive"
+    # Original reviewed data and persisted receipts still obey the caller mask.
+    for path in (task/"model", result/"inputs"/"model"):
+        assert path.stat().st_mode & 0o777 == 0o777 & ~mask
+        assert (path/"transient_probe.v").stat().st_mode & 0o777 == 0o666 & ~mask
     raw=(result/"model-behavior-receipt.json").read_bytes(); r=json.loads(raw)
     arguments=dict(image=image,expected_request=r["request_sha256"],expected_review=r["review_sha256"],
                    expected_receipt=native.digest(raw),expected_invocation=r["invocation_id"])

@@ -216,6 +216,29 @@ def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
+def _stage_inputs(stage, files, observer):
+    """Prepare only fresh scratch copies for the capability-restricted bind.
+
+    Container processes need not have the host owner's UID or DAC override.
+    Their read-only mount needs searchable directories and readable files even
+    when the caller uses umask 077. The enclosing TemporaryDirectory is private
+    on the host; neither original inputs nor persisted receipts are changed.
+    """
+    stage.mkdir()
+    stage.chmod(0o755)
+    for group in ("model", "negative", "challenge"):
+        directory = stage / group
+        directory.mkdir()
+        directory.chmod(0o755)
+    for (group, name), data in files.items():
+        path = stage / group / name
+        path.write_bytes(data)
+        path.chmod(0o644)
+    path = stage / "vibeic_time_observer.sv"
+    path.write_bytes(observer)
+    path.chmod(0o644)
+
+
 def run(task, result, *, image, cpus=None, memory=None, observe=None, model_scope=None):
     request, review, files, source, raw, review_raw, payload = admit(task, image=image, model_scope=model_scope)
     result = deny_link_path(result).resolve()
@@ -239,9 +262,7 @@ def run(task, result, *, image, cpus=None, memory=None, observe=None, model_scop
     elaborations = {}
     with tempfile.TemporaryDirectory() as t:
         stage = Path(t)/"inputs"; work = Path(t)/"work"; work.mkdir(); os.chmod(work,0o777)
-        for (group,name),data in files.items():
-            write(stage/group/name,data)
-        write(stage/"vibeic_time_observer.sv",observer.encode())
+        _stage_inputs(stage, files, observer.encode())
         docker = ["docker","run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL",
                   "--security-opt","no-new-privileges","--pids-limit","128","--tmpfs","/tmp:rw,nosuid,nodev,size=128m",
                   "-v",f"{stage}:/inputs:ro","-v",f"{work}:/work:rw","-w","/work"]
