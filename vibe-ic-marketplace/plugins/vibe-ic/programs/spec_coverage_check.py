@@ -289,6 +289,7 @@ class ChecklistItem:
     pulse_clock_signal: str = ""
     pulse_max_width_cycles: Optional[int] = None
     pulse_rearm_policy: str = ""
+    clock_rate_occurrence: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
@@ -2109,6 +2110,7 @@ def extract_checklist(spec_text: str) -> List[ChecklistItem]:
                     requirement=str(d["requirement"]),
                     evidence=str(d.get("evidence", ""))[:200],
                     coverage_tokens=list(d.get("coverage_tokens", []) or []),
+                    clock_rate_occurrence=d.get("clock_rate_occurrence"),
                     provenance=str(d.get("provenance", "STRUCTURAL")),
                     block_eligible=bool(d.get("block_eligible", True)),
                     unresolved_operand=bool(d.get("unresolved_operand", False))))
@@ -2170,7 +2172,20 @@ def _item_key(it: ChecklistItem) -> tuple:
         return (it.kind, it.pulse_input_signal.lower(),
                 it.pulse_accept_output.lower(), it.pulse_clock_signal.lower(),
                 it.pulse_max_width_cycles, it.source_sha256)
-    scope = (_clock_requirement_role(it.evidence),) if it.kind == "clock_frequency" else ()
+    scope = ()
+    if it.kind == "clock_frequency":
+        scope = (_clock_requirement_role(it.evidence),)
+        named_scope, name, direction = _clock_target_named_scope(it)
+        if named_scope == "named":
+            scope += ("named", _clock_subject_key(name), direction)
+        elif named_scope == "group":
+            scope += ("group", name, direction)
+        elif named_scope == "unnamed":
+            direction = direction or _clock_target_direction(it)
+            if direction is not None:
+                scope += ("direction", direction)
+        elif named_scope == "unresolved":
+            scope += ("unresolved", it.evidence, it.clock_rate_occurrence)
     return (it.kind, it.requirement.strip().lower()) + scope
 
 
@@ -3175,11 +3190,219 @@ def _clock_target_direction(item: ChecklistItem) -> Optional[str]:
     matches = list(re.finditer(
         rf"(?<![\w.]){re.escape(number)}\s*{re.escape(unit)}\b",
         item.evidence, re.I))
-    if len(matches) != 1:
+    occurrence = item.clock_rate_occurrence
+    if occurrence is None:
+        if len(matches) != 1:
+            return None
+        occurrence = 0
+    if not isinstance(occurrence, int) or not 0 <= occurrence < len(matches):
         return None
     qualifiers = re.findall(r"\b(input|output)s?\b",
-                            item.evidence[:matches[0].start()], re.I)
+                            item.evidence[:matches[occurrence].start()], re.I)
     return qualifiers[-1].lower() if qualifiers else None
+
+
+
+def _clock_target_named_scope(item: ChecklistItem, *, bound_ports=None) -> tuple:
+    """Narrow, whole-clause grammar for new named and universal clock proofs.
+
+    Supported forms are a full clock subject + [frequency/rate] + of/is/are,
+    colon/equality, or explicit run/operate at + rate; and "use/provide/
+    require [a/the] RATE [for] SUBJECT", or "[a/the] RATE SUBJECT is/are
+    required/specified". Named subjects use the *entire* word/identifier,
+    e.g. "backup source clock" never means "source clock". Directional
+    groups support all/each/both or bare plural, not arbitrary cardinality.
+    Only terminal punctuation or the exact required/specified suffix is
+    allowed. Coordinated independent clauses must each state a subject and
+    rate. Unsupported modifiers, conditions and suffixes stay unresolved.
+    """
+    number, unit = item.coverage_tokens[:2]
+    evidence = re.sub(r"[*`]", "", item.evidence).strip()
+    rate_re = re.compile(r"(?<![\w.])\d+(?:[_,]\d+)*(?:\.\d+)?\s*(?:ghz|mhz|khz|hz)\b", re.I)
+    targets = list(re.finditer(
+        rf"(?<![\w.]){re.escape(number)}\s*{re.escape(unit)}\b",
+        evidence, re.I))
+    occurrence = item.clock_rate_occurrence
+    if occurrence is None:
+        if len(targets) != 1:
+            return "unresolved", None, None
+        occurrence = 0
+    if not isinstance(occurrence, int) or not 0 <= occurrence < len(targets):
+        return "unresolved", None, None
+    target = targets[occurrence]
+    rates = list(rate_re.finditer(evidence))
+    selected = next((i for i, rate in enumerate(rates)
+                     if rate.span() == target.span()), None)
+    if selected is None:
+        return "unresolved", None, None
+
+    def subject(text):
+        text = text.strip().lower()
+        group = re.fullmatch(
+            r"(?:(?P<quant>all|each|both)(?:\s+of\s+the)?\s+|the\s+)?"
+            r"(?P<direction>input|output)\s+(?P<noun>clocks?|clks?)", text)
+        if group:
+            quant, direction, noun = group.group("quant", "direction", "noun")
+            plural = noun.endswith("s")
+            if quant or plural:
+                return "group", "both" if quant == "both" else "all", direction
+            return "unnamed", None, direction
+        match = re.fullmatch(r"(?:(?:the|a|an)\s+)?(?:(input|output)\s+)?(.+)", text)
+        if not match:
+            return "unresolved", None, None
+        direction, name = match.groups()
+        if name in {"clock", "clk"}:
+            return "unnamed", None, direction
+        if (re.fullmatch(r"(?:[a-z_]\w*_(?:clk|clock)(?:_\w+)?|(?:clk|clock)_\w+)", name)
+                or (re.fullmatch(r"[a-z][a-z0-9_]*(?:-[a-z][a-z0-9_]*)+", name)
+                    and any(part in {"clock", "clk"} for part in re.split(r"[_-]+", name)))):
+            return "named", name, direction
+        if re.fullmatch(r"(?:[a-z][a-z0-9_]*(?:-[a-z][a-z0-9_]*)*\s+)+(?:clock|clk)", name):
+            # These are grammar tokens, not silently discarded name modifiers.
+            if set(name.split()) & {"the", "a", "an", "input", "output",
+                                    "all", "both", "each", "and", "or"}:
+                return "unresolved", None, None
+            return "named", name, direction
+        return "unresolved", None, None
+
+    # The subject parser above establishes a complete noun phrase. For clause
+    # segmentation only, accept a prefix ending in the first clock token;
+    # the actual equality connector is separately checked in full.
+    def subject_start(text):
+        prefix = re.match(
+            r"^(?:[A-Za-z_]\w*(?:-[A-Za-z_]\w*)*\s+)*?"
+            r"(?:[A-Za-z_]\w*(?:[-_][A-Za-z_]\w*)*[-_](?:clock|clk)(?:[-_]\w+)*|"
+            r"(?:clock|clk)[-_]\w+(?:[-_]\w+)*|clocks?|clks?)(?![\w-])",
+            text.strip(), re.I)
+        return subject(prefix.group(0)) if prefix else ("unresolved", None, None)
+
+    def has_subject_start(text):
+        return subject_start(text)[0] != "unresolved"
+
+    def post_request(prefix):
+        return bool(re.fullmatch(r"(?:use|provide|require)(?:\s+(?:a|an|the))?|a|an|the",
+                                 prefix.strip(), re.I))
+
+    # Split only at an explicit coordinator between rates and a following
+    # complete clock-subject prefix (or explicit rate-first request).
+    # An unqualified list of rates is not a coordinated named proof.
+    boundaries = {}
+    for i in range(1, len(rates)):
+        gap_start, gap_end = rates[i-1].end(), rates[i].start()
+        gap = evidence[gap_start:gap_end]
+        candidates = list(re.finditer(r"\s*(?:,\s*)?\b(?:and|but|whereas)\b\s+|[;]\s*",
+                                      gap, re.I))
+        for join in candidates:
+            following = gap[join.end():].strip()
+            if has_subject_start(following) or post_request(following):
+                boundaries[i] = (gap_start + join.start(), gap_start + join.end())
+                break
+    # If a prior target's source begins with an unresolved narrative/condition,
+    # a later conjunction does not detach that shared context by guessing.
+    start = boundaries.get(selected, (0, 0))[1]
+    if selected and selected not in boundaries:
+        start = 0
+    if selected and selected in boundaries:
+        # A linked target inherits unresolved leading context unless every
+        # prior independent clause has an identifiable full source subject.
+        # At proof time the subject must also bind to the actual clock ports;
+        # "During startup source clock" is not a verified subject boundary.
+        for prior in range(selected):
+            if prior + 1 not in boundaries:
+                return "unresolved", None, None
+            prior_start = boundaries.get(prior, (0, 0))[1]
+            prior_prefix = evidence[prior_start:rates[prior].start()].strip()
+            parsed_prior = subject_start(prior_prefix)
+            if parsed_prior[0] == "unresolved" and post_request(prior_prefix):
+                prior_tail = evidence[rates[prior].end():boundaries[prior + 1][0]].strip()
+                prior_match = re.fullmatch(
+                    r"(?:(?:for)\s+)?(?P<subject>.+?)"
+                    r"(?:\s+(?:is|are)\s+(?:required|specified))?\s*[.;:]?",
+                    prior_tail, re.I)
+                if prior_match:
+                    parsed_prior = subject(prior_match.group("subject"))
+            prior_scope, prior_name, _ = parsed_prior
+            if prior_scope == "unresolved":
+                return "unresolved", None, None
+            if prior_scope == "named" and bound_ports is not None:
+                key = _clock_subject_key(prior_name)
+                # Existence establishes that the previous phrase identifies
+                # a real clock subject rather than shared narrative. Its own
+                # proof still separately requires exactly one bound port.
+                if not any(_clock_subject_key(port) == key for port in bound_ports):
+                    return "unresolved", None, None
+    stop = boundaries.get(selected + 1, (len(evidence), len(evidence)))[0]
+    pre = evidence[start:target.start()].strip()
+    post = evidence[target.end():stop].strip()
+    terminal = re.fullmatch(r"(?:(?:is|are)\s+(?:required|specified)\s*)?[.;:]?", post, re.I)
+    positive = re.fullmatch(
+        r"(?P<subject>.+?)\s*(?:(?:frequenc(?:y|ies)|rates?)\s*)?"
+        r"(?:of|is|are|[:=]|at|(?:(?:shall|must|will)\s+)?"
+        r"(?:run|runs|operate|operates|clocked)\s+at)\s*", pre, re.I)
+    if positive and terminal:
+        parsed = subject(positive.group("subject"))
+        if parsed[0] != "unresolved":
+            return parsed
+    if post_request(pre):
+        # Rate-before-subject noun phrase; no suffix is silently discarded.
+        post_match = re.fullmatch(
+            r"(?:(?:for)\s+)?(?P<subject>.+?)"
+            r"(?P<required>\s+(?:is|are)\s+(?:required|specified))?\s*[.;:]?",
+            post, re.I)
+        if post_match:
+            parsed = subject(post_match.group("subject"))
+            # "An RATE SUBJECT" needs the positive required predicate;
+            # imperative "Use RATE SUBJECT" supplies its own authority.
+            imperative = bool(re.match(r"(?:use|provide|require)\b", pre, re.I))
+            if parsed[0] != "unresolved" and (imperative or post_match.group("required")):
+                return parsed
+
+    # Only genuinely unnamed, non-plural legacy clock prose may fall back.
+    # Retain existing operational-target phrasing and unnamed rate lists.
+    # Any explicit identifier, plurality, or non-generic noun modifier means
+    # the attempted new scope was unparsed and must remain visible, unresolved.
+    segment = evidence[start:stop]
+    if re.search(r"\b(?:clocks|clks|[A-Za-z_]\w*_(?:clock|clk)(?:_\w+)?|(?:clock|clk)_\w+)\b", segment, re.I):
+        return "unresolved", None, None
+    for mention in re.finditer(r"\b(?:clock|clk)\b", segment, re.I):
+        lead = segment[:mention.start()].rstrip()
+        trailing = segment[mention.end():]
+        # Attached punctuation can be an unsupported subject separator, not
+        # an excuse to discard the other half of the identifier.
+        if (re.search(r"\w[^\w\s]+$", lead)
+                or re.match(r"[^\w\s]+[A-Za-z_]\w*", trailing)):
+            return "unresolved", None, None
+        last = re.search(r"([A-Za-z_]\w*)$", lead)
+        if not last:
+            continue
+        word = last.group(1).lower()
+        if word == "target" and re.search(
+                r"\b(?:current|specified|desired|required|nominal)\s+target$", lead, re.I):
+            continue
+        if word not in {"the", "a", "an", "input", "output"}:
+            return "unresolved", None, None
+        if word in {"input", "output"}:
+            # A bare role is legacy only when its immediate determiner is
+            # not an unsupported selector masquerading as an unnamed role.
+            earlier = lead[:last.start()].rstrip()
+            qualifier = re.search(r"([A-Za-z_]\w*|\d+)$", earlier)
+            if qualifier and qualifier.group(1).lower() not in {
+                    "the", "a", "an", "requires", "require", "uses", "use",
+                    "with", "for", "has", "have"}:
+                return "unresolved", None, None
+    return "unnamed", None, None
+
+
+def _clock_subject_key(name: str) -> tuple:
+    """Normalize clock spelling and conventional direction abbreviations.
+
+    This is whole-token equality, not substring/stem or rate matching.
+    """
+    aliases = {"clk": "clock", "src": "source",
+               "dest": "destination", "dst": "destination",
+               "des": "destination"}
+    return tuple(aliases.get(part, part)
+                 for part in re.split(r"[ \t_-]+", name.lower()) if part)
 
 
 def _tb_driver_context(rtl_text: str, tb_code: str, scope: str):
@@ -3507,12 +3730,49 @@ def _tb_proves_clock_frequency(item: ChecklistItem, tb_code: str,
     if target_mhz is None or target_mhz <= 0 or not clocks:
         return False, "no unambiguous DUT clock binding for a measured period proof"
     direction = _clock_target_direction(item)
-    if direction is None:
+    roles = _tb_bound_port_roles(rtl_text, tb_code)
+    scope, subject, named_direction = _clock_target_named_scope(
+        item, bound_ports={port for port, local in roles.items() if local in clocks})
+    if scope == "unresolved":
+        return False, "clock source scope does not identify one unique target"
+    if scope == "named":
+        direction = named_direction
+        key = _clock_subject_key(subject)
+        named = [(port, local) for port, local in roles.items()
+                 if local in clocks and _clock_subject_key(port) == key]
+        if len(named) != 1:
+            return False, "named clock subject does not bind uniquely to a DUT clock port"
+        local = named[0][1]
+        if direction is not None and clocks[local] != direction:
+            return False, "named clock port direction contradicts the source qualifier"
+        # An explicit named output must still have source output authority.
+        if clocks[local] == "output" and direction != "output":
+            return False, "named output clock lacks source output-direction authority"
+        clocks = {local: clocks[local]}
+    elif scope == "group":
+        direction = named_direction
+        from module_port_audit import lexical_mask
+        try:
+            rtl_code = lexical_mask(rtl_text)
+            types = set(re.findall(r"\bmodule\s+([A-Za-z_]\w*)\b", rtl_code))
+            top, = _tb_instantiated_module_types(lexical_mask(tb_code), types)
+            _, ports = _SRC.parse_rtl_ports(rtl_code, top)
+        except (ValueError, TypeError):
+            return False, "cannot establish the declared clock group"
+        declared = [port.name.lower() for port in ports
+                    if port.direction.lower() == direction
+                    and re.search(r"(?:^|_)(?:clk|clock)(?:$|_)", port.name.lower())]
+        if (len(declared) < 2 or (subject == "both" and len(declared) != 2)
+                or any(roles.get(port) not in clocks for port in declared)):
+            return False, "not every declared clock in the source group is bound"
+        clocks = {roles[port]: clocks[roles[port]] for port in declared}
+    elif direction is None and named_direction is None:
         # Preserve the established unspecified-clock input contract. Output
         # frequency credit needs the source to identify an output requirement.
-        legacy = _tb_bound_port_roles(rtl_text, tb_code).get("clock")
+        legacy = roles.get("clock")
         clocks = {name: kind for name, kind in clocks.items() if name == legacy}
     else:
+        direction = named_direction or direction
         clocks = {name: kind for name, kind in clocks.items() if kind == direction}
     timescale = re.search(
         r"`timescale\s+(\d+(?:\.\d+)?)\s*(s|ms|us|ns|ps|fs)\b",
@@ -3524,6 +3784,7 @@ def _tb_proves_clock_frequency(item: ChecklistItem, tb_code: str,
         return False, "clock measurement has no resolvable time unit"
     target_period_ns = 1000.0 / target_mhz
     tolerance = max(1e-9, target_period_ns * 1e-6)
+    proved = {}
     for clock, kind in clocks.items():
         generated_period_ns = None
         if kind == "input":
@@ -3545,10 +3806,18 @@ def _tb_proves_clock_frequency(item: ChecklistItem, tb_code: str,
             if (generated_period_ns is not None
                     and abs(generated_period_ns - measured_period_ns) > tolerance):
                 continue
-            return True, (f"TB proves actual DUT clock `{clock}` with a measured "
-                          f"{measured_period_ns:g} ns period equivalent to "
-                          f"{target_mhz:g} MHz ({kind})")
-    return False, "no fatal-backed two-edge period measurement matches the current clock target"
+            note = (f"TB proves actual DUT clock `{clock}` with a measured "
+                    f"{measured_period_ns:g} ns period equivalent to "
+                    f"{target_mhz:g} MHz ({kind})")
+            if scope != "group":
+                return True, note
+            proved[clock] = note
+            break
+    if scope == "group" and len(proved) == len(clocks) and proved:
+        return True, "; ".join(proved.values())
+    return False, ("no fatal-backed two-edge period measurement for every required clock target"
+                   if scope == "group" else
+                   "no fatal-backed two-edge period measurement matches the current clock target")
 
 
 def _pulse_receipt_admissible(item: ChecklistItem, rtl_text: Optional[str],

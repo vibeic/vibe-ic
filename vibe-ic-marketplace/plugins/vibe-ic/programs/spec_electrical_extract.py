@@ -100,8 +100,9 @@ _FREQ_RE = re.compile(
 # Clock CONTEXT that must be present (anywhere in the prompt) for a freq number
 # to be read as a CLOCK frequency rather than some unrelated rate. chip-AGNOSTIC.
 _CLOCK_CTX_RE = re.compile(
-    r"\b(clock|clk|frequency|operating\s+frequency|f_?clk|runs?\s+at|"
-    r"clocked\s+at|sample\s+rate|baud)\b", re.IGNORECASE)
+    r"\b(clocks?|clks?|frequenc(?:y|ies)|operating\s+frequency|f_?clk|runs?\s+at|"
+    r"clocked\s+at|sample\s+rate|baud|"
+    r"[A-Za-z_]\w*_(?:clk|clock)(?:_\w+)?|(?:clk|clock)_\w+)\b", re.IGNORECASE)
 
 
 def _clock_reference_only(context: str) -> bool:
@@ -117,7 +118,7 @@ def _clock_reference_only(context: str) -> bool:
         context, re.I))
 
 
-def _clock_clause(text: str, match) -> str:
+def _clock_clause(text: str, match) -> tuple:
     """A JSON clock field owns its clause, independently of neighboring fields."""
     start, end = match.start(), match.end()
     for field in re.finditer(
@@ -138,7 +139,17 @@ def _clock_clause(text: str, match) -> str:
              text.rfind(". ", 0, start)) + 1
     hi = min((pos for pos in (text.find("\n", end), text.find(";", end),
                              text.find(". ", end)) if pos >= 0), default=len(text))
-    return text[lo:hi].strip()
+    raw = text[lo:hi]
+    context = raw.strip()
+    offset = start - lo - (len(raw) - len(raw.lstrip()))
+    same = [m for m in _FREQ_RE.finditer(context)
+            if (m.group(1).strip(), m.group(2).lower()) ==
+               (match.group(1).strip(), match.group(2).lower())]
+    occurrence = None
+    if len(same) > 1:
+        hits = [i for i, m in enumerate(same) if m.start() == offset]
+        occurrence = hits[0] if len(hits) == 1 else -1
+    return context, occurrence
 # A baud-rate hint — when present, the requirement notes the rate is a baud rate.
 _BAUD_RE = re.compile(r"\bbaud\b", re.IGNORECASE)
 
@@ -398,7 +409,7 @@ def extract(prompt_text: str) -> List[dict]:
         for m in _FREQ_RE.finditer(text):
             # Keep the source clause/row: the document's selected clock must
             # not make numbers in an unrelated technology reference mandatory.
-            context = _clock_clause(text, m)
+            context, occurrence = _clock_clause(text, m)
             if _clock_reference_only(context):
                 continue
             val = _to_float(m.group(1))
@@ -408,7 +419,7 @@ def extract(prompt_text: str) -> List[dict]:
             disp = m.group(1).strip() + " " + unit
             # Equal rates in current, historical and physical clauses retain
             # their own scope; the checklist merges equal-role obligations.
-            key = (disp, context)
+            key = (disp, context, occurrence)
             if key in seen_freq:
                 continue
             seen_freq.add(key)
@@ -418,6 +429,8 @@ def extract(prompt_text: str) -> List[dict]:
                 "requirement": ("clock frequency: " + disp + baud_note
                                 + "; constraints / TB must honor this rate."),
                 "evidence": context,
+                **({"clock_rate_occurrence": occurrence}
+                   if occurrence is not None else {}),
                 "value": val,
                 "unit": unit,
                 "is_baud": is_baud,
