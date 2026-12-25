@@ -818,6 +818,15 @@ def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *,
                waves=False, parameters=None, comparison_report=None, full_suite=False):
     import verilator_coverage_measure as coverage
     directory.mkdir()
+    import _sim_inout_harness as inout
+    harness_requested = inout.requested(tb)
+    if harness_requested:
+        def native_interface(argv, cwd):
+            completed = commands.run(argv, cwd=cwd)
+            return completed.returncode if completed is not None else 127
+        wrapper = inout.prepare(directory, files, top, parameters or {}, native_interface)
+        files = [*files, wrapper]
+        top, parameters = inout.TOP, {}
     makefile = directory / "simulation.mk"
     flags = "" if waves else " ".join(coverage.COVERAGE_INSTRUMENTATION_FLAGS)
     from flow_config import parameter_args
@@ -834,10 +843,12 @@ def cocotb_run(directory, tb, files, top, commands, simulator, include_dirs, *,
            + shlex.quote(str(directory.resolve() / "activity.vcd")) + "\n"
            if waves and simulator == "verilator" else "")
         + "SIM_BUILD = build\nCOCOTB_RESULTS_FILE = results.xml\n"
-        f"export PYTHONPATH := {tb.parent.resolve()}:$(PYTHONPATH)\n"
+        f"export PYTHONPATH := "
+        + (f"{directory.resolve()}:" if harness_requested else "")
+        + f"{tb.parent.resolve()}:$(PYTHONPATH)\n"
         "include $(shell cocotb-config --makefiles)/Makefile.sim\n")
-    return commands.run(["make", "-f", makefile, "-j8",
-                         *(COCOTB_FULL_SUITE_ARGS if full_suite else ()),
+    return commands.run(["make", "-f", makefile, f"-j{min(8, container_cpus())}" if harness_requested else "-j8",
+                         *(COCOTB_FULL_SUITE_ARGS if full_suite or harness_requested else ()),
                          *([f"VIBEIC_COCOTB_COMPARISON_REPORT={comparison_report}"]
                            if comparison_report is not None else []),
                          *(["WAVES=1", "FST=-vcd"] if waves and simulator == "icarus" else [])], cwd=directory)
@@ -1045,28 +1056,46 @@ def simulation(project, directory, tool, commands):
             if not top or not shutil.which("cocotb-config"):
                 return commands.result(reports=reports,
                     detail="Cocotb and the declared top are required." + obsolete_detail)
-            functional = cocotb_run(run / "functional", tb, files, top, commands, "icarus", include_dirs,
-                                    parameters=parameters, full_suite=True)
+            import _sim_inout_harness as inout
+            try:
+                harness_requested = inout.requested(tb)
+                functional = cocotb_run(run / "functional", tb, files, top, commands, "icarus", include_dirs,
+                                        parameters=parameters, full_suite=True)
+            except (OSError, ValueError) as exc:
+                return commands.result(reports=reports, detail=str(exc) + obsolete_detail)
             report = run / "functional/results.xml"
             summary = parse_junit(report, testcase_classname=tb.stem)
             elaborated = (run / "functional/build/sim.vvp").is_file()
             if summary and summary["tests"] > 0 and not summary["skipped"]:
                 failures = summary["failures"] + summary["errors"]
-            completed = cocotb_run(run / "coverage", tb, files, top, commands, "verilator", include_dirs,
-                                   parameters=parameters, full_suite=True)
+            try:
+                completed = cocotb_run(run / "coverage", tb, files, top, commands, "verilator", include_dirs,
+                                       parameters=parameters, full_suite=True)
+            except (OSError, ValueError) as exc:
+                return commands.result(reports=reports, detail=str(exc) + obsolete_detail)
             coverage_suite = parse_junit(run / "coverage/results.xml", testcase_classname=tb.stem)
-            if not elaborated and coverage_suite and coverage_suite["tests"] > 0:
+            if not harness_requested and not elaborated and coverage_suite and coverage_suite["tests"] > 0:
                 simulator, functional = "Verilator", completed
                 failures = (coverage_suite["failures"] + coverage_suite["errors"]
                             if not coverage_suite["skipped"] else None)
                 frontend_failures.add(frontend_record)
-            if (coverage_suite and coverage_suite["tests"] > 0
+            # For the explicit tri-net harness, two-state coverage is admissible
+            # only after the same complete four-state functional run passes.
+            # Do not fall back to Verilator as a four-state functional oracle.
+            same_suite = (not harness_requested or (elaborated and functional is not None
+                and not functional.returncode and completed is not None and not completed.returncode
+                and inout.same_passing_suite(report, run / "coverage/results.xml", tb.stem)))
+            if (same_suite and coverage_suite and coverage_suite["tests"] > 0
                     and not any(coverage_suite[key] for key in ("failures", "errors", "skipped"))):
                 data = run / "coverage/coverage.dat"
             if report.is_file():
                 reports.append(report)
             if (run / "coverage/results.xml").is_file():
                 reports.append(run / "coverage/results.xml")
+            if harness_requested:
+                for backend in ("functional", "coverage"):
+                    reports.extend(p for p in (run / backend / "inout_native_interface.json",
+                                               run / backend / inout.SOURCE) if p.is_file())
         else:
             executable = run / "functional.vvp"
             from flow_config import design_parameters

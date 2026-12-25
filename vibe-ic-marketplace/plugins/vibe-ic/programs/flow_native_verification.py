@@ -1893,6 +1893,17 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
         for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in [*models, *closure["files"]])]):
             flags.extend(["-I" + parent] if compiled_simulator else ["-I", parent])
         if bench.suffix == ".py":
+            # The RTL external tri-net wrapper has a different interface from
+            # this SDF/power/timing-specific shim. Do not silently run the
+            # reference against the wrong handles or change annotation scope.
+            import _sim_inout_harness as inout
+            try:
+                if inout.requested(bench):
+                    row["detail"] = "Explicit RTL tri-net harness is not supported by the gate-level SDF shim."
+                    return lambda: (row, reports, commands)
+            except (OSError, ValueError) as exc:
+                row["detail"] = str(exc)
+                return lambda: (row, reports, commands)
             from _specrtl_common import parse_rtl_ports
             _, ports = parse_rtl_ports(signal_text, top)
             if not ports or any(type(port.width) is not int or port.width < 1 for port in ports):

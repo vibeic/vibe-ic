@@ -361,6 +361,11 @@ def classify_dut(project: Path, ic_class: str, *, rtl: Optional[List[Path]] = No
       * "generic"         — reference hook (dual-track)
     """
     documented_top, ports = _aog._load_top_ports(project)
+    # The arithmetic reader groups non-output directions as input. Preserve
+    # the explicit third direction for the professional reference routing.
+    ports = [{**p, "dir": "inout"} if str(p.get("raw", {}).get("dir")
+             or p.get("raw", {}).get("direction") or p.get("raw", {}).get("mode")).lower() == "inout"
+             else p for p in ports]
     authored_interface = not documented_top or not ports
     native_top = top
     top = documented_top
@@ -374,10 +379,10 @@ def classify_dut(project: Path, ic_class: str, *, rtl: Optional[List[Path]] = No
             if p["name"] not in (cr["clk"], cr["rst"])]
     ins = [p for p in data if p["dir"] == "input"]
     outs = [p for p in data if p["dir"] == "output"]
-    if not outs:
+    if not outs and not any(p["dir"] == "inout" for p in data):
         return None, "need >=1 data output"
     width = _resolve_tb_width(project, ports)
-    if authored_interface:
+    if authored_interface or any(p["dir"] == "inout" for p in data):
         return ({"kind": "generic", "top": top, "cr": cr, "ports": ports,
                  "width": width}, None)
 
@@ -1306,7 +1311,7 @@ def reference_model_identity(out: Path) -> Optional[str]:
     return None if text is None else hashlib.sha256(text.encode()).hexdigest()
 
 
-def emit_makefile(shape: dict, rtl_files: List[str]) -> str:
+def emit_makefile(shape: dict, rtl_files: List[str], *, simulation_top=None) -> str:
     top = shape["top"]
     verilog = " \\\n\t".join(rtl_files) if rtl_files else f"$(PWD)/{top}.v"
     includes = " ".join(sorted({str(Path(path).parent) for path in rtl_files}))
@@ -1315,7 +1320,7 @@ SIM ?= icarus
 TOPLEVEL_LANG ?= verilog
 VERILOG_SOURCES = {verilog}
 VERILOG_INCLUDE_DIRS = {includes}
-TOPLEVEL = {top}
+TOPLEVEL = {simulation_top or top}
 MODULE = tb_{top}
 export PYTHONPATH := $(PWD):$(PYTHONPATH)
 include $(shell cocotb-config --makefiles)/Makefile.sim
@@ -1453,7 +1458,31 @@ def generate(project: Path, out_dir: Optional[Path] = None, *,
     # project mount. Keep source references relative to that consumer cwd.
     from testbench_gen import package_first_order
     ordered_rtl = package_first_order([Path(path) for path in rtl])
-    mk = emit_makefile(shape, [os.path.relpath(path, out) for path in ordered_rtl])
+    simulation_top = top
+    harness_files = []
+    import _sim_inout_harness as inout
+    try:
+        if inout.opted_in(tb):
+            from flow_config import design_parameters
+            from flow_native_adapters import simulation_sources
+            ordered_rtl, _ = simulation_sources(project, ordered_rtl, top, [])
+            def native_interface(argv, cwd):
+                completed = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+                (out / "inout_native_interface.log").write_text(completed.stdout + completed.stderr)
+                return completed.returncode
+            wrapper = inout.prepare(out, ordered_rtl, top,
+                                    design_parameters(project, top=top), native_interface)
+            ordered_rtl = [*ordered_rtl, wrapper]
+            simulation_top = inout.TOP
+            harness_files = [inout.SOURCE, inout.SUPPORT, "inout_native_interface.json",
+                             "inout_native_interface.log"]
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"status": "INCOMPLETE", "reason": str(exc), "ic_class": ic_class,
+                "out_dir": str(out), "reference_model_tier": ref_tier,
+                "fallback_skill": "testbench-gen",
+                "reference_model_handoff": reference_model_handoff(out)}
+    mk = emit_makefile(shape, [os.path.relpath(path, out) for path in ordered_rtl],
+                       **({"simulation_top": simulation_top} if harness_files else {}))
     vplan = _verification_plan(top, ic_class, run_kind, ref_tier,
                                cov["fields"]["closure_policy"], random_plan)
     if ref_tier == "hook_unfilled":
@@ -1505,7 +1534,7 @@ def generate(project: Path, out_dir: Optional[Path] = None, *,
             "files": [f"tb_{top}.py", f"{top}_coverage_model.json",
                       f"{top}_assertions.sva", "Makefile",
                       "verification_plan.json"] +
-                     (["_professional_memory_signature.py"] if memory_cases else [])}
+                     (["_professional_memory_signature.py"] if memory_cases else []) + harness_files}
 
 
 def main(argv=None) -> int:
