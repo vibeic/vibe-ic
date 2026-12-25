@@ -102,3 +102,102 @@ def test_native_negative_control(tmp_path,damage):
     if damage=="prompt": Path(t["prompt_path"]).write_text("Changed prompt.")
     result=bd._run_verification_challenge(c,b)
     assert result["status"]=="INVALID",result
+
+
+# The same ordinary semantic review already owns the source-required role.
+# These neutral fixtures exercise that existing interface, not a new identity
+# or source-role task. Actual independent role judgment is outside unit tests.
+SEMANTIC_REQUIRED = [
+    "Design a parameterized SystemVerilog module named `fresh_link` that forwards input a to output y.",
+    "Create a new SystemVerilog module `fresh_link` that forwards input a to output y.",
+]
+
+
+def existing_review(tmp_path, clause, *, semantic_cites=True, test_cites=True,
+                    verdict="FAIL", prompt=None):
+    prompt = (clause + "\n") if prompt is None else prompt
+    c, t, s, b = fixture(tmp_path, prompt=prompt, excerpt=clause)
+    t["challenge_path"] = b["path"]
+    evidence = {"excerpt": clause,
+                "supports": "Original public source requires the named RTL delivery module."}
+    review = {
+        "semantic_review": {"verdict": verdict, "findings": ["Required top absent"],
+                            "prompt_evidence": [evidence] if semantic_cites else []},
+        "verification_test": {
+            "schema": bd._CHALLENGE_SCHEMA, "path": b["path"], "sha256": b["sha256"],
+            "top_module": "vibeic_ai_challenge_tb",
+            "expected_behavior": "The input bit is forwarded to the output bit.",
+            "rationale": ("Instantiate the named source-required RTL module and check actual "
+                          "settled behavior on both input values against the original source."),
+            "prompt_evidence": [evidence] if test_cites else [],
+            "interface_proof": b["interface_proof"],
+        },
+    }
+    return c, t, review, prompt
+
+
+@pytest.mark.parametrize("clause", SEMANTIC_REQUIRED)
+def test_existing_semantic_review_source_role_accepts_unlisted_affirmative_form(tmp_path, clause):
+    c, t, review, prompt = existing_review(tmp_path, clause)
+    # A legacy proof alone does not acquire a wider phrase grammar.
+    assert bd._interface_proof_from_review(
+        review["verification_test"]["interface_proof"], t, prompt,
+        Path(t["challenge_path"]).read_text())[0] is None
+    frozen, reasons = bd._challenge_from_review(t, review, prompt)
+    assert frozen and reasons == []
+    assert frozen["interface_proof"]["excerpt"] == clause
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"semantic_cites": False},
+    {"test_cites": False},
+    {"verdict": "PASS"},
+])
+def test_unlisted_form_requires_matching_existing_semantic_and_challenge_citation(tmp_path, kwargs):
+    _, t, review, prompt = existing_review(tmp_path, SEMANTIC_REQUIRED[0], **kwargs)
+    frozen, reasons = bd._challenge_from_review(t, review, prompt)
+    assert frozen is None and reasons
+
+
+@pytest.mark.parametrize("clause", [
+    "Do not create a new module named `fresh_link`.",
+    "Implement a module named `fresh_link` if requested.",
+    "Example: Design a parameterized SystemVerilog module named `fresh_link` that forwards input a to output y.",
+    "Complete the fresh_link SystemVerilog module documentation.",
+    "Complete module fresh_link testbench.",
+    "Design a parameterized SystemVerilog module named `unfresh_link` that forwards input a to output y.",
+])
+def test_existing_negative_and_exact_identifier_guards_remain(tmp_path, clause):
+    # Deliberately invalid synthetic claim: machine safeguards still refuse it.
+    _, t, review, prompt = existing_review(tmp_path, clause)
+    frozen, reasons = bd._challenge_from_review(t, review, prompt)
+    assert frozen is None and reasons
+
+
+def test_contextual_module_without_review_affirmation_not_admitted(tmp_path):
+    # An external/helper mention is not source authority. An honest reviewer
+    # does not claim the contextual module is a required delivery omission.
+    clause = "The vendor library provides the module `fresh_link`."
+    prompt = clause + " Develop old_link using its stated interface.\n"
+    _, t, review, prompt = existing_review(
+        tmp_path, clause, semantic_cites=False, prompt=prompt)
+    frozen, reasons = bd._challenge_from_review(t, review, prompt)
+    assert frozen is None and reasons
+
+
+@_NEEDS_SIMULATOR
+@pytest.mark.parametrize("clause", SEMANTIC_REQUIRED)
+def test_existing_semantic_review_native_omission_and_same_challenge_child(tmp_path, clause):
+    c, t, review, prompt = existing_review(tmp_path/"parent", clause)
+    frozen, reasons = bd._challenge_from_review(t, review, prompt)
+    assert frozen and reasons == []
+    result = bd._run_verification_challenge(c, frozen)
+    assert result["status"] == bd._CHALLENGE_CANDIDATE_BROKEN, result
+    assert "Unknown module type" in str(result["execution"])
+    child = _candidate(tmp_path/"child", "neutral_module", NEW)
+    fixed = bd._run_verification_challenge(child, frozen)
+    assert fixed["status"] == "PASS", fixed
+    # Native revalidation does not infer authority after loss of source citation.
+    frozen["prompt_evidence"] = []
+    result = bd._run_verification_challenge(c, frozen)
+    assert result["status"] == "INVALID", result
