@@ -95,7 +95,6 @@ this file. The clock vocabulary is read from the project's own L8 at run time.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import sys
@@ -323,23 +322,17 @@ def _doc_roots(project: Path) -> List[Path]:
 
 def _iter_docs(project: Path) -> List[Path]:
     seen: set = set()
-    original_stems: set = set()
     files: List[Path] = []
     for root in _doc_roots(project):
         for p in sorted(root.rglob("*")):
             if not p.is_file() or p.suffix.lower() not in (".md", ".txt", ".markdown"):
                 continue
-            try:
-                key = (p.stem.lower(), hashlib.sha256(p.read_bytes()).hexdigest())
-            except OSError:
+            # Preserve the existing staged-copy stem rule. Read the admitted
+            # original documents first, including distinct same-stem files;
+            # a staged copy is only a fallback when no original is present.
+            key = p.stem.lower()
+            if root != project / "input" / "docs" and key in seen:
                 continue
-            # A generated/staged copy cannot supersede an available original.
-            # Distinct original documents (including same-stem files) remain.
-            original = root == project / "input" / "docs"
-            if not original and (key[0] in original_stems or key in seen):
-                continue
-            if original:
-                original_stems.add(key[0])
             seen.add(key)
             files.append(p)
     return files
@@ -429,9 +422,8 @@ def _period_row(line, declared):
     return [clock], (1e9 / ns, match.group("value") + " " + match.group("unit"))
 
 
-def _source_occurrence(rel, idx, start, raw, source_sha, matched):
+def _source_occurrence(rel, idx, start, raw, matched):
     return {"file": str(rel), "line": idx, "quote": raw.rstrip("\r\n"),
-            "source_sha256": source_sha,
             "source_span": [start, start + len(raw.rstrip("\r\n"))],
             "matched_text": matched}
 
@@ -470,7 +462,6 @@ def derive(project: Path) -> Dict[str, Any]:
             text = raw_source.decode("utf-8")
         except (OSError, UnicodeError):
             continue
-        source_sha = hashlib.sha256(raw_source).hexdigest()
         lines = text.splitlines(keepends=True)
         rel = doc
         try:
@@ -545,12 +536,12 @@ def derive(project: Path) -> Dict[str, Any]:
                         "file": str(rel), "line": idx, "row": line,
                         "clocks_named": names,
                         "reason": "source clock target or enclosing scope is not a complete positive declaration",
-                        "occurrences": [_source_occurrence(rel, idx, occurrence_start, raw, source_sha, None)],
+                        "occurrences": [_source_occurrence(rel, idx, occurrence_start, raw, None)],
                     })
                 continue
             names, (hz, matched) = target
             row_text = " | ".join(_strip_md(c) for c in cells) if cells else _strip_md(line)
-            occurrence = _source_occurrence(rel, idx, occurrence_start, raw, source_sha, matched)
+            occurrence = _source_occurrence(rel, idx, occurrence_start, raw, matched)
             for nm in names:
                 prev = bindings.get(nm)
                 if (prev is not None
@@ -646,7 +637,6 @@ def _apply(project: Path, derived: Dict[str, Any]) -> Dict[str, Any]:
                                 "literal": occurrence["matched_text"],
                                 "line": occurrence["line"],
                                 "quote": occurrence["quote"],
-                                "source_sha256": occurrence["source_sha256"],
                                 "source_span": occurrence["source_span"]}
                     items = d.setdefault("extraction_evidence", {}).setdefault(occurrence["file"], [])
                     if evidence not in items:

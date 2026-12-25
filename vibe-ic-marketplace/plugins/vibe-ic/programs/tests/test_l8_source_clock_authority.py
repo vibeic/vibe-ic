@@ -1,5 +1,4 @@
 """Neutral complete source clock declarations and actual SDC consumer."""
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -47,7 +46,7 @@ def test_complete_target_reaches_actual_sdc(tmp_path,source):
     rec=l8["clock_domains"][0]
     assert rec["freq_evidence"]["physical_target_status"]=="DECLARED"
     evidence=rec["freq_evidence"]["occurrences"][0]
-    assert evidence["source_sha256"]==hashlib.sha256(path.read_bytes()).hexdigest()
+    assert evidence["file"]=="input/docs/requirements.md"
     lo,hi=evidence["source_span"]
     assert source[lo:hi]==evidence["quote"]
     run=subprocess.run([sys.executable,str(PROGRAMS/"sdc_gen.py"),str(tmp_path),"--top","dut","--force"],capture_output=True,text=True)
