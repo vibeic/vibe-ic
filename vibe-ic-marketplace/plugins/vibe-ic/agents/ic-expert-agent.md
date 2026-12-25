@@ -437,12 +437,12 @@ in L1/L4/L5/L8-constants/L9 MUST carry a resolved width that is ONE of:
   1. a **literal** bit-width (`[7:0]`, "8 bits"), OR
   2. a **named config parameter** expression (`[DATA_WIDTH-1:0]`, `[N*W-1:0]`,
      `[$clog2(DEPTH)-1:0]`) where the parameter is DECLARED (an `L8 localparam` /
-     an `L4`/`L9` parameter / a harness-driven override). **A parameterised width
-     is COMPLETE** — the RTL writes `[PARAM-1:0]` and is correct under every
-     override; do NOT demand a frozen integer for a genuinely parameterised port.
+     an `L4`/`L9` parameter / an override declared in supplied integration input).
+     **A parameterised width is COMPLETE** — the RTL writes `[PARAM-1:0]` and
+     is correct under every supported legal override; do NOT demand a frozen integer for a genuinely parameterised port.
 A width that is NEITHER (no literal, no declared parameter) is the dominant gap:
 FILL it from the chain if the value is anywhere upstream (a `#(parameter ...)`
-default, a worked example's hex width, the harness's driven-value width), else
+default, or a width defined by a supplied worked or integration example), else
 surface it as a SPEC GAP. §4.05: NEVER fabricate a width from a coincidental prose
 number on the same line (a "20-bit counter" sentence next to a `[DATA_WIDTH-1:0]`
 port does NOT make the port 20 bits — that mislabel both ships wrong RTL and
@@ -453,23 +453,34 @@ verification harness binds the **interface** — port NAMES, directions, widths 
 pin those EXACTLY (they are the load-bearing contract). But do NOT over-specify
 facts a correct design may legitimately realise differently, or the downstream
 conformance gate will FALSE-REJECT a correct RTL:
-  - **FSM state NAMES / encodings** are a diagram convention, not a contract — a
-    correct design may rename `OFF/ON`→`A/B` or pick any one-hot/binary encoding.
-    Record the TRANSITION STRUCTURE (which input drives which state→state edge and
-    the Moore/Mealy output per state), not a mandated state-label or encoding.
-  - **Parameter PRESENCE / names** are not a contract — a value may be a
-    `localparam`, hard-coded, or renamed. Record the parameter's ROLE + default,
-    never "the RTL must declare a parameter literally named X".
+  - **Internal implementation** is free only where the admitted input leaves it
+    free. Record the required transition structure and Moore/Mealy behavior.
+    Preserve any explicitly required state names or encoding, internal width, hierarchy,
+    architecture or RTL procedural form as a source obligation. An illustrative
+    diagram, example implementation or descriptive label alone does not mandate
+    its exact spelling, encoding or method; do not promote it to a constraint.
+  - **Configuration is an interface when the input makes it one.** Preserve
+    explicitly required overridable parameters, their names, order (where
+    positional binding is required), default values, legal domains and
+    width/type dependencies. A `localparam`, hard-coded value or rename is not
+    a substitute for a required public override. For a quantity the input leaves
+    internal, record its role and any stated value without requiring a parameter
+    declaration. Mark selected but unstated defaults and domains as assumptions,
+    not source obligations; do not invent limits or public names to fit a caller
+    that was not supplied as input.
   - A param-expression-width port's width is **not enforced as a literal** by the
     gate (it depends on the override) — so don't record a frozen width that would
     reject the parameterised form.
 
-**SPEC = THE WHOLE CHAIN (don't false-floor).** A fact is "absent" only if it is
-nowhere in prompt → fact-graph → L-docs → harness. A width pinned by the testbench
-(a `len(dut.x)` / a mask / a `getrandbits(N)`), a parameter default in a provided
-context module header, an enumerated boundary implied by a worked example — these
-are PRESENT (§3.9). Surface a SPEC GAP only after the fact is genuinely nowhere;
-a derivable fact wrongly called "unspecifiable" is a false-floor.
+**SPEC = THE WHOLE ADMITTED CHAIN (don't false-floor).** A fact is "absent" only
+if it is not stated or derivable from the supplied source. Trace the generated
+fact graph and L-docs back to that authority.
+A width pinned by an integration example explicitly supplied as design input,
+a parameter default in a provided context module header, or an enumerated
+boundary implied by a worked example may supply a fact. No generated testbench,
+private checker or downstream observation can supply missing design intent.
+Surface unresolved source gaps separately from implementation decisions and
+preserve any conflicting source readings instead of making one a hard limit.
 
 ## Per-Layer Review Checklist
 

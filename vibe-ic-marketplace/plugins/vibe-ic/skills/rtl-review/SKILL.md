@@ -38,6 +38,26 @@ semantics, arithmetic widths and signedness, control correctness, and port
 fidelity against the input. Inspect the design's encoding, CRC/bit order and
 counter behavior when the source specification requires those features.
 
+Distinguish source-required implementation constraints from design freedom:
+I/O-equivalent RTL can still violate an explicit internal register width,
+state encoding, hierarchy, architecture or procedural-form requirement. Read
+that clause in context and use the existing native elaborated RTL/netlist
+inspection for widths, types and resolved hierarchy; inspect the original RTL
+for source-form requirements that synthesis removes. Do not infer that an
+optimized-away name violates a source-form requirement solely from a mapped
+netlist, or demand an internal form the source merely suggests.
+
+For configurable interfaces, check the supplied parameter declaration and
+bindings, stated default and legal domain. Exercise the default and different
+legal overrides (including stated boundary values when feasible) with the
+same source-derived tests. Exercise required reset level/edge, latency and
+valid/ready observation points, adjacent or overlapping transactions, wrap
+and simultaneous operations when applicable. Assert an outcome only when the
+admitted input defines it; keep selected unstated choices as assumptions and
+source ambiguity unresolved. A default-only run or output-only equivalence
+cannot establish all of these obligations. Record native coverage and its scope
+in the existing review; unexecuted variants remain unmeasured.
+
 Report each finding with its source location, native evidence where available,
 and the requirement it violates. Distinguish a confirmed defect from a
 hypothesis. For a semantic rejection, write a prompt-derived executable test
