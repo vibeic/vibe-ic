@@ -1067,6 +1067,127 @@ def test_changed_top_regenerates_the_managed_professional_bench(tmp_path):
     assert adapters.testbenches(tmp_path, {"testbenches": [str(old_bench)]}) == [old_bench]
 
 
+
+def test_removed_top_requires_current_expert_and_preserves_old_inputs(tmp_path):
+    """A replacement root must not execute the former unfilled generator output."""
+    if not all(shutil.which(name) for name in
+               ("iverilog", "verilator", "verilator_coverage", "cocotb-config", "yosys")):
+        pytest.skip("Native simulation and hierarchy tools are required")
+    import flow_native_adapters as adapters
+    rtl_dir = tmp_path / "phase2/stage1/rtl"
+    rtl_dir.mkdir(parents=True)
+    rtl = rtl_dir / "design.v"
+    rtl.write_text("module former(input a, output z); assign z=~a; endmodule\n")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    l9 = docs / "L9_INTEGRATION_SPEC.json"
+    l9.write_text('{"top_module":"former"}\n')
+    req = {"adapter": "simulation"}
+    first = execute(tmp_path, tmp_path / "first", req, {})
+    old_dir = tmp_path / "phase2/stage1/sim_professional/former"
+    old_tb = old_dir / "tb_former.py"
+    old_hook = old_dir / "expert_reference_tb.py"
+    assert not first["ran"] and str(old_hook) in first["detail"], first
+    old_hook.write_text("import cocotb\n@cocotb.test()\nasync def wrong_root(dut):\n"
+                        "    assert int(dut.a.value) == 999\n"
+                        "    print('PROFESSIONAL_TB PASS')\n")
+    before = {p: p.read_bytes() for p in old_dir.iterdir() if p.is_file()}
+    native_report = tmp_path / "reports/phase2/professional_interface/interface.json"
+    prior_interface = native_report.read_bytes()
+
+    # An interface replacement (not an old module retained as a child).
+    rtl.write_text("module replacement(input b, input c, output y); assign y=b^c; endmodule\n")
+    l9.write_text('{"top_module":"replacement"}\n')
+    current = execute(tmp_path, tmp_path / "second", req, {})
+    new_dir = tmp_path / "phase2/stage1/sim_professional/replacement"
+    new_hook = new_dir / "expert_reference_tb.py"
+    assert not current["ran"] and str(new_hook) in current["detail"], current
+    assert str(old_tb) in current["detail"] and "retained on disk" in current["detail"]
+    assert not new_hook.exists()
+    assert all(p.read_bytes() == b for p, b in before.items())
+    retained = old_dir / "native_interface.json"
+    assert retained.read_bytes() == prior_interface
+    assert int(json.loads(native_report.read_bytes())["modules"]["replacement"]["attributes"]["top"], 2) == 1
+
+    expert = ("import cocotb\nfrom cocotb.triggers import Timer\n"
+              "@cocotb.test()\nasync def truth_table(dut):\n"
+              "    for b in (0,1):\n        for c in (0,1):\n"
+              "            dut.b.value=b\n            dut.c.value=c\n"
+              "            await Timer(1,unit='ns')\n"
+              "            assert int(dut.y.value)==(b^c)\n"
+              "    print('PROFESSIONAL_TB PASS')\n")
+    new_hook.write_text(expert)
+    # A separately authored test under the former bundle remains in scope.
+    user_tb = old_dir / "tb_user_check.py"
+    user_tb.write_text(expert.replace("truth_table", "independent_user_test"))
+    done = execute(tmp_path, tmp_path / "third", req, {})
+    assert done["metrics"]["assertion_failures"] == 0, done
+    assert [step["status"] for step in done["native_steps"] if ".Functional" in step["name"]] == ["PASS", "PASS"], done
+    assert str(old_tb) in done["detail"]
+    assert (new_dir / "tb_replacement.py").read_text() == expert
+    assert user_tb.read_text() == expert.replace("truth_table", "independent_user_test")
+    assert all(p.read_bytes() == b for p, b in before.items())
+    assert retained.read_bytes() == prior_interface
+    assert adapters.testbenches(tmp_path, {"testbenches": [str(old_tb)]}) == [old_tb]
+
+    # A wrong current reference must fail natively; the old source cannot be
+    # supplied as a substitute for it.
+    new_hook.write_text(expert.replace("(b^c)", "(1-(b^c))"))
+    failed = execute(tmp_path, tmp_path / "fourth", req, {})
+    assert any(step["status"] == "FAIL" for step in failed["native_steps"]
+               if ".Functional" in step["name"]), failed
+    assert all(p.read_bytes() == b for p, b in before.items())
+
+
+def test_removed_top_preserves_edited_smoke_and_invalid_owner_plan(tmp_path):
+    from flow_native_adapters import _obsolete_professional_bench
+    from professional_tb_gen import generate
+    if not shutil.which("yosys"):
+        pytest.skip("Native hierarchy tool is required")
+    rtl = tmp_path / "design.v"
+    rtl.write_text("module former(input clk, input a, output z); assign z=~a; endmodule\n")
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    l9 = docs / "L9_INTEGRATION_SPEC.json"
+    l9.write_text('{"clocks":[{"name":"clk","period_ns":10}]}')
+    result = generate(tmp_path, rtl=[rtl], top="former")
+    bundle = Path(result["out_dir"])
+    bench = bundle / "tb_former.py"
+    plan = bundle / "verification_plan.json"
+    before, plan_before = bench.read_bytes(), plan.read_bytes()
+    rtl.write_text("module replacement(input clk, input x, output y); assign y=x; endmodule\n")
+    l9.write_text('{"clocks":[{"name":"clk","period_ns":12}]}')
+    # New source timing must never redefine former generated ownership.
+    assert json.loads(plan_before)["clock_reset"]["period_ns"] == 10
+    assert _obsolete_professional_bench(tmp_path, bench, "replacement", [rtl])
+    for mutant in (before + b"\nassert False, 'authored guard'\n",
+                   before.replace(b"Clock(", b"OtherClock("),
+                   before.replace(b"HALF_NS = 5", b"HALF_NS = 6"),
+                   before.replace(b"DUT_INPUTS = ['a']", b"DUT_INPUTS = ['other']")):
+        assert mutant != before
+        bench.write_bytes(mutant)
+        assert not _obsolete_professional_bench(tmp_path, bench, "replacement", [rtl])
+    bench.write_bytes(before)
+    plan.write_bytes(b'{"top":"former","dut_kind":"generic","reference_model_tier":"hook_unfilled"}')
+    assert not _obsolete_professional_bench(tmp_path, bench, "replacement", [rtl])
+    plan.write_bytes(plan_before)
+    legacy = json.loads(plan_before)
+    del legacy["clock_reset"]
+    plan.write_text(json.dumps(legacy, indent=2) + "\n")
+    assert not _obsolete_professional_bench(tmp_path, bench, "replacement", [rtl])
+    plan.write_bytes(plan_before)
+    # No actual prior native interface means no exact ownership proof.
+    evidence = tmp_path / "reports/phase2/professional_interface/interface.json"
+    prior = evidence.read_bytes()
+    evidence.rename(evidence.with_name("unavailable-interface.json"))
+    assert not _obsolete_professional_bench(tmp_path, bench, "replacement", [rtl])
+    evidence.with_name("unavailable-interface.json").rename(evidence)
+    assert evidence.read_bytes() == prior
+    # A current top with an unresolved dependency is not a replacement root.
+    rtl.write_text("module replacement(input clk, input x, output y); missing u(x,y); endmodule\n")
+    assert not _obsolete_professional_bench(tmp_path, bench, "replacement", [rtl])
+    assert bench.read_bytes() == before and plan.read_bytes() == plan_before
+
 def test_prior_smoke_exclusion_requires_exact_current_producer_bytes(tmp_path):
     from flow_native_adapters import _obsolete_professional_bench
     from professional_tb_gen import generate
@@ -1091,6 +1212,19 @@ def test_prior_smoke_exclusion_requires_exact_current_producer_bytes(tmp_path):
     assert _obsolete_professional_bench(tmp_path, bench, "root", files)
     assert not _obsolete_professional_bench(tmp_path, bench, "leaf", files)
     assert not _obsolete_professional_bench(tmp_path, bench, None, files)
+    # A legacy owner plan can still be re-earned if the prior RTL root is
+    # retained and native elaboration reproduces its original template.
+    legacy = json.loads(plan_before)
+    del legacy["clock_reset"]
+    legacy_bytes = (json.dumps(legacy, indent=2) + "\n").encode()
+    plan.write_bytes(legacy_bytes)
+    assert _obsolete_professional_bench(tmp_path, bench, "root", files)
+    bench.write_bytes(before.replace(b"HALF_NS = 5", b"HALF_NS = 6"))
+    assert not _obsolete_professional_bench(tmp_path, bench, "root", files)
+    bench.write_bytes(before)
+    assert not _obsolete_professional_bench(tmp_path, bench, "root", [root])
+    assert plan.read_bytes() == legacy_bytes
+    plan.write_bytes(plan_before)
     for addition in (b"\nassert False, 'edited user assertion'\n",
                      b"\nthis is invalid Python syntax !\n"):
         bench.write_bytes(before + addition)
