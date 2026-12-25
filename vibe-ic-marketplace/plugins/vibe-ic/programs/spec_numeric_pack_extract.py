@@ -271,6 +271,104 @@ def _is_log2_width_helper(text: str, match) -> bool:
     return True
 
 
+def _is_aligned_dimension(text: str, match) -> bool:
+    """A declared storage/interface dimension aligned to a discrete granule.
+
+    Exclude only the *particular* round-up occurrence with an explicit
+    dimensional owner and alignment target. A numeric result rounded to a
+    power or multiple is still an arithmetic requirement; a separate real
+    mode in the same source must survive. Unknown prose stays unclassified
+    by this guard rather than erasing an existing mode.
+    """
+    if not re.fullmatch(r"round(?:ed|ing|s)?[ \-]+up", match.group(0), re.I):
+        return False
+    budget = 240
+    lo, hi = sentence_scope(text, match.start(), match.end(),
+                            before=budget, after=budget,
+                            extra_breaks=_LINE_END_BREAKS)
+    # A clipped window cannot prove that either edge of the phrase closes.
+    if (lo > 0 and lo == match.start() - budget
+            or hi < len(text) and hi == match.end() + budget):
+        return False
+    left, right = text[lo:match.start()], text[match.end():hi]
+    alignment = re.match(
+        r"\s+to\s+(?:(?:the|a)\s+)?(?:(?:next|nearest)\s+)?"
+        r"(?:power\s+of\s+(?:two|2)\b|multiple\s+of\s+[1-9]\d*"
+        r"\s+(?:bits?|bytes?|words?|entries|elements)\b|"
+        r"(?:byte|word|block|page)\s+boundary\b)", right, re.I)
+    if not alignment:
+        return False
+    # A prefix match is insufficient: the alignment target may be followed
+    # by a runtime operand/value qualifier. Permit only a closed sizing
+    # phrase, with optional explicitly static timing, and punctuation.
+    tail = right[alignment.end():]
+    closed = (r"\s*(?:(?:at|during)\s+elaboration(?:\s+time)?|"
+              r"at\s+compile[- ]time|during\s+compilation)?\s*")
+    if left.rstrip().endswith("("):
+        closed += r"\.?\s*\)\s*"
+    closed += r"[.!?]?\s*"
+    if not re.fullmatch(closed, tail, re.I):
+        # A separate explicit arithmetic mode after a closed semicolon
+        # boundary must remain available to the normal per-match scan. Do
+        # not treat a trailing runtime qualifier as a separate declaration.
+        head, sep, later = tail.partition(";")
+        if (not sep or not re.fullmatch(closed, head, re.I)
+                or not re.match(r"\s*(?:the\s+)?(?:output|result|quotient|"
+                                r"rounding\s+mode)\b", later, re.I)
+                or not any(rx.search(later) for _, rx in _MODE_PATTERNS)):
+            return False
+    # The dimension must govern this occurrence, not just be mentioned in
+    # the sentence. Do not infer ownership from a nearby parameter name.
+    # A clause describing a computed/reported value is not proven sizing.
+    if re.search(
+            r"\b(?:rounding\s+mode|rounding\s+policy|arithmetic|fractional|"
+            r"quotient|mantissa|computed|calculat\w*|reports?|returns?|"
+            r"produces?|updated|runtime|result\s+value|numeric\s+value)\b",
+            left, re.I):
+        return False
+    # Closed nominal ownership: a named HDL resource or a simple
+    # architectural resource noun, not arbitrary text following "width of".
+    # In particular conjunctions and qualifying value/operand clauses may
+    # change the owner of the alignment note and must not be swallowed.
+    resource = (
+        r"(?:`[A-Za-z_]\w*`(?:\s+(?:port|bus|register|array|table|"
+        r"queue|buffer|memory|bank))?|"
+        r"(?:(?:address|storage|memory|register|control|data|index|"
+        r"input|output|selector)\s+)?(?:port|bus|register|array|table|"
+        r"queue|buffer|memory|bank))")
+    # A relative clause can change the owner of the alignment note.
+    # Only the explicit selector of a storage resource with power-of-two
+    # sizing is sufficiently clear without an explicit static qualifier.
+    # Addressing and indexing can instead describe the runtime value.
+    role = (r"(?:the|a|an)\s+(?:(?:storage|memory|register)\s+)?"
+            r"(?:bank|array|table|queue|buffer|memory)")
+    definition = re.fullmatch(
+        r"\s*[*+-]?\s*(?:(?:parameter|localparam)\s+"
+        r"`?[A-Za-z_]\w*`?\s*:?\s*)?defines?\s+(?:the\s+)?"
+        r"(?:bit\s+)?(?:width|depth|capacity|dimension|size)\s+of\s+"
+        r"(?:(?:the|a|an)\s+)?" + resource +
+        r"(?:,\s*which\s+(?P<selector>selects|indexes|addresses)\s+"
+        r"(?:" + role + r"))?\s*[(,]\s*", left, re.I)
+    if definition and definition.group("selector"):
+        selector = definition.group("selector").lower()
+        static_qualifier = re.match(
+            r"\s*(?:(?:at|during)\s+elaboration(?:\s+time)?|"
+            r"at\s+compile[- ]time|during\s+compilation)\b", tail, re.I)
+        power_of_two = re.search(r"\bpower\s+of\s+(?:two|2)\b",
+                                 alignment.group(0), re.I)
+        if not static_qualifier and not (selector == "selects" and power_of_two):
+            definition = None
+    # Or a directly stated storage/dimension noun phrase, not a runtime
+    # output value. Unit/granule and object are explicit.
+    direct = re.fullmatch(
+        r"\s*(?:the\s+)?(?:buffer|storage|memory|register\s+bank|"
+        r"array|table|queue|address|bus|port|word|bit|block|page)\s+"
+        r"(?:width|depth|capacity|dimension|size)"
+        r"\s+(?:parameter|constant)\s+"
+        r"(?:is|shall\s+be|must\s+be|will\s+be)\s*", left, re.I)
+    return bool(definition or direct)
+
+
 def _rounding_clause(text: str, match) -> str:
     """A typed JSON value owns its qualifiers, independently of its neighbors."""
     for field in re.finditer(
@@ -306,7 +404,8 @@ def _first_not_retired(rx, text: str, *, skip_width_helper: bool = False):
     than trading a visible regression for an invisible improvement.
     """
     for m in rx.finditer(text):
-        if skip_width_helper and _is_log2_width_helper(text, m):
+        if skip_width_helper and (_is_log2_width_helper(text, m)
+                                  or _is_aligned_dimension(text, m)):
             continue
         clause = _rounding_clause(text, m)
         # A mode-selection verb must govern this mode token. A mandatory
