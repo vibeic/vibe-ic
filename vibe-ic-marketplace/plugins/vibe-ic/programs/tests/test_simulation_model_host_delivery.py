@@ -66,6 +66,16 @@ def test_neutral_own_image_and_integrity(tmp_path):
     assert completion["status"]=="INTEGRITY_MATCH_ONLY"
     assert completion["product_acceptance"]=="NOT_QUALIFIED_BY_THIS_TOOL"
     assert completion["hardware_qualification"]=="NOT_MEASURED"
+    # The in-process host uses the same verifier with its observed bytes;
+    # it cannot substitute a later receipt, request, or reviewer response.
+    byte_transport = {**transport,
+        "expected_request": (task/"request.json").read_bytes(),
+        "expected_review": (task/"review.json").read_bytes(),
+        "expected_receipt": (result/"model-behavior-receipt.json").read_bytes()}
+    assert integrity.benchmark_completion(task,result,**byte_transport)["completion"]==completion["completion"]
+    for field in ("expected_request","expected_review","expected_receipt"):
+        with pytest.raises(ValueError,match="live request, review or native result bytes differ"):
+            integrity.benchmark_completion(task,result,**{**byte_transport,field:byte_transport[field]+b" "})
     assert not (tmp_path/"responses").exists()
     original=source_path.read_bytes()
     source_path.write_bytes(original+b" Also deliver hardware.")

@@ -204,7 +204,7 @@ def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
-def run(task, result, *, image, cpus=None, memory=None):
+def run(task, result, *, image, cpus=None, memory=None, observe=None):
     request, review, files, source, raw, review_raw, payload = admit(task, image=image)
     result = deny_link_path(result).resolve()
     # Separate namespace, no ordinary hardware phase or proof artifact.
@@ -285,7 +285,10 @@ def run(task, result, *, image, cpus=None, memory=None):
                "native_runs":run_data,"native_elaboration_sha256":elaborations,"image":request["image"],"semantic_payload_sha256":payload["semantic_payload_sha256"],
                "task_path_sha256":digest(str(Path(task).resolve()).encode()),
                "invocation_id":uuid.uuid4().hex}
-    write(result/"model-behavior-receipt.json",(json.dumps(receipt,indent=2)+"\n").encode())
+    receipt_bytes = (json.dumps(receipt,indent=2)+"\n").encode()
+    write(result/"model-behavior-receipt.json",receipt_bytes)
+    if observe is not None:
+        observe(receipt_bytes, receipt["invocation_id"])
     return 0 if accepted else 1
 
 def main(argv=None):

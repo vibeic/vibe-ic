@@ -4534,8 +4534,7 @@ def _validate_model_review(task: dict, review: dict, reasons: list[str]) -> dict
                 or author["rtl_sha256"] != task["rtl_sha256"]
                 or native.read_file(Path(provenance["input_root"]) / model_source.name) != data
                 or native.read_file(model_source) != data
-                or len(task["candidate_snapshot"]["rtl_paths"]) != 1
-                or model_review["files"]["model"] != {model_source.name: native.digest(data)}):
+                or len(task["candidate_snapshot"]["rtl_paths"]) != 1):
             raise ValueError("model differs from the independently reviewed frozen author bytes")
         # The original request bytes were frozen before authoring. Use the
         # same source and request, and exact files from the one existing review.
@@ -4559,17 +4558,20 @@ def _validate_model_review(task: dict, review: dict, reasons: list[str]) -> dict
                 native.write(proof / group / name, native.read_file(root / group / name))
         result = proof / "simulation-model-delivery"
         cpus = ",".join(str(n) for n in sorted(os.sched_getaffinity(0))) if hasattr(os,"sched_getaffinity") else None
+        observed = []
         rc = native.run(proof, result, image=request["image"], cpus=cpus,
-                        memory=os.environ.get("VIBEIC_DOCKER_MEMORY") or None)
+                        memory=os.environ.get("VIBEIC_DOCKER_MEMORY") or None,
+                        observe=lambda *values: observed.append(values))
         if rc != 0:
             return {"status": "REPAIR_REQUIRED", "reasons": ["native timed model behavior FAIL"],
                     "native_result": str(result), "hardware_qualification": "NOT_MEASURED"}
-        receipt_bytes = native.read_file(result / "model-behavior-receipt.json")
-        receipt = native.load_json(receipt_bytes)
+        if len(observed) != 1:
+            raise ValueError("current native invocation returned no result")
+        receipt_bytes, invocation_id = observed[0]
         verified = integrity.benchmark_completion(proof, result, source_path=Path(task["prompt_path"]),
-            image=request["image"], expected_request=native.digest(request_raw),
-            expected_review=native.digest(review_bytes), expected_receipt=native.digest(receipt_bytes),
-            expected_invocation=receipt["invocation_id"])
+            image=request["image"], expected_request=request_raw,
+            expected_review=review_bytes, expected_receipt=receipt_bytes,
+            expected_invocation=invocation_id)
         if (verified["completion"].encode() != data
                 or Path(task["review_path"]).read_bytes() != raw_review):
             raise ValueError("current model review or transport changed after native verification")
@@ -7676,6 +7678,9 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                     "spec_clarification": response["spec_clarification"]}, []
         if disposition == "NEEDS_CLARIFICATION":
             return None, ["AI_ROUTE_NEEDS_CLARIFICATION: AI could not select a route"]
+        route_response_binding = {
+            "ai_route_response_sha256": hashlib.sha256(response_bytes).hexdigest(),
+        }
         if model_only:
             # A model route has no executable hardware step or hardware
             # receipt. Seal the same input-only coordinator admission around
@@ -7707,7 +7712,7 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                 "model_request": request}
             return {"nature": nature, "entry_nature": nature, "source":
                 "ai_confirmed" if disposition == "CONFIRM" else "ai_override",
-                "needs_ai_parse": False, "ai_route_response_sha256": hashlib.sha256(response_bytes).hexdigest(),
+                "needs_ai_parse": False, **route_response_binding,
                 "program_proposal": task["program_proposal"], "requested_evidence": requested_evidence,
                 "delivery_target": delivery_target, "route_receipt": model_admission,
                 "semantic_payload_sha256": task["semantic_payload_sha256"],
@@ -7744,7 +7749,7 @@ def _validate_ai_route(task: dict, run_p: Path, *,
             "route": entry["route"], "plugin_entry": entry["plugin_entry"],
             "source": "ai_confirmed" if disposition == "CONFIRM" else "ai_override",
             "needs_ai_parse": False,
-            "ai_route_response_sha256": hashlib.sha256(response_bytes).hexdigest(),
+            **route_response_binding,
             "program_proposal": task["program_proposal"],
             "requested_evidence": requested_evidence,
             "delivery_target": delivery_target,
