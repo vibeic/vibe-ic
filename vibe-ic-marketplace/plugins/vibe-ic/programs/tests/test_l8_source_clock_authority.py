@@ -140,3 +140,12 @@ def test_existing_default_disclosure_is_assumed_not_design_proof(tmp_path):
     report=provenance.resolve(tmp_path,applied_period_ns=20.0)
     assert report["assumed"] and report["tier"]==provenance.PLUGIN_DEFAULT_TIER
     assert report["period_ns"]==20.0
+
+
+@pytest.mark.parametrize("source",[
+    "| Clock | Rate | Note |\n|---|---|---|\n| unknown_clk | 31.25 MHz | sampling clock (sample_clk) |\n",
+    "| Signal | Rate | Note |\n|---|---|---|\n| _sample_clk_ | 31.25 MHz | sampling clock |\n",
+])
+def test_explicit_port_identity_cannot_be_replaced_or_trimmed(tmp_path,source):
+    _,res,l8=apply(tmp_path,source)
+    assert not res["bindings"] and sdc_gen._clock_mhz_from_l8_domains(l8) is None

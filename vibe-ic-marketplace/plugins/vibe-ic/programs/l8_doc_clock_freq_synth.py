@@ -348,7 +348,7 @@ def _iter_docs(project: Path) -> List[Path]:
 def _authority_text(value):
     """Remove balanced formatting only; never splice identifier fragments."""
     value = value.strip()
-    for marker in ("**", "__", chr(96), "*", "_"):
+    for marker in ("**", chr(96), "*"):
         if value.startswith(marker) and value.endswith(marker) and len(value)>2*len(marker):
             value = value[len(marker):-len(marker)].strip()
             break
@@ -364,7 +364,8 @@ def _target_row(cells, header, declared):
             or len(set(header) & _TABLE_TARGET) != 1
             or set(header) - (_TABLE_ID | _TABLE_TARGET | _TABLE_NOTE | {"range", "unit"})):
         return None
-    identity = clean[next(i for i, h in enumerate(header) if h in _TABLE_ID)]
+    identity_column = next(i for i, h in enumerate(header) if h in _TABLE_ID)
+    identity = clean[identity_column]
     if not re.fullmatch(rf"{_IDENT}(?:\s*/\s*(?:{_IDENT}|\d+))*", identity):
         return None
     target = clean[next(i for i, h in enumerate(header) if h in _TABLE_TARGET)]
@@ -384,6 +385,10 @@ def _target_row(cells, header, declared):
         return None
     owners = [identity]
     explicit_identity = set(_row_clock_names([identity], declared))
+    # A Clock/Signal/Name column claims the clock identity itself. Only a
+    # parameter/spec label can defer naming to an explicit clock note.
+    if header[identity_column] in {"clock", "signal", "name"} and not explicit_identity:
+        return None
     for i,h in enumerate(header):
         if h not in _TABLE_NOTE or not clean[i]:
             continue
