@@ -91,17 +91,57 @@ def verify(task, result, *, image, expected_request, expected_review,
             "receipt_sha256":expected_receipt,"invocation_id":expected_invocation,
             "finite_horizon_ps":request["horizon_ps"]}
 
+def benchmark_completion(task, result, *, source_path, image, expected_request,
+                         expected_review, expected_receipt, expected_invocation):
+    """Return exact single-file model bytes for a live host's format adapter.
+
+    This is a transport operation, not benchmark acceptance. The command host
+    must observe the author/reviewer events itself. No response file or
+    hardware evidence is created; ordinary --score still validates its own
+    evidence. Multi-file delivery requires the corresponding format adapter.
+    """
+    evidence = verify(task, result, image=image, expected_request=expected_request,
+                      expected_review=expected_review, expected_receipt=expected_receipt,
+                      expected_invocation=expected_invocation)
+    result = native.deny_link_path(result).resolve()
+    original = native.read_file(source_path)
+    archive = native.read_file(result / "source.txt")
+    review_bytes = native.read_file(result / "review.json")
+    request_bytes = native.read_file(result / "request.json")
+    if (original != archive or native.digest(review_bytes) != expected_review
+            or native.digest(request_bytes) != expected_request):
+        raise ValueError("staged original source or reviewed request differs")
+    request = native.load_json(request_bytes)
+    if native.digest(original) != request["source_sha256"]:
+        raise ValueError("original source is not the reviewed source")
+    manifest = native.load_json(review_bytes)["files"]["model"]
+    if len(manifest) != 1:
+        raise ValueError("model benchmark transport currently requires one HDL source file")
+    name, expected_sha = next(iter(manifest.items()))
+    if not native.NAME.fullmatch(name) or not name.endswith((".v", ".sv")):
+        raise ValueError("model benchmark transport requires one .v or .sv source")
+    model = native.read_file(result / "inputs" / "model" / name)
+    if native.digest(model) != expected_sha:
+        raise ValueError("native model bytes changed")
+    return {**evidence, "completion": model.decode("utf-8")}
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("task",type=Path)
     p.add_argument("result",type=Path)
     for field in ("image","expected-request","expected-review","expected-receipt","expected-invocation"):
         p.add_argument("--"+field,required=True)
+    p.add_argument("--benchmark-source",type=Path,
+                   help="return exact reviewed single-file model text for an original staged prompt; diagnostic transport only")
     a=p.parse_args(argv)
+    args = dict(image=a.image,expected_request=a.expected_request,
+                expected_review=a.expected_review,expected_receipt=a.expected_receipt,
+                expected_invocation=a.expected_invocation)
     try:
-        print(json.dumps(verify(a.task,a.result,image=a.image,expected_request=a.expected_request,
-             expected_review=a.expected_review,expected_receipt=a.expected_receipt,
-             expected_invocation=a.expected_invocation),indent=2))
+        evidence = (benchmark_completion(a.task,a.result,source_path=a.benchmark_source,**args)
+                    if a.benchmark_source is not None else verify(a.task,a.result,**args))
+        print(json.dumps(evidence,indent=2))
         return 0
     except (ValueError,TypeError,KeyError,OSError) as e:
         print("INTEGRITY_REJECTED:",e)
