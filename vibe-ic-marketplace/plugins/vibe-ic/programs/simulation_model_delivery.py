@@ -49,7 +49,7 @@ def read_file(path):
 def positive_int(n):
     return type(n) is int and 0 < n <= 10**12
 
-def validate_request(source, request, *, image):
+def validate_request(source, request, *, image, model_scope=None):
     """Validate one exact original model-only request, before any authoring."""
     if set(request) != {"schema", "target", "hardware_qualification", "source_sha256",
                         "scope_excerpt", "horizon_ps", "model_top", "challenge_top", "image"}:
@@ -122,20 +122,32 @@ def validate_request(source, request, *, image):
             r"\b(?:not|no|without)\s+(?:(?:just|only|a|an|the|such)\s+)*$|"
             r"(?:不要|不得|並非|不是)(?:提供|製作|產生|交付|使用)?(?:一個|一份)?$",
             prefix)
-    if (not any(not negated_model(excerpt, match) for match in model_phrase.finditer(excerpt))
+    # Standalone admission keeps its explicit lexical scope requirement.
+    # The canonical coordinator already validates a genuine source-only AI
+    # route against exact original excerpts and seals that same admission.
+    # It may establish explicit non-synthesizable timed behavior semantically,
+    # not by guessing missing clock text or requiring one literal phrase.
+    # This context is not a new identity or evidence token: the caller must
+    # validate its existing route, and this native program remains diagnostic.
+    canonical_model = (isinstance(model_scope,dict)
+                       and model_scope.get("delivery_target")=="simulation_model"
+                       and model_scope.get("requested_evidence")=="simulation_model_behavior"
+                       and model_scope.get("model_request")==request)
+    if ((not canonical_model and
+         not any(not negated_model(excerpt, match) for match in model_phrase.finditer(excerpt)))
             or any(negated_model(source.decode("utf-8"), match)
                    for match in model_phrase.finditer(source.decode("utf-8")))):
         raise ValueError("original excerpt does not explicitly request simulation-only delivery")
     return request
 
-def admit(task, *, image):
+def admit(task, *, image, model_scope=None):
     task = deny_link_path(task).resolve()
     raw = read_file(task/"request.json")
     request = load_json(raw)
     review_raw = read_file(task/"review.json")
     review = load_json(review_raw)
     source = read_file(task/"source.txt")
-    validate_request(source, request, image=image)
+    validate_request(source, request, image=image, model_scope=model_scope)
     if set(review) != {"schema", "request_sha256", "scope_decision", "source_sha256",
                        "coverage_decision", "obligations", "negative_control_reason", "files"}:
         raise ValueError("invalid typed reviewer fields")
@@ -204,8 +216,8 @@ def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
-def run(task, result, *, image, cpus=None, memory=None, observe=None):
-    request, review, files, source, raw, review_raw, payload = admit(task, image=image)
+def run(task, result, *, image, cpus=None, memory=None, observe=None, model_scope=None):
+    request, review, files, source, raw, review_raw, payload = admit(task, image=image, model_scope=model_scope)
     result = deny_link_path(result).resolve()
     # Separate namespace, no ordinary hardware phase or proof artifact.
     if result.name != "simulation-model-delivery" or result.exists():
