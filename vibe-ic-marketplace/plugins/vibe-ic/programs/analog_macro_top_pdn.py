@@ -114,17 +114,19 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
                      f"-spacings {{{config['PDN_CORE_RING_VSPACING']} {config['PDN_CORE_RING_HSPACING']}}} "
                      + "-core_offsets {" + " ".join(map(str, offsets)) + "} -nets {" + net + "}")
     # A pad/macro PG pin can be on a lower routing layer than the mesh.
-    pad_access = []
+    pad_access, landings = [], set()
     mesh_level = min(v_layer.getRoutingLevel(), h_layer.getRoutingLevel())
     for inst in block.getInsts():
         if not inst.getMaster().isPad() or inst.getName() in intent["core_instances"]:
             continue
-        if any(layer.getRoutingLevel() < mesh_level
-               and max(rect.xMin(), core[0]) < min(rect.xMax(), core[2])
-               and max(rect.yMin(), core[1]) < min(rect.yMax(), core[3])
-               for term in inst.getITerms() if term.getMTerm().getSigType() in ("POWER", "GROUND")
-               for layer, rect in geometries(term)):
+        entering = [layer for term in inst.getITerms() if term.getMTerm().getSigType() in ("POWER", "GROUND")
+                    for layer, rect in geometries(term)
+                    if layer.getRoutingLevel() < mesh_level
+                    and max(rect.xMin(), core[0]) < min(rect.xMax(), core[2])
+                    and max(rect.yMin(), core[1]) < min(rect.yMax(), core[3])]
+        if entering:
             pad_access.append(inst.getName())
+            landings.add(max(entering, key=lambda layer: layer.getRoutingLevel()).getName())
     pin_layers = {l.getName() for inst in block.getInsts() for t in inst.getITerms()
                   if t.getNet() and t.getNet().getName() in intent["rails"] for l, _ in geometries(t)}
     pin_layers.update(layer.getName() for name in pad_access
@@ -196,8 +198,11 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
         lines.append("define_pdn_grid -macro -name a18_pad_access -instances {"
                      + " ".join(pad_access) + "} -grid_over_pg_pins -halo {0}")
         grids.append("a18_pad_access")
+    # The layers of a pad landing are already joined inside the pad. One via stack, from
+    # its top layer to the mesh, connects it; a stack from each layer would overlap the others.
+    mesh_layer = min((v_layer, h_layer), key=lambda layer: layer.getRoutingLevel()).getName()
     for grid in grids:
-        for a, b in sorted(pairs):
+        for a, b in sorted({(layer, mesh_layer) for layer in landings} if grid == "a18_pad_access" else pairs):
             lines.append(f"add_pdn_connect -grid {grid} -layers {{{a} {b}}}")
     Path(destination).write_text("\n".join(lines)+"\n")
 

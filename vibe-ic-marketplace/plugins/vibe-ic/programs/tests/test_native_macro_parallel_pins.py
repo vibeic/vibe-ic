@@ -12,11 +12,40 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import analog_macro_top_pdn as pdn
 
 
-@pytest.mark.parametrize("horizontal,pad_access,bind_later",
-                         [(False, False, False), (True, False, False), (False, True, False), (False, True, True),
-                          (True, True, False), (True, True, True)],
-                         ids=["False", "True", "pad_lower_bound", "pad_lower_prefix", "pad_same_bound", "pad_same_prefix"])
-def test_native_supply_pin_reaches_the_core_grid(tmp_path, horizontal, pad_access, bind_later):
+def misaligned_cuts(odb, path):
+    """Pairs of overlapping via cuts that do not coincide: every such pair breaks the PDK via size or space rules."""
+    db = odb.dbDatabase.create()
+    odb.read_db(db, str(path))
+    cuts = {}
+    for net in db.getChip().getBlock().getNets():
+        for wire in net.getSWires():
+            for shape in wire.getWires():
+                if not shape.isVia():
+                    continue
+                x, y = shape.getViaXY()
+                for box in (shape.getBlockVia() or shape.getTechVia()).getBoxes():
+                    if box.getTechLayer().getType() == "CUT":
+                        cuts.setdefault(box.getTechLayer().getName(), set()).add(
+                            (box.xMin() + x, box.yMin() + y, box.xMax() + x, box.yMax() + y))
+    found = []
+    for layer, boxes in cuts.items():
+        ordered = sorted(boxes)
+        for index, first in enumerate(ordered):
+            for second in ordered[index + 1:]:
+                if second[0] >= first[2]:
+                    break
+                if second[1] < first[3] and first[1] < second[3]:
+                    found.append((layer, first, second))
+    return found
+
+
+@pytest.mark.parametrize("horizontal,pad_access,bind_later,landing",
+                         [(False, False, False, False), (True, False, False, False), (False, True, False, False),
+                          (False, True, True, False), (True, True, False, False), (True, True, True, False),
+                          (False, True, False, True)],
+                         ids=["False", "True", "pad_lower_bound", "pad_lower_prefix", "pad_same_bound",
+                              "pad_same_prefix", "pad_two_layer_landing"])
+def test_native_supply_pin_reaches_the_core_grid(tmp_path, horizontal, pad_access, bind_later, landing):
     odb = pytest.importorskip("odb")
     from librelane.config import Config
     from librelane.steps import Step
@@ -41,12 +70,19 @@ def test_native_supply_pin_reaches_the_core_grid(tmp_path, horizontal, pad_acces
     rect = (100-2*width, 50-width/2, 100, 50+width/2) if horizontal else (50-width/2, 100-2*width, 50+width/2, 100)
     if pad_access:
         rect = (0, -2*width, 100, -width)
+    # A landing drawn on two layers runs from the pad's supply band into the core; the
+    # band is drawn on every upper layer and is joined to the landing inside the pad.
+    more = "" if not landing else "".join(
+        f" LAYER {name} ; RECT {box} ;" for name, box in (
+            ("Metal2", f"40 {-2*width} {40+width} 62.5"), ("Metal3", f"40 {-2*width} {40+width} 65.5"),
+            ("Metal3", "0 40 100 65.5"), ("Metal4", "0 40 100 65.5"), ("Metal5", "0 40 100 65.5"),
+            ("TopMetal1", "0 41.5 100 64"), ("TopMetal2", "0 41.5 100 64")))
     lef = ["VERSION 5.8 ;", 'BUSBITCHARS "[]" ; DIVIDERCHAR "/" ;',
            f"MACRO supply_cell CLASS {'PAD' if pad_access else 'BLOCK'} ; ORIGIN 0 0 ; SIZE 100 BY 100 ;",
-           f"PIN VP DIRECTION INOUT ; USE POWER ; PORT LAYER {layer} ; RECT {' '.join(map(str, rect))} ; END END VP", "OBS"]
+           f"PIN VP DIRECTION INOUT ; USE POWER ; PORT LAYER {layer} ; RECT {' '.join(map(str, rect))} ;{more} END END VP", "OBS"]
     level = db.getTech().findLayer(layer).getRoutingLevel()
     for lower in db.getTech().getLayers():
-        if 0 < lower.getRoutingLevel() < level:
+        if not landing and 0 < lower.getRoutingLevel() < level:
             lef.append(f"LAYER {lower.getName()} ; RECT 0 0 100 100 ;")
     lef.append("END END supply_cell END LIBRARY")
     macro = tmp_path / "supply.lef"
@@ -73,9 +109,11 @@ def test_native_supply_pin_reaches_the_core_grid(tmp_path, horizontal, pad_acces
               "global_connect") if bind_later else ""
     pdn.prepare_recipe(source, config, intent, prefix, recipe)
     script = tmp_path / "run.tcl"
-    script.write_text(f"read_db {{{source}}}\n" + recipe.read_text() + "\npdngen\ncheck_power_grid -net SUPPLY\ncheck_power_grid -net RETURN\n")
+    script.write_text(f"read_db {{{source}}}\n" + recipe.read_text() + "\npdngen\ncheck_power_grid -net SUPPLY\ncheck_power_grid -net RETURN\n"
+                      + f"write_db {{{tmp_path / 'pdn.odb'}}}\n")
     ran = subprocess.run([tool, "-no_splash", "-no_init", "-exit", "-threads", "1", str(script)], capture_output=True, text=True)
     (tmp_path / "native.log").write_text(ran.stdout + ran.stderr)
     assert ran.returncode == 0, ran.stdout + ran.stderr
     for name in ("SUPPLY", "RETURN"):
         assert f"All shapes on net {name} are connected." in ran.stdout
+    assert misaligned_cuts(odb, tmp_path / "pdn.odb") == []
