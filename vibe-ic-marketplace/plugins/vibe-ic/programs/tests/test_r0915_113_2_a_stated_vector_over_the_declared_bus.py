@@ -30,6 +30,8 @@ from __future__ import annotations
 import ast
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -346,6 +348,29 @@ def test_the_tb_drives_the_designs_own_signal_names():
     assert "reg reset_n = 1'b0;" in text        # active-low, asserted at t=0
     assert "in_addr[0] = 8'h10;" in text
     assert "out_addr[0] = 8'h20;" in text
+
+
+@pytest.mark.skipif(shutil.which("iverilog") is None, reason="needs Icarus")
+def test_the_inputs_move_after_the_clock_has_crossed_a_clock_tree(tmp_path):
+    """A netlist after CTS has clock branches of different depth. In a zero-delay
+    simulation a flop behind a deep branch must sample the same input as one at the root."""
+    text, _ = G.emit_case_stated_vector_bus(ABC, L4, "sha256", PORTS)
+    bench, dut = tmp_path / "tb.v", tmp_path / "dut.v"
+    bench.write_text(text)
+    dut.write_text('''module sha256(input clk, input reset_n, input cs, input we, input [7:0] address,
+  input [31:0] write_data, output [31:0] read_data, output error);
+wire [40:0] c; assign c[0] = clk; assign read_data = 0; assign error = 0;
+genvar j; generate for (j = 0; j < 40; j = j + 1) begin : tree buf b(c[j+1], c[j]); end endgenerate
+wire [42:0] d = {reset_n, cs, we, address, write_data}; reg [42:0] root, leaf; integer n = 0;
+always @(posedge clk) root <= d;
+always @(posedge c[40]) leaf <= d;
+always @(negedge clk) begin n = n + 1; if (n < 20 && root !== leaf) $display("RACE %h %h", root, leaf);
+  if (n == 20) begin $display("SAMPLED"); $finish; end end
+endmodule
+''')
+    subprocess.run(["iverilog", "-g2012", "-o", tmp_path / "t.vvp", bench, dut], check=True)
+    out = subprocess.run(["vvp", "-n", tmp_path / "t.vvp"], capture_output=True, text=True).stdout
+    assert "SAMPLED" in out and "RACE" not in out, out
 
 
 def test_a_two_block_message_uses_the_continue_bit():
