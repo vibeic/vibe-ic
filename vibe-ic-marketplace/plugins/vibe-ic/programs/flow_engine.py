@@ -406,8 +406,20 @@ def select_steps(table: dict, route: dict, features: dict,
     last = find(to_name) if to_name else end
     if not start <= first <= last <= end:
         raise ValueError("Requested names lie outside the Router-selected window")
-    return [row for row in rows[first:last + 1] if predicate(row["when"], features)
-            and (not closed or bool(closed.intersection(aliases(row))))]
+    selected = [row for row in rows[first:last + 1] if predicate(row["when"], features)
+                and (not closed or bool(closed.intersection(aliases(row))))]
+    if route.get("lint_error_categories") or route.get("lint_error_obligations"):
+        lint_row = next((row for row in selected if row["name"] == "rtl_validation_and_lint"), None)
+        if lint_row is None:
+            raise ValueError("Explicit lint obligations require the existing lint validation window")
+        lint_tool = route_tool(lint_row["tool"], features, route)
+        if route["delivery_target"] != "rtl" or lint_tool.get("function") != "rtl_validate":
+            # Only bounded RTL delivery executes category-aware native lint.
+            # Structured physical delivery uses LibreLane checkers; original
+            # physical delivery can reuse an existing RTL lint receipt. Neither
+            # proves explicit warning categories, even with the same adapter.
+            raise ValueError("Explicit lint obligations are unsupported by the selected native lint tool")
+    return selected
 
 
 @dataclass
@@ -1009,6 +1021,15 @@ def choose_tool(tool: dict, features: dict) -> dict:
         if profile["when"] == "otherwise" or predicate(profile["when"], features):
             return {**profile["tool"], "selected_profile": profile["when"]}
     return {"kind": "adapter", "gap": "No applicable native tool profile"}
+
+
+def route_tool(tool: dict, features: dict, route: dict) -> dict:
+    """Choose the same native owner for both route validation and execution."""
+    selected = choose_tool(tool, features)
+    if ((route.get("input_contract") == "original" or route["delivery_target"] == "rtl")
+            and "Verilator.Lint" in selected.get("steps", [])):
+        return {"kind": "adapter", "function": "rtl_validate"}
+    return selected
 
 
 def document_value(project: Path | None, reference: dict) -> Any:
@@ -1914,11 +1935,7 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             keep_author_failure(step_root / row["name"])
         for name in ("result.json", "state_out.json"):
             (step_root / row["name"] / name).unlink(missing_ok=True)
-    tools = {row["name"]: choose_tool(row["tool"], features) for row in selected}
-    for name, tool in tools.items():
-        if ((route.get("input_contract") == "original" or route["delivery_target"] == "rtl")
-                and "Verilator.Lint" in tool.get("steps", [])):
-            tools[name] = {"kind": "adapter", "function": "rtl_validate"}
+    tools = {row["name"]: route_tool(row["tool"], features, route) for row in selected}
     selected_names = set(tools)
     from gls_synchronizer_convention import CDC_ROW, qualified_first_stages
     if (positions.get(CDC_ROW, first) < first

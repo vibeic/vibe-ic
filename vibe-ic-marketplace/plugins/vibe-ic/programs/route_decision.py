@@ -485,7 +485,7 @@ def make_route_receipt(*, nature: str, requested_evidence: str,
                        evidence_table: Mapping[str, Any],
                        delivery_table: Mapping[str, Any],
                        explicit_user_evidence: Any = None,
-                       dag: dict | None = None) -> dict:
+                       dag: dict | None = None, lint_obligations=None) -> dict:
     """Derive all executable steps; semantic AI never supplies step ids."""
     derived = _derive_route(
         nature=nature, requested_evidence=requested_evidence,
@@ -514,6 +514,13 @@ def make_route_receipt(*, nature: str, requested_evidence: str,
         "source_sha256": source_sha256,
         "dag_sha256": dag["sha256"],
     }
+    if lint_obligations is not None:
+        from task_nature_route import lint_error_obligations
+        obligations = lint_error_obligations(lint_obligations)
+        if obligations:
+            if evidence_table["lint_validated"]["exit_step"] not in joined["closed_steps"]:
+                raise ValueError("Explicit lint obligations require the existing lint validation window")
+            body["lint_error_obligations"] = obligations
     return {**body, "receipt_sha256": sha256_json(body)}
 
 
@@ -564,6 +571,18 @@ def validate_route_receipt(receipt: Mapping[str, Any], *, dag: dict | None = Non
         "verify_closed_steps", "minimum_steps", "task_nature", "requested_evidence",
         "delivery_target", "mode_intent", "semantic_payload_sha256",
         "source_sha256", "dag_sha256")}
+    if "lint_error_obligations" in receipt:
+        try:
+            from task_nature_route import lint_error_obligations
+            body["lint_error_obligations"] = lint_error_obligations(receipt["lint_error_obligations"])
+            if not body["lint_error_obligations"]:
+                errors.append("ROUTE_LINT_OBLIGATIONS_EMPTY")
+            from task_nature_route import EVIDENCE_EXIT
+            if (not isinstance(closed, list)
+                    or EVIDENCE_EXIT["lint_validated"]["exit_step"] not in closed):
+                errors.append("Explicit lint obligations require the existing lint validation window")
+        except ValueError as exc:
+            errors.append(str(exc))
     if receipt.get("receipt_sha256") != sha256_json(body):
         errors.append("ROUTE_RECEIPT_DIGEST_MISMATCH")
     for key in ("semantic_payload_sha256", "source_sha256"):

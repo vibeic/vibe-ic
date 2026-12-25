@@ -1390,12 +1390,34 @@ def semantic_routing_payload(prompt: str, *, context: Optional[Dict[str, Any]] =
         delivery_target=delivery_target)
 
 
+def lint_error_obligations(value, prompt: Optional[str] = None) -> List[dict]:
+    """Normalize source-reviewed Verilator warning categories, not command text."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("lint_error_obligations must be a list")
+    rows = []
+    names = set()
+    for row in value:
+        if not isinstance(row, dict) or set(row) != {"category", "excerpt"}:
+            raise ValueError("each lint obligation requires category and source excerpt")
+        category, excerpt = row["category"], row["excerpt"]
+        if (not isinstance(category, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", category)
+                or category == "ALL" or category in names or not isinstance(excerpt, str)
+                or len(excerpt.strip()) < 8 or (prompt is not None and excerpt not in prompt)):
+            raise ValueError("invalid native lint category or original source excerpt")
+        names.add(category)
+        rows.append({"category": category, "excerpt": excerpt})
+    return rows
+
+
 def route_decision_receipt(prompt: str, *, nature: str,
                            requested_evidence: Optional[str] = None,
                            delivery_target: str = "rtl",
                            source_sha256: Optional[str] = None,
                            context: Optional[Dict[str, Any]] = None,
-                           explicit_user_evidence: Any = None) -> Dict[str, Any]:
+                           explicit_user_evidence: Any = None,
+                           lint_obligations=None) -> Dict[str, Any]:
     """Derive a typed route receipt from semantic facts, never AI step ids."""
     from route_decision import make_route_receipt  # noqa: PLC0415
     payload = semantic_routing_payload(
@@ -1409,7 +1431,8 @@ def route_decision_receipt(prompt: str, *, nature: str,
         source_sha256=source_sha256 or payload["prompt_sha256"],
         nature_table=NATURE_ENTRY, evidence_table=EVIDENCE_EXIT,
         delivery_table=DELIVERY_TARGETS,
-        explicit_user_evidence=explicit_user_evidence)
+        explicit_user_evidence=explicit_user_evidence,
+        lint_obligations=lint_error_obligations(lint_obligations, prompt))
 
 
 def main(argv: Optional[List[str]] = None) -> int:

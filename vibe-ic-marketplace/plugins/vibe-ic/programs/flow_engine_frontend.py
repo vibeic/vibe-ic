@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import asdict
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -36,6 +37,8 @@ def _public_parser():
     parser.add_argument("--force-rtl-regen", action="store_true")
     parser.add_argument("--top-name", default="chip_top")
     parser.add_argument("--container")
+    parser.add_argument("--lint-error-categories",
+                        help="Explicit source-required Verilator warning categories (comma-separated)")
     parser.add_argument("--from", dest="from_name")
     parser.add_argument("--to", dest="to_name")
     parser.add_argument("--with-known-fails", dest="known_fails", type=Path, help="JSON step registry for a diagnostic run")
@@ -128,7 +131,15 @@ def rtl_owner(project, route):
         plan.append(owner.step_reused_ip_consume(project, top))
         plan.append(owner.step_reset_clock_variant_aliases(project, top))
     if last not in {"1", "D09", "rtl_authoring"}:
-        plan.append(native_lint(project, top, route.get("container")))
+        categories = route.get("lint_error_categories")
+        if route.get("lint_error_obligations"):
+            from task_nature_route import lint_error_obligations
+            declared = [item["category"] for item in
+                        lint_error_obligations(route["lint_error_obligations"])]
+            if categories is not None and list(categories) != declared:
+                raise ValueError("Conflicting native lint categories")
+            categories = declared
+        plan.append(native_lint(project, top, route.get("container"), categories or ()))
     return finish_frontend(project, [row for row in plan if row is not None], args, ic_class, evidence)
 
 
@@ -136,8 +147,12 @@ def owner_main(project, route, kind):
     return document_owner(project, route) if kind == "phase1" else rtl_owner(project, route)
 
 
-def native_lint(project, top_name=None, container=None):
+def native_lint(project, top_name=None, container=None, lint_error_categories=()):
     """Run installed lint tools with the existing diagnostic and hygiene rules."""
+    if (not isinstance(lint_error_categories, (tuple, list))
+            or any(not isinstance(name, str) or name == "ALL" or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
+                   for name in lint_error_categories)):
+        raise ValueError("Invalid native lint warning category")
     import design_one_shot_runner as owner
     from _rtl_include_hub import silicon_rtl_selection
     import verilator_lint_gate as lint
@@ -170,6 +185,7 @@ def native_lint(project, top_name=None, container=None):
                    if p.is_file() and p.suffix.lower() in (".v", ".sv", ".vh", ".svh", ".h")]
         commands = [
             ("verilator", ["verilator", "--lint-only", "--timing", "--Wall", "-Wno-fatal",
+                           *["-Werror-" + name for name in lint_error_categories],
                            "--top-module", top,
                            *parameter_args(parameters, "verilator"),
                            *["-I" + str(p) for p in sorted({p.parent for p in support})],
@@ -228,6 +244,12 @@ def native_lint(project, top_name=None, container=None):
                 code = result.returncode
                 parsed = lint.parse_transcript(text, calibrate=False)
                 diagnostics = parsed["diagnostics"]
+                if lint_error_categories and any(
+                        row["severity"] == "ERROR" and not row.get("file")
+                        and row["message"].startswith("Unknown warning specified:")
+                        for row in diagnostics):
+                    runs[-1]["status"] = "NOT_MEASURED"
+                    continue
                 metrics.update({
                     "design__lint_error__count": parsed["exiting_errors"] if parsed["exiting_errors"] is not None
                         else sum(item["severity"] == "ERROR" for item in diagnostics),
@@ -252,6 +274,8 @@ def native_lint(project, top_name=None, container=None):
         status = ("FAIL" if any(item["status"] == "FAIL" for item in runs) else
                   "NOT_MEASURED" if any(item["status"] == "NOT_MEASURED" for item in runs) else "PASS")
         detail = "Installed Verilator, existing hygiene rules and ROM initialization checker."
+        if lint_error_categories:
+            detail += " Requested native warning errors: " + ", ".join(lint_error_categories) + "."
         if container:
             detail += f" Selected container: {container}."
     report_path = output / "native_lint.json"
@@ -669,6 +693,13 @@ def run_public(args):
             target = resolved["target"]
         route = router.route_decision_receipt(
             text, nature=proposal["entry_nature"], delivery_target=target)
+    categories = getattr(args, "lint_error_categories", None)
+    if categories is not None:
+        names = categories.split(",")
+        if len(set(names)) != len(names) or any(name == "ALL" or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
+                                              for name in names):
+            raise ValueError("Invalid native lint warning category")
+        route["lint_error_categories"] = names
     if getattr(args, "force_rtl_regen", False):
         route = {**route, "force_rtl_regen": True}
     if getattr(args, "pdk", "auto") != "auto":
