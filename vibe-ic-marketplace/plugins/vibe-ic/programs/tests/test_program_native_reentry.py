@@ -495,3 +495,34 @@ attempt_path.write_text(str(attempt))
     assert int((run / "producer-count.txt").read_text()) == expected_entries
     current, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
     assert (current["review_path"] == old["review_path"]) == (first_outcome != "worker-error")
+
+
+@pytest.mark.parametrize("operation", ["program_regate", "program_retry"])
+def test_valid_regate_waits_for_complete_routing(tmp_path, monkeypatch, capsys, operation):
+    run, prior, request, seen, backup, signed = _setup_backup_regate(tmp_path, monkeypatch)
+    solve_path = run / "solve_report.json"
+    solve = json.loads(solve_path.read_text())
+    solve["routing_phase"] = "PENDING"
+    bd._atomic_write_json(solve_path, solve)
+    with bd._run_root_coordinator_lock(run, "resume"):
+        pass
+    def tree():
+        return {p.relative_to(run).as_posix(): p.read_bytes() if p.is_file() else None
+                for p in run.rglob("*")}
+    before = tree()
+    kwargs = {operation: str(request)}
+    assert bd.cmd_resume("rtllm", "/unused", str(run), **kwargs) == 2
+    assert "PROGRAM_REGATE_REFUSED: routing remains PENDING" in capsys.readouterr().err
+    assert tree() == before and not seen
+    assert not (run / "program_regates").exists()
+    solve["routing_phase"] = "COMPLETE"
+    bd._atomic_write_json(solve_path, solve)
+    assert bd.cmd_resume("rtllm", "/unused", str(run), **kwargs) == 2
+    outcome = capsys.readouterr()
+    current, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert current["review_path"] != prior["review_path"], outcome.err
+    assert current["rtl_sha256"] == prior["rtl_sha256"]
+    assert current["backup_provenance"] == prior["backup_provenance"]
+    assert Path(backup["completion_record_path"]).read_bytes() == signed
+    assert seen == [True]
+    assert not Path(current["response_path"]).exists()

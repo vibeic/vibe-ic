@@ -285,10 +285,14 @@ python3 programs/benchmark_dispatch.py <bench> \
   --solve --dataset <DATASET> --run <FRESH_RUN>
 
 # Complete needs_ai_routing.jsonl from the visible input only. Then --resume
-# validates ALL issued route records and starts the normal Program runner.
-# If even one route is missing, invalid, or needs clarification, zero design
-# runners start; correct only that response and repeat --resume without
-# restaging inputs or re-authoring completed route responses:
+# validates issued route records and runs only individually admitted routes.
+# While unresolved routes remain, the coordinator exposes only frozen-candidate
+# independent reviews whose challenge/review paths are outside project trees.
+# Write those exact review/challenge files, not candidate RTL or reference
+# models. Review correction, Program re-entry, backup authoring and all
+# acceptance/export wait until routing is complete. Correct only pending
+# routes and repeat --resume without restaging
+# inputs or re-authoring completed route responses:
 python3 programs/benchmark_dispatch.py <bench> \
   --resume --dataset <DATASET> --run <FRESH_RUN>
 

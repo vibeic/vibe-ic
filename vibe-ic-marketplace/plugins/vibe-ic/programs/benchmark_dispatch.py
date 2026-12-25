@@ -8455,10 +8455,16 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
 
     if len(route_decisions) < len(problem_ids):
         # Checkpoints already publish every issued ID (including ROUTE_PENDING).
-        # Hold author/review worklists until routing is complete, because their
-        # project mutations would invalidate the still-active solve checkpoints.
+        # Review-only tasks use frozen candidates and review/challenge paths
+        # outside the project tree. Issue those exact checkpointed tasks now;
+        # no authoring or reference-model mutations until routing completes.
+        # The normal per-candidate acceptance loop still waits for all routes.
+        early_reviews = [task for task in review_tasks
+                         if not task.get("reference_model_handoff")]
+        _write_jsonl(run_p / _REVIEW_WORKLIST, early_reviews)
         print(f"{len(problem_ids) - len(route_decisions)}/{len(problem_ids)} "
               "AI routes pending; validated native workers checkpointed, "
+              f"{len(early_reviews)} independent review tasks available; "
               "no candidate accepted or exported")
         return 2
 
@@ -8597,6 +8603,10 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         print(f"ERROR: no IO adapter bound for {bench!r}", file=sys.stderr)
         return 2
     if solve.get("routing_phase") == "PENDING":
+        # This worklist is a projection, not the reviewer evidence. Clear
+        # stale tasks before checking all route/checkpoint bindings again;
+        # review/challenge bytes at their issued paths are left untouched.
+        _write_jsonl(run_p / _REVIEW_WORKLIST, [])
         try:
             route_tasks = _read_jsonl(run_p / _ROUTE_WORKLIST)
             config = _strict_json_loads((run_p / ".bench_config.json").read_text())
@@ -11184,6 +11194,14 @@ def cmd_resume(bench: str, dataset: str, run: str, jobs: int = 1,
                                     else _REGATE_REFUSED))
         with _run_root_coordinator_lock(Path(run), "resume"):
             _guard_program_regate_journals(Path(run).resolve())
+            if review_correction is not None or program_regate is not None:
+                # Early review tasks may be issued from immutable solve
+                # checkpoints. Correction/regate would mutate their lineage
+                # before the ordinary complete-routing handoff owns it.
+                solve_path = Path(run).resolve() / "solve_report.json"
+                if solve_path.is_file() and _read_json_regular(solve_path).get("routing_phase") == "PENDING":
+                    token = (_CORRECTION_REFUSED if review_correction is not None else _REGATE_REFUSED)
+                    raise ValueError(f"{token}: routing remains PENDING; resume all routes before mutation")
             if review_correction is not None:
                 try:
                     for request in corrections:
