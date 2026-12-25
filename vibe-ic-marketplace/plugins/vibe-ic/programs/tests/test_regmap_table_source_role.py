@@ -77,3 +77,27 @@ def test_native_status_proof_no_phantom_register_obligations(tmp_path):
     assert subprocess.run(command,capture_output=True,timeout=20).returncode==0
     assert subprocess.run(["vvp",str(sim)],capture_output=True,timeout=20).returncode!=0
     assert report["status"]=="PASS" and not report["blocking_gap_items"]
+
+
+@pytest.mark.parametrize("text",[
+    "Register | Description\n--- | ---\nCTRL (0x18) | Enables writeback\nSTATUS (0x1C) | Read only\n",
+    "| Register |\n| --- |\n| CTRL (0x18): Control |\n| STATUS (0x1C): Read only |\n",
+    "| Mnemonic | Offset | Description |\n| --- | --- | --- |\n| CTRL (0x18) | 0x18 | Control |\n| STATUS | 0x1C | Read only |\n",
+    "| Register / Offset | Description |\n|---|---|\n| CTRL (0x18) | Control |\n| STATUS (0x1C) | Read only |\n",
+])
+def test_source_owned_combined_register_name_and_address(text):
+    assert [(x["name"],x["offset"]) for x in source.extract(text)]==[("CTRL","0x18"),("STATUS","0x1C")]
+
+
+def test_register_description_values_do_not_own_offsets():
+    text="| Register | Description |\n|---|---|\n| CTRL (0x18) | Enabled (0x03) |\n"
+    assert [(x["name"],x["offset"]) for x in source.extract(text)]==[("CTRL","0x18")]
+
+
+def test_conflicting_combined_and_separate_address_not_silently_selected():
+    text="| Mnemonic | Offset | Description |\n|---|---|---|\n| CTRL (0x18) | 0x20 | Control |\n"
+    assert source.extract(text)==[]
+
+
+def test_mnemonic_without_address_is_not_a_register_column():
+    assert source.extract("| Mnemonic | Meaning |\n|---|---|\n| READY (0x18) | State |\n")==[]

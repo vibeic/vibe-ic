@@ -100,7 +100,13 @@ _HDR_OFFSET = re.compile(
     r"^(offset|address|addr|reg\.?\s*addr|register\s*address|base\s*addr(ess)?)$",
     re.I)
 _HDR_NAME = re.compile(
-    r"^(register(\s*name)?|reg(\s*name)?|name|field(\s*name)?|signal(\s*name)?)$",
+    r"^(register(\s*name)?|reg(\s*name)?|name|mnemonic|field(\s*name)?|signal(\s*name)?)$",
+    re.I)
+# A column literally identifying a register can own a combined NAME (offset)
+# cell even without a separate address column. A generic Name/Field/Mnemonic
+# column cannot establish this authority by itself.
+_HDR_REGISTER_OWNER = re.compile(
+    r"^(?:register|reg)(?:\s*name)?(?:\s*[/&]\s*(?:offset|address|addr))?$",
     re.I)
 # WIDTH = a scalar bit count (Width / Bit Width / Size). It deliberately does
 # NOT claim `bitfield` / `bit field` / `bit range` — those denote a FIELD
@@ -202,10 +208,10 @@ def _canon_reset(cell: str) -> str:
 # ---------------------------------------------------------------------------
 def _classify_header(cells: List[str]) -> Optional[Dict[str, int]]:
     """Map a header row's columns to {offset,name,width,access,reset,bits} ->
-    column index. Returns None unless the header proves it is a register map.
+    column index. Returns None unless a name and address are source-owned.
 
-    A register map REQUIRES an OFFSET/ADDRESS column (the unambiguous structural
-    anchor). A bit-range/bitfield column is recorded when present so the row can
+    A register map requires either an explicit OFFSET/ADDRESS column or an
+    explicitly named Register column whose cells carry combined addresses. A bit-range/bitfield column is recorded when present so the row can
     spawn per-field items, but it is not by itself sufficient — a pure field
     table with no offsets is not addressed in this register-map structural form.
     """
@@ -214,8 +220,10 @@ def _classify_header(cells: List[str]) -> Optional[Dict[str, int]]:
     for i, h in enumerate(norm):
         if "offset" not in cols and _HDR_OFFSET.match(h):
             cols["offset"] = i
-        elif "name" not in cols and _HDR_NAME.match(h):
+        elif "name" not in cols and (_HDR_NAME.match(h) or _HDR_REGISTER_OWNER.match(h)):
             cols["name"] = i
+            if _HDR_REGISTER_OWNER.match(h):
+                cols["combined_name_offset"] = i
         elif "bits" not in cols and _HDR_BITS.match(h) and not _HDR_WIDTH.match(h):
             cols["bits"] = i
         elif "width" not in cols and _HDR_WIDTH.match(h):
@@ -228,7 +236,7 @@ def _classify_header(cells: List[str]) -> Optional[Dict[str, int]]:
             cols["bits"] = i
     # §4.05: an OFFSET/ADDRESS anchor is mandatory, plus at least a NAME so the
     # row is a real register entry and not a generic address report.
-    if "offset" in cols and "name" in cols:
+    if "name" in cols and ("offset" in cols or "combined_name_offset" in cols):
         return cols
     return None
 
@@ -275,36 +283,57 @@ def _extract_field_items(bits_cell: str, reg_name: str, reg_offset: str,
     return items
 
 
+def _table_spans(lines: List[str]):
+    """Recognize Markdown column ownership once, including optional edge pipes."""
+    i = 0
+    while i + 1 < len(lines):
+        header = _split_row(lines[i])
+        separator = _split_row(lines[i + 1])
+        if ("|" not in lines[i] or "|" not in lines[i + 1]
+                or len(header) != len(separator) or not _is_delim_row(lines[i + 1])):
+            i += 1
+            continue
+        end = i + 2
+        while end < len(lines) and "|" in lines[end]:
+            if (end + 1 < len(lines) and "|" in lines[end + 1]
+                    and _is_delim_row(lines[end + 1])):
+                break
+            end += 1
+        yield i, end, header
+        i = end
+
+
 def _extract_table(text: str) -> List[dict]:
-    """Find every register-map markdown table and emit per-register (+per-field)
-    items. A table qualifies only if its header has an offset+name pair."""
+    """Extract addressed rows only from a column that owns register identity."""
     items: List[dict] = []
     lines = text.splitlines()
-    n = len(lines)
-    i = 0
-    while i < n - 1:
-        if lines[i].count("|") < 2:
-            i += 1
-            continue
-        if not _is_delim_row(lines[i + 1]):
-            i += 1
-            continue
-        header = _split_row(lines[i])
+    for i, end, header in _table_spans(lines):
         cols = _classify_header(header)
         if cols is None:
-            i += 1
             continue
-        # consume body rows
-        j = i + 2
-        while j < n and lines[j].count("|") >= 2:
+        for j in range(i+2,end):
             if _is_delim_row(lines[j]):
-                j += 1
                 continue
             cells = _split_row(lines[j])
             offset_cell = _cell(cells, cols, "offset")
             name_cell = _cell(cells, cols, "name")
             off_m = _OFFSET_RE.search(_strip_md(offset_cell))
             name = _strip_md(name_cell)
+            # Combined NAME (offset) is allowed only in a source-owned register
+            # column or alongside an explicit agreeing address column.
+            combined = _INLINE_NAME_THEN_OFFSET.match(name)
+            reverse = _INLINE_OFFSET_THEN_NAME.match(name)
+            if combined or reverse:
+                match = combined or reverse
+                stated_name, stated_offset = (match.group(1),match.group(2)) if combined else (match.group(2),match.group(1))
+                if not re.fullmatch(r"\s*(?::.*)?", name[match.end():]):
+                    continue
+                if "offset" in cols:
+                    if off_m is None or int(off_m.group(0),16) != int(stated_offset,16):
+                        continue
+                elif "combined_name_offset" in cols:
+                    off_m = _OFFSET_RE.search(stated_offset)
+                name = stated_name
             # §4.05: a body row counts ONLY when it carries a real `0xNN` offset
             # AND a non-empty name. Anything else (note row, blank) is skipped.
             if off_m and name:
@@ -334,8 +363,6 @@ def _extract_table(text: str) -> List[dict]:
                 if bits_cell:
                     items.extend(_extract_field_items(
                         bits_cell, name, offset, lines[j].strip()))
-            j += 1
-        i = j if j > i + 2 else i + 1
     return items
 
 
@@ -388,17 +415,8 @@ def _inline_prose_lines(text: str) -> List[str]:
     its text resembles NAME (0xNN). Keep all non-table lines unchanged.
     """
     lines = text.splitlines()
-    i = 0
-    while i + 1 < len(lines):
-        if ("|" not in lines[i] or "|" not in lines[i + 1]
-                or not _is_delim_row(lines[i + 1])):
-            i += 1
-            continue
-        end = i + 2
-        while end < len(lines) and "|" in lines[end]:
-            end += 1
-        lines[i:end] = [""] * (end - i)
-        i = end
+    for start, end, _ in list(_table_spans(lines)):
+        lines[start:end] = [""] * (end-start)
     return lines
 
 
