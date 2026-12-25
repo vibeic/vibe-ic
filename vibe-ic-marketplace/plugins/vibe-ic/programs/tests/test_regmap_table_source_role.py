@@ -96,8 +96,30 @@ def test_register_description_values_do_not_own_offsets():
 
 def test_conflicting_combined_and_separate_address_not_silently_selected():
     text="| Mnemonic | Offset | Description |\n|---|---|---|\n| CTRL (0x18) | 0x20 | Control |\n"
-    assert source.extract(text)==[]
+    rows=source.extract(text)
+    assert len(rows)==1 and rows[0]["coverage_tokens"]==[]
+    assert "conflicting register address" in rows[0]["requirement"]
+    assert "0x18" in rows[0]["requirement"] and "0x20" in rows[0]["requirement"]
+    report=coverage.run({"user_prompt":text},RTL,TB,None,True)
+    assert report["blocking_gaps"]==1
 
 
 def test_mnemonic_without_address_is_not_a_register_column():
     assert source.extract("| Mnemonic | Meaning |\n|---|---|\n| READY (0x18) | State |\n")==[]
+
+
+@pytest.mark.parametrize("text",[
+    "| Register | Offset | Description |\n|---|---|---|\n| CTRL (0x18) [RW] | 0x18 | Control |\n",
+    "| Register | Description |\n|---|---|\n| CTRL (0x18) [RW] | Control |\n",
+    "### Register map\n\n| Name | Description |\n|---|---|\n| CTRL (0x18) [RW] | Control |\n",
+    "| Name | Register | Description |\n|---|---|---|\n| Label (0x02) | CTRL (0x18) [RW] | Control |\n",
+])
+def test_register_owner_precedence_access_and_explicit_section(text):
+    rows=source.extract(text)
+    assert [(r["name"],r["offset"],r["access"]) for r in rows]==[("CTRL","0x18","RW")]
+
+
+@pytest.mark.parametrize("heading",["### Status examples","### Register map\n\n#### Diagnostic statuses"])
+def test_generic_table_outside_exact_register_map_section_is_not_owned(heading):
+    text=heading+"\n\n| Name | Description |\n|---|---|\n| Ready (0x09) | State |\n"
+    assert source.extract(text)==[]

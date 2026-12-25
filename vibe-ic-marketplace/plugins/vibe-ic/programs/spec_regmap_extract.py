@@ -206,7 +206,7 @@ def _canon_reset(cell: str) -> str:
 # ---------------------------------------------------------------------------
 # (A) markdown-table register map
 # ---------------------------------------------------------------------------
-def _classify_header(cells: List[str]) -> Optional[Dict[str, int]]:
+def _classify_header(cells: List[str], register_map_section: bool = False) -> Optional[Dict[str, int]]:
     """Map a header row's columns to {offset,name,width,access,reset,bits} ->
     column index. Returns None unless a name and address are source-owned.
 
@@ -217,12 +217,15 @@ def _classify_header(cells: List[str]) -> Optional[Dict[str, int]]:
     """
     norm = [_HDR_PAREN_TAIL.sub("", _strip_md(c)).lower() for c in cells]
     cols: Dict[str, int] = {}
+    owners = [i for i,h in enumerate(norm) if _HDR_REGISTER_OWNER.match(h)]
+    if len(owners) == 1:
+        cols["name"] = cols["combined_name_offset"] = owners[0]
     for i, h in enumerate(norm):
         if "offset" not in cols and _HDR_OFFSET.match(h):
             cols["offset"] = i
         elif "name" not in cols and (_HDR_NAME.match(h) or _HDR_REGISTER_OWNER.match(h)):
             cols["name"] = i
-            if _HDR_REGISTER_OWNER.match(h):
+            if register_map_section and _HDR_NAME.match(h):
                 cols["combined_name_offset"] = i
         elif "bits" not in cols and _HDR_BITS.match(h) and not _HDR_WIDTH.match(h):
             cols["bits"] = i
@@ -236,6 +239,8 @@ def _classify_header(cells: List[str]) -> Optional[Dict[str, int]]:
             cols["bits"] = i
     # §4.05: an OFFSET/ADDRESS anchor is mandatory, plus at least a NAME so the
     # row is a real register entry and not a generic address report.
+    if len(owners) > 1:
+        return None
     if "name" in cols and ("offset" in cols or "combined_name_offset" in cols):
         return cols
     return None
@@ -303,12 +308,33 @@ def _table_spans(lines: List[str]):
         i = end
 
 
+def _register_map_section(lines: List[str], before: int) -> bool:
+    """The nearest explicit Markdown heading may own generic table names."""
+    for line in reversed(lines[:before]):
+        heading = re.fullmatch(r"\s*#{1,6}\s+(.+?)\s*", line)
+        if heading:
+            return bool(re.fullmatch(
+                r"register(?:\s+address)?\s+map",
+                _strip_md(heading.group(1)), re.I))
+    return False
+
+
+def _combined_suffix(value: str) -> Optional[str]:
+    """Recognized access suffixes are part of the source register label."""
+    match = re.fullmatch(
+        r"\s*(?:\[(RW|RO|WO|R/W|R/O|W/O)\]|\((RW|RO|WO|R/W|R/O|W/O)\))?"
+        r"\s*(?:(?:[:–—-])\s*.*)?", value, re.I)
+    if match is None:
+        return None
+    return _canon_access(match.group(1) or match.group(2) or "")
+
+
 def _extract_table(text: str) -> List[dict]:
     """Extract addressed rows only from a column that owns register identity."""
     items: List[dict] = []
     lines = text.splitlines()
     for i, end, header in _table_spans(lines):
-        cols = _classify_header(header)
+        cols = _classify_header(header, _register_map_section(lines, i))
         if cols is None:
             continue
         for j in range(i+2,end):
@@ -321,15 +347,30 @@ def _extract_table(text: str) -> List[dict]:
             name = _strip_md(name_cell)
             # Combined NAME (offset) is allowed only in a source-owned register
             # column or alongside an explicit agreeing address column.
+            combined_access = ""
             combined = _INLINE_NAME_THEN_OFFSET.match(name)
             reverse = _INLINE_OFFSET_THEN_NAME.match(name)
             if combined or reverse:
                 match = combined or reverse
                 stated_name, stated_offset = (match.group(1),match.group(2)) if combined else (match.group(2),match.group(1))
-                if not re.fullmatch(r"\s*(?::.*)?", name[match.end():]):
+                combined_access = _combined_suffix(name[match.end():])
+                if combined_access is None:
                     continue
                 if "offset" in cols:
                     if off_m is None or int(off_m.group(0),16) != int(stated_offset,16):
+                        claimed = off_m.group(0) if off_m else "missing"
+                        # A source-owned register row with inconsistent address
+                        # claims is not silently filtered into an empty checklist.
+                        # Existing empty-token structural coverage stays unresolved.
+                        items.append({
+                            "kind": KIND_REGISTER,
+                            "requirement": (f"conflicting register address declaration for {stated_name}: "
+                                            f"name cell {stated_offset}, offset cell {claimed}"),
+                            "evidence": lines[j].strip(), "name": stated_name,
+                            "coverage_tokens": [], "covered": None,
+                            "coverage_note": "source register address declaration unresolved",
+                            "stations": ["user_prompt"],
+                        })
                         continue
                 elif "combined_name_offset" in cols:
                     off_m = _OFFSET_RE.search(stated_offset)
@@ -339,7 +380,7 @@ def _extract_table(text: str) -> List[dict]:
             if off_m and name:
                 offset = off_m.group(0)
                 width = _canon_width(_cell(cells, cols, "width"))
-                access = _canon_access(_cell(cells, cols, "access"))
+                access = _canon_access(_cell(cells, cols, "access")) or combined_access
                 reset = _canon_reset(_cell(cells, cols, "reset"))
                 items.append({
                     "kind": KIND_REGISTER,
