@@ -59,44 +59,52 @@ python3 ${CLAUDE_PLUGIN_ROOT}/programs/benchmark_dispatch.py <bench> \
     --score --dataset <path-to-dataset> --run <run-dir>
 ```
 
-## Explicit simulation-only model tasks (live host continuation)
+## Explicit simulation-only model tasks (existing review continuation)
 
-During the existing input-only handoff, **before** returning a hardware route
-for this case or starting its design runner, the actual live IC Expert coordinator checks
-the entire original visible input. When it explicitly requests only a finite
-simulation model with no hardware obligations, execute the existing
-[/vibe-ic-simulation-model](vibe-ic-simulation-model.md) workflow. Do not map
-model-only evidence onto a hardware step or use a hardware failure to choose
-this delivery. Ambiguous or mixed hardware obligations stay on the ordinary
-clarification/hardware path. Never insert simulation intent into a source.
-Other independently admitted cases can progress while this one remains pending.
+Before `--solve`, the live owner/coordinator selects the approved immutable native
+image with `VIBEIC_SIMULATION_MODEL_IMAGE=repository@sha256:...`. During the
+ordinary input-only route handoff, read the entire original source. A positively
+requested finite simulation-only HDL model with no synthesis, FPGA, physical,
+or PPA obligations may select `delivery_target=simulation_model` and
+`requested_evidence=simulation_model_behavior`, accompanied by an existing
+typed `simulation_model_delivery` request in `semantic_decision.model_request`.
+Cite the exact source scope excerpt. Never add simulation intent to a source,
+route a hardware failure here, or choose this delivery for a mixed/ambiguous task.
 
-For the initial single-file text response path, use the exact staged prompt
-bytes as `source.txt` (no supplied external context; if present, stop and
-request the appropriate complete-source adapter). Keep the task and a fresh
-`simulation-model-delivery` result under a separate model directory outside
-hardware projects and scorer inputs. Follow the existing live-author,
-independent reviewer and current native invocation instructions verbatim.
-After the current native run, the host may obtain the exact reviewed model
-text, not the negative/challenge or rewritten RTL, with:
+The separate [/vibe-ic-simulation-model](vibe-ic-simulation-model.md)
+workflow supplies native evidence. The same coordinator input admission and existing AI backup author and
+independent review worklists are used. The initially verified Shape-B direct-text sample protocol accepts
+one original staged prompt with no external context and one HDL file.
+Other protocols (including Shape C) are blocked until independently
+native-qualified.
+No Flow109 step is entered or reported as passed. The Program has no general
+native timed-model author, so its declared backup authors the file only in
+the separate model directory, freezes exact author bytes, and receives a
+distinct independent source-only reviewer via the live host's actual
+delegation mechanism. Do not use caller-supplied review files as proof of
+the independent actor. The actual reviewer writes the normal review envelope
+and nested existing model native challenge manifest; its challenge and
+negative model are source-derived, self-contained, check active DUT behavior,
+and observe the stated finite horizon, including deliberately wrong timing or
+count where relevant. Review of source, candidate, and all obligations is real,
+not merely a named author field.
 
-```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/programs/simulation_model_host_integrity.py \
-  MODEL_TASK MODEL_RESULT --image OWN_PINNED_IMAGE \
-  --expected-request HOST_REQUEST_SHA --expected-review ACTUAL_REVIEW_RESPONSE_SHA \
-  --expected-receipt CURRENT_NATIVE_RECEIPT_SHA --expected-invocation CURRENT_INVOCATION_ID \
-  --benchmark-source EXACT_STAGED_PROMPT
-```
-
-This returns the single-file `completion` in the existing integrity result,
-only when the exact original source and native artifacts match. The command
-does not write a response or mark the model as accepted. If genuine live
-host observation is absent, the result remains diagnostic only. The current
-dispatcher does not have a host-owned scoring continuation for simulation
-models; do not put this text in ordinary `responses/`, fabricate a route
-receipt, or use a scoring override. Report the model's actual native result
-separately and leave canonical scoring blocked until the live host scoring
-continuation is available. Ordinary RTL evaluation is unchanged.
+The existing review validation executes the existing timed lint/positive
+and negative native simulations, validates the current invocation and exact
+frozen reviewed model against the original source, and publishes only that
+exact model completion through the normal population acceptance. Revalidate
+current native evidence when collecting for score. An extra uploaded diagnostic
+or `INTEGRITY_MATCH_ONLY` result alone is never eligibility. Missing distinct
+review/native evidence, wrong behavior, or scope mismatch blocks. A frozen
+model that fails native behavior requires a fresh canonical solve/author/freeze
+and independent review with unchanged original source; never edit/reuse the
+rejected frozen model or enter a hardware re-entry. Accepted
+model scope means finite model behavior only, hardware qualification
+**NOT_MEASURED**, unbounded behavior **NOT_PROVEN**. Ordinary hardware
+Flow109 and independent review are unchanged. The existing format adapters
+and scorer remain unchanged in purpose: export only accepted frozen response
+bytes, preserve original input and full population; do not count a model as
+hardware qualification or change the official scorer.
 
 ## Mandatory AI task-nature handoff
 

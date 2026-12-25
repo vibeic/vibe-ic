@@ -49,13 +49,8 @@ def read_file(path):
 def positive_int(n):
     return type(n) is int and 0 < n <= 10**12
 
-def admit(task, *, image):
-    task = deny_link_path(task).resolve()
-    raw = read_file(task/"request.json")
-    request = load_json(raw)
-    review_raw = read_file(task/"review.json")
-    review = load_json(review_raw)
-    source = read_file(task/"source.txt")
+def validate_request(source, request, *, image):
+    """Validate one exact original model-only request, before any authoring."""
     if set(request) != {"schema", "target", "hardware_qualification", "source_sha256",
                         "scope_excerpt", "horizon_ps", "model_top", "challenge_top", "image"}:
         raise ValueError("invalid typed requester fields")
@@ -70,11 +65,77 @@ def admit(task, *, image):
             raise ValueError("invalid top")
     if request["image"] != image:
         raise ValueError("native tool image not approved by operator")
+    # Reuse the ordinary source-owned physical-delivery floor. A model-only
+    # declaration cannot erase a hardware delivery the original source already
+    # requests. The live reviewer still owns the full semantic scope judgment.
+    from task_nature_route import prompt_delivery_requirements
+    original_delivery = prompt_delivery_requirements(source.decode("utf-8"))
+    if (original_delivery.get("minimum_target")
+            or original_delivery.get("status") == "CONFLICT"):
+        raise ValueError("original source requires physical delivery, not model-only scope")
+    # The same explicit source contract forbids model-only downgrade of a
+    # direct synthesis/FPGA obligation. Limit this textual refusal to clear
+    # affirmative requests; unusual or ambiguous language stays subject to
+    # the actual full-source coordinator and independent review.
+    hardware_request = re.compile(
+        r"(?i)\b(?:must|shall|required to|need to|has to)\s+(?:be\s+)?(?:synthesi[sz](?:e|able|ed)|run synthesis)\b|"
+        r"\b(?:also\s+)?(?:run|perform)\s+synthesis\b|"
+        r"^\s*(?:also\s+|then\s+)?synthesi[sz]e\b|"
+        r"\b(?:write|generate|provide|deliver|implement|create)\s+(?:an?\s+)?synthesi[sz]able\s+(?:RTL|Verilog|SystemVerilog|implementation|design|circuit)\b|"
+        r"\b(?:implement|deploy|program|map)\b[^,]{0,40}\bFPGA\b")
+    # A negation belongs to its own obligation, not an entire sentence.
+    # In particular "do not use FPGA, but generate synthesizable RTL"
+    # still contains an affirmative hardware obligation.
+    for clause in re.split(r"(?i)[.;,\n。；，]|\b(?:but|however|yet|nevertheless|instead)\b",
+                           source.decode("utf-8")):
+        for match in hardware_request.finditer(clause):
+            prefix = clause[:match.start()]
+            if re.search(r"(?i)\b(?:do not|don't|not|never|without|no need to)\s*(?:(?:ever|also)\s+)?$", prefix):
+                continue
+            raise ValueError("original source explicitly requests synthesis or FPGA delivery")
     if request["model_top"] == request["challenge_top"]:
         raise ValueError("distinct model and challenge required")
     excerpt = request["scope_excerpt"]
     if not isinstance(excerpt, str) or not excerpt.strip() or source.count(excerpt.encode()) != 1:
         raise ValueError("missing or ambiguous scope excerpt")
+    # The exact excerpt must positively request simulation-only delivery,
+    # not merely quote arbitrary hardware source text. This initial
+    # text-only entry is conservative; unfamiliar or ambiguous phrasing
+    # remains with the live coordinator for clarification, never hardware
+    # downgrade. Full-source semantic review remains indispensable.
+    model_phrase = re.compile(
+        r"(?i)\bsimulation[ -]+only\b[^.;]{0,100}\b(model|testbench)\b|"
+        r"\bonly\b[^.;]{0,100}\bsimulation\s+model\b|"
+        r"\bsimulation\s+model\b[^.;]{0,40}\bonly\b|"
+        r"\bnon[ -]+synthesizable\b[^.;]{0,100}\b(model|testbench)\b|"
+        r"\b(model|testbench)\b[^.;]{0,100}\bnon[ -]+synthesizable\b|"
+        r"(?:僅|只|純)(?:供|用於|提供|做)?(?:模擬|仿真)|(?:模擬|仿真)(?:專用|限定|僅用)|(?:不可|非)(?:綜合|合成)(?:之|的)?(?:模型|測試平台)")
+    def negated_model(text, match):
+        # The prefix belongs to this model phrase, not a separate
+        # clause denying synthesis or hardware delivery.
+        prefix = re.split(r"(?i)[.;,\n。；，]|\b(?:but|however|yet|nevertheless|instead)\b",
+                          text[:match.start()])[-1]
+        return re.search(
+            r"(?i)\b(?:do not|don't|must not|shall not|should not|never)\s+"
+            r"(?:(?:provide|deliver|generate|create|write|return|make|use|produce|offer)\s+)?"
+            r"(?:(?:just|only|a|an|the)\s+)*$|"
+            r"\b(?:not|no|without)\s+(?:(?:just|only|a|an|the|such)\s+)*$|"
+            r"(?:不要|不得|並非|不是)(?:提供|製作|產生|交付|使用)?(?:一個|一份)?$",
+            prefix)
+    if (not any(not negated_model(excerpt, match) for match in model_phrase.finditer(excerpt))
+            or any(negated_model(source.decode("utf-8"), match)
+                   for match in model_phrase.finditer(source.decode("utf-8")))):
+        raise ValueError("original excerpt does not explicitly request simulation-only delivery")
+    return request
+
+def admit(task, *, image):
+    task = deny_link_path(task).resolve()
+    raw = read_file(task/"request.json")
+    request = load_json(raw)
+    review_raw = read_file(task/"review.json")
+    review = load_json(review_raw)
+    source = read_file(task/"source.txt")
+    validate_request(source, request, image=image)
     if set(review) != {"schema", "request_sha256", "scope_decision", "source_sha256",
                        "coverage_decision", "obligations", "negative_control_reason", "files"}:
         raise ValueError("invalid typed reviewer fields")
@@ -143,7 +204,7 @@ def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
-def run(task, result, *, image, cpus=None, memory=None):
+def run(task, result, *, image, cpus=None, memory=None, observe=None):
     request, review, files, source, raw, review_raw, payload = admit(task, image=image)
     result = deny_link_path(result).resolve()
     # Separate namespace, no ordinary hardware phase or proof artifact.
@@ -224,7 +285,10 @@ def run(task, result, *, image, cpus=None, memory=None):
                "native_runs":run_data,"native_elaboration_sha256":elaborations,"image":request["image"],"semantic_payload_sha256":payload["semantic_payload_sha256"],
                "task_path_sha256":digest(str(Path(task).resolve()).encode()),
                "invocation_id":uuid.uuid4().hex}
-    write(result/"model-behavior-receipt.json",(json.dumps(receipt,indent=2)+"\n").encode())
+    receipt_bytes = (json.dumps(receipt,indent=2)+"\n").encode()
+    write(result/"model-behavior-receipt.json",receipt_bytes)
+    if observe is not None:
+        observe(raw, review_raw, receipt_bytes, receipt)
     return 0 if accepted else 1
 
 def main(argv=None):

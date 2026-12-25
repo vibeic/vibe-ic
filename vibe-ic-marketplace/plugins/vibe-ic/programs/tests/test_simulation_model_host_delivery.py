@@ -66,6 +66,37 @@ def test_neutral_own_image_and_integrity(tmp_path):
     assert completion["status"]=="INTEGRITY_MATCH_ONLY"
     assert completion["product_acceptance"]=="NOT_QUALIFIED_BY_THIS_TOOL"
     assert completion["hardware_qualification"]=="NOT_MEASURED"
+    # The in-process host uses its actual returned receipt bytes, but the
+    # independently expected hashes of the actual consumed request/review
+    # must still match; coordinated changes to the files cannot be accepted.
+    byte_transport = {**transport,
+        "expected_receipt": (result/"model-behavior-receipt.json").read_bytes()}
+    assert integrity.benchmark_completion(task,result,**byte_transport)["completion"]==completion["completion"]
+    with pytest.raises(ValueError,match="host-observed current native result differs"):
+        integrity.benchmark_completion(task,result,**{**byte_transport,
+            "expected_receipt":byte_transport["expected_receipt"]+b" "})
+    request_path=task/"request.json"
+    review_file=task/"review.json"
+    request_old=request_path.read_bytes()
+    review_old=review_file.read_bytes()
+    archived_request=result/"request.json"
+    archived_review=result/"review.json"
+    changed_request=request_old+b" "
+    changed_review=json.loads(review_old)
+    changed_review["request_sha256"]=native.digest(changed_request)
+    changed_review=(json.dumps(changed_review)+"\n").encode()
+    try:
+        request_path.write_bytes(changed_request)
+        review_file.write_bytes(changed_review)
+        archived_request.write_bytes(changed_request)
+        archived_review.write_bytes(changed_review)
+        with pytest.raises(ValueError,match="host-observed request or actual reviewer response differs"):
+            integrity.benchmark_completion(task,result,**byte_transport)
+    finally:
+        request_path.write_bytes(request_old)
+        review_file.write_bytes(review_old)
+        archived_request.write_bytes(request_old)
+        archived_review.write_bytes(review_old)
     assert not (tmp_path/"responses").exists()
     original=source_path.read_bytes()
     source_path.write_bytes(original+b" Also deliver hardware.")
@@ -117,11 +148,58 @@ def test_neutral_own_image_and_integrity(tmp_path):
 def test_benchmark_host_wiring_stops_before_scoring_or_hardware():
     command=(PROGRAMS.parent/"commands/vibe-ic-benchmark.md").read_text()
     assert "/vibe-ic-simulation-model" in command
-    assert "--benchmark-source EXACT_STAGED_PROMPT" in command
-    assert "leave canonical scoring blocked" in command
-    assert "Ambiguous or mixed hardware obligations stay" in command
+    assert "simulation_model_behavior" in command
+    assert "existing AI backup author" in command
+    assert "mixed/ambiguous task" in command
+    assert "No Flow109 step" in command
+    assert "NOT_MEASURED" in command
     import task_nature_route as route
     source="Generate synthesizable Verilog for a combinational AND gate."
     accepted=route.route_decision_receipt(source,nature="spec_generation",
         requested_evidence="lint_validated",delivery_target="rtl")
     assert accepted
+
+
+def test_native_model_scope_cannot_erase_original_physical_delivery(tmp_path):
+    import json
+    import simulation_model_delivery as native
+
+    model = b"`timescale 1ns/1ps\nmodule fixture(output reg tick=0); initial repeat(5) #7 tick=~tick; endmodule\n"
+    image = "example.invalid/approved@sha256:" + "a" * 64
+    source = b"Provide only a simulation model. Output starts low. No hardware qualification requested."
+    def make(text):
+        (tmp_path / "source.txt").write_bytes(text)
+        request = dict(schema=native.SCHEMA, target="simulation_model",
+            hardware_qualification="not_requested", source_sha256=native.digest(text),
+            scope_excerpt="Provide only a simulation model.", horizon_ps=3000,
+            model_top="fixture", challenge_top="challenge", image=image)
+        request_bytes = json.dumps(request).encode()
+        (tmp_path / "request.json").write_bytes(request_bytes)
+        files = {}
+        for group, filename, body in (
+            ("model", "fixture.sv", model),
+            ("negative", "fixture.sv", model.replace(b"#7", b"#8")),
+            ("challenge", "challenge.sv", b"module challenge; endmodule\n")):
+            native.write(tmp_path/group/filename, body)
+            files[group] = {filename: native.digest(body)}
+        review = dict(schema=native.SCHEMA, request_sha256=native.digest(request_bytes),
+            source_sha256=native.digest(text),
+            scope_decision="explicit_simulation_model_only_no_hardware_obligations",
+            coverage_decision="finite_horizon_challenges_cover_obligations",
+            obligations=[dict(source_excerpt="Output starts low.", challenge_observation="Observe low initial output", witness="initial_level")],
+            negative_control_reason="A deliberately wrong interval", files=files)
+        (tmp_path / "review.json").write_text(json.dumps(review))
+    # Admission only: no claim of actual independent reviewer or native proof.
+    make(source)
+    native.admit(tmp_path, image=image)
+    # An ambiguous route-family mention is not a positive physical floor.
+    # The actual full-source reviewer owns any unresolved scope question.
+    for suffix in (b" Do not deliver GDSII.", b" Output is a model, not GDSII.",
+                   b" Do not generate a hardmacro."):
+        make(source + suffix)
+        native.admit(tmp_path, image=image)
+    for suffix in (b" Deliver GDSII.", b" Deliver a tapeout-ready GDS.",
+                   b" Final output must be a hardmacro.", b" Deliver a foundry handoff package."):
+        make(source + suffix)
+        with pytest.raises(ValueError, match="physical delivery"):
+            native.admit(tmp_path, image=image)

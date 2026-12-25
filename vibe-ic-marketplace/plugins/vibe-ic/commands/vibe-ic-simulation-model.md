@@ -67,5 +67,7 @@ qualification remain unchanged. Do not invoke on hardware-tool rejection.
 Never reinterpret an existing 109-row hardware result, repackage a model as
 silicon-qualified RTL, or expose the output as a hardware phase artifact.
 Never insert a simulation-only preamble into a benchmark source or change
-official scores. A separately reviewed normal-purpose canonical benchmark
-adapter would be needed to use qualified model evidence.
+official scores. The canonical benchmark command may continue an explicitly admitted model-only
+scope through the existing author and independent review worklists, with a
+fresh native model proof and original-source verification. It does not consume
+this host report as a reusable acceptance token.
