@@ -116,3 +116,61 @@ def test_unparsed_shared_section_preceding_row_keeps_later_label_unresolved(tmp_
     rows=clock_rows(prompt)
     assert len(rows)==2 and all(not x["covered"] for x in rows)
     assert _program_review_coverage_result(prompt,candidate,challenges)["status"]=="FAIL"
+
+
+@pytest.mark.parametrize("prefix", [
+    "During standby:\n",
+    "During standby:\n\n",
+    "## Standby mode\n",
+    "During standby only.\n",
+])
+def test_enclosing_narrative_not_discarded_by_test_heading(tmp_path, prefix):
+    candidate,challenges=native(tmp_path)
+    prompt=prefix+"Measurement setup:\n"+LABELS
+    rows=clock_rows(prompt)
+    assert len(rows)==2 and all(not row["covered"] for row in rows)
+    for row in rows:
+        assert row["clock_source_scope"]["unresolved_enclosing_source"]["source_start"]==0
+    assert _program_review_coverage_result(prompt,candidate,challenges)["status"]=="FAIL"
+
+
+@pytest.mark.parametrize("row", [
+    "During standby reference clock frequency is 40 MHz.",
+    "Unknown reference clock frequency is 40 MHz.",
+    "- Unknown Clock Frequency (unknown_clk): 40 MHz",
+    "Diagram caption: unknown_clk = 40 MHz, reference_clk = 40 MHz",
+])
+def test_prior_rate_subject_must_bind_actual_port(tmp_path,row):
+    candidate,challenges=native(tmp_path)
+    prompt="Measurement setup:\n"+row+"\n- Sampling Clock Frequency (sampling_clk): 25 MHz"
+    rows=clock_rows(prompt)
+    assert rows and all(not x["covered"] for x in rows if x["coverage_tokens"][0]=="25")
+    assert _program_review_coverage_result(prompt,candidate,challenges)["status"]=="FAIL"
+
+
+def test_invalid_preceding_source_cannot_be_erased_by_duplicate_merge(tmp_path):
+    candidate,challenges=native(tmp_path)
+    prompt=("Measurement setup:\n"+LABELS
+            +"\nUnknown reference clock frequency is 40 MHz."
+            +"\n- Sampling Clock Frequency (`sampling_clk`): 25 MHz")
+    rows=clock_rows(prompt)
+    sampling=[x for x in rows if x["coverage_tokens"][0]=="25"]
+    assert sampling and any(not x["covered"] for x in sampling)
+    assert _program_review_coverage_result(prompt,candidate,challenges)["status"]=="FAIL"
+
+
+def test_known_preceding_source_retains_native_binding(tmp_path):
+    candidate,challenges=native(tmp_path)
+    prompt="Measurement setup:\nThe reference clock frequency is 40 MHz.\n- Sampling Clock Frequency (sampling_clk): 25 MHz"
+    rows=clock_rows(prompt)
+    assert len(rows)==2 and all(x["covered"] for x in rows)
+    assert _program_review_coverage_result(prompt,candidate,challenges)["status"]=="PASS"
+
+
+@pytest.mark.parametrize("separator", ["During standby:\n", "During standby:\n\n", "\n"])
+def test_intervening_unknown_context_does_not_revert_to_unconditional_clock(tmp_path,separator):
+    candidate,challenges=native(tmp_path)
+    prompt="Measurement setup:\n"+separator+DIRECT
+    rows=clock_rows(prompt)
+    assert len(rows)==2 and all(not row["covered"] for row in rows)
+    assert _program_review_coverage_result(prompt,candidate,challenges)["status"]=="FAIL"

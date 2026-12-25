@@ -2230,7 +2230,10 @@ def extract_chain(stations: dict) -> List[ChecklistItem]:
                     it.clock_evidence_occurrences.append({
                         "station": st, "rate_span": rate_span,
                         "evidence": it.evidence,
-                        "rate_occurrence": it.clock_rate_occurrence})
+                        "rate_occurrence": it.clock_rate_occurrence,
+                        **({"source_scope": it.clock_source_scope,
+                            "scope_preceding": it.clock_scope_preceding}
+                           if it.clock_source_scope else {})})
             if k in merged:
                 for occurrence in it.clock_evidence_occurrences:
                     if occurrence not in merged[k].clock_evidence_occurrences:
@@ -3255,6 +3258,9 @@ def _clock_target_named_scope(item: ChecklistItem, *, bound_ports=None) -> tuple
     if selected is None:
         return "unresolved", None, None
 
+    if (item.clock_source_scope or {}).get("unresolved_enclosing_source"):
+        return "unresolved", None, None
+
     # A preceding unparsed rate row can carry shared conditional context.
     # A section heading alone cannot authorize a later standalone label
     # to discard that context. Re-use this exact bounded grammar for every
@@ -3274,7 +3280,14 @@ def _clock_target_named_scope(item: ChecklistItem, *, bound_ports=None) -> tuple
                                    evidence=row, coverage_tokens=[prior.group(1), prior.group(2)],
                                    clock_rate_occurrence=occurrence,
                                    clock_source_scope=item.clock_source_scope)
-            if _clock_target_named_scope(source)[0] == "unresolved":
+            prior_scope, prior_name, _ = _clock_target_named_scope(source, bound_ports=bound_ports)
+            # Syntactic noun phrases alone cannot establish subject authority.
+            # For native proof require every earlier named target to identify
+            # exactly one of the actual bound DUT clock ports.
+            if (prior_scope == "unresolved" or
+                    (prior_scope == "named" and bound_ports is not None and
+                     sum(_clock_subject_key(port) == _clock_subject_key(prior_name)
+                         for port in bound_ports) != 1)):
                 return "unresolved", None, None
 
     def subject(text):
@@ -3815,8 +3828,22 @@ def _tb_proves_clock_frequency(item: ChecklistItem, tb_code: str,
         return False, "no unambiguous DUT clock binding for a measured period proof"
     direction = _clock_target_direction(item)
     roles = _tb_bound_port_roles(rtl_text, tb_code)
-    scope, subject, named_direction = _clock_target_named_scope(
-        item, bound_ports={port for port, local in roles.items() if local in clocks})
+    bound_ports = {port for port, local in roles.items() if local in clocks}
+    scope, subject, named_direction = _clock_target_named_scope(item, bound_ports=bound_ports)
+    # Merging corroborating source spans must not hide an unresolved shared
+    # condition on a later occurrence merely because the first row was clear.
+    for occurrence in item.clock_evidence_occurrences if item.clock_source_scope else ():
+        from dataclasses import replace
+        source = replace(item, evidence=occurrence["evidence"],
+                         clock_rate_occurrence=occurrence["rate_occurrence"],
+                         clock_scope_preceding=occurrence.get("scope_preceding", []),
+                         clock_source_scope=occurrence.get("source_scope"),
+                         clock_evidence_occurrences=[])
+        prior = _clock_target_named_scope(source, bound_ports=bound_ports)
+        if (prior[0] != scope or prior[2] != named_direction or
+                (scope == "named" and _clock_subject_key(prior[1]) != _clock_subject_key(subject)) or
+                (scope != "named" and prior[1] != subject)):
+            return False, "corroborating clock source has unresolved or different scope"
     if scope == "unresolved":
         return False, "clock source scope does not identify one unique target"
     if scope == "named":

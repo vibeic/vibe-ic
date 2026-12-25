@@ -119,29 +119,54 @@ def _clock_reference_only(context: str) -> bool:
 
 
 
-def _clock_test_scope(text: str, offset: int):
-    """A contiguous explicit test/measurement section owns its rate facts.
+_CLOCK_TEST_HEADING = re.compile(
+    r"\s*(?:#{1,6}\s*)?(?:test|verification|measurement)\s+"
+    r"(?:setup|conditions|case\s+details)\s*:\s*", re.I)
 
-    Stop at a blank line or any intervening prose without a stated rate.
-    Keep the exact header and source offset so separate test sections cannot
-    silently merge merely because their displayed titles are the same.
+
+def _clock_test_scope(text: str, offset: int):
+    """Recognize only bounded, explicit test/measurement source sections.
+
+    A plain test heading is not an authority reset: an unresolved enclosing
+    narrative/heading can qualify its conditions, including across a blank
+    line. The supported prefix consists only of preceding test headings and
+    complete rate rows; other enclosing text remains explicit unresolved
+    source context, never discarded by inference.
     """
     line_start = text.rfind("\n", 0, offset) + 1
     cursor = line_start
     preceding = []
+    unresolved_inner = None
     while cursor > 0:
         previous_end = cursor - 1
         previous_start = text.rfind("\n", 0, previous_end) + 1
         line = text[previous_start:previous_end]
-        heading = re.fullmatch(
-            r"\s*(?:#{1,6}\s*)?(?:test|verification|measurement)\s+"
-            r"(?:setup|conditions|case\s+details)\s*:\s*", line, re.I)
-        if heading:
-            return ({"role": "test_condition", "heading": line.strip(),
-                     "source_start": previous_start}, list(reversed(preceding)))
+        if _CLOCK_TEST_HEADING.fullmatch(line):
+            owner = {"role": "test_condition", "heading": line.strip(),
+                     "source_start": previous_start}
+            # Only a known source boundary can detach earlier conditions.
+            # Preserve any unsupported enclosing text and its exact location.
+            if unresolved_inner is not None:
+                owner["unresolved_enclosing_source"] = unresolved_inner
+            outer_rows = []
+            for outer in reversed(list(re.finditer(r"[^\n]+", text[:previous_start]))):
+                value = outer.group()
+                if not value.strip() or _CLOCK_TEST_HEADING.fullmatch(value):
+                    continue
+                if _FREQ_RE.search(value):
+                    outer_rows.append(value)
+                    continue
+                owner.setdefault("unresolved_enclosing_source", {
+                    "evidence": value, "source_start": outer.start()})
+                break
+            return owner, list(reversed(outer_rows)) + list(reversed(preceding))
         if not line.strip() or not _FREQ_RE.search(line):
-            break
-        preceding.append(line)
+            # An unsupported intervening clause or blank boundary is not
+            # evidence that a following rate escaped its enclosing scope.
+            if unresolved_inner is None:
+                unresolved_inner = {"evidence": line, "source_start": previous_start}
+        else:
+            preceding.append(line)
         cursor = previous_start
     return None, []
 
@@ -449,7 +474,8 @@ def extract(prompt_text: str) -> List[dict]:
             # Equal rates in current, historical and physical clauses retain
             # their own scope; the checklist merges equal-role obligations.
             key = (disp, context, occurrence,
-                   source_scope["source_start"] if source_scope else None)
+                   source_scope["source_start"] if source_scope else None,
+                   tuple(scope_preceding) if source_scope else ())
             if key in seen_freq:
                 seen_freq[key]["clock_rate_spans"].append([m.start(), m.end()])
                 continue
