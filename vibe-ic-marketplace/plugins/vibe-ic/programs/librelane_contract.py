@@ -1154,6 +1154,8 @@ def _declared_flow_settings(l19: dict, pdk: str) -> tuple[dict, dict]:
 
     Unsupported, inapplicable and unset declarations produce no setting.
     """
+    from flow_config import setting_scope_matches
+
     result: dict[str, Any] = {}
     sources: dict[str, str] = {}
     declarations = l19.get('fields', {}).get('constraint_declarations', [])
@@ -1169,8 +1171,7 @@ def _declared_flow_settings(l19: dict, pdk: str) -> tuple[dict, dict]:
         if key not in supported:
             continue
         scope = row.get('scope')
-        if scope and not (fnmatch.fnmatch(pdk.lower(), str(scope).lower()) or
-                          pdk.lower().startswith(str(scope).lower().rstrip('*_'))):
+        if not setting_scope_matches(scope, pdk):
             continue
         value = str(row.get('value', '')).strip()
         if value.lower() in ('', '工具預設', 'not_determined'):

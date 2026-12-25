@@ -488,7 +488,8 @@ def _core_utilization(value: Any) -> Any:
 
 def setting_scope_matches(scope, pdk):
     return not scope or (fnmatch.fnmatch(pdk.lower(), str(scope).lower())
-                         or pdk.lower().startswith(str(scope).lower().rstrip("*_")))
+                         or pdk.lower().startswith(str(scope).lower().rstrip("*_"))
+                         or _pdk_name(scope) == _pdk_name(pdk))
 
 
 def _settings(fields: dict, pdk: str) -> dict:
@@ -812,10 +813,15 @@ def resolve_rtl_inputs(project: Path | str, container: str | None = None, *, top
 
 
 def _pdk_name(value: str) -> str:
-    from pdk_family_identity import canonical_family
+    from pdk_family_identity import canonical_family, family_tokens
     value = str(value).strip()
     family = canonical_family(value)
-    return family if family and family.casefold().startswith(value.casefold()) else value
+    # A document may name the process without its foundry: `sg13g2` is a whole
+    # word of `ihp-sg13g2`. A longer name (another variant) is kept as written.
+    if family and (family.casefold().startswith(value.casefold())
+                   or value.casefold() in family_tokens(family)):
+        return family
+    return value
 
 
 def declared_clocks(project: Path, pdk: str) -> list[dict]:

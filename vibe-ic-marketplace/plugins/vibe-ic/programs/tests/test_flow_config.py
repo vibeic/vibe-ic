@@ -623,6 +623,7 @@ def test_generated_lowercase_pdk_keeps_installed_registry_spelling(project):
     ("gf180mcu", "gf180mcuD"), ("ihpsg13g2", "ihpsg13g2"),
     ("sky130A-r2", "sky130A-r2"), ("gf180mcuD-r2", "gf180mcuD-r2"),
     ("sky130B", "sky130B"), ("custom_process", "custom_process"),
+    ("sg13g2", "ihp-sg13g2"), ("SG13G2", "ihp-sg13g2"),
 ])
 def test_generated_pdk_family_reaches_registered_distribution(project, declared, installed):
     path = project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json"

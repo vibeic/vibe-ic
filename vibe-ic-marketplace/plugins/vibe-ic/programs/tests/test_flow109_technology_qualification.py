@@ -41,7 +41,7 @@ def test_pre_rtl_native_resolution_without_context_or_image(project):
 
 
 @pytest.mark.parametrize(('family', 'distribution'), [
-    ('sky130', 'sky130A'), ('gf180mcu', 'gf180mcuD'),
+    ('sky130', 'sky130A'), ('gf180mcu', 'gf180mcuD'), ('sg13g2', 'ihp-sg13g2'),
 ])
 def test_documented_family_resolves_installed_native_distribution(project, family, distribution):
     path = project / 'phase1/generated_docs/L19_CONSTRAINTS_PDK.json'
