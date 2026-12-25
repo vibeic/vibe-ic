@@ -1777,6 +1777,14 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             return commands.result(reports=list((directory / "native_sdc").glob("*.log")), detail=str(exc))
     stub_file = directory / "physical_cells.v"
     stub_file.write_text("\n".join(f"module {name} (); endmodule" for name in stubs) + "\n")
+    model_files = list(closure["files"])
+    if compiled_simulator:  # zero-delay: a model's literal primitive delays are left out of a copy
+        from cell_model_zero_delay import zero_delay
+        for index, path in enumerate(model_files):
+            reduced = zero_delay(model_sources[path])[0]
+            if reduced != model_sources[path]:
+                model_files[index] = str(directory / f"zero_delay_{index}_{Path(path).name}")
+                Path(model_files[index]).write_text(reduced)
     rows, reports = [], [stub_file]
     # Owner plan WP3: a final replay may take an identical published case (gls_case_reuse).
     reuse_from = tool.get("reuse_cases_from") if arm.owns_timing and not compiled_simulator else None
@@ -1865,12 +1873,12 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             and previous["activity"].get("scope_verified") for previous in rows))
         # The chip-pin waveform of the suite at one named corner (the functional tester program's source).
         port_trace = tool.get("trace_ports") == corner
-        models = [str(signal_netlist), *closure["files"], str(stub_file)]
+        models = [str(signal_netlist), *model_files, str(stub_file)]
         flags = (["-Wno-fatal", "--threads", str(min(tool.get("simulation_threads", 1), container_cpus())), "-DFUNCTIONAL"]
                  if compiled_simulator else shlex.split(native._IVERILOG_FLAGS))
         if power_up is not None:
             flags.append("-DUSE_POWER_PINS")
-        for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in models)]):
+        for parent in dict.fromkeys([str(bench.parent), *(str(Path(p).parent) for p in [*models, *closure["files"]])]):
             flags.extend(["-I" + parent] if compiled_simulator else ["-I", parent])
         if bench.suffix == ".py":
             from _specrtl_common import parse_rtl_ports

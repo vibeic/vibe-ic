@@ -295,6 +295,30 @@ def test_python_functional_gls_accepts_zero_delay_library_models(tmp_path, diffe
     assert row["tests"] == 1 and row["failures"] == int(different), result
 
 
+def test_data_launched_on_the_clock_edge_reaches_a_zero_delay_flop_after_it(tmp_path):
+    """Input pads with a literal unit delay on clock and data: the flop still samples the value before the edge."""
+    if not shutil.which("verilator"):
+        pytest.skip("Native Verilator is required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project)
+    Path(config["CELL_VERILOG_MODELS"][0]).write_text(
+        "`timescale 1ns/1ps\nmodule pad(input PAD, output Y); buf #1 (Y, PAD); endmodule\n"
+        "module flop(input CLK, input D, output reg Q); always @(posedge CLK) Q <= D; endmodule\n")
+    Path(state["nl"]).write_text(
+        "module unit(input clk, input a, output y); wire c, d;\n"
+        "pad pc(.PAD(clk),.Y(c)); pad pd(.PAD(a),.Y(d)); flop f(.CLK(c),.D(d),.Q(y));\nendmodule\n")
+    (project / "phase2/stage1/sim/tb_unit.v").write_text(
+        "`timescale 1ns/1ps\nmodule tb_unit;\nreg clk=0, a=0; wire y; integer n=0, wrong=0;\n"
+        "unit dut(.clk(clk),.a(a),.y(y));\nalways #5 clk=~clk;\n"
+        "always @(posedge clk) a <= ~a;\n"
+        "always @(negedge clk) begin n=n+1; if (y !== ~a) wrong=wrong+1; if (n==8) begin\n"
+        "if (wrong) begin $display(\"ORACLE_TB_DONE pass=0/1\"); $fatal(1,\"early data\"); end\n"
+        "$display(\"ORACLE_TB_DONE pass=1/1\"); $finish; end end\nendmodule\n")
+    result = gls(project, directory, {"simulator": "verilator"}, Commands(directory), state=state, config=config)
+    assert result["native_steps"][0]["status"] == "PASS", result
+
+
 @pytest.mark.parametrize("different", [False, True])
 def test_skipped_timing_check_keeps_functional_verdict_separate(tmp_path, different):
     if not all(shutil.which(name) for name in ('iverilog', 'vvp', 'verilator')):
