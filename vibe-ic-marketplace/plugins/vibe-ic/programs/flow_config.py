@@ -285,8 +285,8 @@ def _load(path: Path) -> dict[str, Any]:
 
 def _authored_rtl_top(rtl: list[Path], container: str | None = None, *,
                       support: list[Path] | None = None,
-                      support_root: Path | None = None) -> str:
-    """Return the unique root selected by native Yosys hierarchy analysis.
+                      support_root: Path | None = None) -> tuple[str, str]:
+    """Return the unique root and method of native Yosys hierarchy analysis.
 
     Yosys runs where the caller's other native tools run: on this host when it
     is installed here, otherwise in the selected EDA container. A host without
@@ -328,26 +328,68 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None, *,
         # Only the hierarchy is read here. `proc` can stop on an RTL defect, such as a latch
         # in always_comb, before the root has a name; lint and synthesis report that defect.
         analysis = [*reads, "hierarchy -check", "delete =*/p:*"]
-        if in_container:
-            # RTL and include paths use the measured container namespace.
-            # The hierarchy comes back on stdout, so no scratch output path
-            # has to exist on both sides.
-            command = docker_exec_argv(
-                selected, "yosys", "-Q", "-T", "-q", "-p",
-                "; ".join([*analysis, "write_json /dev/stdout"]),
-                opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", runtime_path(rtl[0].parent)))
-        else:
-            command = ["yosys", "-Q", "-T", "-p",
-                       "; ".join([*analysis, "write_json " + shlex.quote(str(output))])]
-        try:
-            completed = subprocess.run(command, capture_output=True, text=True, check=False)
-        except OSError as exc:
-            raise FileNotFoundError(f"Native Yosys top resolution is unavailable: {exc}") from exc
-        if in_container and completed.returncode and (completed.stderr or "").startswith((
-                "Error response from daemon:", "OCI runtime exec failed:")):
-            raise FileNotFoundError("Native Yosys top resolution is unavailable in the "
-                                    f"selected container {selected}: "
-                                    + completed.stderr.strip()[-600:])
+        def run(commands):
+            if in_container:
+                # The hierarchy comes back on stdout: no shared scratch path.
+                command = docker_exec_argv(
+                    selected, "yosys", "-Q", "-T", "-q", "-p",
+                    "; ".join([*commands, "write_json /dev/stdout"]),
+                    opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", runtime_path(rtl[0].parent)))
+            else:
+                command = ["yosys", "-Q", "-T", "-p",
+                           "; ".join([*commands, "write_json " + shlex.quote(str(output))])]
+            try:
+                result = subprocess.run(command, capture_output=True, text=True, check=False)
+            except OSError as exc:
+                raise FileNotFoundError(f"Native Yosys top resolution is unavailable: {exc}") from exc
+            if in_container and result.returncode and (result.stderr or "").startswith((
+                    "Error response from daemon:", "OCI runtime exec failed:")):
+                raise FileNotFoundError("Native Yosys top resolution is unavailable in the "
+                                        f"selected container {selected}: "
+                                        + result.stderr.strip()[-600:])
+            return result
+
+        method = "yosys hierarchy -check"
+        completed = run(analysis)
+        if completed.returncode or not (in_container or output.is_file()):
+            from synth_frontend import (decide_synth_frontend, read_text_blob,
+                                       resolve_slang_load_prefix)
+            need_slang, _ = decide_synth_frontend(
+                rtl, completed.returncode, in_container or output.is_file(),
+                (completed.stdout or "") + (completed.stderr or ""),
+                rtl_text_blob=read_text_blob(rtl))
+            if need_slang:
+                from rtl_transitive_cone import topological_package_first
+
+                def probe(container, cmd):
+                    command = (docker_exec_argv(container, "bash", "-lc", cmd,
+                                               opts=("-u", f"{os.getuid()}:{os.getgid()}"))
+                               if in_container else ["bash", "-lc", cmd])
+                    result = subprocess.run(command, capture_output=True, text=True, check=False)
+                    return result.returncode, result.stdout, result.stderr
+
+                def native_operand(value):
+                    # read_slang receives Yosys tokens literally, including
+                    # quote characters. The existing P0 native Slang producer
+                    # accepts this filename alphabet; other operands fail closed.
+                    if not re.fullmatch(r"[A-Za-z0-9_./-]+", value) or value.startswith("-"):
+                        raise FileNotFoundError("Native Slang RTL path requires unsafe "
+                                                "Yosys command escaping")
+                    return value
+
+                include = " ".join("-I " + native_operand(runtime_path(parent, directory=True))
+                                   for parent in sorted({p.parent for p in rtl}))
+                files = " ".join(native_operand(runtime_path(path))
+                                 for path in topological_package_first(rtl))
+                prefix = resolve_slang_load_prefix(selected if in_container else "", probe)
+                read = (prefix + "read_slang --single-unit --keep-hierarchy --no-proc "
+                        + include + " " + files)
+                # Slang automatically elaborates all roots and marks each top.
+                # Yosys hierarchy -check would prune all but one marked root.
+                # Read the complete native hierarchy BEFORE such pruning.
+                output.unlink(missing_ok=True)
+                completed = run([read, "delete =*/p:*"])
+                method = "yosys read_slang"
         if completed.returncode or not (in_container or output.is_file()):
             detail = (completed.stderr or completed.stdout).strip()[-1200:]
             raise FileNotFoundError("Native Yosys could not resolve the RTL-authored top"
@@ -360,8 +402,24 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None, *,
                                     f"unreadable hierarchy ({exc})") from exc
     marked = sorted(name for name, body in modules.items()
                     if "top" in body.get("attributes", {}))
+    if method == "yosys read_slang":
+        # A source attribute can also be named top. Require a native true
+        # bit-vector AND agreement with the complete elaborated module graph.
+        marked = sorted(name for name, body in modules.items()
+                        if re.fullmatch(r"0*1", str(body.get("attributes", {}).get("top", ""))))
+        instantiated = {cell.get("type") for body in modules.values()
+                        for cell in body.get("cells", {}).values()}
+        candidates = sorted(set(modules) - instantiated)
+        if len(candidates) == 1 and marked == candidates:
+            return candidates[0], method
+        listed = ", ".join(candidates) if candidates else "(none)"
+        if marked != candidates:
+            raise FileNotFoundError("Native Slang top marks disagree with the elaborated module "
+                                    f"roots: marks={', '.join(marked) or '(none)'}; roots={listed}")
+        raise FileNotFoundError("RTL authored at step 17 has ambiguous candidate top modules: "
+                                + listed)
     if len(marked) == 1:
-        return marked[0]
+        return marked[0], method
     instantiated = {cell.get("type") for body in modules.values()
                     for cell in body.get("cells", {}).values()}
     # Native parameter specializations retain the original module's hdlname.
@@ -369,20 +427,20 @@ def _authored_rtl_top(rtl: list[Path], container: str | None = None, *,
                      for name in instantiated if name in modules}
     candidates = sorted(set(modules) - instantiated)
     if len(candidates) == 1:
-        return candidates[0]
+        return candidates[0], method
     listed = ", ".join(candidates) if candidates else "(none)"
     raise FileNotFoundError("RTL authored at step 17 has ambiguous candidate top modules: "
                             + listed)
 
 
-def _record_authored_top(l9_path: Path, l9: dict, top: str) -> None:
+def _record_authored_top(l9_path: Path, l9: dict, top: str, method: str) -> None:
     l9["top_module"] = top
     l9["top_module_status"] = "resolved_from_rtl_authoring"
     l9["top_module_extraction_strategy"] = "rtl_authoring_yosys_hierarchy"
     l9["top_module_source"] = {
         "step": "RTL authoring",
         "artifact": "phase2/stage1/rtl",
-        "method": "yosys hierarchy -check",
+        "method": method,
     }
     # Re-earning the hierarchy does not need to rewrite unchanged documents.
     if _load(l9_path) != l9:
@@ -725,8 +783,10 @@ def _select_rtl_inputs(project: Path, sources: dict,
         # Re-earn the unique native root whenever an inferred name is stale;
         # a retained former root may now be instantiated beneath a new top.
         support = [p for p in descendants if p.is_symlink()]
-        top = _authored_rtl_top(rtl, container, support=support, support_root=rtl_root)
-        _record_authored_top(l9_path, l9, top)
+        top, method = _authored_rtl_top(rtl, container, support=support, support_root=rtl_root)
+        if top not in modules:
+            raise FileNotFoundError(f"Declared top module {top} is absent from produced RTL")
+        _record_authored_top(l9_path, l9, top, method)
         sources["DESIGN_NAME"] = "phase2/stage1/rtl (RTL authoring step)"
     if not top or top not in modules:
         raise FileNotFoundError(f"Declared top module {top} is absent from produced RTL")
