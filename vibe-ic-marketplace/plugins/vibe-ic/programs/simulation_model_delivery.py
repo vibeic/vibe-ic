@@ -49,13 +49,8 @@ def read_file(path):
 def positive_int(n):
     return type(n) is int and 0 < n <= 10**12
 
-def admit(task, *, image):
-    task = deny_link_path(task).resolve()
-    raw = read_file(task/"request.json")
-    request = load_json(raw)
-    review_raw = read_file(task/"review.json")
-    review = load_json(review_raw)
-    source = read_file(task/"source.txt")
+def validate_request(source, request, *, image):
+    """Validate one exact original model-only request, before any authoring."""
     if set(request) != {"schema", "target", "hardware_qualification", "source_sha256",
                         "scope_excerpt", "horizon_ps", "model_top", "challenge_top", "image"}:
         raise ValueError("invalid typed requester fields")
@@ -78,11 +73,50 @@ def admit(task, *, image):
     if (original_delivery.get("minimum_target")
             or original_delivery.get("status") == "CONFLICT"):
         raise ValueError("original source requires physical delivery, not model-only scope")
+    # The same explicit source contract forbids model-only downgrade of a
+    # direct synthesis/FPGA obligation. Limit this textual refusal to clear
+    # affirmative requests; unusual or ambiguous language stays subject to
+    # the actual full-source coordinator and independent review.
+    for clause in re.split(r"[.;\n。；]", source.decode("utf-8")):
+        if re.search(r"(?i)\b(?:do not|don't|no|not|never|without|non)[ -]+(?:\w+[ -]+){0,3}(?:synthesi[sz](?:e|able|ed|ing|ation)|synthesis|fpga)\b", clause):
+            continue
+        if re.search(r"(?i)\b(?:must|shall|required to|need to|has to)\s+(?:be\s+)?(?:synthesi[sz](?:e|able|ed)|run synthesis)\b|"
+                     r"\b(?:also\s+)?(?:run|perform)\s+synthesis\b|"
+                     r"^\s*(?:also\s+)?synthesi[sz]e\b|"
+                     r"\b(?:write|generate|provide|deliver|implement|create)\s+(?:an?\s+)?synthesi[sz]able\s+(?:RTL|Verilog|SystemVerilog|implementation|design|circuit)\b|"
+                     r"\b(?:implement|deploy|program|map)\b[^,]{0,40}\bFPGA\b", clause):
+            raise ValueError("original source explicitly requests synthesis or FPGA delivery")
     if request["model_top"] == request["challenge_top"]:
         raise ValueError("distinct model and challenge required")
     excerpt = request["scope_excerpt"]
     if not isinstance(excerpt, str) or not excerpt.strip() or source.count(excerpt.encode()) != 1:
         raise ValueError("missing or ambiguous scope excerpt")
+    # The exact excerpt must positively request simulation-only delivery,
+    # not merely quote arbitrary hardware source text. This initial
+    # text-only entry is conservative; unfamiliar or ambiguous phrasing
+    # remains with the live coordinator for clarification, never hardware
+    # downgrade. Full-source semantic review remains indispensable.
+    explicit_model = (
+        re.search(r"(?i)\bsimulation[ -]+only\b[^.;]{0,100}\b(model|testbench)\b|"
+                  r"\bonly\b[^.;]{0,100}\bsimulation\s+model\b|"
+                  r"\bsimulation\s+model\b[^.;]{0,40}\bonly\b|"
+                  r"\bnon[ -]+synthesizable\b[^.;]{0,100}\b(model|testbench)\b|"
+                  r"\b(model|testbench)\b[^.;]{0,100}\bnon[ -]+synthesizable\b", excerpt)
+        or re.search(r"(?:僅|只|純)(?:供|用於|提供|做)?(?:模擬|仿真)|(?:模擬|仿真)(?:專用|限定|僅用)|(?:不可|非)(?:綜合|合成)(?:之|的)?(?:模型|測試平台)", excerpt)
+    )
+    if (not explicit_model or re.search(
+            r"(?i)\b(?:not|no|do not|don't)\b[^.;]{0,40}\bsimulation[ -]+only\b", excerpt)):
+        raise ValueError("original excerpt does not explicitly request simulation-only delivery")
+    return request
+
+def admit(task, *, image):
+    task = deny_link_path(task).resolve()
+    raw = read_file(task/"request.json")
+    request = load_json(raw)
+    review_raw = read_file(task/"review.json")
+    review = load_json(review_raw)
+    source = read_file(task/"source.txt")
+    validate_request(source, request, image=image)
     if set(review) != {"schema", "request_sha256", "scope_decision", "source_sha256",
                        "coverage_decision", "obligations", "negative_control_reason", "files"}:
         raise ValueError("invalid typed reviewer fields")

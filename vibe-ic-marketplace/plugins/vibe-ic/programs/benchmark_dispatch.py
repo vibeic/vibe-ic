@@ -1707,10 +1707,26 @@ def _write_immutable_bytes(path: Path, value: bytes) -> None:
 
 def _archive_candidate(problem_id: str, project: Path, got: dict,
                        run_p: Path, candidate_origin: str, *,
-                       archive_key: str | None = None) -> dict:
-    """Freeze the exact gated candidate before an AI can edit the work tree."""
+                       archive_key: str | None = None,
+                       model_source: Path | None = None) -> dict:
+    """Freeze the candidate before an AI can edit the work tree.
+
+    A separately scoped model may provide one explicit source rather than
+    populating hardware artifact paths. This is byte integrity only; it
+    neither establishes the model scope nor accepts its behavior.
+    """
     project, run_p = Path(project).resolve(), Path(run_p).resolve()
-    source_paths = _rtl_files(project)
+    if model_source is None:
+        source_paths = _rtl_files(project)
+    else:
+        import simulation_model_delivery as native
+        source = native.deny_link_path(model_source)
+        if (source.suffix not in {".v", ".sv"} or not source.is_file()
+                or not source.is_relative_to(run_p / "simulation_models"
+                                             / _safe_problem_id(problem_id))
+                or source.read_bytes() != str(got.get("completion") or "").encode("utf-8")):
+            raise ValueError("model candidate must be the exact isolated source")
+        source_paths = [source]
     completion = str(got.get("completion") or "")
     rtl_hash = _sha256_text(completion)
     safe = _safe_problem_id(problem_id)
@@ -1718,7 +1734,7 @@ def _archive_candidate(problem_id: str, project: Path, got: dict,
     root = run_p / "candidate_snapshots" / safe / f"{origin}-{rtl_hash}"
     frozen_paths: list[str] = []
     for index, source in enumerate(source_paths):
-        frozen = root / "rtl" / f"{index:02d}_{source.name}"
+        frozen = root / ("model" if model_source is not None else "rtl") / f"{index:02d}_{source.name}"
         _write_immutable_bytes(frozen, source.read_bytes())
         frozen_paths.append(str(frozen.resolve()))
     completion_path = root / "completion.txt"
@@ -2105,7 +2121,9 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                          review_key: str | None = None,
                          archive_key: str | None = None,
                          runner_invocation: dict | None = None,
-                         expected_public_input: dict | None = None) -> dict:
+                         expected_public_input: dict | None = None,
+                         model_source: Path | None = None,
+                         model_route_task: dict | None = None) -> dict:
     """Build the hash-bound, oracle-free handoff for one AI review."""
     project, run_p = Path(project).resolve(), Path(run_p).resolve()
     if runner_invocation is not None:
@@ -2113,7 +2131,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
         if diagnostic and diagnostic.get("reason"):
             raise ValueError(diagnostic["reason"])
     prompt = project / "input" / "phase1_prompt.md"
-    paths = _rtl_files(project)
+    paths = _rtl_files(project) if model_source is None else [model_source]
     completion = str(got.get("completion") or "")
     if not prompt.is_file() or not paths or not got.get("ok") or not completion:
         raise ValueError("cannot request AI review without prompt + gated RTL")
@@ -2124,7 +2142,8 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
         generation = _safe_problem_id(runner_invocation["invocation_id"])
         archive_key = f"{archive_key or candidate_origin}-inv-{generation}"
     candidate = _archive_candidate(
-        problem_id, project, got, run_p, candidate_origin, archive_key=archive_key)
+        problem_id, project, got, run_p, candidate_origin, archive_key=archive_key,
+        model_source=model_source)
     if runner_invocation is not None:
         diagnostic = _stored_runner_diagnostics(runner_invocation)
         if diagnostic and diagnostic.get("reason"):
@@ -2133,7 +2152,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
         program_candidate = candidate
     import emit_attestation as emit_attestation          # noqa: PLC0415
     phase1_provenance = emit_attestation.input_provenance(
-        project, _invocation_rtl_input(runner_invocation))
+        project, "original" if model_source is not None else _invocation_rtl_input(runner_invocation))
     challenges = verification_challenges or []
     review_key = review_key or (f"{_safe_problem_id(candidate_origin).lower()}-"
                                f"r{len(challenges)}-{candidate['rtl_sha256']}")
@@ -2148,6 +2167,42 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
         project, problem_id, prompt_sha, expected=expected_public_input)
     public_paths = [str(project / "input" / "public_original" / "files" /
                         row["relative_path"]) for row in public_input["files"]]
+    if model_source is not None:
+        # Same coordinator review worklist/envelope; this candidate has its own
+        # timed verification, not a claim of Flow109 hardware gate execution.
+        request = routing["route_receipt"]["model_request"]
+        _require_route_admission(run_p, model_route_task, routing["route_receipt"])
+        return {"schema": _REVIEW_TASK_SCHEMA, "id": str(problem_id),
+            "project": str(project), "candidate_origin": candidate_origin,
+            "model_request": request, "model_route_task_sha256": model_route_task["task_sha256"],
+            "model_route_receipt": routing["route_receipt"],
+            "public_original_input": public_input, "public_original_input_paths": public_paths,
+            "candidate_snapshot": candidate, "prompt_path": str(prompt),
+            "rtl_paths": candidate["rtl_paths"], "working_rtl_paths": [str(model_source)],
+            "rtl_sha256": candidate["rtl_sha256"], "prompt_sha256": prompt_sha,
+            "phase1_provenance": phase1_provenance,
+            "program_routing": {"nature": routing["nature"]},
+            "program_verification": {"actor": "simulation_model_delivery",
+                  "hardware_qualification": "NOT_MEASURED"},
+            "review_path": str((run_p / "ai_reviews" / safe / f"{review_key}.json").resolve()),
+            "challenge_path": challenge_file,
+            "model_challenge_root": str(challenge_dir.resolve()),
+            "response_path": str((run_p / "responses" / f"{safe}.json").resolve()),
+            "review_requirements": {"schema": _AI_REVIEW_SCHEMA,
+                "required_envelope": {"schema": _AI_REVIEW_SCHEMA, "id": str(problem_id),
+                    "prompt_sha256": prompt_sha, "rtl_sha256": candidate["rtl_sha256"],
+                    "reviewer": {"kind": "AI", "model": "<actual independent reviewer>"},
+                    "blind": {"oracle_accessed": False},
+                    "routing": {"verdict": "AGREE", "ai_nature": routing["nature"]},
+                    "semantic_review": {"verdict": "<PASS or FAIL or NEEDS_CLARIFICATION>", "findings": [],
+                        "rationale": "<read every original clause; justify scope and behavior>",
+                        "prompt_evidence": [{"excerpt": "<exact original source>", "supports": "<source obligation>"}]},
+                    "model_review": ("same existing simulation_model_delivery review.json object: "
+                        "exact frozen model file hashes (original source filename), independent "
+                        "source-bound executable challenge, representative wrong-model negative, "
+                        "finite obligations; place negative and challenge HDL files in model_challenge_root/negative "
+                        "and /challenge; do not claim hardware qualification. Actual live host must observe this distinct "
+                        "review, not accept a caller-supplied diagnostic or impersonated review." )}}}
     program_review_obligations = _program_review_obligation_contract(
         prompt.read_text(errors="replace"), candidate, project)
     evidence_item_shape = {
@@ -4416,6 +4471,112 @@ def _run_review_structural_proof(task: dict, candidate: dict,
         requirement_sources={"input/phase1_prompt.md": prompt_text}, runtime_root=project)
 
 
+def _model_admission_for_task(task: dict) -> dict:
+    """Reuse the existing sealed input-only authority; never infer scope from RTL."""
+    import simulation_model_delivery as native
+    run_p = Path(task["project"]).resolve().parent.parent
+    task_sha = task["model_route_task_sha256"]
+    if not re.fullmatch(r"[0-9a-f]{64}", task_sha):
+        raise ValueError("invalid original model route task")
+    original = _read_json_regular(run_p / "ai_route_tasks" / f"{task_sha}.json")
+    receipt = task["model_route_receipt"]
+    _require_route_admission(run_p, original, receipt)
+    if (receipt.get("delivery_target") != "simulation_model"
+            or receipt.get("requested_evidence") != "simulation_model_behavior"
+            or task["model_request"] != receipt["model_request"]
+            or original["id"] != task["id"]
+            or original["prompt_path"] != task["prompt_path"]):
+        raise ValueError("model scope does not match sealed original admission")
+    config = _read_json_regular(run_p / ".bench_config.json")
+    return native.validate_request(Path(task["prompt_path"]).read_bytes(),
+                                   task["model_request"], image=config["simulation_model_image"])
+
+
+def _validate_model_review(task: dict, review: dict, reasons: list[str]) -> dict:
+    """Native timed model evidence for the existing independently authored review."""
+    import simulation_model_delivery as native
+    import simulation_model_host_integrity as integrity
+    semantic = review.get("semantic_review") or {}
+    reviewer = review.get("reviewer") or {}
+    routing = review.get("routing") or {}
+    raw_review = Path(task["review_path"]).read_bytes()
+    try:
+        request = _model_admission_for_task(task)
+        if (routing.get("verdict") != "AGREE" or routing.get("ai_nature") != task["program_routing"]["nature"]
+                or semantic.get("verdict") != "PASS"
+                or len(str(semantic.get("rationale") or "")) < 16):
+            raise ValueError("independent model scope and semantic PASS required")
+        if not _verified_prompt_evidence(semantic.get("prompt_evidence"),
+                                         Path(task["prompt_path"]).read_text()):
+            raise ValueError("model review needs original-source evidence")
+        if native.load_json(raw_review) != review:
+            raise ValueError("review changed between reading and native preparation")
+        model_review = review["model_review"]
+        if not isinstance(model_review, dict):
+            raise ValueError("model native challenge manifest is malformed")
+        if reasons:
+            raise ValueError("ordinary author/reviewer or candidate validation refused")
+        run_p = Path(task["project"]).resolve().parent.parent
+        model_dir = run_p / "simulation_models" / _safe_problem_id(task["id"])
+        model_source = native.deny_link_path(task["working_rtl_paths"][0])
+        candidate = native.deny_link_path(task["candidate_snapshot"]["rtl_paths"][0])
+        data = native.read_file(candidate)
+        provenance = task["backup_provenance"]
+        author = provenance["author_record"]
+        if (not model_source.is_relative_to(model_dir / "model")
+                or not candidate.is_relative_to(run_p / "candidate_snapshots" / _safe_problem_id(task["id"]))
+                or author["rtl_sha256"] != task["rtl_sha256"]
+                or native.read_file(Path(provenance["input_root"]) / model_source.name) != data
+                or native.read_file(model_source) != data
+                or len(task["candidate_snapshot"]["rtl_paths"]) != 1
+                or model_review["files"]["model"] != {model_source.name: native.digest(data)}):
+            raise ValueError("model differs from the independently reviewed frozen author bytes")
+        # The original request bytes were frozen before authoring. Use the
+        # same source and request, and exact files from the one existing review.
+        request_raw = native.read_file(model_dir / "request.json")
+        if native.load_json(request_raw) != request:
+            raise ValueError("model request changed after route admission")
+        proof = model_dir / "proofs" / uuid.uuid4().hex
+        native.write(proof / "source.txt", native.read_file(Path(task["prompt_path"])))
+        native.write(proof / "request.json", request_raw)
+        review_bytes = (json.dumps(model_review, sort_keys=True) + "\n").encode()
+        native.write(proof / "review.json", review_bytes)
+        native.write(proof / "model" / model_source.name, data)
+        root = native.deny_link_path(task["model_challenge_root"])
+        expected_root = run_p / "ai_verification_challenges" / _safe_problem_id(task["id"])
+        if not root.is_relative_to(expected_root):
+            raise ValueError("model review challenge root escapes its issued location")
+        for group in ("negative", "challenge"):
+            for name in model_review["files"][group]:
+                if not native.NAME.fullmatch(name):
+                    raise ValueError("invalid model review HDL filename")
+                native.write(proof / group / name, native.read_file(root / group / name))
+        result = proof / "simulation-model-delivery"
+        cpus = ",".join(str(n) for n in sorted(os.sched_getaffinity(0))) if hasattr(os,"sched_getaffinity") else None
+        rc = native.run(proof, result, image=request["image"], cpus=cpus,
+                        memory=os.environ.get("VIBEIC_DOCKER_MEMORY") or None)
+        if rc != 0:
+            return {"status": "REPAIR_REQUIRED", "reasons": ["native timed model behavior FAIL"],
+                    "native_result": str(result), "hardware_qualification": "NOT_MEASURED"}
+        receipt_bytes = native.read_file(result / "model-behavior-receipt.json")
+        receipt = native.load_json(receipt_bytes)
+        verified = integrity.benchmark_completion(proof, result, source_path=Path(task["prompt_path"]),
+            image=request["image"], expected_request=native.digest(request_raw),
+            expected_review=native.digest(review_bytes), expected_receipt=native.digest(receipt_bytes),
+            expected_invocation=receipt["invocation_id"])
+        if (verified["completion"].encode() != data
+                or Path(task["review_path"]).read_bytes() != raw_review):
+            raise ValueError("current model review or transport changed after native verification")
+        return {"status": "ACCEPTED", "reasons": [], "reviewer_model": reviewer["model"],
+                "routing_verdict": "AGREE", "semantic_verdict": "PASS",
+                "delivery_scope": "simulation_model", "hardware_qualification": "NOT_MEASURED",
+                "native_result": str(result), "finite_horizon_ps": request["horizon_ps"],
+                "unbounded_behavior_proven": False}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"status": "REJECTED", "reasons": reasons + [str(exc)],
+                "hardware_qualification": "NOT_MEASURED"}
+
+
 def _validate_ai_review(task: dict, *,
                         allow_repaired_output: bool = False,
                         repaired_output_sha256: str | None = None) -> dict:
@@ -4483,7 +4644,7 @@ def _validate_ai_review(task: dict, *,
             if (record["id"] != task["id"]
                     or record["prompt_sha256"] != task["prompt_sha256"]
                     or provenance["public_original_input"] != original
-                    or provenance["gated_rtl_sha256"] != task["rtl_sha256"]):
+                    or provenance["model_sha256" if task.get("model_request") is not None else "gated_rtl_sha256"] != task["rtl_sha256"]):
                 raise ValueError("backup input/output lineage differs")
             root = Path(provenance["input_root"])
             if _strict_json_loads((root.parent / "author_record.json").read_text()) != record:
@@ -4516,6 +4677,8 @@ def _validate_ai_review(task: dict, *,
         candidate = {}
     reasons.extend(_validate_candidate_snapshot(
         candidate, str(task.get("id"))))
+    if task.get("model_request") is not None:
+        return _validate_model_review(task, review, reasons)
     reasons.extend(_validate_embedded_repair_provenance(task))
     try:
         expected_obligations = _program_review_obligation_contract(
@@ -5320,6 +5483,9 @@ def _shape_c_task_binding_reasons(task: dict, run_p: Path,
             str(task.get("review_path") or "")).resolve():
         reasons.append("review task path differs from solve_report")
 
+    if task.get("model_request") is not None:
+        reasons.extend(_gate_publication_reasons(task, solve_result))
+        return reasons
     verification = task.get("program_verification")
     if not isinstance(verification, dict):
         reasons.append("Program verification record is malformed")
@@ -5349,6 +5515,14 @@ def _shape_c_task_binding_reasons(task: dict, run_p: Path,
 def _gate_publication_reasons(task: dict, result: dict) -> list[str]:
     """The same live evidence predicate for B, C and CVDP Open export."""
     reasons = []
+    if task.get("model_request") is not None or result.get("delivery_scope") == "simulation_model":
+        try:
+            if result.get("delivery_scope") != "simulation_model":
+                raise ValueError("model review scope differs from solve result")
+            _model_admission_for_task(task)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return [str(exc)]
+        return []
     native_reason = _current_native_gate_reason(task, result)
     if native_reason:
         reasons.append(native_reason)
@@ -5459,7 +5633,8 @@ def _export_accepted_shape_c_task(task: dict, samples: Path,
         try:
             emit_attestation.record(
                 samples, destination,
-                gates=["vibe_ic_one_shot_runner", "program_first_ai_review",
+                gates=["simulation_model_delivery" if task.get("model_request") is not None
+                       else "vibe_ic_one_shot_runner", "program_first_ai_review",
                        "shape_c_guard_export"],
                 shape="C", phase1=provenance)
             records = emit_attestation._load(samples)
@@ -6210,6 +6385,9 @@ def _invocation_rtl_input(invocation: dict | None) -> str:
 
 
 def _task_rtl_input(task: dict) -> str:
+    if task.get("model_request") is not None:
+        _model_admission_for_task(task)
+        return "original"
     # A malformed verification record is reported BLOCKED by its own check.
     verification = task.get("program_verification")
     return _invocation_rtl_input(
@@ -7032,7 +7210,12 @@ def _make_ai_route_task(problem_id: str, project: Path, staged: dict,
             "semantic_decision": {
                 "nature": "one allowed_natures member",
                 "requested_evidence": "optional evidence class; the Program maps it to a step",
-                "delivery_target": "optional delivery target; the Program maps it to a step",
+                "delivery_target": "optional delivery target; the Program maps ordinary hardware targets to a step; simulation_model is a separate nonhardware scope",
+                "model_request": ("only for explicit simulation_model / simulation_model_behavior: "
+                    "the existing typed simulation-model request with exact source excerpt, "
+                    "finite horizon, top, challenge top, and the operator-selected immutable image; "
+                    "actual live coordinator must independently confirm all original source, "
+                    "no mixed, ambiguous or hardware obligations; do not choose after hardware work starts"),
                 "lint_error_obligations": ("optional list of {category, excerpt}; use actual Verilator "
                     "category names only for explicit source requirements to eliminate those lint findings, "
                     "with a verbatim original prompt clause for each. Unspecified warnings remain advisory."),
@@ -7403,16 +7586,24 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                      or not isinstance(item.get("supports"), str)
                      for item in prompt_evidence):
                 reasons.append("AI_ROUTE_INVALID: prompt evidence fields must be strings")
+        model_only = delivery_target == "simulation_model"
         if disposition not in ({"NEEDS_CLARIFICATION"} | _TERMINAL_SOURCE_DISPOSITIONS):
             if nature not in tnr.NATURE_ENTRY:
                 reasons.append("AI_ROUTE_INVALID: ai_nature is not a product nature")
-            if requested_evidence is not None and requested_evidence not in tnr.EVIDENCE_EXIT:
-                reasons.append("AI_ROUTE_INVALID: requested_evidence is not a product evidence class")
-            resolved_delivery = tnr.resolve_prompt_delivery_target(
-                prompt_delivery, delivery_target)
-            if not resolved_delivery.get("ok"):
-                reasons.append("AI_ROUTE_INVALID: " + str(
-                    resolved_delivery.get("reason") or "delivery target refused"))
+            if model_only:
+                if (requested_evidence != "simulation_model_behavior"
+                        or "model_request" not in semantic or lint_obligations):
+                    reasons.append("AI_ROUTE_INVALID: explicit finite model request required")
+            else:
+                if requested_evidence is not None and requested_evidence not in tnr.EVIDENCE_EXIT:
+                    reasons.append("AI_ROUTE_INVALID: requested_evidence is not a product evidence class")
+                resolved_delivery = tnr.resolve_prompt_delivery_target(
+                    prompt_delivery, delivery_target)
+                if not resolved_delivery.get("ok"):
+                    reasons.append("AI_ROUTE_INVALID: " + str(
+                        resolved_delivery.get("reason") or "delivery target refused"))
+                if "model_request" in semantic:
+                    reasons.append("AI_ROUTE_INVALID: model scope cannot supplement a hardware route")
             if (disposition == "CONFIRM"
                     and nature != task["program_proposal"].get("entry_nature")):
                 reasons.append("AI_ROUTE_INVALID: CONFIRM differs from proposal")
@@ -7481,6 +7672,40 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                     "spec_clarification": response["spec_clarification"]}, []
         if disposition == "NEEDS_CLARIFICATION":
             return None, ["AI_ROUTE_NEEDS_CLARIFICATION: AI could not select a route"]
+        if model_only:
+            # A model route has no executable hardware step or hardware
+            # receipt. Seal the same input-only coordinator admission around
+            # the existing original-source model request instead.
+            import simulation_model_delivery as model
+            if task["public_original_input"].get("status") == "PRESENT":
+                raise ValueError("model continuation presently supports original single-file text only")
+            config = _read_json_regular(run_p / ".bench_config.json")
+            # The current native sample adapters accept a single HDL text.
+            # Other response protocols need their own complete-source adapter.
+            entry_config = _entry(config["bench"])
+            if (task["io_format"] == "agentic" or entry_config.get("shape") not in {"B", "C"}
+                    or entry_config.get("scorer", "score_iverilog_tb.py") != "score_iverilog_tb.py"):
+                raise ValueError("model continuation unsupported for this response protocol")
+            image = config.get("simulation_model_image")
+            if not isinstance(image, str) or not model.IMAGE.fullmatch(image):
+                raise ValueError("model continuation requires operator-selected immutable image")
+            request = model.validate_request(prompt.read_bytes(), semantic["model_request"], image=image)
+            evidence = _verified_prompt_evidence(response.get("prompt_evidence"), prompt_text)
+            if not any(item["excerpt"] == request["scope_excerpt"] for item in evidence):
+                raise ValueError("model request needs exact source scope evidence")
+            model_admission = {"delivery_target": "simulation_model",
+                "requested_evidence": "simulation_model_behavior",
+                "source_sha256": task["prompt_sha256"],
+                "semantic_payload_sha256": task["semantic_payload_sha256"],
+                "model_request": request}
+            return {"nature": nature, "entry_nature": nature, "source":
+                "ai_confirmed" if disposition == "CONFIRM" else "ai_override",
+                "needs_ai_parse": False, "ai_route_response_sha256": hashlib.sha256(response_bytes).hexdigest(),
+                "program_proposal": task["program_proposal"], "requested_evidence": requested_evidence,
+                "delivery_target": delivery_target, "route_receipt": model_admission,
+                "semantic_payload_sha256": task["semantic_payload_sha256"],
+                "coordinator_binding": task.get("coordinator_binding"),
+                "input_contract": "original", "typed_route": True}, []
         entry = tnr.NATURE_ENTRY[nature]
         requested_evidence = requested_evidence or entry["default_evidence"]
         resolved_delivery = tnr.resolve_prompt_delivery_target(
@@ -7532,9 +7757,9 @@ def _validate_ai_route(task: dict, run_p: Path, *,
         return None, reasons + [f"AI_ROUTE_INVALID: {exc}"]
 
 
-def _backup_output_manifest(project: Path) -> list[dict]:
+def _backup_output_manifest(project: Path, *, model_root: Path | None = None) -> list[dict]:
     """Exact author deliverable set, including public include dependencies."""
-    root = Path(project) / "phase2" / "stage1" / "rtl"
+    root = model_root if model_root is not None else Path(project) / "phase2" / "stage1" / "rtl"
     if root.is_symlink():
         raise ValueError("AI_BACKUP_OUTPUT_INVALID: linked output root")
     files = []
@@ -7601,13 +7826,20 @@ def _validate_backup_completion(item: dict, run_p: Path) -> tuple[dict | None, l
         prompt_text = (project / "input" / "phase1_prompt.md").read_text()
         if _sha256_text(prompt_text) != item["prompt_sha256"]:
             raise ValueError("prompt changed before backup worker entry")
-        path = project / "phase2" / "stage1" / "ai_backup_author.json"
+        model_task = item.get("model_request")
+        model_root = ((Path(run_p) / "simulation_models" / _safe_problem_id(item["id"]) / "model")
+                      if model_task is not None else None)
+        path = (model_root.parent / "ai_backup_author.json" if model_root is not None
+                else project / "phase2" / "stage1" / "ai_backup_author.json")
         if path.is_symlink() or any(p.is_symlink() for p in path.parents):
             raise ValueError("author completion record path is linked")
         raw_record = path.read_bytes()
         record = _strict_json_loads(raw_record)
-        outputs = _backup_output_manifest(project)
-        rtl = _rtl_files(project)
+        outputs = _backup_output_manifest(project, model_root=model_root)
+        rtl = (_rtl_files(project) if model_root is None else
+               sorted([*model_root.glob("*.v"), *model_root.glob("*.sv")]))
+        if model_root is not None and (len(rtl) != 1 or len(outputs) != 1):
+            raise ValueError("model continuation requires one exact HDL source")
         if not rtl or any(not p.read_bytes().strip() for p in rtl):
             raise ValueError("author RTL output is empty or incomplete")
         expected = {"schema": "vibeic.benchmark.ai_backup_record.v1",
@@ -7665,7 +7897,9 @@ def _archive_backup_completion(item: dict, record: dict, run_p: Path) -> dict:
     import benchmark_io_adapter as bio                  # noqa: PLC0415
     for row in record["output_manifest"]:
         relative = bio._public_relative(row["relative_path"])
-        data = (project / "phase2" / "stage1" / "rtl" / relative).read_bytes()
+        source_root = (Path(run_p) / "simulation_models" / _safe_problem_id(item["id"]) / "model"
+                       if item.get("model_request") is not None else project / "phase2" / "stage1" / "rtl")
+        data = (source_root / relative).read_bytes()
         if hashlib.sha256(data).hexdigest() != row["sha256"]:
             raise ValueError("AI_BACKUP_COMPLETION_PENDING: output changed before regating")
         bio._public_write_once(root / "files" / relative, data)
@@ -7685,8 +7919,9 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
                          spec_clarification: dict | None = None,
                          prior_review_task: dict | None = None,
                          prior_result: dict | None = None,
-                         input_authority: str | None = None) -> dict:
-    """Build one prompt-bound handoff into the runner-owned RTL directory.
+                         input_authority: str | None = None,
+                         model_request: dict | None = None) -> dict:
+    """Build one prompt-bound handoff into the scope-owned source directory.
 
     `required_top` carries the module name the benchmark's SCORER will
     instantiate, when the benchmark fixes one. This is a LAYOUT fact from the
@@ -7768,6 +8003,18 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
     task["public_original_input_paths"] = [
         str(project / "input" / "public_original" / "files" / row["relative_path"])
         for row in task["public_original_input"]["files"]]
+    if model_request is not None:
+        if prior_review_task is not None or spec_clarification is not None:
+            raise ValueError("model-only authoring requires the independently admitted initial scope")
+        model_dir = run_p / "simulation_models" / _safe_problem_id(problem_id)
+        model_root = model_dir / "model"
+        _write_immutable_bytes(model_dir / "source.txt", prompt.read_bytes())
+        _write_immutable_json(model_dir / "request.json", model_request)
+        task.update({"model_request": model_request, "initial_output_manifest": _backup_output_manifest(project, model_root=model_root),
+            "write_rtl_to": str(model_root), "completion_record_path": str(model_dir / "ai_backup_author.json"),
+            "read_docs_from": None, "regate_entry_step": None,
+            "rtl_conventions": "Simulation-only HDL; preserve exact source scope and finite behavior; no hardware RTL flow.",
+            "author_mounts": [str(run_p / "author_tools"), str(project), str(model_dir)]})
     spec_clarification = spec_clarification or (_rtl_gen_waive(project) or {}).get("spec_clarification")
     if spec_clarification is not None:
         from spec_review_lint import validate_spec_clarification
@@ -8002,6 +8249,8 @@ def _prepare_general_solve_run(bench: str, dataset: Path, run_p: Path,
         "full_dataset": limit == 0,
         "diagnostic_limit": int(limit or 0),
         "tool_container": os.environ.get("VIBEIC_EDA_CONTAINER", "").strip() or None,
+        **({"simulation_model_image": os.environ["VIBEIC_SIMULATION_MODEL_IMAGE"].strip()}
+           if os.environ.get("VIBEIC_SIMULATION_MODEL_IMAGE", "").strip() else {}),
         "inherited_from": None,
         "seed_run": None,
         "reused_samples_from": None,
@@ -8233,6 +8482,27 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
             route_receipt = verdict.get("route_receipt")
             if not isinstance(route_receipt, dict):
                 raise ValueError('ROUTE_RECEIPT_MISSING' + f": route_decisions[{pid!r}].route_receipt is absent or not an object")
+            if verdict.get("delivery_target") == "simulation_model":
+                _seal_route_admission(run_p, route_task, verdict)
+                _require_route_admission(run_p, route_task, route_receipt)
+                model_request = route_receipt["model_request"]
+                # No product Program generator authors event-timed models; the
+                # existing declared AI backup author workflow owns this scope.
+                backup_task = _make_ai_backup_task(pid, proj,
+                    ["vibe-ic-simulation-model"], "route_declaration",
+                    "No native model author; author exact simulation-only source, then independent timed challenge.",
+                    bench, ds, run_p, expected_public_input=staged["public_original_input"],
+                    input_authority="original", model_request=model_request)
+                result = {"id": pid, "project": str(proj), "ok": False, "accepted": False,
+                    "candidate_ready": False, "candidate_origin": "AI_BACKUP_PENDING",
+                    "awaiting_ai": True, "awaiting_ai_backup": True, "awaiting_ai_review": False,
+                    "routing_verdict": verdict, "route_receipt": route_receipt,
+                    "public_original_input": staged["public_original_input"],
+                    "delivery_scope": "simulation_model", "hardware_qualification": "NOT_MEASURED"}
+                return _SolveWorkerOutcome(index=index, problem_id=pid,
+                    result_json=json.dumps(result), review_task_json=None,
+                    backup_task_json=json.dumps(backup_task),
+                    log_line=f"  {pid}: model-only author backup; no hardware execution")
             receipt_errors = rd.validate_route_receipt(route_receipt)
             if receipt_errors:
                 raise ValueError("ROUTE_RECEIPT_INVALID: " + ", ".join(receipt_errors))
@@ -8757,7 +9027,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
 
     refreshed_obligation_ids = [
         pid for pid, task in task_by_id.items()
-        if _refresh_program_review_obligations(task)
+        if task.get("model_request") is None and _refresh_program_review_obligations(task)
     ]
     if refreshed_obligation_ids:
         print("  refreshed deterministic review obligations for "
@@ -8790,7 +9060,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
     phase1_blocked: dict[str, str] = {}
     for result in results:
         pid = str(result.get("id"))
-        if pid in source_records:
+        if pid in source_records or result.get("delivery_scope") == "simulation_model":
             continue
         if (result.get("worker_status") == "ERROR"
                 and result.get("worker_retryable") is True):
@@ -9204,6 +9474,28 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
             backup_plans.append({"kind": "no_rtl", "item": item, "id": pid,
                                  "result": result, "reasons": [str(exc)]})
             continue
+        if item.get("model_request") is not None:
+            try:
+                route_task = route_task_by_id[pid]
+                _require_route_admission(run_p, route_task, result["route_receipt"])
+                model_root = run_p / "simulation_models" / _safe_problem_id(pid) / "model"
+                model_source = next(model_root.glob("*.v"), None) or next(model_root.glob("*.sv"))
+                task = _make_ai_review_task(pid, proj,
+                    {"id": pid, "ok": True, "completion": model_source.read_text()},
+                    result["routing_verdict"], 0, run_p, "AI_BACKUP",
+                    expected_public_input=item["public_original_input"], model_source=model_source,
+                    model_route_task=route_task)
+                task["backup_provenance"] = {**provenance, "model_sha256": task["rtl_sha256"]}
+                task_by_id[pid] = task
+                result.update({"candidate_ready": True, "candidate_origin": "AI_BACKUP",
+                    "awaiting_ai_backup": False, "awaiting_ai_review": True, "awaiting_ai": True,
+                    "review_task": task["review_path"]})
+                refreshed.add(pid)
+                print(f"  {pid}: exact model candidate frozen for independent review")
+            except (OSError, ValueError, KeyError, StopIteration) as exc:
+                backup_plans.append({"kind": "no_rtl", "item": item, "id": pid,
+                                     "result": result, "reasons": [str(exc)]})
+            continue
         reentry_state = _route_reentry_state(pid, result, allow_d1_only=False)
         if reentry_state.get("status") != "ACTIVE":
             backup_plans.append({
@@ -9343,6 +9635,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
     # only the independent project runner calls fan out.
     repair_plans: list[dict] = []
     for pid, task in list(task_by_id.items()):
+        if task.get("model_request") is not None:
+            continue
         if pid in refreshed:
             repair_plans.append({"kind": "noop", "id": pid})
             continue
@@ -9786,6 +10080,31 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         task = task_by_id.get(pid)
         if task is None:
             result["accepted"] = False
+            continue
+        if task.get("model_request") is not None:
+            if _gate_publication_reasons(task, result):
+                verdict = {"status": "REJECTED", "reasons": _gate_publication_reasons(task, result)}
+            else:
+                verdict = _validate_ai_review(task)
+            review_outcomes.append({"id": pid, **verdict})
+            if verdict["status"] == "ACCEPTED":
+                payload = _read_json_regular(Path(task["candidate_snapshot"]["response_payload_path"]))
+                _atomic_write_json(Path(task["response_path"]), payload)
+                accepted_ids.append(pid)
+                result.update({"ok": True, "candidate_ready": True, "accepted": True,
+                    "awaiting_ai": False, "awaiting_ai_backup": False, "awaiting_ai_review": False,
+                    "ai_repair_required": False, "reviewer_model": verdict["reviewer_model"],
+                    "model_behavior_result": verdict["native_result"],
+                    "hardware_qualification": "NOT_MEASURED"})
+            else:
+                result.update({"accepted": False, "awaiting_ai": True, "awaiting_ai_review": True})
+                Path(task["response_path"]).unlink(missing_ok=True)
+                if verdict["status"] == "REPAIR_REQUIRED":
+                    repairs.append({"id": pid, "project": task["project"],
+                        "status": "MODEL_BEHAVIOR_FAIL", "reasons": verdict["reasons"],
+                        "native_result": verdict.get("native_result"),
+                        "required_next": "Correct the isolated model and obtain fresh independent timed review; do not enter hardware flow."})
+                    result["ai_repair_required"] = True
             continue
         invocation_reason = _runner_reentry_reason(task, result)
         if result.get("worker_status") == "ERROR" or invocation_reason:

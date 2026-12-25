@@ -117,9 +117,11 @@ def test_neutral_own_image_and_integrity(tmp_path):
 def test_benchmark_host_wiring_stops_before_scoring_or_hardware():
     command=(PROGRAMS.parent/"commands/vibe-ic-benchmark.md").read_text()
     assert "/vibe-ic-simulation-model" in command
-    assert "--benchmark-source EXACT_STAGED_PROMPT" in command
-    assert "leave canonical scoring blocked" in command
-    assert "Ambiguous or mixed hardware obligations stay" in command
+    assert "simulation_model_behavior" in command
+    assert "existing AI backup author" in command
+    assert "mixed/ambiguous task" in command
+    assert "No Flow109 step" in command
+    assert "NOT_MEASURED" in command
     import task_nature_route as route
     source="Generate synthesizable Verilog for a combinational AND gate."
     accepted=route.route_decision_receipt(source,nature="spec_generation",
