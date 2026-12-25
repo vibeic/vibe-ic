@@ -4567,11 +4567,13 @@ def _validate_model_review(task: dict, review: dict, reasons: list[str]) -> dict
                     "native_result": str(result), "hardware_qualification": "NOT_MEASURED"}
         if len(observed) != 1:
             raise ValueError("current native invocation returned no result")
-        receipt_bytes, invocation_id = observed[0]
+        consumed_request, consumed_review, receipt_bytes, receipt = observed[0]
+        if (consumed_request, consumed_review)!=(request_raw,review_bytes):
+            raise ValueError("native consumed different request or reviewer response bytes")
         verified = integrity.benchmark_completion(proof, result, source_path=Path(task["prompt_path"]),
-            image=request["image"], expected_request=request_raw,
-            expected_review=review_bytes, expected_receipt=receipt_bytes,
-            expected_invocation=invocation_id)
+            image=request["image"], expected_request=receipt["request_sha256"],
+            expected_review=receipt["review_sha256"], expected_receipt=receipt_bytes,
+            expected_invocation=receipt["invocation_id"])
         if (verified["completion"].encode() != data
                 or Path(task["review_path"]).read_bytes() != raw_review):
             raise ValueError("current model review or transport changed after native verification")

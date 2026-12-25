@@ -17,21 +17,17 @@ def verify(task, result, *, image, expected_request, expected_review,
     request,review,files,source,raw,review_raw,payload=native.admit(task,image=image)
     receipt_raw=native.read_file(result/"model-behavior-receipt.json")
     receipt=native.load_json(receipt_raw)
-    # In-process callers already hold the exact authored request, review,
-    # and returned native receipt bytes. Compare those directly rather than
-    # computing another set of checksums from the same material.
-    if all(isinstance(value,bytes) for value in
-           (expected_request,expected_review,expected_receipt)):
-        if (raw,review_raw,receipt_raw)!=(expected_request,expected_review,expected_receipt):
-            raise ValueError("live request, review or native result bytes differ")
-        expected_request=receipt["request_sha256"]
-        expected_review=receipt["review_sha256"]
-        expected_receipt=None
-    else:
-        if native.digest(raw)!=expected_request or native.digest(review_raw)!=expected_review:
-            raise ValueError("host-observed request or actual reviewer response differs")
-        if native.digest(receipt_raw)!=expected_receipt:
+    if native.digest(raw)!=expected_request or native.digest(review_raw)!=expected_review:
+        raise ValueError("host-observed request or actual reviewer response differs")
+    # An in-process observer already holds the exact receipt bytes returned
+    # by the current native invocation. Its consumed request/review hashes
+    # remain independently checked above; do not derive them from this file.
+    if isinstance(expected_receipt,bytes):
+        if receipt_raw!=expected_receipt:
             raise ValueError("host-observed current native result differs")
+        expected_receipt=None
+    elif native.digest(receipt_raw)!=expected_receipt:
+        raise ValueError("host-observed current native result differs")
     expected={
         "schema":native.SCHEMA,"scope":"simulation_model_behavior",
         "status":"DIAGNOSTIC_PASS","product_acceptance":"NOT_QUALIFIED",

@@ -288,7 +288,7 @@ def run(task, result, *, image, cpus=None, memory=None, observe=None):
     receipt_bytes = (json.dumps(receipt,indent=2)+"\n").encode()
     write(result/"model-behavior-receipt.json",receipt_bytes)
     if observe is not None:
-        observe(receipt_bytes, receipt["invocation_id"])
+        observe(raw, review_raw, receipt_bytes, receipt)
     return 0 if accepted else 1
 
 def main(argv=None):
