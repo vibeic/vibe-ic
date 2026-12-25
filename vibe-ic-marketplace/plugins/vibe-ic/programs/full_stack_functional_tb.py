@@ -412,7 +412,10 @@ def drive_inout_inputs(text: str, top: str, top_text: str,
     pads = {port.name: port.width for port in ports
             if port.direction == "inout" and port.name in inputs}
     instance = dut_instance_name(text, top)
-    return bridge_bench_inputs(text, top, instance, pads, top_text)[0] if pads and instance else text
+    try:
+        return bridge_bench_inputs(text, top, instance, pads, top_text)[0] if pads and instance else text
+    except ValueError:  # an instance or a width it cannot read: the simulator judges the bench as authored
+        return text
 
 
 # ---------------------------------------------------------------------------
