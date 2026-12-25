@@ -819,7 +819,7 @@ class NativeChain:
                 from flow_chip_seal_geometry import outside_frame
 
                 # The step's own configuration names the PDK's ring script.
-                if frame := outside_frame(self.project, step.config.to_raw_dict(), destination / "footprint"):
+                if frame := outside_frame(self.project, step.config.to_raw_dict()):
                     step = ObservedStep(step.config.copy(DIE_AREA=frame), self.state)
             metric_name = getattr(step, "metric_name", None)
             if (metric_name and any((not item["ran"] or item.get("exit_code"))
