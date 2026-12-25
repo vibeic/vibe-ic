@@ -2520,6 +2520,27 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                         "Nested/generated processes and unsupported preprocessing are "
                         "NOT_MEASURED. Keep the independent functional challenge, full "
                         "semantic judgment, and immutable proof replay unchanged."),
+                    "_source_assignment_observation_alternative": (
+                        "Only where the original publicly mandates literal ordered HDL assignment "
+                        "forms (not generic behavior examples), the same prompt_structural_contract "
+                        "supports abstraction='HDL_SOURCE_CST', scope='top_module_source_processes', "
+                        "expectations uses exact_ordered_assignment_quotes: an ordered list of "
+                        "records, each using the same exact quote text and quote digest fields "
+                        "as requirement_source below (without its source path or source digest). "
+                        "Every fragment must be unique in the original and in the bound requirement "
+                        "quote, in its explicitly prescribed order. If the public source explicitly "
+                        "prescribes literal HDL event syntax, include exact_event_control_quote "
+                        "as one separately bound record of the same two-field quote form in "
+                        "the same expectations; "
+                        "otherwise timing observation is source syntax only, functional proof owns timing. "
+                        "The native Slang parser parses "
+                        "the literal public fragments in a bounded synthetic procedure and compares "
+                        "direct ordered assignment CSTs in one top-level clocked candidate procedure. "
+                        "Nested/conditional/generated/ambiguous scope is NOT_MEASURED; never declare "
+                        "the option based on a behavioral example, inferred syntax, or functional "
+                        "equivalence. The synthetic reference clock supplies no source timing "
+                        "authority. Independent executable functional confirmation, semantic "
+                        "judgment and immutable proof replay remain required."),
                     "requirement_source": {
                         "path": "input/phase1_prompt.md",
                         "sha256": prompt_sha,

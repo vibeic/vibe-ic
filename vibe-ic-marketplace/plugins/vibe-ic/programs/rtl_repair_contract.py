@@ -1167,6 +1167,327 @@ def _native_source_process_counts(document: Any, top: str) -> Dict[str, int]:
     return counts
 
 
+# This is a source-form observation, not a new semantic authority. The
+# independent reviewer must bind mandatory, explicitly ordered HDL fragments
+# in the original public requirement. Slang parses both sides; no handwritten
+# HDL grammar or behavioral equivalence is substituted for its CST.
+_ASSIGNMENT_REFERENCE_TOP = "__vibeic_assignment_reference"
+_ASSIGNMENT_KINDS = {"AssignmentExpression", "NonblockingAssignmentExpression"}
+
+
+def _assignment_reference_source(expectations, requirement_text, requirement_quote):
+    """Generate a bounded parse-only wrapper from exact ordered public fragments."""
+    fragments = expectations.get("exact_ordered_assignment_quotes")
+    if (set(expectations) not in ({"exact_ordered_assignment_quotes"},
+                                 {"exact_ordered_assignment_quotes","exact_event_control_quote"})
+            or not isinstance(fragments, list) or not 1 <= len(fragments) <= 16):
+        raise ValueError("explicit source assignment expectations require ordered exact quotes")
+    statements = []
+    last_end = -1
+    for fragment in fragments:
+        if not isinstance(fragment, Mapping) or set(fragment) != {"quote", "quote_sha256"}:
+            raise ValueError("assignment fragment lacks exact source quote")
+        text = fragment["quote"]
+        if (not isinstance(text, str) or not text or len(text) > 512
+                or text != text.strip() or any(v in text for v in (";", "\n", "\r", "`", "\\", "//", "/*", "*/", '"'))
+                or sha256_text(text) != fragment["quote_sha256"]
+                or requirement_text.count(text) != 1
+                or requirement_quote.count(text) != 1):
+            raise ValueError("assignment fragment is unbound, ambiguous, or outside bounded source syntax")
+        position = requirement_quote.index(text)
+        start = requirement_text.index(text)
+        end = start + len(text)
+        # Require an explicitly delimited complete HDL statement fragment,
+        # never a substring of another expression or adjacent identifier.
+        before = requirement_text[:start].rstrip(" \t")
+        after = requirement_text[end:].lstrip(" \t")
+        paired = bool(before and after and before[-1] in ('`', '"')
+                      and after[0] == before[-1])
+        left_ok = paired or not before or before[-1] in ":;\n\r"
+        right_ok = paired or not after or after[0] == ";"
+        if not left_ok or not right_ok or position < last_end:
+            raise ValueError("public assignment fragment is partial, overlapping or not explicitly delimited")
+        last_end = position + len(text)
+        statements.append(text + ";")
+    event = "@(posedge __vibeic_parse_clock)"
+    if "exact_event_control_quote" in expectations:
+        binding=expectations["exact_event_control_quote"]
+        if not isinstance(binding,Mapping) or set(binding)!={"quote","quote_sha256"}:
+            raise ValueError("exact event control quote is unbound")
+        event=binding["quote"]
+        if (not isinstance(event,str) or len(event)>256 or event!=event.strip()
+                or not event.startswith("@") or not event.endswith(")")
+                or any(v in event for v in (";", "\n", "\r", "`", "\\", "//", "/*", "*/", '"'))
+                or sha256_text(event)!=binding["quote_sha256"]
+                or requirement_text.count(event)!=1 or requirement_quote.count(event)!=1):
+            raise ValueError("exact public event control quote is ambiguous or unsupported")
+        start=requirement_text.index(event)
+        if any(start < requirement_text.index(f["quote"])+len(f["quote"])
+               and start+len(event) > requirement_text.index(f["quote"]) for f in fragments):
+            raise ValueError("event quote overlaps assignment fragment")
+        before=requirement_text[:start].rstrip(" \t")
+        after=requirement_text[start+len(event):].lstrip(" \t")
+        paired=bool(before and after and before[-1] in ('`', '"') and after[0]==before[-1])
+        if not paired and (before and before[-1] not in ":;\n\r"
+                           or after and after[0] not in ";"):
+            raise ValueError("public event control fragment is partial or not explicitly delimited")
+    return ("module " + _ASSIGNMENT_REFERENCE_TOP + ";\n"
+            "always " + event + " begin\n"
+            + "\n".join(statements) + "\nend\nendmodule\n")
+
+
+def _assignment_cst_normalise(value):
+    """Retain native kinds, typed leaf text, and operand/list order; ignore trivia."""
+    if isinstance(value, list):
+        return [_assignment_cst_normalise(v) for v in value]
+    if not isinstance(value, Mapping):
+        return value
+    if value.get("kind") == "ParenthesizedExpression":
+        return _assignment_cst_normalise(value["expression"])
+    return {k: _assignment_cst_normalise(v) for k, v in value.items()
+            if k != "trivia"}
+
+
+def _assignment_lhs_root(value):
+    # Single named register or a native identifier selection with literal bit
+    # index. Other lvalues are outside this first, direct-source observation.
+    if not isinstance(value, Mapping) or value.get("kind") not in ("IdentifierName", "IdentifierSelectName"):
+        raise ValueError("unsupported assignment LHS source scope")
+    name = value["identifier"]["text"]
+    if not _IDENT.fullmatch(name):
+        raise ValueError("unsupported assignment identifier")
+    if value["kind"] == "IdentifierSelectName":
+        selections = value.get("selectors")
+        if not isinstance(selections, list) or len(selections) != 1:
+            raise ValueError("source assignment only supports a single literal bit selection")
+        select = selections[0]
+        index = select.get("selector", {}).get("expr", {})
+        if (select.get("kind") != "ElementSelect"
+                or select.get("selector", {}).get("kind") != "BitSelect"
+                or index.get("kind") != "IntegerLiteralExpression"):
+            raise ValueError("source assignment LHS needs native literal bit selection")
+    return name
+
+
+def _assignment_nodes(value):
+    if isinstance(value, Mapping):
+        yield value
+        for k, v in value.items():
+            if k != "trivia":
+                yield from _assignment_nodes(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _assignment_nodes(v)
+
+
+# Bounded native syntax kinds only. Unknown declarations/expressions are
+# outside this measurement; never use their absence to infer no side effect.
+_PURE_BINARY_KINDS = {
+    "BinaryXorExpression": "^",
+    "LogicalShiftRightExpression": ">>",
+    "BinaryLogicalShiftRightExpression": ">>",
+}
+_SIMPLE_DECL_TYPES = {"ImplicitType", "LogicType", "RegType", "BitType",
+                      "IntType", "IntegerType"}
+
+
+def _native_literal(value):
+    return isinstance(value, Mapping) and value.get("kind") in (
+        "IntegerLiteralExpression", "IntegerVectorExpression")
+
+
+def _pure_assignment_rhs(value):
+    """Allow only bounded native expression nodes, never an unknown effect."""
+    if not isinstance(value, Mapping):
+        raise ValueError("unknown assignment RHS")
+    kind = value.get("kind")
+    plain = _assignment_cst_normalise(value)
+    if kind == "ParenthesizedExpression":
+        return _pure_assignment_rhs(value["expression"])
+    if kind == "IdentifierName":
+        if set(plain) != {"kind", "identifier"} or not _IDENT.fullmatch(value["identifier"]["text"]):
+            raise ValueError("unsupported reference RHS")
+    elif kind == "IdentifierSelectName":
+        if not _IDENT.fullmatch(value["identifier"]["text"]):
+            raise ValueError("unsupported select RHS")
+        sels = value.get("selectors")
+        if not isinstance(sels,list) or len(sels)!=1 or sels[0].get("kind")!="ElementSelect":
+            raise ValueError("unsupported RHS selection")
+        x=sels[0]["selector"]
+        if x.get("kind")=="BitSelect":
+            if not _native_literal(x.get("expr")):
+                raise ValueError("nonliteral bit selection unsupported")
+        elif x.get("kind")=="SimpleRangeSelect":
+            if not _native_literal(x.get("left")) or not _native_literal(x.get("right")):
+                raise ValueError("nonliteral range unsupported")
+        else:
+            raise ValueError("unknown RHS selection")
+    elif _native_literal(value):
+        pass
+    elif kind in _PURE_BINARY_KINDS:
+        if set(plain)!={"kind","left","operatorToken","right"} or value["operatorToken"]["text"]!=_PURE_BINARY_KINDS[kind]:
+            raise ValueError("unknown or compound native operator")
+        _pure_assignment_rhs(value["left"]);_pure_assignment_rhs(value["right"])
+    elif kind=="ConcatenationExpression":
+        seq=value.get("expressions")
+        if not isinstance(seq,list) or not seq or len(seq)%2!=1:
+            raise ValueError("unsupported concat RHS")
+        for i,node in enumerate(seq):
+            if i%2:
+                if node.get("kind")!="Comma":raise ValueError("unsupported concat separator")
+            else:_pure_assignment_rhs(node)
+    else:
+        raise ValueError("unknown or side-effecting native RHS: "+str(kind))
+
+
+def _ordinary_declaration_type(value):
+    if (not isinstance(value,Mapping) or value.get("kind") not in _SIMPLE_DECL_TYPES
+            or set(_assignment_cst_normalise(value))-{"kind","keyword","signing","dimensions"}):
+        raise ValueError("unsupported declaration type/qualifiers")
+    for dim in value.get("dimensions",[]):
+        sel=dim.get("specifier",{}).get("selector",{})
+        if (dim.get("kind")!="VariableDimension" or sel.get("kind")!="SimpleRangeSelect"
+                or not _native_literal(sel.get("left")) or not _native_literal(sel.get("right"))):
+            raise ValueError("nonliteral or unknown declaration dimension")
+
+
+def _ordinary_declarator(value):
+    if (value.get("kind")!="Declarator" or set(_assignment_cst_normalise(value))!={"kind","name"}
+            or not _IDENT.fullmatch(value["name"]["text"])):
+        raise ValueError("initializer, alias, unpacked dimension, or nonordinary declaration")
+
+
+def _ordinary_module_header(header, *, reference=False):
+    if set(_assignment_cst_normalise(header))-{"kind","moduleKeyword","name","ports","semi"}:
+        raise ValueError("unsupported module header authority")
+    ports=header.get("ports")
+    if reference and ports is None:
+        return
+    if not isinstance(ports,Mapping) or ports.get("kind")!="AnsiPortList":
+        raise ValueError("only ordinary ANSI ports are supported")
+    direction=None
+    for port in ports.get("ports",[]):
+        if port.get("kind")=="Comma":continue
+        if port.get("kind")!="ImplicitAnsiPort" or set(_assignment_cst_normalise(port))!={"kind","header","declarator"}:
+            raise ValueError("unknown port/alias/interface authority")
+        hdr=port["header"]
+        if hdr.get("kind") not in ("VariablePortHeader","NetPortHeader"):
+            raise ValueError("nonordinary port header")
+        if set(_assignment_cst_normalise(hdr))-{"kind","direction","dataType","netType"}:
+            raise ValueError("unsupported port qualifiers")
+        if "direction" in hdr:direction=hdr["direction"].get("kind")
+        if direction not in ("InputKeyword","OutputKeyword"):
+            raise ValueError("ref/inout/unknown port direction")
+        if "netType" in hdr and hdr["netType"].get("kind")!="WireKeyword":
+            raise ValueError("nonordinary net port")
+        _ordinary_declaration_type(hdr["dataType"]);_ordinary_declarator(port["declarator"])
+
+
+def _ordinary_module_member(member):
+    if member.get("kind") not in ("DataDeclaration","NetDeclaration"):
+        raise ValueError("additional module member/driver or unknown authority")
+    allowed={"kind","type","declarators","semi","netType"}
+    if set(_assignment_cst_normalise(member))-allowed:
+        raise ValueError("nonordinary declaration qualifiers")
+    if "netType" in member and member["netType"].get("kind")!="WireKeyword":
+        raise ValueError("unsupported net declaration")
+    _ordinary_declaration_type(member["type"])
+    ds=member.get("declarators")
+    if not isinstance(ds,list) or not ds:
+        raise ValueError("unknown declaration list")
+    for decl in ds:
+        if decl.get("kind")!="Comma":_ordinary_declarator(decl)
+
+
+def _direct_source_assignments(document, top, *, reference=False, roots=None):
+    """One direct edge-triggered top procedure; nested/override scope is unmeasured."""
+    # Reuse the existing native single-tree, unique top and directive checks.
+    _native_source_process_counts(document, top)
+    root = document["syntaxTrees"][0]["root"]
+    module = next(m for m in root["members"] if m.get("kind") == "ModuleDeclaration"
+                  and m["header"]["name"]["text"] == top)
+    if len(root["members"]) != 1 or (reference and len(module["members"]) != 1):
+        raise ValueError("one direct module scope is required; other modules or global authorities unsupported")
+    def reject_attributes(value):
+        if isinstance(value, Mapping):
+            if ("attribute" in str(value.get("kind", "")).lower()
+                    or any("attribute" in key.lower() for key in value)):
+                raise ValueError("native source attributes are unsupported")
+            for child in value.values(): reject_attributes(child)
+        elif isinstance(value, list):
+            for child in value: reject_attributes(child)
+    reject_attributes(module)
+    _ordinary_module_header(module["header"], reference=reference)
+    observations = []
+    initial_roots = set()
+    for member in module["members"]:
+        kind = member.get("kind")
+        if kind == "InitialBlock" and not reference:
+            # Permit only simple literal startup assignments, not a timed,
+            # conditional or repeating initial override of the clocked process.
+            body = member.get("statement", {})
+            items = body.get("items") if body.get("kind") == "SequentialBlockStatement" else [body]
+            if not isinstance(items, list):
+                raise ValueError("unsupported initialization scope")
+            for item in items:
+                expr = item.get("expr", {}) if item.get("kind") == "ExpressionStatement" else {}
+                if (expr.get("kind") not in _ASSIGNMENT_KINDS
+                        or expr.get("right", {}).get("kind") not in (
+                            "IntegerLiteralExpression", "IntegerVectorExpression")):
+                    raise ValueError("only direct literal startup initialization is supported")
+                lhs = _assignment_lhs_root(expr["left"])
+                if (set(_assignment_cst_normalise(expr)) != {"kind","left","operatorToken","right"}
+                        or expr["operatorToken"]["text"] != ("<=" if expr["kind"]=="NonblockingAssignmentExpression" else "=")):
+                    raise ValueError("compound/unknown startup assignment")
+                if lhs in initial_roots:
+                    raise ValueError("multiple initial assignments to one register are unsupported")
+                initial_roots.add(lhs)
+            continue
+        if kind not in ("AlwaysBlock", "AlwaysFFBlock"):
+            _ordinary_module_member(member)
+            continue
+        direct = member.get("statement", {})
+        if direct.get("kind") != "TimingControlStatement":
+            raise ValueError("source assignment observation requires direct clocked procedure")
+        timing = direct.get("timingControl", {})
+        if (timing.get("kind") != "EventControlWithExpression"
+                or timing.get("expr", {}).get("kind") != "ParenthesizedEventExpression"
+                or timing["expr"].get("expr", {}).get("kind") != "SignalEventExpression"
+                or set(timing["expr"]["expr"]) != {"kind", "edge", "expr"}
+                or timing["expr"]["expr"].get("expr", {}).get("kind") != "IdentifierName"
+                or timing["expr"]["expr"].get("edge", {}).get("kind") not in ("PosEdgeKeyword", "NegEdgeKeyword")):
+            raise ValueError("source assignment observation needs one explicit edge event")
+        body = direct.get("statement", {})
+        items = body.get("items") if body.get("kind") == "SequentialBlockStatement" else [body]
+        if not isinstance(items, list):
+            raise ValueError("unsupported procedure body")
+        seq = []
+        relevant_indices = []
+        for item_index,item in enumerate(items):
+            expr = item.get("expr", {}) if item.get("kind") == "ExpressionStatement" else {}
+            if expr.get("kind") not in _ASSIGNMENT_KINDS:
+                raise ValueError("nested, conditional, or non-assignment direct scope is unsupported")
+            _pure_assignment_rhs(expr["right"])
+            if set(_assignment_cst_normalise(expr)) != {"kind","left","operatorToken","right"}:
+                raise ValueError("unknown assignment form")
+            expected_operator = "<=" if expr["kind"]=="NonblockingAssignmentExpression" else "="
+            if expr["operatorToken"]["text"] != expected_operator:
+                raise ValueError("compound/unknown assignment operator")
+            lhs = _assignment_lhs_root(expr["left"])
+            if roots is not None and lhs not in roots and expr["kind"]!="NonblockingAssignmentExpression":
+                raise ValueError("unrelated blocking assignment may alter required sequence operands")
+            if roots is None or lhs in roots:
+                seq.append(_assignment_cst_normalise(expr))
+                relevant_indices.append(item_index)
+        if seq and relevant_indices != list(range(relevant_indices[0],relevant_indices[0]+len(relevant_indices))):
+            raise ValueError("required ordered source assignments are not contiguous")
+        if seq:
+            observations.append({"timing": _assignment_cst_normalise(timing), "assignments": seq})
+    if len(observations) != 1:
+        raise ValueError("source assignment roots do not identify one direct top-level procedure")
+    return observations[0]
+
+
 def run_structural_contract(
     candidate_path: Path,
     declaration: Any,
@@ -1337,7 +1658,13 @@ def run_structural_contract(
                        or expectations["ports_from_prompt_header"] is not True):
         return finish("REFUSED", "STRUCTURAL_EXPECTATION_AMBIGUOUS",
                       "port expectations must derive exclusively from the bound original header")
-    if process_scope:
+    assignment_source = None
+    if process_scope and "exact_ordered_assignment_quotes" in expectations:
+        try:
+            assignment_source = _assignment_reference_source(expectations, requirement_text, quote)
+        except (ValueError, KeyError, TypeError) as exc:
+            return finish("NOT_MEASURED", "STRUCTURAL_EXPECTATION_AMBIGUOUS", str(exc))
+    if process_scope and assignment_source is None:
         process_counts = expectations.get("exact_process_counts")
         if (set(expectations) != {"exact_process_counts"}
                 or not isinstance(process_counts, Mapping) or not process_counts
@@ -1448,8 +1775,63 @@ def run_structural_contract(
         try:
             if process_scope:
                 native_json = (output / "source_cst.json").read_text()
-                observed = _native_source_process_counts(json.loads(native_json), top)
                 report["execution"]["source_cst_json_sha256"] = sha256_text(native_json)
+                if assignment_source is not None:
+                    prompt_frozen = root / "prompt_assignments.sv"
+                    prompt_out = root / "prompt_assignment_out"
+                    prompt_out.mkdir()
+                    prompt_frozen.write_text(assignment_source)
+                    prompt_command = [
+                        (f"{prompt_frozen}:/work/candidate.sv:ro" if arg == f"{frozen}:/work/candidate.sv:ro"
+                         else f"{prompt_out}:/out:rw" if arg == f"{output}:/out:rw" else arg)
+                        for arg in command]
+                    try:
+                        prompt_completed = _pr.run(prompt_command, capture_output=True, text=True,
+                                                   hard_ceiling_s=float(max(timeout, 1)))
+                    except (subprocess.TimeoutExpired, _pr.Stalled) as exc:
+                        report["execution"]["prompt_assignment_parse"] = {
+                            "command": prompt_command, "returncode": 124,
+                            "stdout": exc.stdout or "", "stderr": exc.stderr or "",
+                            "source_sha256": sha256_text(assignment_source)}
+                        return finish("NOT_MEASURED", "STRUCTURAL_PROOF_TIMEOUT",
+                                      "native public assignment parser timed out")
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        return finish("NOT_MEASURED", "STRUCTURAL_TOOL_UNAVAILABLE", str(exc))
+                    report["execution"]["prompt_assignment_parse"] = {
+                        "command": prompt_command, "returncode": prompt_completed.returncode,
+                        "stdout": prompt_completed.stdout, "stderr": prompt_completed.stderr,
+                        "source_sha256": sha256_text(assignment_source)}
+                    if prompt_completed.returncode != 0:
+                        return finish("NOT_MEASURED", "STRUCTURAL_PROOF_EXECUTION_UNMEASURED",
+                                      "native parser could not parse explicit public assignment fragments")
+                    if prompt_frozen.read_text() != assignment_source or frozen.read_text(errors="replace") != candidate_source:
+                        return finish("REFUSED", "STRUCTURAL_CANDIDATE_CHANGED_DURING_EXECUTION",
+                                      "frozen structural inputs changed during native proof")
+                    prompt_json = (prompt_out / "source_cst.json").read_text()
+                    report["execution"]["prompt_assignment_parse"]["source_cst_json_sha256"] = sha256_text(prompt_json)
+                    expected = _direct_source_assignments(json.loads(prompt_json), _ASSIGNMENT_REFERENCE_TOP, reference=True)
+                    if len(expected["assignments"]) != len(expectations["exact_ordered_assignment_quotes"]):
+                        return finish("NOT_MEASURED", "STRUCTURAL_EXPECTATION_AMBIGUOUS",
+                                      "public fragments did not parse as one direct assignment each")
+                    roots = {_assignment_lhs_root(expr["left"]) for expr in expected["assignments"]}
+                    observed = _direct_source_assignments(json.loads(native_json), top, roots=roots)
+                    report["observation"] = {"top": top, **observed}
+                    report["expected_observation"] = {"assignments": expected["assignments"]}
+                    if "exact_event_control_quote" in expectations:
+                        report["expected_observation"]["timing"] = expected["timing"]
+                        report["observation"]["timing_scope"] = "explicit_public_event_control"
+                        if observed["timing"] != expected["timing"]:
+                            return finish("FAIL", "STRUCTURAL_CONTRACT_VIOLATION",
+                                          "native event control differs from the exact public event control")
+                    else:
+                        # Synthetic reference clock is parser scaffolding; the
+                        # independent executable challenge owns source timing.
+                        report["observation"]["timing_scope"] = "source_syntax_only"
+                    if observed["assignments"] != expected["assignments"]:
+                        return finish("FAIL", "STRUCTURAL_CONTRACT_VIOLATION",
+                                      "native direct ordered source assignments differ from the exact public fragments")
+                    return report
+                observed = _native_source_process_counts(json.loads(native_json), top)
                 report["observation"] = {"top": top, "source_process_counts": observed}
                 for kind, expected in process_counts.items():
                     if observed[kind] != expected:
