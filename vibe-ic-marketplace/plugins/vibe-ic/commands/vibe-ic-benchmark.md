@@ -68,7 +68,7 @@ Shape D: agentic_jsonl_to_shape_d.extract_dataset / extract_row
 benchmark_io_adapter.stage (visible prompt/context only; B/C/D)
   -> task_nature_route Program proposal
   -> needs_ai_routing.jsonl
-  -> named AI CONFIRM / OVERRIDE / NEEDS_CLARIFICATION / SOURCE_CONTRADICTION (full native B/C only)
+  -> named AI CONFIRM / OVERRIDE / NEEDS_CLARIFICATION / SOURCE_CONTRADICTION / SOURCE_UNDERDETERMINATION (full native B/C only)
   -> --resume validates the complete route population
   -> normal runner entry/evidence exit
   -> Program candidate or declared AI backup
@@ -102,16 +102,20 @@ For a full native B/C run, a genuine independent source-only reviewer may
 instead return `SOURCE_CONTRADICTION` in the existing route response, with
 the existing two-reading `spec_clarification` and rationale explaining why
 mandatory source requirements conflict and no recognized convention resolves
-them. The coordinator observes the independent reviewer; the ordinary named
-actor field is cooperative attribution, not a new identity credential. Ordinary
-ambiguity stays pending. This disposition applies before any candidate work,
+them. Alternatively, `SOURCE_UNDERDETERMINATION` describes two materially
+different, individually source-compatible observable readings and the missing
+selection: neither another source clause nor a recognized industry convention
+chooses between them. This is not contradiction. It requires an affirmative
+independent finding of objectively irresolvable source underdetermination, not
+ordinary reviewer uncertainty. The coordinator observes the independent reviewer; the ordinary named
+actor field is cooperative attribution, not a new identity credential. Ordinary ambiguity or pending clarification stays pending. This disposition applies before any candidate work,
 does not accept a design, and never emits RTL. Accepted candidates still use the
 normal Program gates and independent review. The unchanged scorer records
 missing submissions as FAIL with the full original denominator. The coordinator
 keeps the original dataset and any standard `problems.list` immutable outside
 the workers (read-only mount at execution/scoring); check the scorer's actual
 full denominator and no-sample rows before reporting. Do not rewrite these input
-paths or count an interrupted ordinary case as a source contradiction.
+paths or count an interrupted ordinary case as a terminal source failure.
 For Shape B, the existing native scorer can resolve a missing leaf filename
 through its module-name alias. If that resolver finds any sample for a
 terminal-source case, scoring is refused rather than crediting another

@@ -5091,14 +5091,17 @@ def _four_phase_rollup(fpa, results: list[dict]) -> dict:
     return out
 
 
+_TERMINAL_SOURCE_DISPOSITIONS = {"SOURCE_CONTRADICTION", "SOURCE_UNDERDETERMINATION"}
+
+
 def _source_terminal_row(pid: str, decision: dict) -> dict:
     return {"id": pid, "worker_status": "TERMINAL_SOURCE_FAIL", "accepted": False,
             "ok": False, "candidate_ready": False, "candidate_origin": "NONE",
             "awaiting_ai": False, "awaiting_ai_review": False,
             "awaiting_ai_backup": False, "awaiting_spec_clarification": False,
-            "ai_repair_required": False, "completeness": "SOURCE_CONTRADICTION",
+            "ai_repair_required": False, "completeness": decision["disposition"],
             "routing_verdict": decision,
-            "program_first_ai_review": {"status": "SOURCE_CONTRADICTION"},
+            "program_first_ai_review": {"status": decision["disposition"]},
             "phases": {}}
 
 
@@ -5113,7 +5116,7 @@ def _source_terminal_population(run_p: Path, solve: dict) -> dict:
     dataset = Path(solve["dataset"]).resolve()
     config = _read_json_regular(run_p / ".bench_config.json")
     if config.get("full_dataset") is not True or config.get("diagnostic_limit") != 0:
-        raise ValueError("source contradiction scoring requires full dataset")
+        raise ValueError("terminal source failure scoring requires full dataset")
     tasks = _read_jsonl(run_p / _ROUTE_WORKLIST)
     fmt = _dispatch_format(bench, run_p)
     _validate_route_input_anchor(bench, fmt, dataset, run_p, tasks)
@@ -5124,17 +5127,17 @@ def _source_terminal_population(run_p: Path, solve: dict) -> dict:
     if (len(set(ids)) != len(ids)
             or set(ids) != {str(r["id"]) for r in rows}
             or len(ids) != len(rows) or solve.get("total") != len(rows)):
-        raise ValueError("source contradiction result population differs from issued dataset")
+        raise ValueError("terminal source failure result population differs from issued dataset")
     records = {}
     for task in tasks:
         pid = str(task["id"])
         if pid not in terminal:
             continue
         decision, reasons = _validate_ai_route(task, run_p, benchmark=bench, dataset=dataset)
-        if (not decision or decision.get("disposition") != "SOURCE_CONTRADICTION"
+        if (not decision or decision.get("disposition") not in _TERMINAL_SOURCE_DISPOSITIONS
                 or {k:v for k,v in terminal[pid].items() if k != "export_guard_notes"}
                 != _source_terminal_row(pid, decision)):
-            raise ValueError("source contradiction disposition differs from existing independent route review: "
+            raise ValueError("terminal source failure disposition differs from existing independent route review: "
                              + "; ".join(reasons))
         records[pid] = decision
     return records
@@ -6981,16 +6984,19 @@ def _make_ai_route_task(problem_id: str, project: Path, staged: dict,
             "schema": _AI_ROUTE_SCHEMA,
             "bindings": ["id", "task_sha256", "prompt_sha256",
                          "source_sha256", "routing_contract_sha256"],
-            "disposition": "CONFIRM, OVERRIDE, NEEDS_CLARIFICATION, or SOURCE_CONTRADICTION",
+            "disposition": "CONFIRM, OVERRIDE, NEEDS_CLARIFICATION, SOURCE_CONTRADICTION, or SOURCE_UNDERDETERMINATION",
             "spec_clarification": (
-                "Only for SOURCE_CONTRADICTION, use the existing "
+                "For SOURCE_CONTRADICTION or SOURCE_UNDERDETERMINATION, use the existing "
                 "vibeic.spec_clarification.v1 two-reading finding over all visible "
                 "original sources. The trusted coordinator must have a separate "
                 "source-only IC reviewer (not the original claimant) write this "
-                "normal route response after ruling out consistent readings and "
-                "recognized industry conventions. The rationale explains why "
-                "both requirements are mandatory and incompatible. Ordinary "
-                "ambiguity stays NEEDS_CLARIFICATION. No candidate, oracle, "
+                "normal route response. For SOURCE_CONTRADICTION the rationale explains why "
+                "mandatory requirements are incompatible, with no consistent reading. "
+                "For SOURCE_UNDERDETERMINATION it explains the two materially different, "
+                "individually source-compatible observable readings, the missing selection, "
+                "and why neither a controlling clause nor recognized industry convention "
+                "chooses between them. Ordinary reviewer uncertainty or an unresolved "
+                "request for clarification stays NEEDS_CLARIFICATION. No candidate, oracle, "
                 "testbench or score may inform the source decision."),
             "ai_nature": "one allowed_natures member for CONFIRM or OVERRIDE",
             "author": {"kind": "AI", "model": "<named model>"},
@@ -7331,7 +7337,7 @@ def _validate_ai_route(task: dict, run_p: Path, *,
             reasons.append("AI_ROUTE_INVALID: route rationale too short")
         disposition = response.get("disposition")
         if (not isinstance(disposition, str)
-                or disposition not in {"CONFIRM", "OVERRIDE", "NEEDS_CLARIFICATION", "SOURCE_CONTRADICTION"}):
+                or disposition not in ({"CONFIRM", "OVERRIDE", "NEEDS_CLARIFICATION"} | _TERMINAL_SOURCE_DISPOSITIONS)):
             reasons.append("AI_ROUTE_INVALID: unknown disposition")
         semantic = response.get("semantic_decision")
         typed_route = isinstance(semantic, dict)
@@ -7365,7 +7371,7 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                      or not isinstance(item.get("supports"), str)
                      for item in prompt_evidence):
                 reasons.append("AI_ROUTE_INVALID: prompt evidence fields must be strings")
-        if disposition not in {"NEEDS_CLARIFICATION", "SOURCE_CONTRADICTION"}:
+        if disposition not in ({"NEEDS_CLARIFICATION"} | _TERMINAL_SOURCE_DISPOSITIONS):
             if nature not in tnr.NATURE_ENTRY:
                 reasons.append("AI_ROUTE_INVALID: ai_nature is not a product nature")
             if requested_evidence is not None and requested_evidence not in tnr.EVIDENCE_EXIT:
@@ -7402,7 +7408,7 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                 reasons.append("AI_ROUTE_INVALID: prompt evidence or detailed rationale required")
         if reasons:
             return None, reasons
-        if disposition == "SOURCE_CONTRADICTION":
+        if disposition in _TERMINAL_SOURCE_DISPOSITIONS:
             # The existing source-only route reviewer, not a second policy
             # lane, owns this semantic finding. The host actually observes
             # independent adjudication; the normal actor field is cooperative
@@ -7410,14 +7416,14 @@ def _validate_ai_route(task: dict, run_p: Path, *,
             from spec_review_lint import validate_spec_clarification
             config = _read_json_regular(run_p / ".bench_config.json")
             if benchmark is None or dataset is None:
-                raise ValueError("source contradiction requires the current full dataset")
+                raise ValueError("terminal source failure requires the current full dataset")
             entry = _entry(benchmark)
             if (entry.get("shape") not in {"B", "C"}
                     or entry.get("scorer", "score_iverilog_tb.py") != "score_iverilog_tb.py"
                     or _BENCH_FORMAT.get(benchmark) in {"cvdp", "agentic"}
                     or config.get("full_dataset") is not True
                     or config.get("diagnostic_limit") != 0):
-                raise ValueError("source contradiction unsupported for this scoring protocol")
+                raise ValueError("terminal source failure unsupported for this scoring protocol")
             if (semantic or response.get("ai_nature") is not None
                     or _route_admission_path(run_p, task).exists()
                     or _route_admission_path(run_p, task).is_symlink()
@@ -7429,14 +7435,14 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                            for name in (_BACKUP_WORKLIST, _REVIEW_WORKLIST, _REPAIR_WORKLIST,
                                         _CLARIFICATION_WORKLIST)
                            for row in _read_jsonl(run_p / name))):
-                raise ValueError("source contradiction cannot replace commenced candidate work")
+                raise ValueError("terminal source failure cannot replace commenced candidate work")
             # Read the very same original context already delivered in the
             # current, authenticated semantic payload, not a new path reader.
             sources = {**(semantic_payload.get("context") or {}).get("supplied_context", {}),
                        str(prompt): prompt_text}
             finding = validate_spec_clarification(response.get("spec_clarification"), sources)
             if finding["status"] != "SPEC_CLARIFICATION_REQUIRED":
-                raise ValueError("source contradiction needs two original source readings: "
+                raise ValueError("terminal source failure needs two original source readings: "
                                  + "; ".join(finding["errors"]))
             return {"disposition": disposition, "author": author,
                     "rationale": response["rationale"],
@@ -8134,7 +8140,7 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
         return 2
 
     source_records = {pid: decision for pid, decision in route_decisions.items()
-                      if decision.get("disposition") == "SOURCE_CONTRADICTION"}
+                      if decision.get("disposition") in _TERMINAL_SOURCE_DISPOSITIONS}
     def _solve_one(row) -> _SolveWorkerOutcome:
         index, prob = row
         pid = str(prob.get("id", f"problem-{index}"))
