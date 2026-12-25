@@ -40,6 +40,12 @@ SCHEMA_PROMPT_STRUCTURAL = "vibeic.prompt_structural_contract.v1"
 SCHEMA_PROMPT_COMPLETION = "vibeic.prompt_structural_completion.v1"
 SCHEMA_HEADER_COMPLETION = "vibeic.prompt_header_completion.v1"
 STRUCTURAL_ABSTRACTION = "RTLIL_AFTER_PROC_OPT"
+SOURCE_PROCESS_ABSTRACTION = "HDL_SOURCE_CST"
+_PROCESS_KINDS = {
+    "AlwaysBlock": "always", "AlwaysCombBlock": "always_comb",
+    "AlwaysFFBlock": "always_ff", "AlwaysLatchBlock": "always_latch",
+    "InitialBlock": "initial", "FinalBlock": "final",
+}
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 _SAFE_VALUE = re.compile(r"^[A-Za-z0-9_.$'()+*/%\-\s]+$")
@@ -1115,6 +1121,52 @@ def _native_port_observation(module: Mapping[str, Any]) -> Dict[str, Any]:
     return {"ordered_ports": list(ports), "ports": result}
 
 
+def _native_source_process_counts(document: Any, top: str) -> Dict[str, int]:
+    """Count direct top-module source procedure declarations in Slang's CST.
+
+    This deliberately does not count elaborated instances, processes in
+    child modules, or generated processes. A generated process makes the
+    bounded direct-source observation ambiguous. The native syntax tree is
+    also the owner of directive detection: comments and strings are not
+    process or directive nodes.
+    """
+    def nodes(value, *, trivia=False):
+        if isinstance(value, dict):
+            yield value
+            for key, child in value.items():
+                if trivia or key != "trivia":
+                    yield from nodes(child, trivia=trivia)
+        elif isinstance(value, list):
+            for child in value:
+                yield from nodes(child, trivia=trivia)
+    trees = document["syntaxTrees"]
+    if not isinstance(trees, list) or len(trees) != 1:
+        raise ValueError("source process scope requires one native syntax tree")
+    root = trees[0]["root"]
+    if root.get("kind") != "CompilationUnit" or not isinstance(root.get("members"), list):
+        raise ValueError("native syntax tree has no compilation unit")
+    for node in nodes(root, trivia=True):
+        if node.get("kind") == "Directive" and "syntax" in node:
+            kind = node["syntax"].get("kind")
+            if kind not in ("TimeScaleDirective", "DefaultNetTypeDirective"):
+                raise ValueError(f"source process scope does not support directive {kind}")
+    modules = [node for node in root["members"]
+               if node.get("kind") == "ModuleDeclaration"
+               and node["header"]["name"]["text"] == top]
+    if len(modules) != 1 or not isinstance(modules[0].get("members"), list):
+        raise ValueError("source process scope requires one named top module")
+    counts = dict.fromkeys(_PROCESS_KINDS.values(), 0)
+    for member in modules[0]["members"]:
+        kind = member.get("kind")
+        if kind in _PROCESS_KINDS:
+            counts[_PROCESS_KINDS[kind]] += 1
+        elif any(node.get("kind") in _PROCESS_KINDS for node in nodes(member)):
+            raise ValueError("nested/generated source processes need a different scope")
+    counts["always_family"] = sum(count for name, count in counts.items()
+                                  if name.startswith("always"))
+    return counts
+
+
 def run_structural_contract(
     candidate_path: Path,
     declaration: Any,
@@ -1150,15 +1202,18 @@ def run_structural_contract(
     if any(key in declaration for key in ("script", "command", "passes")):
         return finish("REFUSED", "STRUCTURAL_COMMAND_INJECTION_REFUSED",
                       "structural authors cannot provide a Yosys script, command, or pass list")
-    if declaration.get("abstraction") != STRUCTURAL_ABSTRACTION:
-        return finish("NOT_MEASURED", "STRUCTURAL_SCOPE_AMBIGUOUS",
-                      "structural abstraction must be RTLIL_AFTER_PROC_OPT")
     port_scope = declaration.get("scope") == "top_module_ports"
-    if declaration.get("scope") not in ("top_module_cells", "top_module_ports"):
+    process_scope = declaration.get("scope") == "top_module_source_processes"
+    abstraction = SOURCE_PROCESS_ABSTRACTION if process_scope else STRUCTURAL_ABSTRACTION
+    if declaration.get("abstraction") != abstraction or declaration.get("scope") not in (
+            "top_module_cells", "top_module_ports", "top_module_source_processes"):
         return finish("NOT_MEASURED", "STRUCTURAL_SCOPE_AMBIGUOUS",
-                      "structural scope must explicitly be top_module_cells or top_module_ports")
-
+                      "structural scope and native abstraction must match")
+    report["abstraction"] = abstraction
     prompt_only = declaration.get("schema") == SCHEMA_PROMPT_STRUCTURAL
+    if process_scope and not prompt_only:
+        return finish("NOT_MEASURED", "STRUCTURAL_SCOPE_AMBIGUOUS",
+                      "source process observation requires a bound public prompt")
     if port_scope and not prompt_only:
         return finish("NOT_MEASURED", "STRUCTURAL_SCOPE_AMBIGUOUS",
                       "port observation requires a unique source-bound public prompt header")
@@ -1269,6 +1324,11 @@ def run_structural_contract(
     if not isinstance(top, str) or not _IDENT.fullmatch(top):
         return finish("NOT_MEASURED", "STRUCTURAL_SCOPE_AMBIGUOUS",
                       "structural contract lacks one legal top module")
+    if process_scope:
+        from design_one_shot_runner import _phase1_declared_module_name
+        if _phase1_declared_module_name(requirement_text) != top:
+            return finish("NOT_MEASURED", "STRUCTURAL_SCOPE_AMBIGUOUS",
+                          "source process observation requires the uniquely declared original-input top")
     expectations = declaration.get("expectations")
     if not isinstance(expectations, Mapping):
         return finish("NOT_MEASURED", "STRUCTURAL_EXPECTATION_AMBIGUOUS",
@@ -1277,10 +1337,27 @@ def run_structural_contract(
                        or expectations["ports_from_prompt_header"] is not True):
         return finish("REFUSED", "STRUCTURAL_EXPECTATION_AMBIGUOUS",
                       "port expectations must derive exclusively from the bound original header")
+    if process_scope:
+        process_counts = expectations.get("exact_process_counts")
+        if (set(expectations) != {"exact_process_counts"}
+                or not isinstance(process_counts, Mapping) or not process_counts
+                or any(name not in (*_PROCESS_KINDS.values(), "always_family")
+                       or type(count) is not int or count < 0
+                       for name, count in process_counts.items())):
+            return finish("NOT_MEASURED", "STRUCTURAL_EXPECTATION_AMBIGUOUS",
+                          "source process expectations require typed exact nonnegative counts")
+        family_kinds = {name for name in _PROCESS_KINDS.values() if name.startswith("always")}
+        stated_kinds = family_kinds & set(process_counts)
+        stated_total = sum(process_counts[kind] for kind in stated_kinds)
+        if "always_family" in process_counts and (
+                stated_total > process_counts["always_family"] or
+                (stated_kinds == family_kinds and stated_total != process_counts["always_family"])):
+            return finish("REFUSED", "STRUCTURAL_EXPECTATION_CONTRADICTORY",
+                          "always_family count conflicts with its declared constituent counts")
     required = expectations.get("required_cell_types")
     forbidden = expectations.get("forbidden_cell_types")
     allow_other = expectations.get("allow_other_cell_types")
-    if not port_scope and (not isinstance(required, Mapping) or not required
+    if not port_scope and not process_scope and (not isinstance(required, Mapping) or not required
             or any(not isinstance(name, str) or not name.startswith("$")
                    or not isinstance(count, int) or isinstance(count, bool) or count < 1
                    for name, count in required.items())
@@ -1289,7 +1366,7 @@ def run_structural_contract(
             or not isinstance(allow_other, bool)):
         return finish("NOT_MEASURED", "STRUCTURAL_EXPECTATION_AMBIGUOUS",
                       "cell expectations require positive minima, a forbidden list, and allow_other_cell_types")
-    if not port_scope and set(required) & set(forbidden):
+    if not port_scope and not process_scope and set(required) & set(forbidden):
         return finish("REFUSED", "STRUCTURAL_EXPECTATION_CONTRADICTORY",
                       "a cell type cannot be both required and forbidden")
 
@@ -1302,10 +1379,18 @@ def run_structural_contract(
     script = (f"read_verilog -sv /work/candidate.sv; "
               f"hierarchy -check -top {top}; proc; opt; "
               "write_json /out/rtlil.json")
-    if port_scope:
-        script += ("; design -reset; read_verilog -sv /work/prompt_header.sv; "
-                   f"hierarchy -check -top {top}; proc; opt; "
-                   "write_json /out/prompt_header.json")
+    if process_scope:
+        # Native parser only; included sources cannot enter this single-file proof.
+        tool_args = ["slang", "--parse-only", "--max-include-depth", "0",
+                     "--cst-json-mode", "full", "--cst-json",
+                     "/out/source_cst.json", "/work/candidate.sv"]
+        script = " ".join(tool_args)
+    else:
+        if port_scope:
+            script += ("; design -reset; read_verilog -sv /work/prompt_header.sv; "
+                       f"hierarchy -check -top {top}; proc; opt; "
+                       "write_json /out/prompt_header.json")
+        tool_args = ["yosys", "-Q", "-p", script]
     with tempfile.TemporaryDirectory(prefix="rtl_structural_") as temp_dir:
         root = Path(temp_dir)
         frozen = root / "candidate.sv"
@@ -1317,7 +1402,7 @@ def run_structural_contract(
             frozen_header = root / "prompt_header.sv"
             frozen_header.write_text(header_source)
             header_mount = ["-v", f"{frozen_header}:/work/prompt_header.sv:ro"]
-        memory = "2g" if port_scope else "4g"
+        memory = "2g" if port_scope or process_scope else "4g"
         command = [
             docker, "run", *_vtmp.docker_mounts(), "--rm", "--pull=never", "--user", f"{os.getuid()}:{os.getgid()}",
             "--cpus=2", f"--memory={memory}",
@@ -1325,7 +1410,7 @@ def run_structural_contract(
             "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
             "-v", f"{frozen}:/work/candidate.sv:ro",
             *header_mount, "-v", f"{output}:/out:rw", image,
-            "--skip", "yosys", "-Q", "-p", script,
+            "--skip", *tool_args,
         ]
         try:
             # Keep the selected image's tool environment and this job's limits.
@@ -1338,7 +1423,7 @@ def run_structural_contract(
             report["execution"] = {"command": command, "returncode": 124,
                                    "stdout": exc.stdout or "", "stderr": exc.stderr or ""}
             return finish("NOT_MEASURED", "STRUCTURAL_PROOF_TIMEOUT",
-                          "native Yosys structural proof timed out")
+                          "native structural proof timed out")
         except (OSError, subprocess.SubprocessError, launch.Refusal) as exc:
             return finish("NOT_MEASURED", "STRUCTURAL_TOOL_UNAVAILABLE", str(exc))
         report["execution"] = {
@@ -1361,6 +1446,17 @@ def run_structural_contract(
             return finish("REFUSED", "STRUCTURAL_PROMPT_HEADER_UNBOUND",
                           "frozen original header changed during native proof")
         try:
+            if process_scope:
+                native_json = (output / "source_cst.json").read_text()
+                observed = _native_source_process_counts(json.loads(native_json), top)
+                report["execution"]["source_cst_json_sha256"] = sha256_text(native_json)
+                report["observation"] = {"top": top, "source_process_counts": observed}
+                for kind, expected in process_counts.items():
+                    if observed[kind] != expected:
+                        report["verdict"] = "FAIL"
+                        report["findings"].append({"code": "STRUCTURAL_CONTRACT_VIOLATION",
+                            "message": f"{kind} source process count {observed[kind]} differs from {expected}"})
+                return report
             native_json = (output / "rtlil.json").read_text()
             netlist = json.loads(native_json)
             if port_scope:
@@ -1383,7 +1479,7 @@ def run_structural_contract(
                                   "native port declarations differ from the bound original header")
                 return report
             cells = netlist["modules"][top].get("cells", {})
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             return finish("NOT_MEASURED", "STRUCTURAL_OUTPUT_INVALID", str(exc))
 
     counts: Dict[str, int] = {}
