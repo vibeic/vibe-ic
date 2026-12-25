@@ -850,14 +850,49 @@ def _build_zero_stub(sample_text: str) -> Optional[str]:
     if not outs:
         return None
     header_ports = re.sub(r"\boutput\s+reg\b", "output", ports)
-    drives = "\n".join(f"    assign {o} = '0;" for o in dict.fromkeys(outs))
+    drives = "\n".join(f"    assign {o} = 0;" for o in dict.fromkeys(outs))
     return f"module {name} ({header_ports});\n{drives}\nendmodule\n"
 
 
+def _control_marker_result(output: str, returncode: int, pass_re, fail_re,
+                           simulator: str) -> Optional[bool]:
+    """Read the existing marker protocol, or None if not measured.
+
+    A fail marker vetoes a pass on clean completion, and clean completion
+    without the pass marker remains rejection under the existing protocol. Nonzero
+    exit is inconclusive except an explicit native rejection: the configured
+    fail marker must occur in a simulator fatal diagnostic, or Icarus may
+    use its documented $finish_and_return(code) without a fatal diagnostic.
+    Ordinary exit codes 1–123 may be explicit Icarus rejection; the
+    timeout/wrapper and signal ranges remain inconclusive.
+    """
+    if "TIMEOUT" in output:
+        return None
+    positive = bool(pass_re.search(output))
+    negative = bool(fail_re and fail_re.search(output))
+    if returncode == 0:
+        if negative:
+            return False
+        if positive:
+            return True
+        return False
+    ordinary_exit = ((simulator == "iverilog" and 1 <= returncode <= 123)
+                     or (simulator == "verilator" and returncode == 1))
+    if ordinary_exit and negative and not positive:
+        fatal_lines = [line for line in output.splitlines()
+                       if line.startswith("FATAL: ") or
+                       re.match(r"^\[[^\]]+\] %Fatal: ", line)]
+        if fatal_lines:
+            return False if all(fail_re.search(line) for line in fatal_lines) else None
+        if simulator == "iverilog":
+            return False
+    return None
+
+
 def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
-                        pass_re, tag: str):
+                        pass_re, fail_re, tag: str):
     """Stage arbitrary RTL text in owned scratch and build+run it under
-    container Verilator against `tb`. Returns (built: bool, pass_marker: bool)."""
+    container Verilator against `tb`. Returns (built: bool, control: bool|None)."""
     # Ladder step 2: derive the root from the project we were handed.
     root = _host_designs_root(design_dir)
     if root is None:
@@ -868,7 +903,7 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
         if not _warned_no_designs_root:
             _warned_no_designs_root = True
             print(f"[score_iverilog_tb] {_DESIGNS_ROOT_HELP}", file=sys.stderr)
-        return (False, False)
+        return (False, None)
     scratch = tempfile.TemporaryDirectory(prefix="vibeic_verilator_")
     stage_dir = Path(scratch.name)
     container_stage = _to_container(scratch.name, design_dir) + "_container"
@@ -877,11 +912,11 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
         p.write_text(text)
         if _run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
                           capture_output=True, timeout=60).returncode != 0:
-            return (False, False)
+            return (False, None)
         cs = f"{container_stage}/{p.name}"
         if _run(["docker", "cp", str(p), f"{_IV13_CONTAINER}:{cs}"],
                           capture_output=True, timeout=60).returncode != 0:
-            return (False, False)
+            return (False, None)
         cd = _to_container(str(Path(design_dir).resolve()), design_dir)
         ctb = _to_container(str(Path(tb).resolve()), design_dir)
         mdir = f"{container_stage}/obj"
@@ -893,10 +928,11 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
                            capture_output=True, text=True, timeout=300)
         out = r.stdout + r.stderr
         if "__VBUILT__" not in out:
-            return (False, False)
-        return (True, "TIMEOUT" not in out and bool(pass_re.search(out.split("__VBUILT__", 1)[1])))
+            return (False, None)
+        return (True, _control_marker_result(
+            out.split("__VBUILT__", 1)[1], r.returncode, pass_re, fail_re, "verilator"))
     except Exception:
-        return (False, False)
+        return (False, None)
     finally:
         try:
             _run(_ce.docker_exec_argv(
@@ -909,7 +945,7 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
 
 
 def _tb_is_non_discriminating(sample_text: str, tb: Path, design_dir: Path,
-                              pass_re) -> Optional[bool]:
+                              pass_re, fail_re=None, dialect="g2012") -> Optional[bool]:
     """Honesty audit: a benchmark TB is non-discriminating if a deliberately-WRONG
     design (all outputs tied to constant 0) ALSO prints the pass marker — meaning
     the TB's check is unconditional or one-sided and cannot actually verify
@@ -927,9 +963,9 @@ def _tb_is_non_discriminating(sample_text: str, tb: Path, design_dir: Path,
         sp.write_text(stub)
         binp = os.path.join(td, "zb")
         try:
-            c = _run(["iverilog", "-g2012", "-o", binp, str(sp), str(tb)],
-                               capture_output=True, text=True, timeout=60)
-        except FileNotFoundError:
+            c = _run(["iverilog", f"-{dialect}", "-o", binp, str(sp), str(tb)],
+                     capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
             # #1437 — an ABSENT iverilog raised before returning, so this probe
             # crashed the scorer instead of reaching the "inconclusive" outcome
             # its own contract declares. No compiler ran, so nothing was learned
@@ -939,15 +975,15 @@ def _tb_is_non_discriminating(sample_text: str, tb: Path, design_dir: Path,
         clow = (c.stdout + c.stderr).lower()
         if "sorry:" in clow or "internal error" in clow or "i don't know how to elaborate" in clow:
             built, stub_pass = _verilator_run_text(
-                stub, design_dir.name, tb, design_dir, pass_re, "zstub")
-            return bool(stub_pass) if built else None
+                stub, design_dir.name, tb, design_dir, pass_re, fail_re, "zstub")
+            return stub_pass if built else None
         if c.returncode != 0 or not os.path.exists(binp):
             return None
         try:
             r = _bounded_vvp(binp, timeout=30, cwd=str(design_dir))
-        except subprocess.TimeoutExpired:
+        except (OSError, subprocess.TimeoutExpired):
             return None  # stub hangs the TB ⇒ TB depends on outputs ⇒ inconclusive→leave counted
-        return bool(pass_re.search(r.stdout + r.stderr))
+        return _control_marker_result(r.stdout + r.stderr, r.returncode, pass_re, fail_re, "iverilog")
 
 
 def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Path,
@@ -1451,8 +1487,8 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
         except OSError:
             return None
     built, golden_passes = _verilator_run_text(
-        golden_text, design, tb, design_dir, pass_re, "qualify_golden")
-    if not built or not golden_passes:
+        golden_text, design, tb, design_dir, pass_re, fail_re, "qualify_golden")
+    if not built or golden_passes is not True:
         # Higher rung is unavailable, or it agrees the golden is bad. Either way we
         # have NOT established a qualified judge -> no determination.
         return None
@@ -1466,8 +1502,8 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
     if stub is None:
         return None
     stub_built, stub_passes = _verilator_run_text(
-        stub, design, tb, design_dir, pass_re, "qualify_stub")
-    if not stub_built or stub_passes:
+        stub, design, tb, design_dir, pass_re, fail_re, "qualify_stub")
+    if not stub_built or stub_passes is not False:
         return None
     v = _verilator_compile_run(design, str(sample), tb, design_dir,
                                pass_re, fail_re)
@@ -2121,7 +2157,9 @@ def main():
             design_dir = dataset / r[ident]
             tb = design_dir / layout["tb_filename"]
             nd = _tb_is_non_discriminating(sample.read_text(errors="ignore"),
-                                           tb, design_dir, re.compile(args["pass_regex"]))
+                                           tb, design_dir, re.compile(args["pass_regex"]),
+                                           re.compile(args["fail_regex"]) if args.get("fail_regex") else None,
+                                           "g2005" if r.get("tool") == "iverilog-g2005" else "g2012")
             if nd is True:
                 r["non_discriminating_tb"] = True
 

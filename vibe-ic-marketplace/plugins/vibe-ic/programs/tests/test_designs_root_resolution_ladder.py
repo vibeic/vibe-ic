@@ -68,8 +68,8 @@ def test_nothing_is_created_in_home(mod, monkeypatch, tmp_path):
     assert mod._host_designs_root(None) is None
     built, passed = mod._verilator_run_text(
         "module m; endmodule", "d", tmp_path / "tb.v", None,
-        re.compile("PASS"), "t")
-    assert (built, passed) == (False, False)
+        re.compile("PASS"), None, "t")
+    assert (built, passed) == (False, None)
     assert list(home.iterdir()) == [], \
         f"the scorer created something in HOME: {list(home.iterdir())}"
 

@@ -77,7 +77,8 @@ endmodule
             if rung in {"text", "text_quote"}:
                 tag = "proof'quote" if rung == "text_quote" else "proof"
                 result = scorer._verilator_run_text(
-                    rtl, "unit", tb, inputs, re.compile("CHECK_PASS"), tag)
+                    rtl, "unit", tb, inputs, re.compile("CHECK_PASS"),
+                    re.compile("CHECK_FAIL"), tag)
                 assert result == (True, expected)
             elif rung in {"candidate", "candidate_quote"}:
                 result = scorer._verilator_compile_run(
@@ -146,7 +147,7 @@ def test_project_only_mount_keeps_native_verdict_and_cleans_scratch(
         if rung == "text":
             result = scorer._verilator_run_text(
                 sample.read_text(), "unit", project / "check.sv", project,
-                re.compile("CHECK_PASS"), "mount")
+                re.compile("CHECK_PASS"), re.compile("CHECK_FAIL"), "mount")
             assert result == (True, expected), result
         elif rung == "candidate":
             result = scorer._verilator_compile_run(
