@@ -8347,7 +8347,8 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
 
 
 def _retained_program_rtl_reason(project: Path, route_task: dict,
-                                 invocation: dict | None) -> str | None:
+                                 invocation: dict | None, *,
+                                 verified_files: dict[str, bytes] | None = None) -> str | None:
     """Require source or producer authority for the completed collection."""
     import benchmark_io_adapter as bio
     from design_one_shot_runner import retained_rtl_candidates, retained_rtl_refusal
@@ -8360,16 +8361,16 @@ def _retained_program_rtl_reason(project: Path, route_task: dict,
     if _current_program_produced_rtl(project, invocation):
         return None
     try:
-        public = bio.public_original_input(project, str(route_task["id"]),
-                                           route_task["prompt_sha256"],
-                                           expected=route_task["public_original_input"])
-        sources = project / "input/public_original/files"
+        authenticated = {}
+        bio.public_original_input(project, str(route_task["id"]),
+                                  route_task["prompt_sha256"],
+                                  expected=route_task["public_original_input"],
+                                  verified_files=authenticated)
         # Consume flattens supplied build RTL; direct supplied layouts preserve
         # their tree. A filename alone is never authorization for changed bytes.
         supplied = {}
-        for row in public["files"]:
-            source = sources / row["relative_path"]
-            supplied.setdefault(source.name, set()).add(source.read_bytes())
+        for relative, data in authenticated.items():
+            supplied.setdefault(Path(relative).name, set()).add(data)
         root = project / "phase2/stage1/rtl"
         # Consume's generated index describes the staged source; it is not
         # supplied RTL. Exclude it only for a current, non-reused owner row.
@@ -8379,11 +8380,70 @@ def _retained_program_rtl_reason(project: Path, route_task: dict,
         if candidates and all(path.read_bytes() in supplied.get(path.name, ())
                               for path in root.rglob("*") if path.is_file()
                               and not (ignore_index and path == generated_index)):
+            if verified_files is not None:
+                verified_files.update(authenticated)
             return None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return f"PROGRAM gates NOT_MEASURED: {exc}"
     return ("PROGRAM gates NOT_MEASURED: retained RTL is not the supplied source; "
             "a validated AI backup completion is required")
+
+
+def _unserved_retained_modification(project: Path, route_task: dict,
+                                    routing: dict, invocation: dict | None,
+                                    verified_files: dict[str, bytes]) -> str | None:
+    """Retained bytes are an implementation base, not ownership of an added port.
+
+    Called only after the existing retained-source authority check succeeds.
+    A real current producer remains unaffected. The existing declared modify
+    author fallback owns this unserved delta; other routes keep their result.
+    """
+    receipt = routing.get("route_receipt") or {}
+    entry = routing.get("plugin_entry") or {}
+    if (routing.get("nature") != "functional_modification"
+            or receipt.get("input_contract") != "original"
+            or entry.get("name") != "modify_loop"
+            or "rtl-repair" not in _declared_route_ai_backup(routing).get("skills", [])
+            or _current_program_produced_rtl(project, invocation)):
+        return None
+    from modify_complete_synth import unserved_owned_port_addition
+    try:
+        prompt = project / "input" / "phase1_prompt.md"
+        if prompt.is_symlink():
+            return None
+        text = prompt.read_text()
+        if _sha256_text(text) != route_task["prompt_sha256"]:
+            return None
+        # Use only the exact bytes already authenticated by the existing
+        # retained-source authority check. No reread or second hash check.
+        if len(verified_files) != 1:
+            return None
+        relative, data = next(iter(verified_files.items()))
+        if Path(relative).suffix.lower() not in {".v", ".sv"}:
+            return None
+        return unserved_owned_port_addition(text, {relative: data.decode("utf-8")})
+    except (OSError, ValueError, KeyError, TypeError):
+        return None  # existing input authority check owns failures
+
+
+def _apply_program_collection_ownership(got: dict, project: Path,
+                                       route_task: dict, routing: dict,
+                                       invocation: dict | None) -> dict:
+    """Preserve trust refusals; unserved retained deltas take ordinary backup."""
+    if not got.get("ok"):
+        return got
+    verified_files = {}
+    reason = _retained_program_rtl_reason(project, route_task, invocation,
+                                         verified_files=verified_files)
+    if reason:
+        return {"id": got.get("id", route_task["id"]), "ok": False, "reason": reason,
+                "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
+                    "status": "NOT_MEASURED", "reason": reason, "reason_class": "NOT_MEASURED"}}
+    unserved = _unserved_retained_modification(project, route_task, routing, invocation,
+                                               verified_files)
+    if unserved:
+        return {"id": got.get("id", route_task["id"]), "ok": False, "reason": unserved}
+    return got
 
 
 def _current_program_produced_rtl(project: Path, invocation: dict | None,
@@ -8463,6 +8523,10 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
         state["task"], run_p, benchmark=bench, dataset=Path(dataset).resolve())
     if routing is None or routing.get("route_receipt") != receipt:
         raise ValueError("RETAINED_HANDOFF_ROUTE_MISMATCH: " + "; ".join(route_errors))
+    if got.get("ok"):
+        got = _apply_program_collection_ownership(got, project, state["task"], routing, invocation)
+        if (got.get("runner_diagnostics") or {}).get("reason"):
+            raise ValueError(got["reason"])
     phases = fpa.attribute(
         project, routing=routing, entry=result.get("entry"),
         evidence=result.get("evidence"), exit_step=result.get("exit"),
@@ -8470,9 +8534,6 @@ def _recover_retained_handoff(bench: str, dataset: Path, fmt: str,
     review, backup = None, None
     public = state["task"]["public_original_input"]
     if got.get("ok"):
-        reason = _retained_program_rtl_reason(project, state["task"], invocation)
-        if reason:
-            raise ValueError(reason)
         review = _make_ai_review_task(
             pid, project, got, routing, invocation["rc"], run_p, "PROGRAM",
             program_phases=phases, runner_invocation=invocation,
@@ -8850,13 +8911,8 @@ def _cmd_solve_locked(bench: str, dataset: str, run: str, limit: int = 0,
                 got = _collect_runner_result(
                     process, argv, fmt, pid, proj,
                     required_top=_required_scorer_top(_entry(bench), fmt))
-                retained_reason = (_retained_program_rtl_reason(proj, route_task, process.invocation)
-                                   if got.get("ok") else None)
-                if retained_reason:
-                    got = {"id": pid, "ok": False, "reason": retained_reason,
-                           "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
-                               "status": "NOT_MEASURED", "reason": retained_reason,
-                               "reason_class": "NOT_MEASURED"}}
+                got = _apply_program_collection_ownership(
+                    got, proj, route_task, verdict, process.invocation)
             if rtl_delivery:
                 import emit_attestation as ea              # noqa: PLC0415
                 import _path_layout as pl                  # noqa: PLC0415
@@ -9636,12 +9692,8 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         if got.get("ok") and plan["candidate_origin"] == "PROGRAM" and not program_reentry:
             route_task = route_task_by_id.get(pid)
             if route_task is not None:
-                reason = _retained_program_rtl_reason(proj, route_task, outcome.invocation)
-                if reason:
-                    got = {"id": pid, "ok": False, "reason": reason,
-                           "runner_diagnostics": {**(got.get("runner_diagnostics") or {}),
-                               "status": "NOT_MEASURED", "reason": reason,
-                               "reason_class": "NOT_MEASURED"}}
+                got = _apply_program_collection_ownership(
+                    got, proj, route_task, result.get("routing_verdict") or {}, outcome.invocation)
         _refresh_result(result, proj, rc, got)
         result["runner_invocation"] = outcome.invocation
         if got.get("ok"):

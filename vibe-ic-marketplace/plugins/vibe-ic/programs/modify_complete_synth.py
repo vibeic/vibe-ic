@@ -22,6 +22,72 @@ _NON_GEN_TASK_RE = re.compile(
 )
 
 
+# A deliberately closed affirmative grammar for an explicitly requested
+# addition. This is only producer ownership, not a width or functional proof:
+# an absent formal proves the unchanged implementation did not serve this
+# specific delta. Unknown, illustrative or qualified prose stays unclassified.
+_OWNED_TARGET = r"(?:the\s+)?module\s+(?P<module_tick>`?)(?P<module>[A-Za-z_]\w*)(?P=module_tick)"
+_ADDED_PORT = (r"(?:(?:a|an)\s+)?(?:(?:new|required)\s+)*"
+               r"(?P<direction>input|output|inout)\s+port\s+"
+               r"(?P<port_tick>`?)(?P<port>[A-Za-z_]\w*)(?P=port_tick)"
+               r"(?:\s+(?:of|with(?:\s+a)?)\s+width\s+(?:of\s+)?"
+               r"[1-9][0-9]*\s+bits?)?")
+_DIRECT_ADDITION = re.compile(
+    r"^modify\s+" + _OWNED_TARGET +
+    r"(?:\s+to\s+add\s+|\s*[.!]\s+add\s+)" +
+    _ADDED_PORT + r"\s*[.!]?$", re.IGNORECASE)
+
+# Raw outside-module text may contain actual whitespace/comments only. The
+# module parser's lexical mask also hides strings and attributes, so its
+# whitespace cannot establish this narrow standalone source boundary.
+_MODULE_TRIVIA = r"(?:\s|//[^\r\n]*(?:\r?\n|$)|/\*(?:[^*]|\*(?!/))*\*/)*"
+
+
+def unserved_owned_port_addition(prompt: str, sources: Dict[str, str]) -> Optional[str]:
+    """Return an unserved explicit addition only for a unique original owner.
+
+    Deliberately decline prose beyond the closed grammar, multi-owner inputs,
+    preprocessing, malformed HDL, or an already declared port. No synthesized
+    declaration, inferred width, candidate correctness claim or native waiver.
+    """
+    match = _DIRECT_ADDITION.fullmatch(" ".join(prompt.split()))
+    if match is None:
+        return None
+    module, port, direction = match.group("module", "port", "direction")
+    # This narrow lane cannot establish a complete multi-file compilation
+    # context. Never silently discard a malformed or empty secondary source.
+    if len(sources) != 1:
+        return None
+    name, text = next(iter(sources.items()))
+    import module_port_audit as audit
+    try:
+        mask = audit.lexical_mask(text, attributes=True)
+        if re.search(r"[`\\]", mask):
+            return None
+        issues = []
+        regions = list(audit.module_regions(text, issues))
+        if issues or len(regions) != 1:
+            return None
+        owner, header_start, _, body_end = regions[0]
+        # Check the raw slices, not the lexical mask: a stray string or
+        # attribute outside the actual module is not merely a comment.
+        suffix = (r"endmodule" + _MODULE_TRIVIA +
+                  r"(?::" + _MODULE_TRIVIA + re.escape(owner) +
+                  _MODULE_TRIVIA + r")?")
+        if (owner != module or not re.fullmatch(_MODULE_TRIVIA, text[:header_start])
+                or not re.fullmatch(suffix, text[body_end:])):
+            return None
+        owners = audit.parse_modules(text, name)
+    except ValueError:
+        return None
+    if len(owners) != 1 or owners[0].name != module or owners[0].discovery_issues:
+        return None
+    if port in owners[0].ports:
+        return None
+    return (f"Explicit modification requests a new {direction.lower()} port "
+            f"{module}.{port}; the retained source does not declare it.")
+
+
 # --------------------------------------------------------------------------- #
 # interface recovery — HEADER ONLY (never a body). Reuse the shipped recover
 # helper / bridge; fall back to a local header parse of the context skeleton.
