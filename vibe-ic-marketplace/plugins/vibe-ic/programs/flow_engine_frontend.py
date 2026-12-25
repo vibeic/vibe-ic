@@ -181,28 +181,43 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
         except FileNotFoundError as exc:
             detail = str(exc)
     if files and top:
-        support = [p for p in owner._pl.rtl_dir(project).rglob("*")
+        support_root = owner._pl.rtl_dir(project)
+        descendants = list(support_root.rglob("*"))
+        support = [p for p in descendants
                    if p.is_file() and p.suffix.lower() in (".v", ".sv", ".vh", ".svh", ".h")]
+        support_links = [p for p in descendants if p.is_symlink()]
         commands = [
-            ("verilator", ["verilator", "--lint-only", "--timing", "--Wall", "-Wno-fatal",
+            ("verilator", lambda path: ["verilator", "--lint-only", "--timing", "--Wall", "-Wno-fatal",
                            *["-Werror-" + name for name in lint_error_categories],
                            "--top-module", top,
                            *parameter_args(parameters, "verilator"),
-                           *["-I" + str(p) for p in sorted({p.parent for p in support})],
-                           *map(str, files)], output / "native-verilator.log"),
-            ("rtl_hygiene", [sys.executable, str(Path(__file__).with_name("rtl_hygiene_lint.py")),
-                             *map(str, files), "--top", top, "--severity", "ERROR",
-                             "--json", str(output / "rtl_hygiene.json")], output / "native-hygiene.log"),
-            ("rom_init", [sys.executable, str(Path(__file__).with_name("rom_init_lint.py")),
-                          *map(str, files), "--json", str(output / "rom_init_lint.json")],
+                           *["-I" + path(p, directory=True) for p in sorted({p.parent for p in support})],
+                           *map(path, files)], output / "native-verilator.log"),
+            ("rtl_hygiene", lambda path: [sys.executable, path(Path(__file__).with_name("rtl_hygiene_lint.py")),
+                             *map(path, files), "--top", top, "--severity", "ERROR",
+                             "--json", path(output / "rtl_hygiene.json")], output / "native-hygiene.log"),
+            ("rom_init", lambda path: [sys.executable, path(Path(__file__).with_name("rom_init_lint.py")),
+                          *map(path, files), "--json", path(output / "rom_init_lint.json")],
                          output / "native-rom-init.log"),
         ]
-        measured_paths = [*files, *support]
+        measured_paths = [*files, *support, *(p for p in support_links if p.is_file())]
         try:
             measured_inputs = bound_files(project, measured_paths)
         except (OSError, ValueError):
             measured_inputs = None
-        for name, command, log in commands:
+        if container:
+            from _designs_root import (container_mounts, translate, container_host_spelling,
+                                       relative_support_path)
+            mounts = container_mounts(container)
+
+            def runtime_path(path, *, directory=False):
+                mapped = translate(path, mounts=mounts, directory=directory)
+                if not mapped.ok:
+                    raise FileNotFoundError(mapped.detail)
+                return mapped.path
+
+        for name, build_command, log in commands:
+            command = build_command(lambda path, **_: str(path))
             # A structured result from an older tool invocation is not output
             # of this one, even when the child fails to create a replacement.
             if name != "verilator":
@@ -212,13 +227,27 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
                              "status": "NOT_MEASURED", "tool_seconds": 0.0})
                 continue
             beginning = time.monotonic()
-            if container:
-                from _container_exec import docker_exec_argv
-                if command[0] == sys.executable:
-                    command[0] = "python3"
-                command = docker_exec_argv(container, *command,
-                    opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", str(project)))
             try:
+                if container:
+                    from _container_exec import docker_exec_argv
+                    # Relative includes and Python imports also read beyond
+                    # argv. Check their directory mounts and every support file.
+                    for path in dict.fromkeys([*support, *support_links]):
+                        if path.is_symlink():
+                            link = relative_support_path(path, container, mounts=mounts,
+                                                         support_root=support_root)
+                            if not link.ok:
+                                raise FileNotFoundError(link.detail)
+                        else:
+                            runtime_path(path)
+                    for directory in {path.parent for path in support}:
+                        runtime_path(directory, directory=True)
+                    command = build_command(runtime_path)
+                    if command[0] == sys.executable:
+                        runtime_path(Path(__file__).resolve().parent, directory=True)
+                        command[0] = "python3"
+                    command = docker_exec_argv(container, *command,
+                        opts=("-u", f"{os.getuid()}:{os.getgid()}", "-w", runtime_path(project)))
                 result = subprocess.run(command, cwd=project, capture_output=True, text=True, check=False)
             except OSError as exc:
                 if not container:
@@ -250,6 +279,12 @@ def native_lint(project, top_name=None, container=None, lint_error_categories=()
                         for row in diagnostics):
                     runs[-1]["status"] = "NOT_MEASURED"
                     continue
+                if container:
+                    for row in diagnostics:
+                        if row["file"] and Path(row["file"]).is_absolute():
+                            # Never interpret a container-only location as a
+                            # similarly spelled host file when attributing warnings.
+                            row["file"] = container_host_spelling(row["file"], mounts=mounts).path
                 metrics.update({
                     "design__lint_error__count": parsed["exiting_errors"] if parsed["exiting_errors"] is not None
                         else sum(item["severity"] == "ERROR" for item in diagnostics),

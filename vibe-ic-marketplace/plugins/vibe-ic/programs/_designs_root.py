@@ -251,12 +251,85 @@ def _join(dst: str, rel: Path) -> str:
     return dst.rstrip("/") + ("/" + rel.as_posix() if rel.parts else "")
 
 
+def container_host_spelling(path,
+                            *,
+                            mounts: Optional[Sequence[Tuple[Path, str]]] = None,
+                            ) -> Translation:
+    """Invert a path KNOWN to be in the container namespace.
+
+    The kernel uses the most specific DESTINATION mount, even when the
+    resulting source path happens to resemble another container path.
+    An ambiguous mount table cannot establish an effective source.
+    """
+    cp = Path(path)
+    if not cp.is_absolute() or ".." in cp.parts:
+        return Translation(None, TR_NONE, f"{path!s} is not a normalized absolute container path")
+    best = -1
+    hosts = set()
+    for source, destination in mounts or ():
+        dp = Path(destination)
+        try:
+            relative = cp.relative_to(dp)
+        except ValueError:
+            continue
+        rank = len(dp.parts)
+        if rank > best:
+            best, hosts = rank, set()
+        if rank == best:
+            # Sources from inspect are canonical. Do not follow an arbitrary
+            # symlink in the remainder using the HOST namespace: the same
+            # absolute symlink can resolve differently inside the container.
+            try:
+                hosts.add(str(source.resolve() / relative))
+            except (OSError, RuntimeError):
+                return Translation(None, TR_NONE, f"unresolvable effective bind source {source}")
+    if len(hosts) == 1:
+        return Translation(hosts.pop(), TR_MOUNT_PAIR)
+    if hosts:
+        return Translation(None, TR_NONE, f"ambiguous effective bind mount for {cp}")
+    return Translation(None, TR_NONE, f"no bind mount covers container path {cp}")
+
+
+def _verified_destination(hp: Path, path: str, basis: str,
+                          mounts: Sequence[Tuple[Path, str]], *,
+                          directory: bool = False, explicit: bool = False) -> Translation:
+    actual = container_host_spelling(path, mounts=mounts)
+    # Explicit/offline callers may deliberately decouple from inspection.
+    # A known conflicting destination is not an offline path.
+    if not actual.ok:
+        if not explicit or any(Path(path).is_relative_to(Path(dst)) for _, dst in mounts):
+            return actual
+    elif Path(actual.path) != hp:
+        return Translation(None, TR_NONE,
+                           f"effective bind mount for {path} maps to {actual.path}, not {hp}")
+    if directory:
+        # Includes/imports can open files relative to a mapped directory
+        # without naming each file in argv. Reject a different host subtree
+        # overlaid anywhere inside that directory, but allow matching nested
+        # mounts of the same host subtree.
+        for _, destination in mounts:
+            dp = Path(destination)
+            try:
+                relative = dp.relative_to(Path(path))
+            except ValueError:
+                continue
+            if not relative.parts:
+                continue
+            child = container_host_spelling(dp, mounts=mounts)
+            expected = (hp / relative).resolve()
+            if not child.ok or Path(child.path) != expected:
+                return Translation(None, TR_NONE,
+                                   f"effective nested bind mount for {dp} does not map to {expected}")
+    return Translation(path, basis)
+
+
 def translate(host_path,
               *,
               root: Optional[Path] = None,
               mounts: Optional[Sequence[Tuple[Path, str]]] = None,
               explicit_container_root: Optional[str] = None,
               offline_default: Optional[str] = None,
+              directory: bool = False,
               ) -> Translation:
     """Host path -> the path that resolves inside the container.
 
@@ -265,11 +338,13 @@ def translate(host_path,
         stays authoritative for CI and power users who deliberately decouple
         translation from docker inspection;
       * otherwise the exact ``Source``/``Destination`` pair docker reports,
-        longest source prefix first (the rule the kernel applies to the visible
-        namespace);
+        longest source prefix first; the resulting destination must map back
+        to the requested host path under the most specific destination mount;
       * otherwise ``offline_default`` IF AND ONLY IF the caller named one —
         this is the documented offline branch, opted into by name.
 
+    For a directory whose relative contents a tool opens, set ``directory``
+    to reject differently sourced nested destination mounts as well.
     With no branch available the result's ``path`` is None. It is deliberately
     NOT the input path: handing a host path to ``docker exec`` is how an
     unreachable file produced "No such file or directory" from inside a
@@ -287,8 +362,9 @@ def translate(host_path,
             return Translation(
                 None, TR_NONE,
                 f"{hp} is outside the configured designs root {root}")
-        return Translation(_join(explicit_container_root, rel),
-                           TR_EXPLICIT_DEST)
+        return _verified_destination(hp, _join(explicit_container_root, rel),
+                                     TR_EXPLICIT_DEST, mounts or (),
+                                     directory=directory, explicit=True)
 
     best: Optional[Tuple[int, str, Path]] = None
     for src, dst in (mounts or ()):
@@ -299,7 +375,8 @@ def translate(host_path,
         if best is None or len(src.parts) > best[0]:
             best = (len(src.parts), dst, rel)
     if best is not None:
-        return Translation(_join(best[1], best[2]), TR_MOUNT_PAIR)
+        return _verified_destination(hp, _join(best[1], best[2]), TR_MOUNT_PAIR,
+                                     mounts or (), directory=directory)
 
     if offline_default and root is not None:
         try:
@@ -307,7 +384,8 @@ def translate(host_path,
         except ValueError:
             return Translation(None, TR_NONE,
                                f"{hp} is outside the designs root {root}")
-        return Translation(_join(offline_default, rel), TR_OFFLINE_DEFAULT)
+        return _verified_destination(hp, _join(offline_default, rel), TR_OFFLINE_DEFAULT,
+                                     mounts or (), directory=directory, explicit=True)
 
     listing = ("\n".join(f"    {s} -> {d}" for s, d in (mounts or ()))
                or "    (none reported)")
@@ -315,6 +393,52 @@ def translate(host_path,
         None, TR_NONE,
         f"no bind mount covers {hp}. Mounts seen:\n{listing}")
 
+
+
+def relative_support_path(path: Path, container: str, *,
+                          mounts: Sequence[Tuple[Path, str]],
+                          support_root: Optional[Path] = None) -> Translation:
+    """Validate a known support symlink opened relative to an include root.
+
+    Direct argv paths are canonicalized by translate(). An include instead
+    opens the link's spelling inside the selected namespace, where an
+    absolute symlink target need not have the host's meaning. Ask the native
+    namespace to resolve only this known link and invert its effective mount.
+
+    A directory link is measurable only within the already enumerated staged
+    support tree. A walk that does not follow directory links cannot otherwise
+    bind the files opened through it. Its actual container target must be the
+    same mapped directory (including its relative contents), not another alias
+    with a different include context.
+    """
+    path = Path(path)
+    if path.is_symlink() and not (path.is_file() or path.is_dir()):
+        return Translation(None, TR_NONE, f"unresolvable staged RTL support link {path}")
+    directory = path.is_dir()
+    if directory and path.is_symlink():
+        if support_root is None or not path.resolve().is_relative_to(support_root.resolve()):
+            return Translation(None, TR_NONE,
+                               f"support directory link {path} targets outside the enumerated staged RTL tree: {path.resolve()}")
+    mapped = translate(path, mounts=mounts, directory=directory)
+    if not mapped.ok or not path.is_symlink():
+        return mapped
+    parent = translate(path.parent, mounts=mounts)
+    if not parent.ok:
+        return parent
+    link = _join(parent.path, Path(path.name))
+    from _container_exec import docker_exec_argv
+    try:
+        result = subprocess.run(docker_exec_argv(container, "readlink", "-f", "--", link),
+                                capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return Translation(None, TR_NONE, f"cannot resolve container support link {link}: {exc}")
+    actual = container_host_spelling(result.stdout.strip(), mounts=mounts)
+    if result.returncode or not actual.ok or Path(actual.path) != path.resolve():
+        return Translation(None, TR_NONE, f"container support link {link} does not resolve to {path.resolve()}")
+    if directory and result.stdout.strip() != mapped.path:
+        return Translation(None, TR_NONE,
+                           f"container support directory link {link} uses a different mapped include context")
+    return Translation(link, TR_MOUNT_PAIR)
 
 # ---- the INVERSE question: a path a tool reported, spelled for the host -----
 #
