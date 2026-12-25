@@ -1216,6 +1216,10 @@ def finishing_xor(project, directory, tool, commands, *, state, config):
         return commands.result(detail="Finishing XOR needs the native pre-finishing stream and core rectangle.")
     if state.metrics.get("design__seal_ring__verified") == 1 and not sealed:
         seal_state = Path(project) / "steps/seal_ring_and_die_identification/state_out.json"
+        if not seal_state.is_file():
+            # An analog-only die keeps each row's State in that row's own attempt folder.
+            from flow_native_analog_die import earlier_state_path
+            seal_state = earlier_state_path(project, "metal_density_fill") or seal_state
         if seal_state.is_file():
             sealed = json.loads(seal_state.read_text()).get("gds")
         if not sealed:

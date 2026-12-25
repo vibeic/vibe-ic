@@ -2231,8 +2231,14 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                     adapter_inputs = {}
                     if tool["adapter"] == "implemented_cdc" and chain.chip_l9 is not None:
                         adapter_inputs["chip_l9"] = chain.chip_l9
-                    native = ToolResult(**execute(project, directory, tool, route, state=chain.state,
-                                                  config=chain.config, **adapter_inputs))
+                    state, config = chain.state, chain.config
+                    if (state is None and tool["adapter"] != "analog"
+                            and features.get("analog_physical") and not features.get("digital_physical")):
+                        # No native chain runs on an analog-only die: its rows publish the State.
+                        from flow_native_analog_die import _earlier_state
+                        state, config = _earlier_state(project, row["name"])
+                    native = ToolResult(**execute(project, directory, tool, route, state=state,
+                                                  config=config, **adapter_inputs))
                 except Stalled as exc:
                     native = stalled_result(exc)
                 if (netlist_digest and any(key.startswith("power__total__corner:") for key in native.metrics)
