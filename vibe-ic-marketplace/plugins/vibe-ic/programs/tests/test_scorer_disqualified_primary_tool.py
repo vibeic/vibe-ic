@@ -118,7 +118,8 @@ def _rungs(monkeypatch, *, golden_built=True, golden_pass=True,
     so a test can assert the GOLDEN is qualified before the candidate is judged."""
     seen: list[str] = []
 
-    def fake_run_text(text, design, tb, design_dir, pass_re, tag):
+    def fake_run_text(text, design, tb, design_dir, pass_re, fail_re, tag):
+        assert fail_re.pattern == ARGS["fail_regex"]
         seen.append(tag)
         if tag == "qualify_golden":
             return (golden_built, golden_pass)

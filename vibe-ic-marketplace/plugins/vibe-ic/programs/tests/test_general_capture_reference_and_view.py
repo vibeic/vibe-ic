@@ -120,6 +120,8 @@ def test_partial_first_candidate_evidence_never_claims_single_shot(tmp_path, key
 @pytest.mark.parametrize("golden_passes,stub_passes,candidate_passes,expected", [
     (True, True, True, None),
     (False, False, True, None),
+    (None, False, True, None),
+    (True, None, True, None),
     (True, False, False, "FAIL"),
     (True, False, True, "PASS"),
 ])
@@ -132,7 +134,8 @@ def test_escalation_keeps_reference_and_wrong_stub_qualification(
         "module channel(input [3:0] i, output [3:0] q); assign q=i+1; endmodule\n")
     judged = []
 
-    def run_text(text, design, tb, cwd, pass_re, tag):
+    def run_text(text, design, tb, cwd, pass_re, fail_re, tag):
+        assert fail_re.pattern == ARGS["fail_regex"]
         judged.append(tag)
         return True, golden_passes if tag == "qualify_golden" else stub_passes
 
