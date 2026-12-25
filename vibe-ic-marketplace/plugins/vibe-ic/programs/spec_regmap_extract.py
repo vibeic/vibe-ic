@@ -100,7 +100,13 @@ _HDR_OFFSET = re.compile(
     r"^(offset|address|addr|reg\.?\s*addr|register\s*address|base\s*addr(ess)?)$",
     re.I)
 _HDR_NAME = re.compile(
-    r"^(register(\s*name)?|reg(\s*name)?|name|field(\s*name)?|signal(\s*name)?)$",
+    r"^(register(\s*name)?|reg(\s*name)?|name|mnemonic|field(\s*name)?|signal(\s*name)?)$",
+    re.I)
+# A column literally identifying a register can own a combined NAME (offset)
+# cell even without a separate address column. A generic Name/Field/Mnemonic
+# column cannot establish this authority by itself.
+_HDR_REGISTER_OWNER = re.compile(
+    r"^(?:register|reg)(?:\s*name)?(?:\s*[/&]\s*(?:offset|address|addr))?$",
     re.I)
 # WIDTH = a scalar bit count (Width / Bit Width / Size). It deliberately does
 # NOT claim `bitfield` / `bit field` / `bit range` — those denote a FIELD
@@ -200,22 +206,27 @@ def _canon_reset(cell: str) -> str:
 # ---------------------------------------------------------------------------
 # (A) markdown-table register map
 # ---------------------------------------------------------------------------
-def _classify_header(cells: List[str]) -> Optional[Dict[str, int]]:
+def _classify_header(cells: List[str], register_map_section: bool = False) -> Optional[Dict[str, int]]:
     """Map a header row's columns to {offset,name,width,access,reset,bits} ->
-    column index. Returns None unless the header proves it is a register map.
+    column index. Returns None unless a name and address are source-owned.
 
-    A register map REQUIRES an OFFSET/ADDRESS column (the unambiguous structural
-    anchor). A bit-range/bitfield column is recorded when present so the row can
+    A register map requires either an explicit OFFSET/ADDRESS column or an
+    explicitly named Register column whose cells carry combined addresses. A bit-range/bitfield column is recorded when present so the row can
     spawn per-field items, but it is not by itself sufficient — a pure field
     table with no offsets is not addressed in this register-map structural form.
     """
     norm = [_HDR_PAREN_TAIL.sub("", _strip_md(c)).lower() for c in cells]
     cols: Dict[str, int] = {}
+    owners = [i for i,h in enumerate(norm) if _HDR_REGISTER_OWNER.match(h)]
+    if len(owners) == 1:
+        cols["name"] = cols["combined_name_offset"] = owners[0]
     for i, h in enumerate(norm):
         if "offset" not in cols and _HDR_OFFSET.match(h):
             cols["offset"] = i
-        elif "name" not in cols and _HDR_NAME.match(h):
+        elif "name" not in cols and (_HDR_NAME.match(h) or _HDR_REGISTER_OWNER.match(h)):
             cols["name"] = i
+            if register_map_section and _HDR_NAME.match(h):
+                cols["combined_name_offset"] = i
         elif "bits" not in cols and _HDR_BITS.match(h) and not _HDR_WIDTH.match(h):
             cols["bits"] = i
         elif "width" not in cols and _HDR_WIDTH.match(h):
@@ -228,7 +239,9 @@ def _classify_header(cells: List[str]) -> Optional[Dict[str, int]]:
             cols["bits"] = i
     # §4.05: an OFFSET/ADDRESS anchor is mandatory, plus at least a NAME so the
     # row is a real register entry and not a generic address report.
-    if "offset" in cols and "name" in cols:
+    if len(owners) > 1:
+        return None
+    if "name" in cols and ("offset" in cols or "combined_name_offset" in cols):
         return cols
     return None
 
@@ -275,42 +288,111 @@ def _extract_field_items(bits_cell: str, reg_name: str, reg_offset: str,
     return items
 
 
+def _table_spans(lines: List[str]):
+    """Recognize Markdown column ownership once, including optional edge pipes."""
+    i = 0
+    while i + 1 < len(lines):
+        header = _split_row(lines[i])
+        separator = _split_row(lines[i + 1])
+        if ("|" not in lines[i] or "|" not in lines[i + 1]
+                or len(header) != len(separator) or not _is_delim_row(lines[i + 1])):
+            i += 1
+            continue
+        end = i + 2
+        while end < len(lines) and "|" in lines[end]:
+            if (end + 1 < len(lines) and "|" in lines[end + 1]
+                    and _is_delim_row(lines[end + 1])):
+                break
+            end += 1
+        yield i, end, header
+        i = end
+
+
+def _register_map_section(lines: List[str], before: int) -> bool:
+    """The nearest explicit Markdown heading may own generic table names."""
+    for line in reversed(lines[:before]):
+        heading = re.fullmatch(r"\s*#{1,6}\s+(.+?)\s*", line)
+        if heading:
+            return bool(re.fullmatch(
+                r"register(?:\s+address)?\s+map",
+                _strip_md(heading.group(1)), re.I))
+    return False
+
+
+def _combined_access(value: str) -> str:
+    """Optional display metadata never decides the row's address authority."""
+    match = re.match(r"\s*(?:\[([^\]]+)\]|\(([^)]+)\))", value)
+    return _canon_access(match.group(1) or match.group(2)) if match else ""
+
+
+def _unresolved_address(name: str, evidence: str, claims: List[str]) -> dict:
+    return {
+        "kind": KIND_REGISTER,
+        "requirement": f"conflicting register address declaration for {name}: " + ", ".join(claims),
+        "evidence": evidence.strip(), "name": name,
+        "coverage_tokens": [], "covered": None,
+        "coverage_note": "source register address declaration unresolved",
+        "stations": ["user_prompt"],
+    }
+
+
 def _extract_table(text: str) -> List[dict]:
-    """Find every register-map markdown table and emit per-register (+per-field)
-    items. A table qualifies only if its header has an offset+name pair."""
+    """Extract addressed rows only from a column that owns register identity."""
     items: List[dict] = []
     lines = text.splitlines()
-    n = len(lines)
-    i = 0
-    while i < n - 1:
-        if lines[i].count("|") < 2:
-            i += 1
-            continue
-        if not _is_delim_row(lines[i + 1]):
-            i += 1
-            continue
-        header = _split_row(lines[i])
-        cols = _classify_header(header)
+    for i, end, header in _table_spans(lines):
+        cols = _classify_header(header, _register_map_section(lines, i))
         if cols is None:
-            i += 1
             continue
-        # consume body rows
-        j = i + 2
-        while j < n and lines[j].count("|") >= 2:
+        for j in range(i+2,end):
             if _is_delim_row(lines[j]):
-                j += 1
                 continue
             cells = _split_row(lines[j])
             offset_cell = _cell(cells, cols, "offset")
             name_cell = _cell(cells, cols, "name")
-            off_m = _OFFSET_RE.search(_strip_md(offset_cell))
+            address_literals = list(_OFFSET_RE.finditer(_strip_md(offset_cell)))
+            off_m = address_literals[0] if address_literals else None
             name = _strip_md(name_cell)
+            # Combined NAME (offset) is allowed only in a source-owned register
+            # column or alongside an explicit agreeing address column.
+            combined_access = ""
+            combined = _INLINE_NAME_THEN_OFFSET.match(name)
+            reverse = _INLINE_OFFSET_THEN_NAME.match(name)
+            if combined or reverse:
+                match = combined or reverse
+                stated_name, stated_offset = (match.group(1),match.group(2)) if combined else (match.group(2),match.group(1))
+                tail = name[match.end():]
+                if "offset" in cols:
+                    # Agreeing independent address and register identity own
+                    # the row. Descriptive suffixes cannot veto that fact.
+                    if (off_m is None
+                            or len({int(m.group(),16) for m in address_literals}) != 1
+                            or int(off_m.group(),16) != int(stated_offset,16)):
+                        claims = ["name cell " + stated_offset,
+                                  "offset cell " + (offset_cell or "missing")]
+                        items.append(_unresolved_address(stated_name, lines[j], claims))
+                        continue
+                    extra_claims = [m.group(1) for m in _INLINE_ADDR_LINE.finditer(tail)]
+                else:
+                    # Without an independent offset column, a second distinct
+                    # hex in the name cell has no proven independent role.
+                    extra_claims = _OFFSET_RE.findall(tail)
+                    off_m = _OFFSET_RE.search(stated_offset)
+                if any(int(value,16) != int(stated_offset,16) for value in extra_claims):
+                    items.append(_unresolved_address(
+                        stated_name, lines[j], ["name cell " + stated_offset] + extra_claims))
+                    continue
+                combined_access = _combined_access(tail)
+                name = stated_name
+            elif len({int(m.group(),16) for m in address_literals}) > 1 and name:
+                items.append(_unresolved_address(name, lines[j], ["offset cell " + offset_cell]))
+                continue
             # §4.05: a body row counts ONLY when it carries a real `0xNN` offset
             # AND a non-empty name. Anything else (note row, blank) is skipped.
             if off_m and name:
                 offset = off_m.group(0)
                 width = _canon_width(_cell(cells, cols, "width"))
-                access = _canon_access(_cell(cells, cols, "access"))
+                access = _canon_access(_cell(cells, cols, "access")) or combined_access
                 reset = _canon_reset(_cell(cells, cols, "reset"))
                 items.append({
                     "kind": KIND_REGISTER,
@@ -334,8 +416,6 @@ def _extract_table(text: str) -> List[dict]:
                 if bits_cell:
                     items.extend(_extract_field_items(
                         bits_cell, name, offset, lines[j].strip()))
-            j += 1
-        i = j if j > i + 2 else i + 1
     return items
 
 
@@ -380,12 +460,25 @@ def _looks_like_register_name(tok: str) -> bool:
     return True
 
 
+def _inline_prose_lines(text: str) -> List[str]:
+    """Do not reinterpret any Markdown table as an inline register list.
+
+    The existing table reader owns column semantics. In particular a hex
+    status/value cell in a non-register table is not an offset merely because
+    its text resembles NAME (0xNN). Keep all non-table lines unchanged.
+    """
+    lines = text.splitlines()
+    for start, end, _ in list(_table_spans(lines)):
+        lines[start:end] = [""] * (end-start)
+    return lines
+
+
 def _extract_inline(text: str) -> List[dict]:
     """Emit one item per inline offset-bearing register line. Each item's
     evidence is the exact source line. Dedupe on (name, offset)."""
     items: List[dict] = []
     seen = set()
-    lines = text.splitlines()
+    lines = _inline_prose_lines(text)
 
     def _emit(name: str, offset: str, evidence: str, reset: str = ""):
         if not _looks_like_register_name(name):
