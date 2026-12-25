@@ -854,12 +854,13 @@ def _simulation_failures(text):
     return None
 
 
-def _obsolete_professional_bench(project, bench, top, files):
+def _obsolete_professional_bench(project, bench, top, files, *, retain_native=False):
     """Exclude only an exact regenerated unfilled smoke of a former top.
 
-    A real test, an altered smoke, or an old interface that cannot be re-earned
-    is still a discovered bench. The generator's normal ownership is reused;
-    no evidence or author files are modified here.
+    A real test or an altered smoke is still a discovered bench. A former
+    root can disappear entirely when RTL is replaced; its exact unfilled
+    generator output is not a test of the newly elaborated root. Neither
+    this smoke nor any authored reference beside it is changed or reused.
     """
     old_top = bench.parent.name
     if (not top or old_top == top
@@ -869,7 +870,7 @@ def _obsolete_professional_bench(project, bench, top, files):
     try:
         plan_path = bench.parent / "verification_plan.json"
         expert = bench.parent / "expert_reference_tb.py"
-        if bench.is_symlink() or plan_path.is_symlink() or expert.is_symlink() or expert.exists():
+        if bench.is_symlink() or plan_path.is_symlink() or expert.is_symlink():
             return False
         prior_plan = plan_path.read_bytes()
         plan = json.loads(prior_plan)
@@ -877,7 +878,48 @@ def _obsolete_professional_bench(project, bench, top, files):
                 or plan.get("dut_kind") != "generic"
                 or plan.get("reference_model_tier") != "hook_unfilled"):
             return False
-        from professional_tb_gen import generate
+        from professional_tb_gen import (generate, _native_top_ports,
+                                         former_unfilled_native_interface)
+        from _design_module_set import module_names_in_text
+        modules = set().union(*(module_names_in_text(p.read_text(errors="replace"))
+                                for p in files))
+        if top in modules and old_top not in modules:
+            # Only the identical generated SKIP template can be left out
+            # after a root replacement. Verify the selected replacement
+            # actually elaborates; a missing dependency is not a new root.
+            # Keep the old expert input on disk even if one was authored.
+            former_interface = former_unfilled_native_interface(project, old_top, bench, prior_plan)
+            if former_interface is None:
+                return False
+            with tempfile.TemporaryDirectory(prefix="current-professional-") as scratch:
+                prior = Path(scratch)
+                # Includes/macros can declare a module not seen in the source
+                # scan. Keep that former top if the native tool can still
+                # elaborate it.
+                former, _, _ = _native_top_ports(
+                    project, rtl=files, top=old_top, interface_dir=prior / "former")
+                if former == old_top:
+                    return False
+                selected, ports, _ = _native_top_ports(
+                    project, rtl=files, top=top, interface_dir=prior / "selected")
+                if selected != top or not ports:
+                    return False
+            if retain_native:
+                # Current producer will overwrite the canonical Yosys report.
+                # Retain the existing native report in its original owner's
+                # bundle for the next invocation; never overwrite it.
+                retained = bench.parent / "native_interface.json"
+                if bench.parent.is_symlink() or retained.is_symlink():
+                    return False
+                if retained.exists():
+                    if retained.read_bytes() != former_interface:
+                        return False
+                else:
+                    with retained.open("xb") as output:
+                        output.write(former_interface)
+            return True
+        if expert.exists():
+            return False
         # Regenerate only into execution-owned scratch. The current producer
         # must exactly reproduce BOTH original files for the old top. A new
         # root, changed interface, changed source meaning or edited test must
@@ -886,11 +928,25 @@ def _obsolete_professional_bench(project, bench, top, files):
             prior = Path(scratch)
             generated = generate(project, out_dir=prior, rtl=files, top=old_top,
                                  interface_dir=prior / "native_interface")
-            return (generated.get("status") == "PASS"
-                    and generated.get("dut_kind") == "generic"
-                    and generated.get("reference_model_tier") == "hook_unfilled"
-                    and prior_plan == (prior / plan_path.name).read_bytes()
-                    and bench.read_bytes() == (prior / bench.name).read_bytes())
+            if (generated.get("status") != "PASS"
+                    or generated.get("dut_kind") != "generic"
+                    or generated.get("reference_model_tier") != "hook_unfilled"
+                    or bench.read_bytes() != (prior / bench.name).read_bytes()):
+                return False
+            regenerated_plan = (prior / plan_path.name).read_bytes()
+            if "clock_reset" not in plan:
+                # Legacy owner plans did not record this resolved contract.
+                # Only the still-elaboratable former root can re-earn the
+                # exact original producer bytes from the current source.
+                former, ports, _ = _native_top_ports(
+                    project, rtl=files, top=old_top,
+                    interface_dir=prior / "legacy_native_interface")
+                if former != old_top or not ports:
+                    return False
+                legacy = json.loads(regenerated_plan)
+                legacy.pop("clock_reset")
+                regenerated_plan = (json.dumps(legacy, indent=2) + "\n").encode()
+            return prior_plan == regenerated_plan
     except (OSError, ValueError):
         return False
 
@@ -908,11 +964,14 @@ def simulation(project, directory, tool, commands):
                                    + json.dumps(scenarios))
     benches = testbenches(project, tool)
     obsolete = ([] if tool.get("testbenches") else
-                [bench for bench in benches if _obsolete_professional_bench(project, bench, top, files)])
+                [bench for bench in benches if _obsolete_professional_bench(
+                    project, bench, top, files, retain_native=True)])
     benches = [bench for bench in benches if bench not in obsolete]
     obsolete_detail = (" Prior generated professional bench(es) for another top were retained "
                        "on disk, not selected for current top " + str(top) + ": "
-                       + ", ".join(map(str, obsolete)) + ".") if obsolete else ""
+                       + ", ".join(map(str, obsolete))
+                       + ". Expert reference input(s) alongside those benches remain untouched;"
+                       + " a new root requires its own reference model.") if obsolete else ""
     if files and emitted > 0 and tool.get("testbenches"):
         from testbench_gen import is_unit_tb
         unit_dir = project / "phase2/stage1/sim/tb"

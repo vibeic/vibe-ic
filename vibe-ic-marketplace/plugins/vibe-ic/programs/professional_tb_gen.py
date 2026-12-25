@@ -310,6 +310,13 @@ def _resolve_tb_width(project: Path, ports: List[dict]) -> int:
 # --------------------------------------------------------------------------
 # DUT shape classification
 # --------------------------------------------------------------------------
+def _interface_ports(report, top) -> List[dict]:
+    ports = report["modules"][top]["ports"]
+    return [{"name": name, "dir": port["direction"], "raw": port,
+             "numeric_width": len(port["bits"]), "is_parametric": False}
+            for name, port in ports.items()]
+
+
 def _native_top_ports(project: Path, *, rtl: Optional[List[Path]] = None,
                       top: Optional[str] = None,
                       interface_dir: Optional[Path] = None
@@ -340,10 +347,7 @@ def _native_top_ports(project: Path, *, rtl: Optional[List[Path]] = None,
     log.write_text(result.stdout + result.stderr)
     if result.returncode != 0 or not output.is_file():
         return None, [], f"Native interface elaboration failed; see {log}"
-    ports = json.loads(output.read_text())["modules"][top]["ports"]
-    return top, [{"name": name, "dir": port["direction"], "raw": port,
-                  "numeric_width": len(port["bits"]), "is_parametric": False}
-                 for name, port in ports.items()], None
+    return top, _interface_ports(json.loads(output.read_text()), top), None
 
 
 def classify_dut(project: Path, ic_class: str, *, rtl: Optional[List[Path]] = None,
@@ -1156,6 +1160,77 @@ async def professional_smoke_test(dut):
 '''
 
 
+
+def _verification_plan(top, ic_class, run_kind, ref_tier, closure, random_plan=None):
+    return {
+        "top": top, "ic_class": ic_class, "dut_kind": run_kind,
+        "reference_model_tier": ref_tier,
+        "coverage_model": "L28 (see <top>_coverage_model.json)",
+        "assertions": "L29 (see <top>_assertions.sva)",
+        "sim": "cocotb + cocotb-coverage; SIM=icarus|verilator",
+        "closure": closure,
+        **({'random_goal_plan': random_plan} if random_plan else {}),
+    }
+
+
+def _conditioned_plan(project, run_kind):
+    profiles = mode_conditioned_field_profiles(project)
+    return ({"mode_conditioned_field_profiles": profiles,
+             "mode_conditioned_oracle_review_required": run_kind == "expert_reference"}
+            if profiles else {})
+
+
+def former_unfilled_native_interface(project, top, bench: Path, raw_plan: bytes) -> Optional[bytes]:
+    """Re-emit the former unfilled smoke from its existing native interface.
+
+    A vanished RTL root cannot be elaborated again. Read the Yosys interface
+    report the producer already made (or its retained, byte-identical copy in
+    the former bundle). Neither source literals nor the presence of an owner
+    marker in the test can prove the template was unchanged.
+    """
+    retained = bench.parent / "native_interface.json"
+    canonical = project / "reports/phase2/professional_interface/interface.json"
+    try:
+        records = []
+        for source in (retained, canonical):
+            if source.is_symlink():
+                return None
+            if not source.is_file():
+                continue
+            raw = source.read_bytes()
+            report = json.loads(raw)
+            selected = [name for name, mod in report["modules"].items()
+                        if int(mod.get("attributes", {}).get("top", "0"), 2) == 1]
+            if selected != [top]:
+                if source == retained:
+                    return None
+                continue
+            records.append((raw, _interface_ports(report, top)))
+        if not records or any(raw != records[0][0] for raw, _ in records):
+            return None
+        raw, ports = records[0]
+        if not ports:
+            return None
+        # The current source may describe a different clock or reset domain.
+        # The former plan must explicitly carry its own resolved contract.
+        # Legacy plans have no such context and cannot prove an unchanged TB.
+        cr = json.loads(raw_plan).get("clock_reset")
+        if not isinstance(cr, dict) or not {"clk", "rst", "edge", "period_ns",
+                                           "active_high", "sync"} <= cr.keys():
+            return None
+        shape = {"kind": "generic", "top": top, "cr": cr, "ports": ports}
+        expected = _verification_plan(top, _detect_ic_class(project), "generic",
+                                      "hook_unfilled", build_coverage_model(shape)["fields"]["closure_policy"])
+        expected["clock_reset"] = cr
+        expected.update(_conditioned_plan(project, "generic"))
+        if (raw_plan != (json.dumps(expected, indent=2) + "\n").encode()
+                or bench.read_bytes() != emit_generic_tb(shape).encode()):
+            return None
+        return raw
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, OverflowError):
+        return None
+
+
 def reference_model_handoff(out: Path) -> dict:
     """Name the persistent input consumed by the professional model loader."""
     return {"schema": "vibeic.professional.reference_model_handoff.v1",
@@ -1379,23 +1454,14 @@ def generate(project: Path, out_dir: Optional[Path] = None, *,
     from testbench_gen import package_first_order
     ordered_rtl = package_first_order([Path(path) for path in rtl])
     mk = emit_makefile(shape, [os.path.relpath(path, out) for path in ordered_rtl])
-    vplan = {
-        "top": top, "ic_class": ic_class, "dut_kind": run_kind,
-        "reference_model_tier": ref_tier,
-        "coverage_model": "L28 (see <top>_coverage_model.json)",
-        "assertions": "L29 (see <top>_assertions.sva)",
-        "sim": "cocotb + cocotb-coverage; SIM=icarus|verilator",
-        "closure": cov["fields"]["closure_policy"],
-        **({'random_goal_plan': random_plan} if random_plan else {}),
-    }
-    conditioned_profiles = mode_conditioned_field_profiles(project)
-    conditioned_metadata = {}
-    if conditioned_profiles:
-        conditioned_metadata = {
-            "mode_conditioned_field_profiles": conditioned_profiles,
-            "mode_conditioned_oracle_review_required": run_kind == "expert_reference",
-        }
-        vplan.update(conditioned_metadata)
+    vplan = _verification_plan(top, ic_class, run_kind, ref_tier,
+                               cov["fields"]["closure_policy"], random_plan)
+    if ref_tier == "hook_unfilled":
+        # Preserve the resolved source meaning with its existing owner plan.
+        # A later root replacement cannot reconstruct this from new L-docs.
+        vplan["clock_reset"] = shape["cr"]
+    conditioned_metadata = _conditioned_plan(project, run_kind)
+    vplan.update(conditioned_metadata)
     memory_metadata = {}
     if memory_cases:
         from time import time_ns
