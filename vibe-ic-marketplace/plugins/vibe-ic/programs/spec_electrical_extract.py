@@ -118,6 +118,59 @@ def _clock_reference_only(context: str) -> bool:
         context, re.I))
 
 
+
+_CLOCK_TEST_HEADING = re.compile(
+    r"\s*(?:#{1,6}\s*)?(?:test|verification|measurement)\s+"
+    r"(?:setup|conditions|case\s+details)\s*:\s*", re.I)
+
+
+def _clock_test_scope(text: str, offset: int):
+    """Recognize only bounded, explicit test/measurement source sections.
+
+    A plain test heading is not an authority reset: an unresolved enclosing
+    narrative/heading can qualify its conditions, including across a blank
+    line. The supported prefix consists only of preceding test headings and
+    complete rate rows; other enclosing text remains explicit unresolved
+    source context, never discarded by inference.
+    """
+    line_start = text.rfind("\n", 0, offset) + 1
+    cursor = line_start
+    preceding = []
+    unresolved_inner = None
+    while cursor > 0:
+        previous_end = cursor - 1
+        previous_start = text.rfind("\n", 0, previous_end) + 1
+        line = text[previous_start:previous_end]
+        if _CLOCK_TEST_HEADING.fullmatch(line):
+            owner = {"role": "test_condition", "heading": line.strip(),
+                     "source_start": previous_start}
+            # Only a known source boundary can detach earlier conditions.
+            # Preserve any unsupported enclosing text and its exact location.
+            if unresolved_inner is not None:
+                owner["unresolved_enclosing_source"] = unresolved_inner
+            outer_rows = []
+            for outer in reversed(list(re.finditer(r"[^\n]+", text[:previous_start]))):
+                value = outer.group()
+                if not value.strip() or _CLOCK_TEST_HEADING.fullmatch(value):
+                    continue
+                if _FREQ_RE.search(value):
+                    outer_rows.append(value)
+                    continue
+                owner.setdefault("unresolved_enclosing_source", {
+                    "evidence": value, "source_start": outer.start()})
+                break
+            return owner, list(reversed(outer_rows)) + list(reversed(preceding))
+        if not line.strip() or not _FREQ_RE.search(line):
+            # An unsupported intervening clause or blank boundary is not
+            # evidence that a following rate escaped its enclosing scope.
+            if unresolved_inner is None:
+                unresolved_inner = {"evidence": line, "source_start": previous_start}
+        else:
+            preceding.append(line)
+        cursor = previous_start
+    return None, []
+
+
 def _clock_clause(text: str, match) -> tuple:
     """A JSON clock field owns its clause, independently of neighboring fields."""
     start, end = match.start(), match.end()
@@ -405,11 +458,12 @@ def extract(prompt_text: str) -> List[dict]:
     # --- (1) Clock frequency: a freq number, gated on clock context -----------
     if _CLOCK_CTX_RE.search(text):
         is_baud = bool(_BAUD_RE.search(text))
-        seen_freq = set()
+        seen_freq = {}
         for m in _FREQ_RE.finditer(text):
             # Keep the source clause/row: the document's selected clock must
             # not make numbers in an unrelated technology reference mandatory.
             context, occurrence = _clock_clause(text, m)
+            source_scope, scope_preceding = _clock_test_scope(text, m.start())
             if _clock_reference_only(context):
                 continue
             val = _to_float(m.group(1))
@@ -419,10 +473,12 @@ def extract(prompt_text: str) -> List[dict]:
             disp = m.group(1).strip() + " " + unit
             # Equal rates in current, historical and physical clauses retain
             # their own scope; the checklist merges equal-role obligations.
-            key = (disp, context, occurrence)
+            key = (disp, context, occurrence,
+                   source_scope["source_start"] if source_scope else None,
+                   tuple(scope_preceding) if source_scope else ())
             if key in seen_freq:
+                seen_freq[key]["clock_rate_spans"].append([m.start(), m.end()])
                 continue
-            seen_freq.add(key)
             baud_note = " (stated as a baud rate)" if is_baud else ""
             items.append({
                 "kind": "clock_frequency",
@@ -431,12 +487,16 @@ def extract(prompt_text: str) -> List[dict]:
                 "evidence": context,
                 **({"clock_rate_occurrence": occurrence}
                    if occurrence is not None else {}),
+                **({"clock_source_scope": source_scope,
+                    "clock_scope_preceding": scope_preceding} if source_scope else {}),
+                "clock_rate_spans": [[m.start(), m.end()]],
                 "value": val,
                 "unit": unit,
                 "is_baud": is_baud,
                 "coverage_tokens": [m.group(1).strip(), unit],
                 "provenance": "STRUCTURAL",
             })
+            seen_freq[key] = items[-1]
 
     # --- (2) Supply voltage: explicit local clause/table-field owner ---------
     voltages = []

@@ -1359,6 +1359,8 @@ def _review_obligation_id(item: dict) -> str:
         **({"clock_rate_occurrence": item["clock_rate_occurrence"]}
            if item.get("kind") == "clock_frequency"
            and item.get("clock_rate_occurrence") is not None else {}),
+        **({"clock_source_scope": item["clock_source_scope"]}
+           if item.get("kind") == "clock_frequency" and item.get("clock_source_scope") else {}),
     }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return _sha256_text(material)[:16]
 
@@ -1561,6 +1563,12 @@ def _program_review_obligation_contract(prompt_text: str,
             **({"clock_rate_occurrence": item["clock_rate_occurrence"]}
                if item.get("kind") == "clock_frequency"
                and item.get("clock_rate_occurrence") is not None else {}),
+            **({"clock_source_scope": item["clock_source_scope"]}
+               if item.get("kind") == "clock_frequency" and item.get("clock_source_scope") else {}),
+            **({"clock_evidence_occurrences": item["clock_evidence_occurrences"]}
+               if item.get("kind") == "clock_frequency"
+               and (item.get("clock_source_scope") or len(item.get("clock_evidence_occurrences") or []) > 1)
+               else {}),
         }
         row["id"] = _review_obligation_id(row)
         obligations.append(row)
@@ -1654,6 +1662,12 @@ def _program_review_coverage_result(prompt_text: str, candidate: dict,
             **({"clock_rate_occurrence": item["clock_rate_occurrence"]}
                if item.get("kind") == "clock_frequency"
                and item.get("clock_rate_occurrence") is not None else {}),
+            **({"clock_source_scope": item["clock_source_scope"]}
+               if item.get("kind") == "clock_frequency" and item.get("clock_source_scope") else {}),
+            **({"clock_evidence_occurrences": item["clock_evidence_occurrences"]}
+               if item.get("kind") == "clock_frequency"
+               and (item.get("clock_source_scope") or len(item.get("clock_evidence_occurrences") or []) > 1)
+               else {}),
         }
         row["id"] = _review_obligation_id(row)
         gaps.append(row)
