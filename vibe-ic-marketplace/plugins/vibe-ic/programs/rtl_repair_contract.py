@@ -1205,6 +1205,27 @@ def _assignment_reference_source(expectations, requirement_text, requirement_quo
                       and after[0] == before[-1])
         left_ok = paired or not before or before[-1] in ":;\n\r"
         right_ok = paired or not after or after[0] == ";"
+        # A prose colon may introduce an entire HDL statement ending in a
+        # sentence period. Do not treat whitespace alone as a delimiter:
+        # SV permits whitespace (including newlines) around a member dot.
+        # Only a line-end dot followed by adjacent ordinary identifiers
+        # that cannot continue an expression is bounded here.
+        # The reviewer still owns the explicit source requirement and the
+        # existing native parser still validates the complete quoted statement.
+        if not right_ok and before.endswith(":") and after.startswith("."):
+            nonnumeric_end = (text.endswith((")", "]")) or
+                              re.search(r"(?<![\w$'])[_A-Za-z][_A-Za-z0-9$]*$", text))
+            following = after[1:]
+            prose = re.match(r"[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*"
+                             r"([A-Za-z]+)[ \t]+([A-Za-z]+)(?=[ \t])",
+                             following)
+            # These keyword operators can follow a hierarchical identifier;
+            # two adjacent tokens alone are not evidence in those cases.
+            continued = {"inside", "matches", "dist", "with", "iff", "and", "or",
+                         "intersect", "throughout", "within", "implies", "until",
+                         "until_with", "s_until", "s_until_with"}
+            right_ok = bool(nonnumeric_end and prose and
+                            prose[2].lower() not in continued)
         if not left_ok or not right_ok or position < last_end:
             raise ValueError("public assignment fragment is partial, overlapping or not explicitly delimited")
         last_end = position + len(text)

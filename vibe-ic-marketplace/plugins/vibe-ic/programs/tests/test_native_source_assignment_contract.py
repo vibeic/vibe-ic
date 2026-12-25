@@ -243,3 +243,46 @@ def test_outer_attributes_are_not_ignored(where):
     node["attributes"]=[{"kind":"AttributeInstance"}]
     with pytest.raises(ValueError,match="attributes"):
         rc._direct_source_assignments(d,"mask_capture",roots=roots)
+
+
+@pytest.mark.parametrize("ending", [".\nThe next source statement follows.", ".\n\nGive me the complete code."])
+def test_prose_period_boundary_only_after_complete_statement(ending):
+    prompt="Required direct HDL statement: word <= (a ^ b)" + ending
+    wrapper=rc._assignment_reference_source(expectation(["word <= (a ^ b)"]),prompt,prompt)
+    assert "word <= (a ^ b);" in wrapper
+
+
+@pytest.mark.parametrize("prompt,fragment", [
+    ("Required: word <= a . member;", "word <= a"),
+    ("Required: word <= a.\nmember;", "word <= a"),
+    ("Required: word <= a.\nmember inside {1};", "word <= a"),
+    ("Required: word <= a.\nmember matches pattern;", "word <= a"),
+    ("Required: word <= a. Next statement.", "word <= a"),
+    ("Required: word <= 1.0;", "word <= 1"),
+    ("Required: word <= 1.\nThe next statement follows.", "word <= 1"),
+    ("Required: word <= 8'hA.\nThe next statement follows.", "word <= 8'hA"),
+    ("Required: word <= a..", "word <= a"),
+    ("Required: word <= a.", "word <= a"),
+    ("Required: word <= (a ^ b).\n", "word <= (a ^ b)"),
+    ("Required: word <= a.\nmember + value;", "word <= a"),
+    ("Required: word <= a.\nmember.other;","word <= a"),
+])
+def test_period_cannot_hide_a_continued_expression(prompt,fragment):
+    with pytest.raises(ValueError,match="partial"):
+        rc._assignment_reference_source(expectation([fragment]),prompt,prompt)
+
+
+def test_native_prose_period_two_ordered_fragments(tmp_path,native_runtime):
+    first,second=FRAGMENTS
+    quote=f"Required register update: {first}.\nThe final selected bit assignment is: {second}.\n\nReturn the complete module."
+    prompt="Module name: mask_capture\n"+quote
+    text=BASE.replace("BODY",f"always @(posedge clk) begin {first}; {second}; end")
+    candidate=tmp_path/"sample.sv";candidate.write_text(text)
+    declaration={"schema":rc.SCHEMA_PROMPT_STRUCTURAL,"candidate_path":"sample.sv","top":"mask_capture",
+                 "abstraction":rc.SOURCE_PROCESS_ABSTRACTION,"scope":"top_module_source_processes",
+                 "candidate_sha256":rc.sha256_text(text),"requirement_source":{"path":"input/phase1_prompt.md",
+                 "sha256":rc.sha256_text(prompt),"quote":quote,"quote_sha256":rc.sha256_text(quote)},
+                 "expectations":expectation()}
+    result=rc.run_structural_contract(candidate,declaration,original_source=None,
+        requirement_sources={"input/phase1_prompt.md":prompt})
+    assert result["verdict"]=="PASS", result
