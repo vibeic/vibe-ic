@@ -27,6 +27,8 @@ The output parity is 1 exactly when the input bits differ.
     ("Implementation:\nThe design uses\n four always blocks.", "always_family", 4),
     ("The module parity_cell must use zero initial blocks.", "initial", 0),
     ("Exactly two final blocks are required.", "final", 2),
+    ("- Use exactly two always blocks.", "always_family", 2),
+    ("The implementation must use exactly one `always_comb` block.", "always_comb", 1),
 ])
 def test_exact_counts_keep_source_span_and_owner(clause, family, count):
     text = SPEC + clause
@@ -44,6 +46,10 @@ def test_exact_counts_keep_source_span_and_owner(clause, family, count):
 
 @pytest.mark.parametrize("clause", [
     "The module may use two always blocks.",
+    "Use two always blocks. This requirement is withdrawn.",
+    "The module uses two always blocks as an example.",
+    "Use two always blocks (recommended, not mandatory).",
+    "The module uses two always blocks at most.",
     "The old implementation used two always blocks.",
     "Two always blocks are not required.",
     "The module does not use two always blocks.",
@@ -103,10 +109,10 @@ def test_public_step_hands_off_before_any_generator(tmp_path, monkeypatch, mode)
 def test_structured_typed_obligation_handoff(tmp_path, monkeypatch):
     source = tmp_path / "input" / "phase1_prompt.md"
     source.parent.mkdir()
-    source.write_text(SPEC)
     clause = "Use two always blocks."
+    source.write_text(SPEC + clause)
     row = {"kind": "source_process_count", "family": ["always_family"], "count": 2,
-           "source_sentence": clause, "source_span": [0, len(clause)], "module": "parity_cell"}
+           "source_sentence": clause, "source_span": [len(SPEC), len(SPEC + clause)], "module": "parity_cell"}
     (source.parent / "rtl_spec.json").write_text(json.dumps(
         {"module": "parity_cell", "logic_obligations": [row]}))
     monkeypatch.setattr(runner._pl, "rtl_input", lambda project: "structured")
@@ -139,3 +145,31 @@ The module should implement a half adder. A half adder adds two bits
                                  top="sum_bit", check=False)
     assert required[:2] == (None, None)
     assert required[2][0][0] == common.DECLARED_LOGIC_OBLIGATION_UNSUPPORTED
+
+def test_coordinated_counts_preserved():
+    text = SPEC + "Use two always blocks and one initial block."
+    rows = common.unsupported_logic_obligations(common.emission_spec_contract(text))
+    assert [(r.family, r.count) for r in rows] == [(("always_family",), 2), (("initial",), 1)]
+    assert all(common.logic_obligations_from_records([asdict(r)], text) == [r] for r in rows)
+    withdrawn = common.emission_spec_contract(text + " This requirement is withdrawn.")
+    assert not common.unsupported_logic_obligations(withdrawn)
+
+
+@pytest.mark.parametrize("clause,module", [
+    ("Use two always blocks.", "foreign"),
+    ("The module may use two always blocks.", "parity_cell"),
+    ("Two always blocks are not required.", "parity_cell"),
+    ("Use two always blocks.", "parity_cell"),
+])
+def test_derived_fake_or_foreign_rows_cannot_override_source(tmp_path, monkeypatch, clause, module):
+    source = tmp_path / "input" / "phase1_prompt.md"
+    source.parent.mkdir()
+    source.write_text(SPEC)
+    row = {"kind": "source_process_count", "family": ["always_family"], "count": 2,
+           "source_sentence": clause, "source_span": [0, len(clause)], "module": module}
+    declaration = {"module": "parity_cell", "logic_obligations": [row]}
+    (source.parent / "rtl_spec.json").write_text(json.dumps(declaration))
+    monkeypatch.setattr(runner._pl, "rtl_input", lambda project: "structured")
+    assert runner._source_process_generation_refusals(tmp_path, SPEC) == []
+    contract = common.emission_spec_contract(SPEC, json.dumps(declaration), "parity_cell")
+    assert not common.unsupported_logic_obligations(contract)

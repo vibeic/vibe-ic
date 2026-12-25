@@ -2667,8 +2667,7 @@ def _source_process_generation_refusals(project: Path, text: str):
     RTL untouched and use the existing author handoff for generation only.
     """
     from _specrtl_common import (DECLARED_LOGIC_OBLIGATION_UNSUPPORTED,
-        emission_spec_contract, logic_obligations_from_records,
-        unsupported_logic_obligations)
+        emission_spec_contract, unsupported_logic_obligations)
 
     rows = []
     try:
@@ -2677,23 +2676,6 @@ def _source_process_generation_refusals(project: Path, text: str):
                     if row.kind == "source_process_count")
     except ValueError:
         pass  # existing full contract reader reports invalid input
-    if _pl.rtl_input(project) == "structured":
-        paths = [*_structured_rtl_spec_paths(project),
-                 _pl.generated_docs_dir(project) / "L9_INTEGRATION_SPEC.json"]
-        for path in paths:
-            if not path.is_file() or path.is_symlink():
-                continue
-            try:
-                if path.suffix == ".json":
-                    data = json.loads(path.read_text(encoding="utf-8"))
-                else:
-                    import yaml
-                    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    rows.extend(row for row in logic_obligations_from_records(
-                        data.get("logic_obligations", [])) if row.kind == "source_process_count")
-            except (OSError, ValueError, TypeError):
-                continue  # existing structured source refusal owns malformed inputs
     if not rows:
         return []
     return [(DECLARED_LOGIC_OBLIGATION_UNSUPPORTED,

@@ -967,41 +967,55 @@ _COUNT_WORDS = {word: i for i, word in enumerate(
 _COUNT = r"(?:[0-9]+|" + "|".join(_COUNT_WORDS) + r"|(?:a\s+)?single)"
 _PROCESS_COUNT = (r"(?P<count>" + _COUNT + r")\s+"
                   r"(?:(?:combinational|clocked|sequential|procedural)\s+)?"
-                  r"(?P<family>always(?:_comb|_ff|_latch)?|initial|final)"
+                  r"`?(?P<family>always(?:_comb|_ff|_latch)?|initial|final)`?"
                   r"\s+(?:procedural\s+)?blocks?\b")
 _PROCESS_REQUEST = re.compile(
-    r"^(?:(?:implementation|architecture)\s*:\s*)?"
+    r"^(?:[-*]\s+)?(?:(?:implementation|architecture)\s*:\s*)?"
     r"(?:(?:for\s+module\s+`?(?P<scope>[A-Za-z_]\w*)`?\s*,\s*)?"
     r"(?:use|implement(?:\s+(?:it|the\s+(?:module|design|circuit)))?\s+using)"
     r"|(?:the\s+)?(?:module(?:\s+`?(?P<module>[A-Za-z_]\w*)`?)?|design|circuit|implementation|rtl)"
     r"\s+(?:(?:must|shall|has\s+to)\s+(?:use|contain|consist\s+of)|"
     r"(?:uses|contains|consists\s+of)|(?:is|must\s+be|shall\s+be)\s+implemented\s+using)"
     r")\s+(?:exactly\s+|only\s+)?" + _PROCESS_COUNT, re.I)
-_PROCESS_REQUIRED = re.compile(r"^(?:exactly\s+)?" + _PROCESS_COUNT
+_PROCESS_REQUIRED = re.compile(r"^(?:[-*]\s+)?(?:exactly\s+)?" + _PROCESS_COUNT
                                + r"\s+(?:is|are)\s+required\b", re.I)
 
 
-def _source_process_count(sentence: str):
-    """Recognize affirmative, exact counts in a target implementation clause.
+_PROCESS_NONEXACT_TAIL = re.compile(
+    r"\s*(?:[,;]\s*)?(?:or\s+(?:more|fewer|less|another|" + _COUNT + r")\b|"
+    r"at\s+(?:most|least)\b|or\s+(?:equal|greater|smaller)\b|"
+    r"(?:are|is)\s+(?:not\s+required|optional)\b|"
+    r"(?:if|unless|when\s+possible)\b|(?:in|for)\s+(?:the\s+)?"
+    r"(?:old|prior|previous|example|reference)\s+(?:design|implementation|module)\b|"
+    r"as\s+an?\s+example\b|(?:\(\s*)?(?:optional|recommended|not\s+(?:mandatory|required))\b|"
+    r"but\s+(?:(?:this|it|that)\s+is\s+)?(?:optional|not\s+(?:mandatory|required))\b)", re.I)
+_PROCESS_CONTINUATION = re.compile(
+    r"\s*(?:,\s*(?:and\s+)?|and\s+)(?:exactly\s+|only\s+)?" + _PROCESS_COUNT,
+    re.I)
 
-    Deliberately do not infer a count from recommendations, examples, past
-    implementations, enumerated behaviors, or a mere mention of a process.
+
+def _source_process_counts(sentence: str):
+    """Recognize affirmative exact counts, including a coordinated list.
+
+    Scope applies to the entire list; an alternative, bound or qualification
+    is not an exact count. No inference from recommendations or examples.
     """
     match = _PROCESS_REQUEST.match(sentence) or _PROCESS_REQUIRED.match(sentence)
     if not match:
-        return None
-    tail = sentence[match.end():]
-    if re.match(r"\s*[,;]?\s*(?:or\s+(?:more|fewer|less|another|a\s+single|" + _COUNT
-                + r")\b|(?:are|is)\s+(?:not\s+required|optional)\b|"
-                  r"(?:if|unless|when\s+possible)\b|(?:in|for)\s+(?:the\s+)?"
-                  r"(?:old|prior|previous|example|reference)\s+(?:design|implementation|module)\b|"
-                  r"(?:\(\s*)?optional\b|but\s+(?:(?:this|it|that)\s+is\s+)?(?:optional|not\s+required)\b)", tail, re.I):
-        return None
-    raw = match.group("count").lower()
-    count = int(raw) if raw.isdigit() else _COUNT_WORDS.get(raw, 1)
-    family = match.group("family").lower()
-    return ("always_family" if family == "always" else family, count,
-            match.groupdict().get("scope") or match.groupdict().get("module"))
+        return []
+    named = match.groupdict().get("scope") or match.groupdict().get("module")
+    result = []
+    while match:
+        tail = sentence[match.end():]
+        if _PROCESS_NONEXACT_TAIL.match(tail):
+            return []
+        raw = match.group("count").lower()
+        count = int(raw) if raw.isdigit() else _COUNT_WORDS.get(raw, 1)
+        family = match.group("family").lower()
+        result.append(("always_family" if family == "always" else family, count, named))
+        # Use the original string and pos so subsequent spans remain absolute.
+        match = _PROCESS_CONTINUATION.match(sentence, match.end())
+    return result
 
 
 def logic_obligations_from_records(rows, source_text: Optional[str] = None) -> List[LogicObligation]:
@@ -1037,6 +1051,13 @@ def logic_obligations_from_records(rows, source_text: Optional[str] = None) -> L
         if source_text is not None and (span[1] > len(source_text)
                                        or source_text[span[0]:span[1]] != sentence):
             raise ValueError("logic obligation source span does not match the spec")
+        if kind == "source_process_count":
+            # A typed record is not authority to turn optional or historical
+            # prose into a mandatory count. Re-read its exact source clause.
+            stated = _source_process_counts(" ".join(sentence.split()))
+            if not any(f == family[0] and n == count and
+                       (named is None or named == module) for f, n, named in stated):
+                continue
         obligation = LogicObligation(kind, tuple(sorted(set(family))), tuple(span), sentence, module, count)
         if obligation not in result:
             result.append(obligation)
@@ -1128,9 +1149,7 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
             scoped_owner = explicit.group(1) or explicit.group(2)
         if scoped_owner != owner:
             continue
-        process = _source_process_count(" ".join(process_prose[lo:hi].split()))
-        if process:
-            family, count, named = process
+        for family, count, named in _source_process_counts(" ".join(process_prose[lo:hi].split())):
             if named is None or named == scoped_owner:
                 process_obligations.append(LogicObligation(
                     "source_process_count", (family,), (lo, hi),
@@ -1150,7 +1169,14 @@ def _detect_logic_obligations(text: str, top: Optional[str] = None, *,
             elif family:
                 obligations = [o for o in obligations if o.kind != "logic_basis" or o.family != family]
             elif re.search(r"\b(?:this|that|previous)\s+(?:requirement|restriction|request)\b", sentence, re.I):
-                obligations = obligations[:-1]
+                # A deictic withdrawal refers to the latest requirement,
+                # including every count expressly coordinated in that clause.
+                if process_obligations and (not obligations or
+                        process_obligations[-1].source_span >= obligations[-1].source_span):
+                    span = process_obligations[-1].source_span
+                    process_obligations = [o for o in process_obligations if o.source_span != span]
+                else:
+                    obligations = obligations[:-1]
             continue
         exclusive = _EXCLUSIVE.search(sentence)
         if exclusive:
@@ -1198,7 +1224,8 @@ def _apply_interface_logic_obligations(contract: SpecContract, interface_text: s
             process_rows = [row for row in contract.logic_obligations
                             if row.kind == "source_process_count"]
             contract.logic_obligations = [row for row in declared
-                                          if row.module is None or module is None or row.module == module]
+                                          if (row.module is None or module is None or row.module == module)
+                                          and (row.kind != "source_process_count" or row in process_rows)]
             contract.logic_obligations.extend(row for row in process_rows
                                               if row not in contract.logic_obligations)
 
