@@ -26,8 +26,9 @@ def verify(task, result, *, image, expected_request, expected_review,
         if receipt_raw!=expected_receipt:
             raise ValueError("host-observed current native result differs")
         expected_receipt=None
-    elif native.digest(receipt_raw)!=expected_receipt:
-        raise ValueError("host-observed current native result differs")
+    else:
+        if native.digest(receipt_raw)!=expected_receipt:
+            raise ValueError("host-observed current native result differs")
     expected={
         "schema":native.SCHEMA,"scope":"simulation_model_behavior",
         "status":"DIAGNOSTIC_PASS","product_acceptance":"NOT_QUALIFIED",
