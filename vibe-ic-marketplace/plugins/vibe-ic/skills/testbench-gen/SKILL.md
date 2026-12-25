@@ -127,6 +127,31 @@ that they remain reset without any active clock edge. Then release reset and
 start the clock according to the input contract. Do not replace unknown
 outputs with zero or suppress native SDF diagnostics.
 
+For an explicitly synchronous reset or edge-sampled state control, demonstrate
+the declared edge boundary as well as the eventual value. First establish a
+reachable, observed state different from its reset or target value. Drive the
+control between active edges, in a legal input window; after the contract's
+settling interval and before the next active edge, check that the affected state
+(or its specified observable representation) retains its prior value. Check
+the required transition at the active edge, then release/recover as specified.
+A between-edge pulse wholly outside the sampling window must not be consumed
+when that pulse is legal under the source's input assumptions. Use independently
+predicted values and actual native assertion results; a reset token in a test
+or a check only after the active edge cannot distinguish the two reset modes.
+
+Neutral example: an active-high synchronous reset clears one registered output
+to zero at the rising edge; otherwise that edge captures one data bit. Capture
+data=1 and observe 1, assert reset away from an edge and observe 1 again before
+the next edge, observe 0 after that edge, release reset away from an edge and
+observe 0 until the next edge captures 1. The correctly clocked register passes;
+a mutant that also clears on reset assertion fails the pre-edge hold assertion.
+For an explicitly asynchronous clear, the corresponding assertion without an
+active clock edge must instead observe the declared cleared value within its
+settling window. This distinction applies only to source-required timing and
+the affected state: do not infer reset mode from its name, constrain separately
+specified asynchronous/combinational outputs, or add a hold requirement when
+the source leaves the timing unspecified.
+
 For SDF gate-level replay, keep each declared clock running at its SDC period
 from its first edge through the end of the observation window. An initial
 stopped-clock reset can run before the first edge. If the input requires a
