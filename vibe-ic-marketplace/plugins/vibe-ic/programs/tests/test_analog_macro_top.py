@@ -221,6 +221,25 @@ def test_a18_generates_two_macro_config_and_both_netlists(tmp_path):
     assert result["measurements"]["status"] == "NOT_MEASURED"
 
 
+@pytest.mark.parametrize("filler_width,expected", [(1, 2.0), (10, None)])
+def test_a18_declared_pads_close_on_the_pad_site(tmp_path, filler_width, expected):
+    """Eight 10 um pads in 976 um: 99 um between them leaves 101.5 um corner gaps, which LibreLane refuses."""
+    declaration(tmp_path)
+    lef = tmp_path / "views/bond_cell.lef"
+    head, tail = lef.read_text().split("MACRO bond_filler")
+    lef.write_text(head + "MACRO bond_filler" + tail.replace("SIZE 10 BY", f"SIZE {filler_width} BY"))
+    path = tmp_path / "input/submission_template/tapeout_declaration.json"
+    record = json.loads(path.read_text())
+    sides = record["answers"]["pad_order_by_side"]
+    sides["west"] = [sides["south"].pop()]
+    path.write_text(json.dumps(record))
+    import analog_macro_top_gen as top
+
+    top.generate(tmp_path)
+    config = json.loads((tmp_path / "phase3/analog_top/librelane.json").read_text())
+    assert config.get("PAD_SPACING_MULTIPLE") == expected
+
+
 @pytest.mark.parametrize("view", ["gds", "lef", "spice"])
 @pytest.mark.parametrize("master", ["stage_beta", "ref_decap"])
 def test_a18_missing_macro_view_refuses_by_master_and_view(tmp_path, view, master):
