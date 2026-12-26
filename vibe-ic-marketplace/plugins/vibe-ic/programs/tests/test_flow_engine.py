@@ -1885,10 +1885,23 @@ def test_explicit_pad_views_keep_the_chip_ring(tmp_path, source):
     engine.write_json(tmp_path / source, {**engine.read_json(tmp_path / source), "PAD_LIBS": {"*": ["pads.lib"]}})
     route = {"delivery_target": "shippable_gds", "top_name": "top", "pdk": "nangate45"}
     table = engine.read_json(engine.TABLE)
-    features = engine.design_features(tmp_path, route, table)
+    features = engine.design_features(tmp_path, route, table, pdk=route["pdk"])
     assert not features["core_only_die"]
     floorplan = next(row["tool"] for row in table["steps"] if row["name"] == "die_floorplan_and_macros")
     assert "OpenROAD.PadRing" in engine.choose_tool(floorplan, features)["steps"]
+
+
+@pytest.mark.parametrize("cli,override", [("sky130A", None), (None, "sky130A")])
+def test_explicit_pad_views_follow_native_platform(tmp_path, cli, override):
+    engine.write_json(tmp_path / "input/librelane.json", _CLASSIC)
+    engine.write_json(tmp_path / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json",
+                      {"fields": {"pdk_target": "nangate45"}})
+    if override:
+        engine.write_json(tmp_path / "work/flow/native_overrides.json", {"PDK": override})
+    route = {"delivery_target": "shippable_gds", "top_name": "top"}
+    features = engine.design_features(tmp_path, route, engine.read_json(engine.TABLE),
+                                      **({"pdk": cli} if cli else {}))
+    assert not features["core_only_die"]
 
 
 @pytest.mark.parametrize("config,pdk,own_ring,core_only", [

@@ -1007,10 +1007,11 @@ def native_core_flow(project: Path, top: str, pdk: Optional[str]) -> Optional[st
     except (OSError, ValueError):
         return None
     meta = config.get("meta") if isinstance(config, dict) else None
-    if not pdk or not isinstance(meta, dict) or meta.get("flow") != "Classic" or config.get("DESIGN_NAME") != top:
+    if not isinstance(meta, dict) or meta.get("flow") != "Classic" or config.get("DESIGN_NAME") != top:
         return None
     overrides = _load(project / "work/flow/native_overrides.json")
-    if any(view.get(key) for view in (config, overrides) for key in ("PAD_LIBS", "PAD_LEFS")):
+    pdk = overrides.get("PDK", pdk)
+    if not pdk or any(view.get(key) for view in (config, overrides) for key in ("PAD_LIBS", "PAD_LEFS")):
         return None
     registry = json.loads(Path(__file__).with_name("pdk_registry.json").read_text())["pdks"]
     if not any(row.get("name") == _pdk_name(pdk) and row.get("io_library", "") is None for row in registry):

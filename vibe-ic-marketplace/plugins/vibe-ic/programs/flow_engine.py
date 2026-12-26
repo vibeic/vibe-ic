@@ -150,7 +150,7 @@ def select_route(project: Path) -> dict:
         text, nature=proposal["entry_nature"], delivery_target=target)
 
 
-def design_features(project: Path, route: dict, table: dict, *, sources: dict | None = None,
+def design_features(project: Path, route: dict, table: dict, *, pdk: str | None = None, sources: dict | None = None,
                     decisions: dict | None = None) -> dict:
     names = set()
     expressions = [row["when"] for row in table["steps"]]
@@ -277,7 +277,7 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                     features["fixed_pinout_template"] = str(path)
                     sources["fixed_pinout_wrapper"] = source
                 elif declared := native_core_flow(
-                        project, top, route.get("pdk") or layers.get("L19", ({},))[0].get("pdk_target")):
+                        project, top, pdk or layers.get("L19", ({},))[0].get("pdk_target")):
                     features["core_only_die"] = True
                     sources["core_only_die"] = declared
     observe("multidie", "L18", "dies", "chiplets")
@@ -1892,7 +1892,7 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             prepared[entry["name"]] = (ToolResult(**owner_session.result(directory, "phase1")),
                                         time.perf_counter() - before)
     feature_sources, implementation_decisions = {}, {}
-    features = design_features(project, route, table, sources=feature_sources,
+    features = design_features(project, route, table, pdk=pdk, sources=feature_sources,
                                decisions=implementation_decisions)
     l20 = read_json(project / "phase1/generated_docs/L20_DFT_SCAN_TOPOLOGY.json")
     dft_intent = l20.get("fields", l20)
