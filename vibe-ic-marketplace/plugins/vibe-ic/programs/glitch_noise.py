@@ -6346,7 +6346,7 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                             each, band, lambda start, targets: legal_search.droops(
                                                 start, targets, responses[0], case["receivers"],
                                                 case.get("pad_sink_nets", ())),
-                                            decision_band=band if not retry and band else lambda m: 0.0)
+                                            decision_band=(band if shortcut else None) if not retry else lambda m: 0.0)
                 earlier.append({"best": found.pop("best"), "violation": found["violation"]})
                 return {**found, "clock_uncertainty_s": slews["_clock_uncertainty_s"], "peaks_left_out": left_out}
 
@@ -6370,24 +6370,35 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                             timing[key] += elapsed
             return aligned, result, stepped, models
 
-        if distributed and two_stage and two_stage.get("decision_tier") and screen is not None \
-                and not screen.get("error"):
-            # The candidate numerics first (TWO_STAGE "decision_tier"): they decide only a standard B PASS that clears
-            # every margin by the alignment guard plus the candidate band; everything else is decided by the unchanged
-            # REF-B decision tier below, as before.
-            trial_aligned, trial, trial_stepped, trial_models = one_pad_model(two_stage, deck_dir / "candidate",
-                                                                              retry=False)
-            if trial.get("aggressor_model"):
-                earlier.clear()  # a violation on the step is none: the REF-B decks start on the circuit
-            spent = [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
-            if candidate_standard_b_decides(case, trial, two_stage, guards):
-                if judgement_shadow is not None:
-                    record_shadow(trial_aligned, trial, trial_stepped, numerics=two_stage, model_path=trial_models)
-                disclosed = {**trial["standard_b"], "decided_by": two_stage["candidate"],
-                             "candidate": candidate_standard_b_clearance(case, trial, two_stage, guards)}
-                return {**trial, "standard_b": disclosed, "passes": spent, "numerics": two_stage["candidate"],
-                        "stage_seconds": timing}
-        aligned, result, stepped, deck_models = one_pad_model(precision, deck_dir)
+        for shortcut in (True, False):
+            earlier.clear()
+            stopped = False
+            if distributed and two_stage and two_stage.get("decision_tier") and screen is not None \
+                    and not screen.get("error"):
+                # The candidate numerics first (TWO_STAGE "decision_tier"): they decide only a standard B PASS that clears
+                # every margin by the alignment guard plus the candidate band; everything else is decided by the unchanged
+                # REF-B decision tier below, as before.
+                trial_aligned, trial, trial_stepped, trial_models = one_pad_model(two_stage, deck_dir / "candidate",
+                                                                                  retry=False)
+                if trial.get("aggressor_model"):
+                    earlier.clear()  # a violation on the step is none: the REF-B decks start on the circuit
+                spent += [{**item, "attempt": "candidate_" + item["attempt"]} for item in trial.get("passes", ())]
+                if candidate_standard_b_decides(case, trial, two_stage, guards):
+                    if judgement_shadow is not None:
+                        record_shadow(trial_aligned, trial, trial_stepped, numerics=two_stage, model_path=trial_models)
+                    disclosed = {**trial["standard_b"], "decided_by": two_stage["candidate"],
+                                 "candidate": candidate_standard_b_clearance(case, trial, two_stage, guards)}
+                    return {**trial, "standard_b": disclosed, "passes": spent, "numerics": two_stage["candidate"],
+                            "stage_seconds": timing}
+                search = (trial.get("standard_b") or {}).get("legal_search") or {}
+                stopped = search.get("guard_stop", False)
+            aligned, result, stepped, deck_models = one_pad_model(precision, deck_dir)
+            if not (shortcut and stopped and (result.get("standard_b") or {}).get("verdict") == "PASS"):
+                break
+            # A later candidate violation could veto this PASS. Finish the candidate and use its
+            # highest alignments for a fresh reference search before accepting anything.
+            spent += [{**item, "attempt": "reference_" + item["attempt"]} for item in result.get("passes", ())]
+
         if any(found["violation"] for found in earlier) and (result.get("standard_b") or {}).get("verdict") == "PASS":
             result = {**result, "reason": "distributed_guard_band",
                       "error": "a legal alignment above a margin under one numerics is not above it under the other",

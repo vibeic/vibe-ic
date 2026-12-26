@@ -739,10 +739,25 @@ def test_the_deck_that_decides_does_not_depend_on_which_deck_ends_first():
 
 
 @pytest.mark.parametrize("reference", ["agrees", "lower", "samples_clear"])
-def test_the_reference_numerics_never_pass_a_violation_the_candidate_search_met(tmp_path, monkeypatch, reference):
+@pytest.mark.parametrize("guard_first", [False, True])
+def test_the_reference_numerics_never_pass_a_violation_the_candidate_search_met(tmp_path, monkeypatch, reference,
+                                                                              guard_first):
     """d3 of the review: 0.4 mV per step, well inside the candidate's error, decides whether a climb meets a ridge
     above the margin. The reference search starts from the candidate's highest alignments."""
     margin, circuit, legal = 0.85, Circuit(), {"50p": [], "2p": []}
+    if guard_first:
+        decide = search.decide
+
+        def with_guard(case, spans, period, begin, simulate, shifts, admits, guards, samples, *args, **kwargs):
+            # An additional in-box candidate sample outside the legal window must not mask the ridge.
+            if kwargs.get("decision_band") and kwargs["decision_band"](margin):
+                high = {"receivers_level_v": {"u1/A": 0.83},
+                        "aggressor_crossings_s": {a: sum(pair) / 2 for a, pair in spans.items()}}
+                samples = [*samples, ({}, high)]
+                legal_test = admits
+                admits = lambda result: result is not high and legal_test(result)
+            return decide(case, spans, period, begin, simulate, shifts, admits, guards, samples, *args, **kwargs)
+        monkeypatch.setattr(search, "decide", with_guard)
 
     def height(distance, numerics):
         if distance < -101 or 240 < distance < 260:
@@ -781,7 +796,11 @@ def test_the_reference_numerics_never_pass_a_violation_the_candidate_search_met(
                             two_stage=glitch.TWO_STAGE["gf180mcuD"], prepared_views={"key": (tmp_path, None, None, {})},
                             collect_records=list)
     glitch.reduce_simulations([(case, None)], records, None, 1)
-    assert max(legal["50p"]) > margin  # the candidate search met the violation
+    if guard_first and reference == "lower":
+        # Reference already stopped without a PASS. No need to resume the candidate.
+        assert legal["50p"] == [0.64]
+    else:
+        assert max(legal["50p"]) > margin  # the candidate search met the violation
     assert case["verdict"] == ("NOT_MEASURED" if reference == "lower" else "FAIL")
 
 
@@ -1071,3 +1090,14 @@ def test_guard_does_not_hide_a_legal_violation_in_the_same_batch_or_in_the_journ
         found = _on_a_line(lambda x: 0.94 if x == 0 else 1.2, lambda *_: 0, starts,
                            journal=_journal(tmp_path), decision_band=lambda m: 0)
         assert found["verdict"] == "FAIL" and found["result"]["receivers_level_v"] == {"u/A": 1.2}
+
+
+@pytest.mark.parametrize("old, new, legal, verdict", [
+    (0.999999, 1.000001, True, "FAIL"), (1.000001, 0.999999, True, "NOT_MEASURED"),
+    (0.999999, 1.000001, False, "NOT_MEASURED")])
+def test_guard_replay_uses_the_current_level_and_legality(tmp_path, old, new, legal, verdict):
+    _on_a_line(lambda x: old, lambda *_: 0, [(0, True)], journal=_journal(tmp_path), decision_band=lambda m: 0)
+    found = _on_a_line(lambda x: new, lambda *_: 0, [(0, True)], journal=_journal(tmp_path),
+                       decision_band=lambda m: 0, legal=lambda r: legal and "receivers_v" in r)
+    assert found["verdict"] == verdict and found["level_v"] == {"u/A": new}
+    assert found["violation"] == (verdict == "FAIL")

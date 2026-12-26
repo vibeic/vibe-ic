@@ -865,7 +865,26 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
     else:
         verdict, chosen = "NOT_MEASURED", next(filter(guard_hit, inside), None)
         why = why or "highest legal level + alignment guard + search residual is above a margin"
+    if chosen and verdict == "NOT_MEASURED":
+        record["guard_stop"] = True
     result = native(chosen) if chosen else None
+    if chosen and chosen["read"] and result is not None:
+        # A few microvolts of replay tolerance can straddle a margin. Judge the actual deck.
+        current = graded(chosen["offsets"], result)
+        decks.pop()
+        if current["ratio"] is None or not (current["inside"] or current["legal"]):
+            verdict, why = "NOT_MEASURED", "the replayed deck is no longer in the search box or legal"
+        else:
+            record["legal"] += int(current["legal"]) - int(chosen["legal"])
+            chosen.update(current)
+            level = {k: max(d["levels"][k] for d in inside) for k in margins}
+            if violates(chosen):
+                verdict, why, found = "FAIL", "a legal deck is above a margin", chosen
+            elif record.get("guard_stop") and not guard_hit(current):
+                why = "the replayed deck no longer confirms the guard stop"
+            elif verdict == "PASS" and any(level[k] + glitch._align_guard(guards, m) + residual[k] > m
+                                            for k, m in margins.items()):
+                verdict, why = "NOT_MEASURED", "the replayed level no longer clears the alignment guard and residual"
     if chosen and result is None:
         verdict, why = "NOT_MEASURED", "the deciding deck simulated again does not reproduce its journal entry"
     elif verdict == "FAIL" and not (legal(result) is True and any(
