@@ -55,7 +55,7 @@ def test_native_perc_reads_supplied_lefs_and_keeps_geometry_verdicts(tmp_path, c
                                    'FP_TAPCELL_DIST': 30}, step_dir=tmp_path)
     row = next(row for row in engine.read_json(engine.TABLE)['steps']
                if row['name'] == 'final_perc_esd_and_latch_up')
-    tool = engine.choose_tool(row['tool'], {'ic': True, 'analog_physical': False, 'digital_physical': True})
+    tool = engine.choose_tool(row['tool'], {'ic': True, 'analog_physical': False, 'digital_physical': True, 'parent_checks_pad_esd': False})
     assert 'VibeIC.ElectricalRules' in tool['steps']
     assert 'VibeIC.PercGeometry' in tool['steps']
     if change == 'no_taps':
@@ -117,8 +117,14 @@ def test_native_perc_scopes_configured_macro_lefs(tmp_path, classes, reason):
                         '- u_ip hard_ip + FIXED ( 10000 10000 ) N ;\n'
                         'END COMPONENTS\nEND DESIGN\n')
     step = SimpleNamespace(config={'MACROS': macros}, step_dir=tmp_path)
-    with pytest.raises(StepException, match='NOT_MEASURED'):
-        checks.PercGeometry.run(step, {DesignFormat.DEF: str(physical)})
+    if classes == ['BLOCK']:
+        # The DEF cannot show a macro's own taps; the row's native latch-up rules read them in the GDS.
+        metrics = checks.PercGeometry.run(step, {DesignFormat.DEF: str(physical)})[1]
+        assert metrics['perc_conclusive_geometry_gaps'] == 0 and metrics['perc_logic_count'] == 0
+        assert 'final_perc_latchup_errors' not in metrics
+    else:
+        with pytest.raises(StepException, match='NOT_MEASURED'):
+            checks.PercGeometry.run(step, {DesignFormat.DEF: str(physical)})
     report = json.loads((tmp_path / 'perc_geometry.json').read_text())
     spacing = report['spacing']
     assert spacing['reason'] == reason
@@ -169,3 +175,14 @@ def test_native_perc_keeps_untapped_region_with_missing_macro_lef(tmp_path):
     assert (spacing['n_std'], spacing['n_tap']) == (50, 1)
     assert [entry['path'] for entry in spacing['unavailable_macro_lefs']] == [str(macro)]
     assert spacing['unknown_masters'] == ['hard_ip']
+
+
+def test_a_placed_macro_does_not_replace_the_latchup_measurement():
+    """With the geometry screen done and no native latch-up count, the row stays unmeasured; a count fails it."""
+    row = next(row for row in engine.read_json(engine.TABLE)['steps']
+               if row['name'] == 'final_perc_esd_and_latch_up')
+    check = [item for item in row['checks'] if item['metric'] == 'final_perc_latchup_errors']
+    features = {'physical': True, 'requires_perc': True}
+    screen = {'perc_conclusive_geometry_gaps': 0}
+    assert engine.measure(check, screen, {}, features)[0]['status'] == 'NOT_MEASURED'
+    assert engine.measure(check, {**screen, 'final_perc_latchup_errors': 2}, {}, features)[0]['status'] == 'FAIL'

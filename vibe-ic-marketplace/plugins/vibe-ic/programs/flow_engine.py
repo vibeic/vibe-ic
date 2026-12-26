@@ -150,6 +150,34 @@ def select_route(project: Path) -> dict:
         text, nature=proposal["entry_nature"], delivery_target=target)
 
 
+def _rtl_may_have_pads(project: Path, top: str, config: str) -> bool:
+    """A reachable external cell can be a pad even without a ring or DEF component."""
+    from module_port_audit import scan_rtl_directory, scan_rtl_files
+    from reused_ip_rtl_consume import discover_provided_build_rtl
+
+    files = discover_provided_build_rtl(project)
+    staged = project / "phase2/stage1/rtl"
+    modules = scan_rtl_files(list(map(str, files)))
+    modules.update(scan_rtl_directory(staged, source_root=staged))
+    if not modules and not files and "VERILOG_FILES" not in config:
+        return False
+    pending, seen = [top], set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name not in modules:
+            return True
+        if name != top and any(port.upper() == "PAD" for port in modules[name].ports):
+            return True
+        for instance in modules[name].instances:
+            if any(pin.port_name.upper() == "PAD" for pin in instance.connections):
+                return True
+            pending.append(instance.module_name)
+    return False
+
+
 def design_features(project: Path, route: dict, table: dict, *, sources: dict | None = None,
                     decisions: dict | None = None) -> dict:
     names = set()
@@ -276,14 +304,48 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                     features["fixed_pinout_wrapper"] = True
                     features["fixed_pinout_template"] = str(path)
                     sources["fixed_pinout_wrapper"] = source
+    provider = read_json(project / "input/submission_template/provider_target.json")
+    features["provider_deck_declared"] = isinstance(provider, dict) and present(provider.get("provider"))
+    sources["provider_deck_declared"] = "input/submission_template/provider_target.json#/provider"
+    # Only the declared shuttle's own published assembly can take the die edge and its fill off this layout.
+    from handoff_lint import RULES, provider_key
+    key = provider_key(provider.get("provider")) if isinstance(provider, dict) else None
+    finishing = read_json(RULES)["providers"].get(key, {}).get("parent_finishing")
+    target_info = provider.get("technical_target") if isinstance(provider, dict) else None
+    features["parent_finishes_die"] = bool(
+        features["fixed_pinout_wrapper"] and finishing and isinstance(target_info, dict)
+        and target_info.get("slot") == top)
+    sources["parent_finishes_die"] = (
+        f"{finishing['text']} {' '.join(finishing['sources'])}; the parent fixes this top's pins: "
+        f"{sources['fixed_pinout_wrapper']}" if features["parent_finishes_die"] else
+        "No matching shuttle slot declares that it adds the seal ring and metal fill around this top.")
+    # A fixed pin location alone says nothing about who bonds the pad.
+    # Only a named slot on the assembling parent can delegate it. A populated
+    # template may already contain pads, even without a request to build a ring.
+    parent_pads = False
+    if features["parent_finishes_die"]:
+        config = (project / source).read_text()
+        overrides = read_json(project / "work/flow/native_overrides.json")
+        parent_pads = not (
+            re.search(r"(?im)^\s*COMPONENTS\s+0*[1-9]", path.read_text())
+            or re.search(r"\bPAD_(?:CFG|NORTH|SOUTH|EAST|WEST|LIBS|LEFS|CDLS|SPICE_MODELS)\b",
+                         config)
+            or any(k.startswith("PAD_") and v for k, v in overrides.items())
+            or _rtl_may_have_pads(project, top, config))
+    pad_source = (f"input/submission_template/provider_target.json#/technical_target/slot names {top} "
+                  f"in the parent assembly: {source}" if parent_pads else
+                  "No matching parent slot with a pin-only template and no indication of local pads.")
     observe("multidie", "L18", "dies", "chiplets")
     observe("package_model_required", "L1", "package_model")
     package = layers.get("L1", ({}, ""))[0].get("package_info")
-    if isinstance(package, dict) and present(package.get("package_type")):
+    from flow109_package_electrical import BOUNDS
+    # A parent package type is inherited unless the design declares its own package or bounds.
+    in_parent = features["hard_ip"] or parent_pads
+    if (isinstance(package, dict) and present(package.get("package_type"))
+            and (not in_parent or features.get("package_declared") or (project / BOUNDS).is_file())):
         observe("package_declared", "L1", "package_info")
         observe("package_interface", "L1", "package_info")
         observe("package_model_required", "L1", "package_info")
-    from flow109_package_electrical import BOUNDS
     try:
         consumed = json.loads((project / BOUNDS).read_text())
     except OSError:
@@ -311,6 +373,10 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         name = {"aging": "requires_aging", "EM": "requires_em", "ESD": "requires_perc"}.get(item.get("subject"))
         if name:
             observe(name, "L25", "unmeasured_obligations")
+    # Keep an explicit PERC or ESD obligation even on a parent-owned interface.
+    features["parent_checks_pad_esd"] = parent_pads and not features.get("requires_perc", False)
+    sources["parent_checks_pad_esd"] = (
+        sources["requires_perc"] if parent_pads and features.get("requires_perc") else pad_source)
     features.update(ic=target in {"gds", "shippable_gds", "foundry_handoff"},
                     hard_ip=target == "ip_hardmacro", rtl_only=target == "rtl")
     if "requires_cts" not in explicit:
@@ -354,6 +420,11 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                 if features[key] != default["value"]:
                     sources[key] = "Native tool default: " + json.dumps(default.get("source", {}))
                 features[key] = default["value"]
+    if (parent_pads and "package_interface" not in explicit
+            and not any(features.get(name) for name in ("package_declared", "package_model_required", "multidie"))):
+        # Without a package or model of its own, such a top has no pad to escape or bond.
+        features["package_interface"] = False
+        sources["package_interface"] = "The parent chip owns the pads and the package: " + pad_source
     # Safety applies to a declared ASIL, never a default ASIL D. A generic
     # safety flag or an empty/unknown target is not an ASIL declaration.
     declared_asil = [(payload.get(key), path + "#/" + prefix + key)
@@ -373,9 +444,6 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     if features["ic"]:
         features["requires_perc"] = True
         sources["requires_perc"] = "Chip pad-ring delivery requires ESD and latch-up electrical checks"
-    provider = read_json(project / "input/submission_template/provider_target.json")
-    features["provider_deck_declared"] = isinstance(provider, dict) and present(provider.get("provider"))
-    sources["provider_deck_declared"] = "input/submission_template/provider_target.json#/provider"
     return features
 
 

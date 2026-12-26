@@ -97,10 +97,13 @@ def test_module_or_memory_presence_does_not_claim_hard_macros(tmp_path, table, m
                                             ({'package_type': 'QFN'}, True)])
 def test_package_requires_an_actual_package_type(tmp_path, table, package, expected):
     layer(tmp_path, 'L1', {'package_info': package}, wrapped=False)
-    actual = features(tmp_path, table)
-    assert actual['package_declared'] is expected
-    assert actual['package_interface'] is expected
-    assert actual['package_model_required'] is expected
+    chip = features(tmp_path, table, 'shippable_gds')
+    assert chip['package_declared'] is expected
+    assert chip['package_model_required'] is expected
+    macro = features(tmp_path, table)
+    assert not any(macro[name] for name in ('package_declared', 'package_interface', 'package_model_required'))
+    layer(tmp_path, 'L1', {'package_info': package, 'package_interface': True}, wrapped=False)
+    assert features(tmp_path, table)['package_interface']
 
 
 def test_empty_and_unstated_fields_are_not_obligations(tmp_path, table):

@@ -30,6 +30,13 @@
       "sources": [
         "https://github.com/chipfoundry/cf-precheck/tree/9ed31213395308360e6cfb21481279d3233e3ec6"
       ],
+      "parent_finishing": {
+        "text": "The seal ring and the metal fill are added once, on the assembled harness chip that holds the user project. The user project still owes the maximum metal density, which cf-precheck measures on its final stream (klayout_met_min_ca_density).",
+        "sources": [
+          "https://github.com/chipfoundry/caravel/blob/01fb61d4397c5e7308c3e277031b326eca6ce475/scripts/compositor.py#L190-L203",
+          "https://github.com/chipfoundry/caravel/blob/01fb61d4397c5e7308c3e277031b326eca6ce475/scripts/generate_fill.py#L18-L20"
+        ]
+      },
       "limits": {}
     }
   }

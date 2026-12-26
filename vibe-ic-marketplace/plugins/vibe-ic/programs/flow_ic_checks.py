@@ -912,7 +912,10 @@ class PercGeometry(Step):
         (Path(self.step_dir) / "perc_geometry.json").write_text(json.dumps(report, indent=2) + "\n")
         if report["any_conclusive_gap"]:
             raise StepError("Native PERC geometry found a conclusive tap-spacing or clamp-connectivity gap")
-        if report["spacing"]["status"] in {"INCOMPLETE", "UNDECIDED"}:
+        # A DEF never shows a macro's own taps. That distance is this row's native latch-up rule on the
+        # final GDS (LatchupRules), whose missing count already leaves the row unmeasured.
+        if (report["spacing"]["status"] in {"INCOMPLETE", "UNDECIDED"}
+                and report["spacing"].get("reason") != "MACRO_INTERNAL_TAP_SPACING_UNMEASURED"):
             raise StepException(f"NOT_MEASURED: native PERC tap spacing: {report['spacing']}")
         metrics = {"perc_conclusive_geometry_gaps": sum(
             report.get(name, {}).get("status") in GAP_STATUSES

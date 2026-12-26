@@ -111,14 +111,15 @@ def test_ihp_declared_scope_is_six_lu_rules_and_excludes_io_guidance():
     from flow_engine import TABLE, choose_tool, read_json
     row = next(r for r in read_json(TABLE)["steps"] if r["name"] == "final_perc_esd_and_latch_up")
     # The chip (digital or mixed die) profile; an analog-only die runs the same steps via the analog adapter.
-    tool = choose_tool(row["tool"], {"ic": True, "analog_physical": False, "digital_physical": True})
+    tool = choose_tool(row["tool"], {"ic": True, "analog_physical": False, "digital_physical": True, "parent_checks_pad_esd": False})
     assert "VibeIC.ElectricalRules" in tool["steps"]
     for rule in RULES:
         assert rule in row["applicability_reason"]
     assert "7.2.1" in row["applicability_reason"]
     assert "outside" in row["applicability_reason"]
     assert {c["metric"]: c["limit"] for c in row["checks"]} == {
-        "final_perc_latchup_errors": 0, "cvc_electrical_errors": 0}
+        "final_perc_latchup_errors": 0, "cvc_electrical_errors": 0,
+        "cvc_overvoltage_errors_at_declared_max_supply": 0, "final_esd_topology_errors": 0}
 
 
 def test_unassigned_item_cannot_hide_or_clear_a_latchup_hit(tmp_path, monkeypatch):
