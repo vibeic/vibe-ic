@@ -124,6 +124,85 @@ _CLOCK_TEST_HEADING = re.compile(
     r"(?:setup|conditions|case\s+details)\s*:\s*", re.I)
 
 
+_SOURCE_CLOCK_LABEL = re.compile(
+    r"(?P<indent> *)[-+]\s+(?:\*\*Source Clock Frequency:\*\*|Source Clock Frequency:)\s*$",
+    re.I)
+_SOURCE_CLOCK_CHILD = re.compile(
+    r"(?P<indent> *)[-+]\s+Clock\s*\((?P<tick>`?)(?P<port>[A-Za-z_]\w*)(?P=tick)\)\s*:\s*"
+    r"(?P<rate>" + _NUM + r"\s*(?:GHz|MHz|kHz|KHz|Hz))\s*$", re.I)
+
+
+def _closed_result_table(lines):
+    """A complete standalone Markdown table, not arbitrary enclosing prose."""
+    rows = [line.strip() for line in lines]
+    if len(rows) < 3 or not all(row.startswith("|") and row.endswith("|") for row in rows):
+        return False
+    cells = [[c.strip() for c in row[1:-1].split("|")] for row in rows]
+    width = len(cells[0])
+    return (width >= 2 and all(len(row) == width and all(row) for row in cells)
+            and all(re.fullmatch(r":?-{3,}:?", c) for c in cells[1])
+            and not any(_FREQ_RE.search(row) for row in rows))
+
+
+def _source_clock_field_scope(text, offset):
+    """Recognize an explicit single named input clock field within test conditions.
+
+    A direct child supplies the exact HDL port and rate; unrelated clock rows,
+    conditional headings, multiple nested children and incomplete tables never
+    inherit this ownership. The existing measured-period gate still owns proof.
+    """
+    start = text.rfind("\n", 0, offset) + 1
+    end = text.find("\n", offset)
+    if end < 0:
+        end = len(text)
+    child = _SOURCE_CLOCK_CHILD.fullmatch(text[start:end])
+    if not child or start + child.start("rate") != offset:
+        return None
+    lines = list(re.finditer(r"[^\n]*\n", text[:start]))
+    if not lines:
+        return None
+    row = lambda line: line.group().rstrip("\n")
+    parent = _SOURCE_CLOCK_LABEL.fullmatch(row(lines[-1]))
+    if not parent or len(child["indent"]) <= len(parent["indent"]):
+        return None
+    # A second nested child (of any kind) is not a single explicit field.
+    following = text[end + 1:].splitlines()
+    for line in following:
+        if not line.strip():
+            continue
+        if len(line) - len(line.lstrip(" ")) > len(parent["indent"]):
+            return None
+        break
+    heading_index = len(lines) - 2
+    # Allow an empty Markdown heading marker as layout, never named context.
+    if heading_index >= 0 and re.fullmatch(r"\s*#{1,6}\s*", row(lines[heading_index])):
+        heading_index -= 1
+    if heading_index < 0 or not _CLOCK_TEST_HEADING.fullmatch(row(lines[heading_index])):
+        return None
+    preceding = [row(line) for line in lines[:heading_index]]
+    if any(line.strip() for line in preceding):
+        # A standalone, complete results table ends before the test heading.
+        # Do not treat ordinary narrative or conditional headings as boundaries.
+        if not preceding or preceding[-1].strip():
+            return None
+        while preceding and not preceding[-1].strip():
+            preceding.pop()
+        table = []
+        while preceding and preceding[-1].lstrip().startswith("|"):
+            table.insert(0, preceding.pop())
+        if not _closed_result_table(table):
+            return None
+        if any(_FREQ_RE.search(line) or re.match(r"\s*#", line)
+               or re.match(r"\s*(?:during|when|if|unless|while|only)\b", line, re.I)
+               for line in preceding if line.strip()):
+            return None
+    return {"role": "test_condition", "heading": row(lines[heading_index]).strip(),
+            "source_start": lines[heading_index].start(),
+            "source_clock_field": {
+                "label": row(lines[-1]), "source_start": lines[-1].start(),
+                "child": text[start:end], "child_start": start, "port": child["port"]}}
+
+
 def _clock_test_scope(text: str, offset: int):
     """Recognize only bounded, explicit test/measurement source sections.
 
@@ -464,6 +543,9 @@ def extract(prompt_text: str) -> List[dict]:
             # not make numbers in an unrelated technology reference mandatory.
             context, occurrence = _clock_clause(text, m)
             source_scope, scope_preceding = _clock_test_scope(text, m.start())
+            field_scope = _source_clock_field_scope(text, m.start())
+            if field_scope is not None:
+                source_scope, scope_preceding = field_scope, []
             if _clock_reference_only(context):
                 continue
             val = _to_float(m.group(1))

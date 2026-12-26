@@ -3260,6 +3260,18 @@ def _clock_target_named_scope(item: ChecklistItem, *, bound_ports=None) -> tuple
 
     if (item.clock_source_scope or {}).get("unresolved_enclosing_source"):
         return "unresolved", None, None
+    field = (item.clock_source_scope or {}).get("source_clock_field")
+    if field:
+        port = field.get("port")
+        # This is the explicitly parenthesized HDL identifier, not a fuzzy
+        # alias for the only available clock or for an output clock.
+        if (not isinstance(port, str) or not re.fullmatch(r"[A-Za-z_]\w*", port)
+                or not re.search(r"(?:^|_)(?:clk|clock)(?:$|_)", port, re.I)
+                or item.evidence.strip() != field.get("child", "").strip()
+                or (bound_ports is not None and port.lower() not in bound_ports)):
+            return "unresolved", None, None
+        return "named", port.lower(), "input"
+
 
     # A preceding unparsed rate row can carry shared conditional context.
     # A section heading alone cannot authorize a later standalone label
@@ -3829,6 +3841,23 @@ def _tb_proves_clock_frequency(item: ChecklistItem, tb_code: str,
     direction = _clock_target_direction(item)
     roles = _tb_bound_port_roles(rtl_text, tb_code)
     bound_ports = {port for port, local in roles.items() if local in clocks}
+    field = (item.clock_source_scope or {}).get("source_clock_field")
+    if field:
+        # Existing role dictionaries normalize identifiers; this explicit
+        # HDL field must additionally bind its exact case-sensitive name.
+        from module_port_audit import lexical_mask
+        try:
+            rtl_code = lexical_mask(rtl_text)
+            module_types = set(re.findall(r"\bmodule\s+([A-Za-z_]\w*)\b", rtl_code))
+            top, = _tb_instantiated_module_types(lexical_mask(tb_code), module_types)
+            _, ports = _SRC.parse_rtl_ports(rtl_code, top)
+        except (ValueError, TypeError):
+            return False, "explicit source clock has no unique DUT declaration"
+        port = field["port"]
+        matches = [p for p in ports if p.name.lower() == port.lower()]
+        if (len(matches) != 1 or matches[0].name != port
+                or matches[0].direction.lower() != "input"):
+            return False, "explicit source clock must name one actual input port"
     scope, subject, named_direction = _clock_target_named_scope(item, bound_ports=bound_ports)
     # Merging corroborating source spans must not hide an unresolved shared
     # condition on a later occurrence merely because the first row was clear.
@@ -3850,7 +3879,8 @@ def _tb_proves_clock_frequency(item: ChecklistItem, tb_code: str,
         direction = named_direction
         key = _clock_subject_key(subject)
         named = [(port, local) for port, local in roles.items()
-                 if local in clocks and _clock_subject_key(port) == key]
+                 if local in clocks and (port == subject if field
+                                         else _clock_subject_key(port) == key)]
         if len(named) != 1:
             return False, "named clock subject does not bind uniquely to a DUT clock port"
         local = named[0][1]

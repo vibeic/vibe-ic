@@ -1,0 +1,74 @@
+"""Bounded explicit input clock field, without scorer or benchmark fixtures."""
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import spec_coverage_check as SC
+
+RTL = """module sample_block(input wire tick_clk, output wire out_clk);
+assign out_clk=tick_clk;
+endmodule
+"""
+TB = """`timescale 1ns/1ps
+module tb;
+reg drive=0; wire observe; time stamp;
+sample_block dut(.tick_clk(drive),.out_clk(observe));
+always #4 drive=~drive;
+initial begin
+@(posedge drive); stamp=$time;
+@(posedge drive);
+if ($time-stamp != 8) $fatal(1,"wrong period");
+$finish;
+end
+endmodule
+"""
+HEADING = "### Test conditions:\n"
+FIELD = "  - **Source Clock Frequency:**\n    - Clock (`tick_clk`): 125 MHz"
+TABLE = "Results are listed below.\n\n| Request | Result |\n|---|---|\n| alpha | 17 |\n\n"
+
+def rows(source, tb=TB, rtl=RTL):
+    return [row for row in SC.run({"user_prompt":source}, rtl, tb, None, True)["items"]
+            if row["kind"] == "clock_frequency"]
+
+@pytest.mark.parametrize("prefix", ["", TABLE])
+def test_explicit_source_clock_fatal_backed_period_covers(prefix):
+    result = rows(prefix + HEADING + "##\n" + FIELD)
+    assert len(result) == 1 and result[0]["covered"]
+    assert result[0]["clock_source_scope"]["source_clock_field"]["port"] == "tick_clk"
+    assert "8 ns" in result[0]["coverage_note"]
+
+@pytest.mark.parametrize("source", [
+    "During standby:\n" + HEADING + FIELD,
+    "## Standby only\n" + TABLE + HEADING + FIELD,
+    "During standby:\n" + TABLE + HEADING + FIELD,
+    TABLE.replace("|---|---|", "|---|") + HEADING + FIELD,
+    HEADING + FIELD.replace("Source Clock Frequency", "Alternative Source Clock Frequency"),
+    HEADING + FIELD.replace("    - Clock", "  - Clock"),
+    HEADING + FIELD.replace("tick_clk", "other_clk"),
+    HEADING + FIELD.replace("tick_clk", "Tick_clk"),
+    HEADING + FIELD.replace("tick_clk", "out_clk"),
+    HEADING + FIELD + " if enabled",
+    HEADING + FIELD + "\n    - Clock (out_clk): 125 MHz",
+    HEADING + FIELD + "\n\n    - Clock (out_clk): 125 MHz",
+])
+def test_ambiguous_or_wrong_source_not_covered(source):
+    assert not any(row["covered"] for row in rows(source))
+
+@pytest.mark.parametrize("tb", [
+    TB.replace("!= 8", "!= 9"),
+    TB.replace("always #4", "always #5"),
+    TB.replace("@(posedge drive); stamp=$time;", "@(posedge observe); stamp=$time;")
+      .replace("@(posedge drive);\nif", "@(posedge observe);\nif"),
+    TB.replace("sample_block dut(", "sample_block other(.tick_clk(drive),.out_clk());\nsample_block dut("),
+    TB.replace("if ($time-stamp != 8) $fatal(1,\"wrong period\");", ""),
+])
+def test_exact_source_still_needs_unique_measured_bound_input(tb):
+    assert not any(row["covered"] for row in rows(HEADING + FIELD, tb))
+
+def test_literal_generic_clock_name_does_not_double_count_role_alias():
+    source = HEADING + FIELD.replace("tick_clk", "clk")
+    result = rows(source, TB.replace("tick_clk", "clk"),
+                  RTL.replace("tick_clk", "clk"))
+    assert len(result) == 1 and result[0]["covered"]
