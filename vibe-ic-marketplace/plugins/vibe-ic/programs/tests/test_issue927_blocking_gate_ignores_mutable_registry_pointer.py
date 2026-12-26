@@ -84,7 +84,7 @@ def _local_only(monkeypatch, *, digest=None):
     monkeypatch.setattr(_pin, "pinned_image_present",
                         lambda env=None: (_pin.image_reference(env), ""))
     monkeypatch.setattr(M, "image_version",
-                        lambda ref: ("0.3.47", "local-label", ""))
+                        lambda ref, **kwargs: ("0.3.47", "local-label", ""))
     monkeypatch.setattr(M, "registry_digest", lambda *a, **k: pytest.fail(
         "the blocking resolution asked the registry"))
 
@@ -123,7 +123,7 @@ def test_reaching_the_registry_is_OPT_IN_and_nothing_else_opts_in(monkeypatch):
                         lambda env=None: (None, "IMAGE_NOT_PRESENT: x"))
     monkeypatch.setattr(M, "image_digest",
                         lambda ref, **k: (_pin.IMAGE_DIGEST, "registry-manifest", ""))
-    monkeypatch.setattr(M, "image_version", lambda ref: ("0.3.47", "registry-label", ""))
+    monkeypatch.setattr(M, "image_version", lambda ref, **kwargs: ("0.3.47", "registry-label", ""))
     assert M.judged_image(env={}).ref is None
     assert M.judged_image(env={}, allow_pull=True).source == "registry"
 

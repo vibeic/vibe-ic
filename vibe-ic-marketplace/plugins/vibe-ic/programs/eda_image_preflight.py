@@ -347,6 +347,8 @@ def _image_pullable(image: str, runner=None) -> Optional[bool]:
     try:
         if runner(["docker", "image", "inspect", image]).returncode == 0:
             return True
+        if os.environ.get("VIBEIC_ALLOW_INPUT_DOWNLOADS") != "1":
+            return None
         r = runner(["docker", "manifest", "inspect", image])
         if r.returncode == _pr.RC_STALLED:
             # docker itself stopped moving. That is UNDETERMINABLE, and this

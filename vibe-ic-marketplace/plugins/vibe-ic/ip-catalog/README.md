@@ -77,6 +77,6 @@ Plugin's catalog selector enforces this at lookup time and includes license in d
 2. Create `<ip_name>/manifest.yaml` per `_schema/ip_manifest.schema.json`
 3. Write `<ip_name>/integration_guide.md`(human-readable how-to-wrap)
 4. Run `python3 ip_catalog_validate.py <ip_name>/manifest.yaml`
-5. Submit PR
+5. Keep the entry local. Maintainers may submit a general catalog PR with explicit or standing owner authorization covering that publication.
 
 See `cpu/serv/` for a complete reference example.

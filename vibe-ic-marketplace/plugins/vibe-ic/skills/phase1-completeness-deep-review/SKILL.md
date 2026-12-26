@@ -169,34 +169,10 @@ phase1's deterministic extractor later absorbs a pattern, the
 corresponding sidecar entries become redundant and may be
 removed by hand.
 
-### Step 4 — submit systematic-gap backlog
+### Step 4 — record systematic gaps locally
 
-After patching, ask: **could a future regex / extractor have
-caught this without AI?** If YES (the source has a recognisable
-pattern the deterministic extractor just doesn't know about
-yet), submit a `community-backlog-submit` entry:
-
-* **Symptom**: which doc, which fact pattern was missed
-* **Root cause**: which extractor (e.g.
-  `gen_l8_timing_waveform_doc`, `gen_l4_regmap`,
-  `_TIMING_FNAME_RE`) is the gap in
-* **Proposed fix**: the regex / heuristic / fname keyword that
-  would have caught it
-* **Evidence**: 2-3 lines from the source doc that exhibit the
-  pattern
-* **Severity**:
-  - HIGH if the gap is in a structural-RTL-affecting layer (L3,
-    L4, L8, L9)
-  - MEDIUM otherwise
-
-Use the existing `vibe-ic:community-backlog-submit` skill (or
-write directly to
-`<plugin_root>/docs/reports/community_backlog.json`).
-
-The point: every project's AI patches feed the plugin's next
-wave of deterministic improvements. Fresh-agent → AI fill →
-backlog → next plugin release. The plugin gets monotonically
-stronger; no project waits for the plugin.
+Keep missed patterns, extractor names, severity and proposed corrections
+in the project report. Keep source excerpts inside the project.
 
 ### Step 5 — re-run deterministic gate to confirm
 
@@ -224,8 +200,8 @@ Write `<project>/reports/phase1_completeness_deep_review.md` with:
 | L8_TIMING_WAVEFORM | tA0=3.5us | AS3616_TxRx_signal_format.txt | ai_deep_review_patch |
 | ...
 
-## Backlog submissions
-- <BACKLOG-id>: <one-line summary>
+## Local findings
+- <one-line summary>
 - ...
 
 ## Residual concerns (if any)
@@ -265,7 +241,7 @@ Write `<project>/reports/phase1_completeness_deep_review.md` with:
   original provided input, and AI review the actual consumer fields. Missing
   native evidence is `NOT_MEASURED`; metadata or a waiver cannot establish PASS.
 - Sibling skill (lighter spot-check): `phase1-output-verify`
-- Backlog skill: `community-backlog-submit`
+
 
 ## Captured rule — L24 production-test coverage declarations
 

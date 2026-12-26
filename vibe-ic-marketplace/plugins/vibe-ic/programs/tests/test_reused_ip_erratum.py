@@ -234,3 +234,28 @@ def test_a_local_correction_never_touches_other_bytes(tmp_path):
     p = _project(tmp_path, staged=b"module rf_if; endmodule\n", declare=False)
     doc = E.apply_errata(p, root=root, pol=APPLY)
     assert doc["rows"] == [] and _staged(p) == b"module rf_if; endmodule\n"
+
+
+def test_default_fetch_respects_explicit_download_permission(monkeypatch):
+    import io
+    import pytest
+    import urllib.request
+
+    calls = []
+    def fake_open(url, timeout):
+        calls.append((url, timeout))
+        return io.BytesIO(b"neutral pinned bytes")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_open)
+    url = "https://example.invalid/pinned-source"
+    for value in (None, "0", "yes"):
+        if value is None:
+            monkeypatch.delenv("VIBEIC_ALLOW_INPUT_DOWNLOADS", raising=False)
+        else:
+            monkeypatch.setenv("VIBEIC_ALLOW_INPUT_DOWNLOADS", value)
+        with pytest.raises(OSError, match="Input downloads disabled"):
+            E.default_fetch(url)
+        assert calls == []
+    monkeypatch.setenv("VIBEIC_ALLOW_INPUT_DOWNLOADS", "1")
+    assert E.default_fetch(url) == b"neutral pinned bytes"
+    assert calls == [(url, E.FETCH_DEADLINE_S)]

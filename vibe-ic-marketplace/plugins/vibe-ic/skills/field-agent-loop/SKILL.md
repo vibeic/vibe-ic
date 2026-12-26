@@ -1,6 +1,6 @@
 ---
 name: field-agent-loop
-description: "Exercise the public flow on requested real design inputs, reproduce general defects, and verify fixes on native tool results."
+description: "Maintainers only. Do not trigger from ordinary user design work alone. External actions require explicit or standing owner authorization for that action and scope. Exercise the public flow on requested real design inputs, reproduce general defects, and verify fixes on native tool results."
 ---
 
 # Field agent loop

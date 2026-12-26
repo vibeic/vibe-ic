@@ -11,8 +11,8 @@ Use `programs/flow_explore.py --ppa-level 3` for native search, or `--ppa` at
 the complete public physical entry. It runs the tools' shipped searches and
 uses `flow_ppa_handoff` with the ordinary native engine to measure imported
 layouts against the original limits. Record the best clean native result as
-the Level 3 baseline with its settings, metrics and measured rows. Publish
-the Level 2 adoption and use its rows for the exit code. Compare adopted area,
+the Level 3 baseline with its settings, metrics and measured rows. Record
+the Level 2 adoption locally and use its rows for the exit code. Compare adopted area,
 power, setup and hold against the baseline at the same views. Report better,
 worse or equal per metric and treat equality as no improvement. Level 4 uses
 this baseline as its improvement target. Retain failed and unmeasured arms.

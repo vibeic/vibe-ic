@@ -1,6 +1,6 @@
 ---
 name: core-agent
-description: "Reproduce and fix general Vibe-IC or MCP defects, verify the actual affected behavior, and hand the result to the owner's landing workflow."
+description: "Maintainers only. Do not trigger from ordinary user design work alone. External actions require explicit or standing owner authorization for that action and scope. Reproduce and fix general Vibe-IC or MCP defects, verify the actual affected behavior, and hand the result to the owner's landing workflow."
 ---
 
 # Core agent

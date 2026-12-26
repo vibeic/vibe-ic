@@ -485,7 +485,7 @@ def test_judged_image_makes_no_registry_call_unless_asked(monkeypatch):  # noqa:
     monkeypatch.setattr(M, "local_tags", lambda *a, **k: ["0.3.13"])
     monkeypatch.setattr(_pin, "pinned_image_present",
                         lambda env=None: (_pin.image_reference(env), ""))
-    monkeypatch.setattr(M, "image_version", lambda ref: ("0.3.47", "local-label", ""))
+    monkeypatch.setattr(M, "image_version", lambda ref, **kwargs: ("0.3.47", "local-label", ""))
     j = M.judged_image(env={})
     # The mechanism moved from "the newest local tag" to "the pinned bytes,
     # locally". #927's property is UNCHANGED and better served: a fixed digest
@@ -650,7 +650,7 @@ def test_allow_pull_is_the_way_to_reach_the_registry(monkeypatch):
                         lambda env=None: (None, "IMAGE_NOT_PRESENT: x"))
     monkeypatch.setattr(M, "image_digest",
                         lambda ref, **k: (_pin.IMAGE_DIGEST, "registry-manifest", ""))
-    monkeypatch.setattr(M, "image_version", lambda ref: ("0.3.47", "registry-label", ""))
+    monkeypatch.setattr(M, "image_version", lambda ref, **kwargs: ("0.3.47", "registry-label", ""))
     j = M.judged_image(env={}, allow_pull=True)
     assert j.ref == f"{M.IMAGE_REPO}@{_pin.IMAGE_DIGEST}"
     assert j.source == "registry"
@@ -666,7 +666,7 @@ def test_a_FLOATING_override_is_PINNED_rather_than_passed_through(monkeypatch):
     The WARNING was the old design's apology for not being able to do this."""
     monkeypatch.setattr(M, "local_digest",
                         lambda ref: ("sha256:" + "7" * 64, "repo-digest", ""))
-    monkeypatch.setattr(M, "image_version", lambda ref: ("2026.06", "local-label", ""))
+    monkeypatch.setattr(M, "image_version", lambda ref, **kwargs: ("2026.06", "local-label", ""))
     j = M.judged_image(env={"VIBEIC_EDA_IMAGE": f"{M.IMAGE_REPO}:latest"})
     assert j.source == "override"
     assert j.ref == f"{M.IMAGE_REPO}@sha256:{'7' * 64}"
@@ -811,7 +811,7 @@ def test_the_label_is_read_locally_before_the_registry(monkeypatch):
 def test_the_registry_answers_for_an_image_this_host_does_not_hold(monkeypatch):
     monkeypatch.setattr(M, "local_version_label", lambda ref: (None, "not present"))
     monkeypatch.setattr(M, "registry_version_label", lambda ref: ("0.3.19", ""))
-    assert M.image_version("x") == ("0.3.19", "registry-label", "")
+    assert M.image_version("x", allow_registry=True) == ("0.3.19", "registry-label", "")
 
 
 def test_neither_path_answering_carries_BOTH_reasons(monkeypatch):
@@ -820,7 +820,7 @@ def test_neither_path_answering_carries_BOTH_reasons(monkeypatch):
     monkeypatch.setattr(M, "local_version_label", lambda ref: (None, "not present"))
     monkeypatch.setattr(M, "registry_version_label",
                         lambda ref: (None, "no buildx"))
-    version, source, why = M.image_version("x")
+    version, source, why = M.image_version("x", allow_registry=True)
     assert version is None and source == ""
     assert "not present" in why and "no buildx" in why
 
@@ -1363,3 +1363,14 @@ def test_resolver_attach_preserves_three_states_and_frozen_identity(monkeypatch,
         monkeypatch.setattr(_pin, "_RESOLVED", {})
         monkeypatch.delenv("VIBEIC_EDA_IMAGE")
         assert _pin.resolved_image_digest() == new
+
+
+def test_missing_local_metadata_never_queries_registry(monkeypatch):
+    def blocked(*args):
+        pytest.fail("unexpected registry probe")
+    monkeypatch.setattr(M, "registry_version_label", blocked)
+    monkeypatch.setattr(M, "registry_digest", blocked)
+    monkeypatch.setattr(M, "local_version_label", lambda ref: (None, "missing"))
+    monkeypatch.setattr(M, "local_digest", lambda ref: (None, "", "missing"))
+    assert M.judged_image(explicit="local@" + "sha256:" + "a" * 64).version is None
+    assert not M.judged_image(explicit="local:missing").digest
