@@ -74,16 +74,22 @@ def lowering(side: str, techmap: Path) -> list[str]:
             "rename -hide a:vibeic_register", f"rename -enumerate -pattern vibeic_{side}_% a:vibeic_register"]
 
 
+def _bit_index(net, position):
+    """Yosys JSON bits are LSB-first, even when the HDL range ascends."""
+    return net.get("offset", 0) + (len(net["bits"]) - 1 - position if net.get("upto") else position)
+
+
 class _Side:
     def __init__(self, path: Path, top: str, side: str):
         module = json.loads(Path(path).read_text())["modules"][top]
         self.side, self.names = side, collections.defaultdict(list)
         for name, net in module["netnames"].items():
             for index, bit in enumerate(net["bits"]):
-                index += net.get("offset", 0)
+                index = _bit_index(net, index)
                 self.names[bit].append((bool(net.get("hide_name")), f"{name}[{index}]" if len(net["bits"]) > 1 else name))
         self.ports = set(module["ports"])
-        self.inputs = {bit: f"{name}[{index}]" for name, port in module["ports"].items()
+        self.occupied = self.ports | set(module["netnames"]) | set(module["cells"])
+        self.inputs = {bit: f"{name}[{_bit_index(port, index)}]" for name, port in module["ports"].items()
                        if port["direction"] in {"input", "inout"}
                        for index, bit in enumerate(port["bits"]) if type(bit) is int}
         self.flops, self.unknown, logic, inverted = [], set(), {}, collections.defaultdict(list)
@@ -304,12 +310,22 @@ def register_points(gold_json: Path, gate_json: Path, top: str, recoded=()):
         for side, index in ((gold, number), (gate, pairs[number])):
             held.update(filter(None, (word(name) for item in side.support(index) for name in side.known[item])))
     lines, used, groups = {"gold": [], "gate": []}, gold.ports | gate.ports, collections.defaultdict(list)
-    for count, (number, other) in enumerate(sorted(pairs.items())):
+    occupied = gold.occupied | gate.occupied
+    fallback = 0
+    for number, other in sorted(pairs.items()):
         names = gold.known[number] & gate.known[other] or gold.known[number]
         if any(word(name) in held for name in names if word(name)):
             continue
         name = next((name for name in sorted(names, key=lambda item: (len(item), item)) if name not in used
-                     and re.sub(r"\[\d+\]$", "", name) not in used), f"vibeic_register_{count}")
+                     and re.sub(r"\[\d+\]$", "", name) not in used), None)
+        if name is None:
+            # Even an unrelated port, cell or a state point on the opposite
+            # side may already have a legal name in our generated namespace.
+            while True:
+                name = f"vibeic_register_{fallback}"
+                fallback += 1
+                if name not in used and name not in occupied:
+                    break
         used.add(name)
         lines["gold"].append(f"rename {gold.point[number]} {name}")
         lines["gate"].append(f"rename {gate.point[other]} {name}")

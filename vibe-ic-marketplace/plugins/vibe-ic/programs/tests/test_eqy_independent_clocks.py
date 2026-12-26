@@ -232,3 +232,115 @@ def test_indexed_encoding_identity_requires_scoped_replay(tmp_path, module):
     report.write_text(f".fsm {module} lane[0].state\n.map 00 01\n")
     source = ("rename -hide a:fsm_encoding=auto\n" if module == "other" else "") + "async2sync\n"
     assert eqy_register_source(tmp_path, source, "unit", report, None)[0] is None
+
+
+def test_ascending_register_and_input_indices_follow_yosys_lsb_order(tmp_path):
+    gold_file, gate_file = (_write(tmp_path, side) for side in ("gold", "gate"))
+    for path, side in ((gold_file, "gold"), (gate_file, "gate")):
+        data = json.loads(path.read_text())
+        module = data["modules"]["unit"]
+        names = module["netnames"]
+        # The two registers share a clock. A reversed name match would thus
+        # be admissible by domain yet prove the wrong state obligations.
+        module["cells"]["enable1"]["connections"]["S"] = [2]
+        module["cells"]["enable1"]["connections"]["B"] = [5]
+        del module["ports"]["d"]
+        module["ports"]["data"] = {"direction": "input", "bits": [4, 5], "offset": 3, "upto": 1}
+        if side == "gold":
+            del names["r0"], names["r1"]
+            names["r"] = {"bits": [10, 20], "offset": 3, "upto": 1}
+        else:
+            del names["_0_"], names["_1_"]
+            names["r[4]"] = {"bits": [10]}
+            names["r[3]"] = {"bits": [20]}
+        path.write_text(json.dumps(data))
+    gold = eqy_register_points._Side(gold_file, "unit", "gold")
+    gate = eqy_register_points._Side(gate_file, "unit", "gate")
+    assert gold.inputs[4] == gate.inputs[4] == "data[4]"
+    assert gold.inputs[5] == gate.inputs[5] == "data[3]"
+    assert gold.known == [{"r[4]"}, {"r[3]"}]
+    assert eqy_register_points._by_name(gold, gate) == {0: 0, 1: 1}
+    assert not eqy_register_points._disagreeing(gold, gate, {0: 0, 1: 1})
+    # Alter only the candidate's second data input. Name matching must not
+    # conceal the conflicting next-state function from the evidence/prover.
+    data = json.loads(gate_file.read_text())
+    data["modules"]["unit"]["cells"]["enable1"]["connections"]["B"] = [4]
+    gate_file.write_text(json.dumps(data))
+    changed = eqy_register_points._Side(gate_file, "unit", "gate")
+    assert eqy_register_points._disagreeing(gold, changed, {0: 0, 1: 1}) == {1}
+
+
+def test_fallback_register_names_avoid_ports_cells_and_existing_wires(tmp_path):
+    files = {side: _write(tmp_path, side) for side in ("gold", "gate")}
+    for side, path in files.items():
+        data = json.loads(path.read_text())
+        module = data["modules"]["unit"]
+        names = module["netnames"]
+        for n in (0, 1):
+            del names[f"r{n}" if side == "gold" else f"_{n}_"]
+        # Each kind of occupied name must be excluded on BOTH sides, even
+        # where there is no real state relation to the collision.
+        if side == "gold":
+            module["ports"]["vibeic_register_0"] = {"direction": "output", "bits": ["0"]}
+        else:
+            names["vibeic_register_1"] = {"bits": [2]}
+            module["cells"]["vibeic_register_2"] = module["cells"].pop("enable0")
+        path.write_text(json.dumps(data))
+    points, detail = register_points(files["gold"], files["gate"], "unit")
+    assert points is not None, detail
+    for side in files:
+        chosen = [line.split()[-1] for line in points[side] if line.startswith(f"rename vibeic_{side}_")]
+        assert chosen == ["vibeic_register_3", "vibeic_register_4"]
+
+
+@pytest.mark.parametrize("wrong_data", [False, True])
+def test_native_ascending_register_to_scalarized_netlist(tmp_path, wrong_data):
+    if not (shutil.which("eqy") and shutil.which("yosys")):
+        pytest.skip("Native EQY and Yosys are required")
+    rtl = """module unit(input a, b, input [3:4] d, output [3:4] o, output reg extra);
+      reg [3:4] r;
+      always @(posedge a) r <= d;
+      always @(posedge b) extra <= r[3];
+      assign o = r;
+    endmodule
+    """
+    gold, src, gate, cells = [tmp_path / name for name in ("gold.v", "source.v", "gate.v", "cells.lib")]
+    gold.write_text(rtl)
+    src.write_text(rtl.replace("r <= d", "r <= {d[3], ~d[4]}") if wrong_data else rtl)
+    cells.write_text("library(neutral) {}\n")
+    subprocess.run(["yosys", "-p", f"read_verilog -sv {src}; synth -top unit -flatten; "
+                    f"splitnets; write_verilog -noattr -noexpr {gate}"], check=True, capture_output=True)
+    directory = tmp_path / "step"
+    directory.mkdir()
+    result = eqy(tmp_path, directory, {}, Commands(directory), state={"nl": str(gate)},
+                 config={"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+                         "LIB": {"typical": [str(cells)]}})
+    step = result["native_steps"][0]
+    assert step["clock_model"] == "independent_clocks", result
+    assert step["status"] == ("FAIL" if wrong_data else "PASS"), result
+
+
+def test_native_fallback_register_name_cannot_collide_with_port(tmp_path):
+    if not (shutil.which("eqy") and shutil.which("yosys")):
+        pytest.skip("Native EQY and Yosys are required")
+    rtl = """module unit(input a, b, d, output reg vibeic_register_0, out);
+      always @(posedge a) vibeic_register_0 <= d;
+      always @(posedge b) out <= vibeic_register_0;
+    endmodule
+    """
+    gold, gate, cells = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text(rtl)
+    gate.write_text(rtl)
+    cells.write_text("library(neutral) {}\n")
+    directory = tmp_path / "step"
+    directory.mkdir()
+    result = eqy(tmp_path, directory, {}, Commands(directory), state={"nl": str(gate)},
+                 config={"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+                         "LIB": {"typical": [str(cells)]}})
+    step = result["native_steps"][0]
+    assert step["clock_model"] == "independent_clocks" and step["status"] == "PASS", result
+    script = (directory / "equivalence.eqy").read_text()
+    aliases = [line.split()[-1] for line in script.splitlines()
+               if line.startswith(("rename vibeic_gold_", "rename vibeic_gate_")) and len(line.split()) == 3]
+    assert any(name.startswith("vibeic_register_") for name in aliases), script
+    assert "vibeic_register_0" not in aliases
