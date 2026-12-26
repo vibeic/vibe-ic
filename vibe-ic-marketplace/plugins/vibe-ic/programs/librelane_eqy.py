@@ -40,7 +40,13 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
     words = fsm_signal_names(encoding, indexed_suffixes=True) if encoding and states is None else states
     split = ("splitnets" if states else
              _equiv_splitnets(encoding, words).replace("splitnets -ports", "splitnets", 1))
+    recoded_only = []
     if words and not states:
+        # Synthesis reports every state word it recoded. Any other word kept its RTL codes (a preserved
+        # sparse state register), so it stays a match point instead of opening its cone to every reader.
+        local = sorted({word.rsplit(".", 1)[-1] for word in words})
+        recoded_only = ["setattr -unset fsm_encoding w:*"
+                        + "".join(f" w:{name} %d w:*.{name} %d" for name in local)]
         # rename -hide preserves the detection attribute but loses the reported name.
         split = split.replace("w:*", "w:* a:fsm_encoding=auto %d", 1)
     rtl = [*rtl, *(model_verilog or [])]
@@ -77,7 +83,8 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
         "[gate]", *libraries, *gate_models,
         f"read_verilog -formal -sv -icells {netlist}", "",
         "[script]", f"hierarchy -top {top}", "proc",
-        *(["[gold]", "opt -nosdff -nodffe", "fsm_detect", "rename -hide a:fsm_encoding=auto", "[script]"]
+        *(["[gold]", "opt -nosdff -nodffe", "fsm_detect", *recoded_only,
+            "rename -hide a:fsm_encoding=auto", "[script]"]
           if synthesis is not None and not states else []),
         f"prep -top {top} -flatten",
         "memory", *(["[gold]", f"write_json {views}/gold.before-normalization.json",

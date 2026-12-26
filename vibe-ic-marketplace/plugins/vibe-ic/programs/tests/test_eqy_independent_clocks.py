@@ -1,0 +1,158 @@
+"""Netlist equivalence of a design with two independent clock inputs.
+
+Modelling every clock edge with clk2fflogic renames each register differently on the two
+sides, so EQY loses its match points and proves the whole design in one partition. The
+registers must stay match points, a register whose name synthesis lost must find its
+partner, and a wrong clock, reset value or data function must still fail.
+"""
+import json
+import shutil
+import subprocess
+
+import pytest
+
+import eqy_register_points
+from eqy_register_points import clock_step_map, register_points
+from flow_native_adapters import Commands
+from flow_native_verification import eqy
+
+RTL = """module unit(input clk_a, clk_b, rst_a_n, rst_b_n, input [7:0] data, input [1:0] go, output [7:0] a_out, b_out,
+            output [1:0] big);
+  reg [7:0] taken, meta, sync;
+  always @(posedge clk_a or negedge rst_a_n) if (!rst_a_n) taken <= 8'h5a; else if (go[0]) taken <= data + taken;
+  always @(posedge clk_b or negedge rst_b_n) if (!rst_b_n) {meta, sync} <= 0; else {meta, sync} <= {taken, meta};
+  assign a_out = taken;
+  assign b_out = sync ^ {8{sync[3]}};
+  for (genvar i = 0; i < 2; i = i + 1) begin : lane
+    // Recoded by synthesis, and its raw code is data as well.
+    reg [3:0] rounds, count;
+    always @(posedge clk_a or negedge rst_a_n) if (!rst_a_n) rounds <= 0; else case (rounds)
+      4'b0000: rounds <= go[i] ? 4'b1100 : 4'b1010;
+      4'b1100: if (go[0]) rounds <= 4'b1010;
+      4'b1010: rounds <= 4'b1110;
+      4'b1110: rounds <= 4'b1100;
+      default: rounds <= 4'b0000;
+    endcase
+    always @(posedge clk_a or negedge rst_a_n) if (!rst_a_n) count <= 0; else count <= count + 1'b1;
+    assign big[i] = count >= rounds - 1'b1;
+  end
+endmodule
+"""
+CHANGES = {
+    "none": None,
+    "other_clock": ("always @(posedge clk_b or negedge rst_b_n) if (!rst_b_n) {meta, sync} <= 0; else {meta, sync} <= {taken, meta};",
+                    "always @(posedge clk_b or negedge rst_b_n) if (!rst_b_n) meta <= 0; else meta <= taken;\n"
+                    "always @(posedge clk_a or negedge rst_b_n) if (!rst_b_n) sync <= 0; else sync <= meta;"),
+    "other_edge": ("always @(posedge clk_b", "always @(negedge clk_b"),
+    "other_reset": ("always @(posedge clk_b or negedge rst_b_n) if (!rst_b_n)", "always @(posedge clk_b or negedge rst_a_n) if (!rst_a_n)"),
+    "reset_value": ("8'h5a", "8'h5b"),
+    "data": ("data + taken", "data - taken"),
+    "state_code": ("4'b1010: rounds <= 4'b1110", "4'b1010: rounds <= 4'b0000"),
+}
+
+
+@pytest.mark.parametrize("change", sorted(CHANGES))
+def test_two_clock_design_is_compared_register_by_register(tmp_path, change):
+    if not (shutil.which("eqy") and shutil.which("yosys")):
+        pytest.skip("Native EQY and Yosys are required")
+    gold, source, gate, cells = [tmp_path / name for name in ("unit.v", "mapped.v", "unit.nl.v", "cells.lib")]
+    gold.write_text(RTL)
+    source.write_text(RTL.replace(*CHANGES[change]) if CHANGES[change] else RTL)
+    assert change == "none" or source.read_text() != RTL
+    cells.write_text("library(neutral) {}\n")
+    subprocess.run(["yosys", "-p", f"read_verilog -sv {source}; synth -top unit -flatten -encfile {tmp_path / 'fsm_encoding.enc'}; "
+                    f"splitnets; write_verilog -noattr -noexpr {gate}"], check=True, capture_output=True)
+    directory = tmp_path / "step"
+    directory.mkdir()
+    result = eqy(tmp_path, directory, {}, Commands(directory), state={"nl": str(gate)},
+                 config={"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+                         "LIB": {"typical": [str(cells)]}})
+    step = result["native_steps"][0]
+    if change == "none":
+        assert step["status"] == "PASS" and step["clock_model"] == "independent_clocks", result
+        largest = max(len(line.partition(":")[2].split())
+                      for line in (directory / "scratch/partition.list").read_text().splitlines())
+        assert largest <= 8, result["detail"]
+    else:
+        assert step["status"] == "FAIL", result
+
+
+def _design(cells, ports, names):
+    return {"modules": {"unit": {"ports": ports, "cells": cells, "netnames": names}}}
+
+
+def _write(tmp_path, side, clock_reader=False, latch=False):
+    """One flip-flop of each of two clocks after clock_step_map, written as Yosys writes it."""
+    cell = lambda kind, attributes=None, **pins: {"type": kind, "parameters": {}, "attributes": attributes or {},
+                                                   "connections": {pin: [bit] for pin, bit in pins.items()}}
+    cells, names = {}, {}
+    for number, clock in enumerate((2, 3)):
+        base = 10 + 10 * number
+        cells.update({f"enable{number}": cell("$_MUX_", {"vibeic_edge": "P"}, A=base, B=4, S=clock, Y=base + 1),
+                      f"state{number}": cell("$_FF_", D=base + 1, Q=base)})
+        names[f"vibeic_{side}_{number}"] = {"bits": [base]}
+        names[f"r{number}" if side == "gold" else f"_{number}_"] = {"bits": [base]}
+    if clock_reader:
+        cells["reader"] = cell("$_AND_", A=2, B=4, Y=40)
+    if latch:
+        cells["latch"] = cell("$_DLATCH_P_", E=2, D=4, Q=41)
+    ports = {name: {"direction": "input", "bits": [bit]} for name, bit in (("clk_a", 2), ("clk_b", 3), ("d", 4))}
+    path = tmp_path / f"{side}.json"
+    path.write_text(json.dumps(_design(cells, ports, names)))
+    return path
+
+
+def test_a_register_without_its_name_is_paired_by_clock_and_next_state(tmp_path):
+    points, detail = register_points(_write(tmp_path, "gold"), _write(tmp_path, "gate"), "unit")
+    renamed = [dict(line.split()[1:][::-1] for line in points[side] if line.count(" ") == 2 and " vibeic" in line)
+               for side in ("gold", "gate")]
+    assert renamed == [{"r0": "vibeic_gold_0", "r1": "vibeic_gold_1"}, {"r0": "vibeic_gate_0", "r1": "vibeic_gate_1"}]
+    assert "2 registers matched, 0 by name and 2 by equal simulated next state" in detail
+
+
+@pytest.mark.parametrize("fault", ["clock_reader", "latch"])
+def test_the_model_is_not_used_where_a_clock_is_data_or_a_latch_is_left(tmp_path, fault):
+    points, _ = register_points(_write(tmp_path, "gold", **{fault: True}), _write(tmp_path, "gate"), "unit")
+    assert points is None
+
+
+def test_the_step_model_has_no_clock_pin():
+    text = clock_step_map()
+    assert text.count("module \\$_DFF_") == 10
+    assert ".C(" not in text and "\\$_FF_ state" in text
+    assert eqy_register_points.__doc__
+
+
+def test_reset_does_not_imply_power_up():
+    assert "(* init" not in clock_step_map()
+
+
+def test_opposite_initial_values_before_reset_are_observable(tmp_path):
+    if not (shutil.which("eqy") and shutil.which("yosys")):
+        pytest.skip("Native EQY and Yosys are required")
+    rtl = """module unit(input a, b, rst_n, d, output reg x, y);
+      initial x = 0;
+      always @(posedge a or negedge rst_n) if (!rst_n) x <= 0; else x <= d;
+      always @(posedge b or negedge rst_n) if (!rst_n) y <= 0; else y <= x;
+    endmodule
+    """
+    gold, gate, cells = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text(rtl)
+    gate.write_text(rtl.replace("initial x = 0", "initial x = 1"))
+    cells.write_text("library(neutral) {}\n")
+    directory = tmp_path / "step"
+    directory.mkdir()
+    result = eqy(tmp_path, directory, {}, Commands(directory), state={"nl": str(gate)},
+                 config={"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+                         "LIB": {"typical": [str(cells)]}})
+    step = result["native_steps"][0]
+    assert step["clock_model"] == "clk2fflogic" and step["status"] == "FAIL", result
+
+
+def test_unreadable_recoding_keeps_native_clock_lowering(tmp_path):
+    from flow_native_verification import eqy_register_source
+
+    encoding = tmp_path / "fsm_encoding.enc"
+    encoding.write_text(".fsm unit\n")
+    script, _, _ = eqy_register_source(tmp_path, "async2sync\n", "unit", encoding, None)
+    assert script is None
