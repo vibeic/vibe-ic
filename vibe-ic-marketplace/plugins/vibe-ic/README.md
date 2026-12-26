@@ -57,6 +57,23 @@ Other public options include `--pdk`, `--ic-name`, `--top-name`, `--container`,
 `--skip-phase3`, `--skip-analog`, `--skip-hardware`, and `--no-dashboard`.
 Use `python3 programs/vibe_ic_one_shot_runner.py --help` for the full parser.
 
+### Keep recorded physical release views locally
+
+After the native physical release row is accepted, run
+`python3 programs/release_record.py PROJECT` to copy its already-bound native
+views as gzip files into a new sibling `PROJECT-record/` folder. The original
+native row is copied for local reference. `--copy-project` additionally keeps
+an explicit local project copy with symlinks preserved; external link targets
+are separate. A missing or changed bound file prevents the copy, never changes
+native verdicts, and cannot turn an incomplete flow into an accepted release.
+
+For a separate local folder containing only selected raw native views, use
+`--public --output PATH --share-file RELATIVE_PATH` (repeat `--share-file` for
+each desired view). Only the existing native release views are eligible;
+linked, unbound, arbitrary source, runtime logs and other private files are not
+exported. A project marked `input/confidential` cannot use this mode. Neither
+mode uploads or grants sharing permission. Inspect the files before sharing.
+
 ### Execution and review
 
 [`flow/phase1_phase2_phase3.yaml`](flow/phase1_phase2_phase3.yaml) provides the
