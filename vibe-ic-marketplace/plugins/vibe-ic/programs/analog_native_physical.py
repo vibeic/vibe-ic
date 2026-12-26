@@ -207,11 +207,14 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         import pdk_family_identity as identity
 
         container = str(options.get("container") or "")
-        explicit = (options.get("native_config") or {}).get("PDK")
-        selected = str(explicit or options.get("pdk") or "")
+        native = (options.get("native_config") or {}).get("PDK")
+        configured = native or (options.get("config") or {}).get("pdk")
+        selector = str(configured or "").strip()
+        automatic = selector.lower() in ("", "auto")
+        selected = selector if native and not automatic else str(options.get("pdk") or "")
         # A document can omit the vendor prefix. Only expand a unique registered
         # suffix, and never replace an explicit project PDK or an exact directory.
-        if selected and not explicit and not (options.get("config") or {}).get("pdk"):
+        if selected and automatic:
             names = identity.registry_names()
             aliases = [name for name in names if name.partition("-")[2] == selected]
             if selected not in names and len(aliases) == 1:
@@ -220,8 +223,10 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
                 # Match the emitter's runtime and use its environment only for an omitted root.
                 root = cfg.get("pdk_root")
                 source = shlex.quote(str(root)) if root else '"${PDK_ROOT:-}"'
-                rc, _, _ = Stage(container, work).sh(
-                    f'root={source}; test -n "$root" && '
+                stage = Stage(container, work)
+                cwd = "" if stage.in_container else f"cd -- {shlex.quote(str(project.resolve()))} && "
+                rc, _, _ = stage.sh(
+                    f'{cwd}root={source} && test -n "$root" && '
                     f'test ! -d "$root"/{shlex.quote(selected)} && '
                     f'test -d "$root"/{shlex.quote(aliases[0])}', timeout=120)
                 if rc == 0:
