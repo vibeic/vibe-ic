@@ -132,93 +132,34 @@ _SOURCE_CLOCK_CHILD = re.compile(
     r"(?P<rate>" + _NUM + r"\s*(?:GHz|MHz|kHz|KHz|Hz))\s*$", re.I)
 
 
-def _closed_result_table(lines):
-    """A complete standalone Markdown table, not arbitrary enclosing prose."""
-    if any(not re.match(r" {0,3}\|", line) for line in lines):
-        return False
-    rows = [line.strip() for line in lines]
-    if len(rows) < 3 or not all(row.startswith("|") and row.endswith("|") for row in rows):
-        return False
-    cells = [[c.strip() for c in row[1:-1].split("|")] for row in rows]
-    width = len(cells[0])
-    return (width >= 2 and all(len(row) == width and all(row) for row in cells)
-            and all(re.fullmatch(r":?-{3,}:?", c) for c in cells[1])
-            and not any(_FREQ_RE.search(row) for row in rows))
-
-
 def _source_clock_field_scope(text, offset):
-    """Recognize an explicit single named input clock field within test conditions.
+    """Own only a complete standalone three-line test-clock declaration.
 
-    A direct child supplies the exact HDL port and rate; unrelated clock rows,
-    conditional headings, multiple nested children and incomplete tables never
-    inherit this ownership. The existing measured-period gate still owns proof.
+    Any other preceding or following content can qualify the requirement;
+    block instead of inferring its semantic scope from Markdown structure.
+    Existing native binding and fatal-backed period checks still own proof.
     """
-    start = text.rfind("\n", 0, offset) + 1
-    end = text.find("\n", offset)
-    if end < 0:
-        end = len(text)
-    child = _SOURCE_CLOCK_CHILD.fullmatch(text[start:end])
-    if not child or start + child.start("rate") != offset:
+    lines = [line for line in re.finditer(r"[^\n]+", text)
+             if line.group().strip()]
+    if len(lines) != 3:
         return None
-    lines = list(re.finditer(r"[^\n]*\n", text[:start]))
-    if not lines:
+    heading, parent_row, child_row = lines
+    if (text[heading.end():parent_row.start()] != "\n"
+            or text[parent_row.end():child_row.start()] != "\n"
+            or not re.fullmatch(r" {0,3}(?:#{1,6} +)?[^ #].*", heading.group())
+            or not _CLOCK_TEST_HEADING.fullmatch(heading.group())):
         return None
-    row = lambda line: line.group().rstrip("\n")
-    parent = _SOURCE_CLOCK_LABEL.fullmatch(row(lines[-1]))
-    if not parent or len(child["indent"]) != len(parent["indent"]) + 2:
+    parent = _SOURCE_CLOCK_LABEL.fullmatch(parent_row.group())
+    child = _SOURCE_CLOCK_CHILD.fullmatch(child_row.group())
+    if (not parent or not child
+            or len(child["indent"]) != len(parent["indent"]) + 2
+            or child_row.start() + child.start("rate") != offset):
         return None
-    # Only a syntactically explicit sibling list item or top-level heading
-    # ends the field. Dedented comments, fences, prose or other ambiguous
-    # continuation cannot detach a later nested condition from this child.
-    following = text[end + 1:].splitlines()
-    for line in following:
-        if not line.strip():
-            continue
-        indentation = len(line) - len(line.lstrip(" "))
-        if indentation <= len(parent["indent"]) and re.match(r" *[-+] +[^ ]", line):
-            break
-        if re.fullmatch(r" {0,3}#{1,6} +[^ #].*", line):
-            break
-        return None
-    heading_index = len(lines) - 2
-    # Allow an empty Markdown heading marker as layout, never named context.
-    if heading_index >= 0 and re.fullmatch(r" {0,3}#{1,6} *", row(lines[heading_index])):
-        heading_index -= 1
-    if heading_index < 0:
-        return None
-    heading = row(lines[heading_index])
-    if (not re.fullmatch(r" {0,3}(?:#{1,6} +)?[^ #].*", heading)
-            or not _CLOCK_TEST_HEADING.fullmatch(heading)):
-        return None
-    preceding = [row(line) for line in lines[:heading_index]]
-    if any(line.strip() for line in preceding):
-        # A standalone, complete results table ends before the test heading.
-        # Do not treat ordinary narrative or conditional headings as boundaries.
-        if not preceding or preceding[-1].strip():
-            return None
-        while preceding and not preceding[-1].strip():
-            preceding.pop()
-        table = []
-        while preceding and preceding[-1].lstrip().startswith("|"):
-            table.insert(0, preceding.pop())
-        if not _closed_result_table(table):
-            return None
-        # Blank-separated table is only a source boundary when the preceding
-        # block is empty or an exact unconditional result-table introduction.
-        # Any other prose, even apparently innocuous design narrative, remains
-        # unresolved: syntax alone does not establish its semantic scope.
-        intro = [line for line in preceding if line.strip()]
-        introductory = re.compile(
-            r" {0,3}(?:Results are listed below[.:]|"
-            r"(?:The following table|The table below) (?:lists|shows) (?:the )?"
-            r"(?:results|measurements|observations)[.:])", re.I)
-        if intro and (len(intro) != 1 or not introductory.fullmatch(intro[0])):
-            return None
-    return {"role": "test_condition", "heading": row(lines[heading_index]).strip(),
-            "source_start": lines[heading_index].start(),
-            "source_clock_field": {
-                "label": row(lines[-1]), "source_start": lines[-1].start(),
-                "child": text[start:end], "child_start": start, "port": child["port"]}}
+    return {"role": "test_condition", "heading": heading.group().strip(),
+            "source_start": heading.start(), "source_clock_field": {
+                "label": parent_row.group(), "source_start": parent_row.start(),
+                "child": child_row.group(), "child_start": child_row.start(),
+                "port": child["port"]}}
 
 
 def _clock_test_scope(text: str, offset: int):

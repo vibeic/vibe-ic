@@ -32,16 +32,23 @@ def rows(source, tb=TB, rtl=RTL):
     return [row for row in SC.run({"user_prompt":source}, rtl, tb, None, True)["items"]
             if row["kind"] == "clock_frequency"]
 
-@pytest.mark.parametrize("prefix", ["", TABLE, TABLE.split("\n\n", 1)[1],
-                                   TABLE.replace("Results are listed below.", "The following table shows the results:")])
-def test_explicit_source_clock_fatal_backed_period_covers(prefix):
-    result = rows(prefix + HEADING + "##\n" + FIELD)
+@pytest.mark.parametrize("heading", [HEADING, "Verification setup:\n", "  ### Measurement conditions:\n"])
+def test_explicit_source_clock_fatal_backed_period_covers(heading):
+    result = rows("\n" + heading + FIELD + "\n\n")
     assert len(result) == 1 and result[0]["covered"]
     assert result[0]["clock_source_scope"]["source_clock_field"]["port"] == "tick_clk"
     assert "8 ns" in result[0]["coverage_note"]
 
 @pytest.mark.parametrize("source", [
     "During standby:\n" + HEADING + FIELD,
+    TABLE + HEADING + FIELD,
+    "| Scope | Condition |\n| --- | --- |\n| All following tests | Only standby |\n\n" + HEADING + FIELD,
+    HEADING + "##\n" + FIELD,
+    HEADING + FIELD + "\n- Applies only when enabled",
+    HEADING + FIELD + "\n  - Reset conditions:\n    - Separate condition",
+    HEADING + FIELD + "\n### Additional conditions:\nOnly standby",
+    HEADING + FIELD + "\n<!-- comment -->",
+
     "The following measurements apply only in standby mode.\n" + TABLE + HEADING + FIELD,
     "Unrelated free-form narrative.\n" + TABLE + HEADING + FIELD,
     "```markdown\n" + TABLE + HEADING + FIELD,
@@ -99,8 +106,3 @@ def test_exact_same_named_occurrences_merge_without_losing_provenance():
     clocks = [row for row in result["items"] if row["kind"] == "clock_frequency"]
     assert len(clocks) == 1 and clocks[0]["covered"]
     assert len(clocks[0]["clock_evidence_occurrences"]) == 2
-
-def test_explicit_sibling_list_owns_its_own_nested_condition():
-    source = HEADING + FIELD + "\n  - Reset conditions:\n    - Separate condition"
-    result = rows(source)
-    assert len(result) == 1 and result[0]["covered"]
