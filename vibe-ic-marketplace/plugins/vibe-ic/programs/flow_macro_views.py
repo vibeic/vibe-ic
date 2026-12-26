@@ -530,10 +530,21 @@ def produce(project, directory, commands, route):
         failed = [r for r in summary.get("steps", []) if r.get("status") == "FAIL"]
         in_parent = parent_context_rows(summary.get("steps", []))
         deferred.update({name: in_parent} if in_parent else {})
-        if not in_parent and (failed or summary.get("fail") or code not in (None, 0, 2)):
+        # The entry exits 1 to report a FAIL row; any other abnormal exit left the child unfinished.
+        stopped = code not in (None, 0, 2) and not (code == 1 and failed)
+        # An exception can leave a running report and usable views from an earlier row.
+        reported = {row["name"] for row in summary.get("steps", [])}
+        missing = set(summary.get("selected_names", [])) - reported
+        if missing and (in_parent or not failed):
+            stopped = True
+            failed = []  # Deferred aggregate failures are not native child failures.
+        if stopped or not in_parent and (failed or summary.get("fail")):
             native_steps.extend({"name": row.get("title", row["name"]),
                 "ran": row.get("tool_ran", True), "exit_code": row.get("tool_exit_code"),
                 "status": row["status"]} for row in failed)
+            if not failed:
+                native_steps.append({"name": f"Child {name} public entry", "ran": True,
+                                     "exit_code": code, "status": "NOT_MEASURED"})
             return {**commands.result(reports=reports, detail=f"Child {name} native failure: " +
                 ("; ".join(r.get("detail") or r.get("title", r["name"]) for r in failed)
                  or f"public entry exited {code}; see child command log")),
