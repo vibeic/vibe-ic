@@ -149,7 +149,7 @@ def test_only_a_registry_read_is_labelled_registry_manifest(monkeypatch):
     monkeypatch.setattr(M, "local_digest",
                         lambda ref: (None, "", "not present on this host"))
     monkeypatch.setattr(M, "registry_digest", _registry)
-    digest, kind, why = M.image_digest(f"{M.IMAGE_REPO}:1.2.3")
+    digest, kind, why = M.image_digest(f"{M.IMAGE_REPO}:1.2.3", allow_registry=True)
     assert (digest, kind, why) == (_A, "registry-manifest", "")
     # NOT VACUOUS: the read the label claims has to have been made.
     assert asked == [(M.IMAGE_REPO, "1.2.3")], asked
@@ -203,7 +203,7 @@ def test_judged_image_reports_the_kind_it_was_handed(monkeypatch, kind):
     monkeypatch.setattr(M, "image_digest",
                         lambda ref, **kw: (_pin.IMAGE_DIGEST, kind, ""))
     monkeypatch.setattr(M, "image_version",
-                        lambda ref: (None, "", "nothing local"))
+                        lambda ref, **kwargs: (None, "", "nothing local"))
     j = M.judged_image(env={}, allow_pull=True)
     assert j.digest_kind == kind, (
         f"`image_digest` answered {kind!r} and the report says "

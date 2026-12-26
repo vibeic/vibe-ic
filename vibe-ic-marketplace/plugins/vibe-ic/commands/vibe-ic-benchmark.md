@@ -99,9 +99,9 @@ not merely a named author field.
 
 The existing review validation executes the existing timed lint/positive
 and negative native simulations, validates the current invocation and exact
-frozen reviewed model against the original source, and publishes only that
+frozen reviewed model against the original source, and records locally only that
 exact model completion through the normal population acceptance. Revalidate
-current native evidence when collecting for score. An extra uploaded diagnostic
+current native evidence when collecting for score. An extra diagnostic
 or `INTEGRITY_MATCH_ONLY` result alone is never eligibility. Missing distinct
 review/native evidence, wrong behavior, or scope mismatch blocks. A frozen
 model that fails native behavior requires a fresh canonical solve/author/freeze

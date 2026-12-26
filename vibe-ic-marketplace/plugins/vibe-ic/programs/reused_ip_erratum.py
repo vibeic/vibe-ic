@@ -210,6 +210,8 @@ def apply_edits(data: bytes, edits: List[Dict[str, str]]) -> bytes:
 
 
 def default_fetch(url: str) -> bytes:
+    if _os.environ.get("VIBEIC_ALLOW_INPUT_DOWNLOADS") != "1":
+        raise OSError("Input downloads disabled. Supply local data or explicitly enable VIBEIC_ALLOW_INPUT_DOWNLOADS=1.")
     import urllib.request
     with urllib.request.urlopen(url, timeout=FETCH_DEADLINE_S) as r:  # noqa: S310
         return r.read()

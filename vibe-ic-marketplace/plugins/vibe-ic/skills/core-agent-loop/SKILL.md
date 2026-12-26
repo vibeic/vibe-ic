@@ -1,6 +1,6 @@
 ---
 name: core-agent-loop
-description: "Repeatedly reproduce and fix general plugin or MCP defects, verify native behavior, and follow the owner's landing workflow."
+description: "Maintainers only. Do not trigger from ordinary user design work alone. External actions require explicit or standing owner authorization for that action and scope. Repeatedly reproduce and fix general plugin or MCP defects, verify native behavior, and follow the owner's landing workflow."
 ---
 
 # Core agent loop

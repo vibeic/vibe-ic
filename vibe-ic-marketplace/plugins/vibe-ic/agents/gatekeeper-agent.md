@@ -1,6 +1,6 @@
 ---
 name: gatekeeper-agent
-description: "Review native evidence and general product changes, then follow the owner's current landing instructions."
+description: "Maintainers only. Do not trigger from ordinary user design work alone. External actions require explicit or standing owner authorization for that action and scope. Review native evidence and general product changes, then follow the owner's current landing instructions."
 ---
 
 # Gatekeeper agent

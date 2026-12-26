@@ -247,7 +247,7 @@ When `design_one_shot_runner.step_rtl_gen` WAIVES with the message:
    enumerated set). On a downstream FAIL, re-run with `--failure "<behavior>"`:
    a `coverage-gap` ⇒ enhance your TB; an `extraction-gap` ⇒ the program names
    the `route_to:` station (ic-expert-agent / spec-to-rtl) that
-   dropped the requirement (community-backlog it); only a cited `spec-absent` is
+   dropped the requirement (record it locally); only a cited `spec-absent` is
    a genuine floor. The structural extraction + routing is deterministic;
    deciding whether a prose sentence is a distinct *testable* requirement (so
    you can author its stimulus) is your LLM judgment.

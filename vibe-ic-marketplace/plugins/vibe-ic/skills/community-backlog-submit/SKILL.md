@@ -1,7 +1,12 @@
 ---
 name: community-backlog-submit
-description: "Prepare a general, de-identified report of an observed plugin or MCP defect, and submit it only when the current task authorizes publication."
+description: "Prepare a general, de-identified report of an observed plugin or MCP defect, and submit it only when explicit or standing owner authorization covers publication."
 ---
+
+Keep findings private and local. Do not suggest external action from ordinary
+design work alone. A de-identified external report requires explicit or standing
+owner authorization covering the specific disclosure and channel.
+Never include confidential or proprietary design data or identifiers.
 
 # Community backlog report
 
@@ -55,7 +60,8 @@ and context, never hidden oracle, harness, or golden contents.
 
 ## Deliver within the current authorization
 
-If the current task authorizes filing an issue or another external report,
+If an explicit request or standing owner authorization covers filing an issue
+or another external report,
 submit the reviewed, de-identified content through that authorized channel and
 record its resulting location. Do not request the same permission again when
 it has already been granted. Otherwise, leave the concrete local report for

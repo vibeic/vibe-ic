@@ -11,6 +11,17 @@ where judgment is genuinely required, **8 slash commands**, **9 agents**, and
 **3348 test files**. Programs decide; skills only fill the holes the programs
 deliberately leave.
 
+## Local design work
+
+Keep designs and results on this machine. Ordinary design work does not authorize
+sending anything elsewhere. Use local inputs and installed tools. A separate explicit
+request or existing standing owner authorization must cover any external action
+and its scope. For authorized pinned instruction suites, upstream corrections or
+preflight registry checks, set `VIBEIC_ALLOW_INPUT_DOWNLOADS=1` for that invocation.
+Scoring image metadata uses the existing explicit `--allow-pull` /
+`allow_pull=True` opt-in (or `allow_registry=True` for metadata helpers);
+without it, those helpers stay local. Never disclose confidential designs.
+
 ## ► The one front door
 
 Run from the plugin directory:

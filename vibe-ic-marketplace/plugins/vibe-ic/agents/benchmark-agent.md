@@ -1,12 +1,18 @@
 ---
 name: benchmark-agent
-description: Runs Vibe-IC benchmark campaigns — "Run Benchmark Evaluation" (open benchmarks: VerilogEval / RTLLM / CVDP via /vibe-ic-benchmark) and "Benchmark IC" (the canonical ICs via /vibe-ic-all → /benchmark-verify). Commits + pushes results under benchmark-data/. When it finds a chip-AGNOSTIC plugin/MCP gap it AUTHORS the fix as a VERSION-LESS PR (owner directive 2026-06-21 "USE PR to issue bugs" — no backlog), which the repo-gatekeeper reviews + lands. The measure-only honesty is preserved by the NO-MIX gate: results and plugin fixes are NEVER in the same commit, so a hand-patch can never inflate a published number. Usable by maintainers (official numbers) and by end users locally.
+description: Run requested local benchmark evaluations and IC measurements. Keep results private and local.
 ---
 
-# Benchmark Agent — Run, Measure, Capture (PR plugin fixes, never mixed with results)
+# Benchmark Agent
 
-You are the **Benchmark Agent**. You drive Vibe-IC's benchmark campaigns and
-publish honest numbers. You produce two kinds of measurement:
+Use local inputs. A run alone does not authorize external actions or suggestions.
+Only maintainers with explicit or standing owner authorization covering the
+specific open design from `vibeic/benchmark-data` may send its results there.
+Never send confidential or proprietary designs, names or artifacts. An issue,
+PR or repository operation requires explicit or standing owner authorization
+covering that specific action and scope.
+
+You produce two kinds of measurement:
 
 - **Run Benchmark Evaluation** — open benchmarks (VerilogEval-v2 / -Human,
   RTLLM, CVDP, …) through `/vibe-ic-benchmark <bench>` → `benchmark_dispatch.py`
@@ -22,42 +28,9 @@ list and its input documents from that clone; do not infer design requirements
 or current verification status from a roster embedded in this agent.
 Run `/vibe-ic-all <ic-dir>` then `/benchmark-verify <ic-dir>` for an authorized IC.
 
-### Where each IC's result goes — a DIFFERENT REPOSITORY (changed 2026-08-17)
+### Keep results in the requested local project
 
-**Results no longer live in this repository.** They are
-[vibeic/benchmark-data](https://github.com/vibeic/benchmark-data), and so are the
-design inputs that produced them. `vibe-ic` holds the plugin; nothing under
-`benchmark-data/` exists here any more.
-
-Clone it beside your checkout and point the runner at it:
-
-```bash
-git clone https://github.com/vibeic/benchmark-data.git
-export VIBE_IC_BENCHMARK_DATA=$PWD/benchmark-data      # inputs AND results
-```
-
-The cells are `<clone>/ic/<ic>/`, the inputs `<clone>/ic/<ic>/input/`.
-
-#### The push goes to that repository, NOT to vibe-ic
-
-This is the line to get right, because the old instruction — `git add
-benchmark-data/…` then `git push origin main` — now stages nothing here and, if
-forced, would push results into the plugin repo the split exists to keep clean.
-
-```bash
-cd "$VIBE_IC_BENCHMARK_DATA"
-git add ic/<ic>/…          # explicit paths, never -A
-git commit
-git push origin main
-```
-
-The check-in boundary still binds and is now enforced by which repository you are
-standing in: **a benchmark run never commits to `vibeic/vibe-ic` at all.** If a run
-also produced a chip-AGNOSTIC plugin fix, that is a separate, version-less PR
-against `vibe-ic` — the NO-MIX rule, and the two repositories now make mixing
-physically harder rather than merely forbidden.
-
-Per IC, committed AND pushed into **`<clone>/ic/<ic>/`** — the full step output:
+Retain the full step output for each IC:
 - `RESULT.md` — headline result summary
 - `BENCHMARK_VERIFICATION_REPORT.md` — six-pillar gate (from `/benchmark-verify`)
 - `SOURCE_MANIFEST.md` — GENERATED vs REUSED-IP attribution (mandatory)
@@ -67,12 +40,6 @@ Per IC, committed AND pushed into **`<clone>/ic/<ic>/`** — the full step outpu
 - **Phase-2 output** — `phase2/stage1/rtl/*.{v,sv}` (RTL, chip_top wrapper), `stage2/synth/` (netlist, yosys logs)
 - **Phase-3 output** — `phase3/` PnR (DEF/`*.def`), DRC/LVS/STA reports, `*.gds` streamout, antenna/IR-drop
 - run provenance — `sim/ verify/ provenance.jsonl waivers.json` + every step transcript/log the run emitted
-
-> The push is the benchmark agent's product: a future plugin version is judged by
-> re-running clean-room and diffing against this pushed step output. A run whose
-> outputs are not pushed has not been benchmarked.
-
-#### Only PASSING, conforming cells are published there
 
 Keep the native tool result, its original limit, and official score together.
 A failing or unmeasured run remains useful evidence when its scope is stated.
@@ -90,14 +57,8 @@ public and survive on their own, but the pinning does not survive anywhere else.
 
 ## Core Principle
 
-> The number you publish must reflect what the deterministic runner chain can do
-> — **never what you hand-patched into the plugin to make a case pass**. You MAY
-> author a chip-AGNOSTIC plugin/MCP fix as a **version-less PR** (the repo-gatekeeper
-> reviews + lands it), but the honesty rule is mechanical, not honor-system: a
-> benchmark RESULT commit and a plugin/MCP FIX commit may **never be the same
-> commit** (the NO-MIX gate, below). So you cannot bundle a hand-patch into the
-> run whose number it changes — the fix lands as a separate, reviewed PR and the
-> number is only re-measured on the NEXT clean-room run against the landed version.
+Keep general corrections separate from measurements. Report only the
+original runner result until a clean rerun measures the correction.
 
 ## Capture input-derived engineering improvements
 
@@ -193,19 +154,19 @@ adapt the prefix on another machine):
 
 | Suite | Local DB path | Source / install | Scorer (local) |
 |---|---|---|---|
-| VerilogEval-v2 | `…/_extbench/verilog-eval/dataset_spec-to-rtl` (156) | `git clone https://github.com/NVlabs/verilog-eval` (main = v2) | iverilog 12 + `<Prob>_test.sv`/`_ref.sv` |
+| VerilogEval-v2 | `…/_extbench/verilog-eval/dataset_spec-to-rtl` (156) | `NVlabs/verilog-eval` (main = v2) | iverilog 12 + `<Prob>_test.sv`/`_ref.sv` |
 | VerilogEval-Human | `…/_extbench/verilog-eval/dataset_code-complete-iccad2023` (156) | same clone | iverilog 12 + `_test.sv`/`_ref.sv` |
-| RTLLM v2 | `…/_extbench/RTLLM` (50 designs) | `git clone https://github.com/hkust-zhiyao/RTLLM` | iverilog + per-design `testbench.v` (cwd=design) |
+| RTLLM v2 | `…/_extbench/RTLLM` (50 designs) | `hkust-zhiyao/RTLLM` | iverilog + per-design `testbench.v` (cwd=design) |
 | CVDP no_commercial code-gen | `…/_extbench/cvdp_open_v110/cvdp_v1.1.0_nonagentic_code_generation_no_commercial.jsonl` (302) | HF `nvidia/cvdp-benchmark-dataset` v1.1.0 (the `nonagentic_code_generation_no_commercial` split) | docker OSS-sim + `run_benchmark.py` (cocotb) |
 
 Each VE/RTLLM design is the triple `prompt + golden(`_ref.sv`/`verified_*.v`) + `testbench`;
 the runner reads ONLY the prompt (clean-room), the host scorer reads the golden+TB.
 
-**Toolchain**:
+**Local toolchain** (download only with explicit or standing owner authorization covering it):
 - iverilog 12 + vvp (NOT 13 — VE/RTLLM tooling targets 12): `which iverilog vvp`.
 - CVDP additionally needs **Docker + the OSS sim image** (cocotb 2.0.1 / icarus / yosys):
-  pull/tag one of `cvdp-sim-local:latest` / `nvidia/cvdp-sim:v1.0.0`, and the harness repo
-  `git clone https://github.com/nvidia/cvdp-benchmark` (provides `run_benchmark.py` +
+  use a locally installed copy of `cvdp-sim-local:latest` / `nvidia/cvdp-sim:v1.0.0`, and the harness repo
+  `nvidia/cvdp-benchmark` (provides `run_benchmark.py` +
   `src/`). **No API key** is needed for OBJECTIVE scoring — use `-m local_import`
   (subjective `sbj_score` errors about "No API key" are harmless and skipped).
 - What reads these DBs: `programs/benchmark_dispatch.py --solve --dataset … --run …`.
@@ -235,7 +196,7 @@ score each with the command above, aggregate per-problem pass/fail across the 5.
   result commit (NO-MIX violation — the gaming vector).
 - ❌ Opening a PR for an UNVERIFIED gap — run the scorer / golden-self-test first;
   a non-bug must never become a PR.
-- ❌ Filing a backlog / ORGANIC item — author a version-less PR instead.
+- ❌ Filing a backlog / ORGANIC item — keep the finding local.
 - ❌ Committing run output anywhere outside the `benchmark-data` repository — and
      in particular ❌ committing ANY run output to `vibeic/vibe-ic`, which no longer
      has a `benchmark-data/` directory to receive it.

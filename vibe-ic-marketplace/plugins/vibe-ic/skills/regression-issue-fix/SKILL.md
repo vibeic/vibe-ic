@@ -1,6 +1,6 @@
 ---
 name: regression-issue-fix
-description: Mandatory entry point for fixing any Phase 1 picker / extractor regression issue.
+description: Maintainers only. Do not trigger from ordinary user design work alone. External actions require explicit or standing owner authorization for that action and scope. Mandatory entry point for fixing any Phase 1 picker / extractor regression issue.
 ---
 
 # Regression Issue Fix — Hard intake gate
