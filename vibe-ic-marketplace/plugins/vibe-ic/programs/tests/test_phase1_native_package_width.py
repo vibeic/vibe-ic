@@ -224,3 +224,26 @@ Module name: packet_unit
     pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
     assert pin['width'] == 1, pin
     assert 'native_package_type_width' not in pin['extraction_strategy']
+
+
+@pytest.mark.parametrize('explicit_first', [True, False])
+@pytest.mark.parametrize('with_package', [True, False])
+def test_explicit_width_survives_duplicate_default(tmp_path, explicit_first, with_package):
+    stage(tmp_path, with_package=with_package)
+    rows = ['| payload_i | input | logic | 1 | Packed payload. |',
+            '| payload_i | input | logic |   | Packed payload. |']
+    if not explicit_first:
+        rows.reverse()
+    doc = """# Packet interface
+Module name: packet_unit
+
+| Signal | Direction | Type | Width | Description |
+| --- | --- | --- | --- | --- |
+""" + '\n'.join(rows) + '\n| clk_i | input | logic | 1 | Input clock. |\n'
+    (tmp_path / 'input/docs/interface.md').write_text(doc)
+    docs = {'interface.md': doc}
+    l1 = json.loads(producer.gen_l1_datasheet(tmp_path, docs).path.read_text())
+    l9 = json.loads(producer.gen_l9_integration_spec(tmp_path, docs, {}).path.read_text())
+    for ports in (l1['pin_table'], l9['top_ports']):
+        pin = next(p for p in ports if p['name'] == 'payload_i')
+        assert pin['width'] == 1, pin
