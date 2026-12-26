@@ -36,6 +36,13 @@ def test_a_coarser_spacing_multiple_closes_every_side():
     assert pads.spacing_multiple([(80_000, 1, 81_000)], 1_000) is None
 
 
+def test_spacing_search_includes_the_first_multiple_that_abuts_pads():
+    side = (20_000, 2, 24_000)
+    assert pads.side_spacing(*side, 2_000) is None
+    assert pads.side_spacing(*side, 2_000, multiple=2_000) == (0, 2_000)
+    assert pads.spacing_multiple([side], 2_000) == 2_000
+
+
 def _native_script():
     package = importlib.util.find_spec("librelane")
     if package is None or not shutil.which("openroad"):

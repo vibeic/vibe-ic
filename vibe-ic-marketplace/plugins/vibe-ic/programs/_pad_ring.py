@@ -1553,8 +1553,12 @@ def spacing_multiple(sides: Sequence[Tuple[int, int, int]], quantum: int, *,
     Each side is (total pad width, pad count, available width). `quantum` is the
     width the pad fillers can close (the greatest common divisor of theirs).
     """
-    widest = max(((available - total) // (count + 1) for total, count, available in sides), default=0)
-    return next((value for value in range(quantum, widest + 1, quantum)
+    if not sides:
+        return None
+    # The first multiple above the widest gap abuts every pair of pads.
+    # Larger multiples give the same zero gap.
+    widest = max((available - total) // (count + 1) for total, count, available in sides)
+    return next((value for value in range(quantum, widest + quantum + 1, quantum)
                  if all(side_spacing(*side, quantum, units=units, multiple=value) for side in sides)), None)
 
 
