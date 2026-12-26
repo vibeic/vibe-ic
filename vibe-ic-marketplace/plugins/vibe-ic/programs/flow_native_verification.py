@@ -822,7 +822,7 @@ def eqy_register_source(directory, source, top, encoding, commands):
             return None, "", []
         # Recode in gold the state words that synthesis recoded, with the same native passes.
         source = source.replace(hidden, "fsm_extract\nfsm_opt\nopt_clean\nfsm_opt\n"
-                                f"fsm_recode -encfile {_word(recoding)}\nfsm_map\nopt_clean\n" if recoded else "", 1)
+                                f"fsm_recode -encfile {recoding.name}\nfsm_map\nopt_clean\n" if recoded else "", 1)
     techmap.write_text(clock_step_map())
     clean = {"gold": ["opt_dff -sat", "opt_merge", "opt_clean"], "gate": []}
     steps = {side: [*clean[side], *lowering(side, _word(techmap))] for side in clean}

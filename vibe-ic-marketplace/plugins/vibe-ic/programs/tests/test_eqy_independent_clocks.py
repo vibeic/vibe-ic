@@ -177,7 +177,9 @@ def test_indexed_encoding_identity(tmp_path, gold_words):
         def run(self, argv):
             side = argv[-1].stem.removeprefix("register_probe_")
             _write(tmp_path, side).rename(argv[-1].with_suffix(".json"))
-            (tmp_path / "gold_fsm_encoding.enc").write_text(report(gold_words))
+            if side == "gold":
+                assert "fsm_recode -encfile gold_fsm_encoding.enc" in argv[-1].read_text().splitlines()
+                (tmp_path / "gold_fsm_encoding.enc").write_text(report(gold_words))
             return subprocess.CompletedProcess(argv, 0)
 
     source = "[script]\n[gold]\nrename -hide a:fsm_encoding=auto\n[script]\nasync2sync\n"
