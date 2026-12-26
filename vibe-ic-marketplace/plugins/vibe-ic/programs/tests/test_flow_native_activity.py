@@ -563,7 +563,7 @@ def test_native_captured_environment_uses_the_native_deprecated_sdc_reader(activ
 
 
 @pytest.mark.parametrize("instance", ["compute_stage", "signal_core"])
-@pytest.mark.parametrize("flattened", [False, True, "yosys", "renamed"])
+@pytest.mark.parametrize("flattened", [False, True, "yosys", "renamed", "boundary"])
 def test_native_core_scenario_annotates_the_wrapper_core(activity_case, monkeypatch, instance, flattened):
     native_tools()
     from flow_native_adapters import Commands
@@ -585,7 +585,15 @@ def test_native_core_scenario_annotates_the_wrapper_core(activity_case, monkeypa
     wrapper = f"module package_unit(input [1:0] pad_a, output [1:0] pad_y); unit {instance}(.a(pad_a), .y(pad_y)); endmodule\n"
     (chip / "wrapper.v").write_text(wrapper)
     mapped = project / "chip.v"
-    if flattened in ("yosys", "renamed"):
+    if flattened == "boundary":
+        # Only the wrapper connection survived flattening. Bit 1 stays low.
+        wrapper = (f"module package_unit(input [1:0] pad_a, output [1:0] pad_y); wire [1:0] link;\n"
+                   f"unit {instance}(.a(pad_a), .y(link)); assign pad_y = link; endmodule\n")
+        (chip / "wrapper.v").write_text(wrapper)
+        mapped.write_text("module package_unit(input [1:0] pad_a, output [1:0] pad_y);\n"
+            "wire [1:0] link; plain r0(.A(link[0]), .Y(pad_y[0])); plain r1(.A(link[1]), .Y(pad_y[1]));\n"
+            "plain d0(.A(pad_a[0]), .Y(link[0])); plain d1(.A(pad_a[1]), .Y(link[1])); endmodule\n")
+    elif flattened in ("yosys", "renamed"):
         import subprocess
         if not shutil.which("yosys"):
             pytest.skip("Native Yosys is required for flattened naming")
@@ -613,8 +621,11 @@ def test_native_core_scenario_annotates_the_wrapper_core(activity_case, monkeypa
         if argv[0] == "sta" and Path(argv[-1]).name == "power.tcl":
             script = Path(argv[-1])
             script.write_text(script.read_text() + '\nputs "CORE_ACTIVITY: [get_property [get_pins {'
-                + ('rewritten_0/Y' if flattened == "renamed" else instance
+                + ('d0/Y' if flattened == 'boundary' else 'rewritten_0/Y' if flattened == "renamed" else instance
                    + ("." if flattened == "yosys" else "/") + 'buffer0/Y') + '}] activity]"\n')
+            if flattened == "boundary":
+                with script.open("a") as stream:
+                    stream.write('puts "QUIET_BIT: [get_property [get_pins {d1/Y}] activity]"\n')
         return run(self, argv, cwd=cwd)
     monkeypatch.setattr(Commands, "run", probe)
 
@@ -624,6 +635,9 @@ def test_native_core_scenario_annotates_the_wrapper_core(activity_case, monkeypa
     assert result["metrics"]["activity__annotated_pin_count"] > 0
     measured = re.search(r"CORE_ACTIVITY:\s+(\S+)\s+(\S+)\s+user", (project / "result/power.rpt").read_text())
     assert measured and float(measured[1]) > 0
+    if flattened == "boundary":
+        quiet = re.search(r"QUIET_BIT:\s+(\S+)\s+(\S+)\s+user", (project / "result/power.rpt").read_text())
+        assert quiet and float(quiet[1]) == 0
     assert bench.read_bytes() == original
     assert json.loads((project / "result/activity/activity.json").read_text())["dut_module"] == "unit"
     (chip / "wrapper.v").write_text(wrapper.replace(instance, "absent_core"))

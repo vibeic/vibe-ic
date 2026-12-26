@@ -579,9 +579,12 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"]),
                 "set core_activity {}",
                 "set core_ports {}",
+                "set core_outputs {}",
                 "foreach port [get_ports *] {",
                 "  lassign [get_property $port activity] density duty origin",
-                '  if {$origin eq "vcd" && [get_property $port direction] ne "output"} {',
+                '  if {[get_property $port direction] eq "output"} {',
+                "    dict set core_outputs [get_full_name $port] 1",
+                '  } elseif {$origin eq "vcd"} {',
                 "    dict set core_ports [get_full_name $port] [list $density $duty]",
                 "  }",
                 "}",
@@ -598,13 +601,23 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                  *("read_spef " + _word(path) for path in spef)]
         if core_scope:
             lines += ["set core_scope " + _word(core_scope),
+                "set port_nets {" + " ".join(f"{_word(port)} {_word(net)}" for port, net in sorted(core_port_nets.items())) + "}",
                 "set chip_nets {}",
                 "foreach net [get_nets -hierarchical *] {dict set chip_nets [get_full_name $net] $net}",
                 "foreach name [dict keys $core_activity] {",
                 "  lassign [dict get $core_activity $name] density duty",
-                '  foreach target [list "$core_scope/$name" "$core_scope.$name"] {',
+                '  set targets [list "$core_scope/$name" "$core_scope.$name"]',
+                # Flattening may retain only the wrapper net. Transfer the VCD driver
+                # activity at that boundary, leaving downstream buffers and pads intact.
+                '  set boundary [expr {[dict exists $core_outputs $name] && ![dict exists $chip_nets "$core_scope/$name"] &&',
+                '      ![dict exists $chip_nets "$core_scope.$name"] && [regexp {^([^\\[]+)(.*)$} $name -> base index] && [dict exists $port_nets $base]}]',
+                "  if {$boundary} {",
+                '    lappend targets "[dict get $port_nets $base]$index"',
+                "  }",
+                "  foreach target $targets {",
                 "    if {[dict exists $chip_nets $target]} {",
                 '      set pins [get_pins -of_objects [dict get $chip_nets $target] -filter "direction==output"]',
+                "      if {$boundary && [llength $pins] != 1} {continue}",
                 "      set_power_activity -pins $pins -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
                 "    }",
                 "  }",
@@ -613,7 +626,6 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 # (core port -> wrapper net -> its driving cell -> that cell's pin on a chip-port
                 # net; found by connectivity, not by pin name). Clock pads keep their SDC activity.
                 'puts "CORE_INPUT_PORTS_FROM_VCD: [dict size $core_ports]"',
-                "set port_nets {" + " ".join(f"{_word(port)} {_word(net)}" for port, net in sorted(core_port_nets.items())) + "}",
                 "set chip_input_pads 0",
                 "foreach name [dict keys $core_ports] {",
                 "  lassign [dict get $core_ports $name] density duty",
