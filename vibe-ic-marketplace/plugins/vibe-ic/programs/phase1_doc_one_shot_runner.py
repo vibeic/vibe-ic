@@ -56035,7 +56035,8 @@ def gen_l9_integration_spec(project: Path,
             (p.get("name") or "").strip().lower()
             for p in top_module_pins if isinstance(p, dict)
         }
-        for _fname_v1_6_381, _doc_v1_6_381 in (extracted or {}).items():
+        pin_documents, _ = _top_pin_sources(extracted)
+        for _fname_v1_6_381, _doc_v1_6_381 in pin_documents.items():
             if not _fname_v1_6_381 or not _doc_v1_6_381:
                 continue
             # Only Markdown docs.
