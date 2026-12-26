@@ -827,7 +827,7 @@ def parse_instantiations(body: str, file_path: str, base_line: int) -> List[Modu
                 rest = rest[close_at + 1:].lstrip()
 
         # Match instance_name
-        m_inst = re.match(r'(\w+)\s*(?:\[[^\]]+\]\s*)*\(', rest)
+        m_inst = re.match(r'(\w+)\s*\(', rest)
         if not m_inst:
             continue
         inst_name = m_inst.group(1)

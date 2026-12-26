@@ -169,6 +169,10 @@ def _rtl_may_have_pads(project: Path, top: str, config: str) -> bool:
         seen.add(name)
         if name not in modules:
             return True
+        # The port reader skips instance arrays. Keep local checks when a
+        # range precedes the connection list, including nested constant indices.
+        if re.search(r"\]\s*\(", modules[name].body):
+            return True
         if name != top and any(port.upper() == "PAD" for port in modules[name].ports):
             return True
         for instance in modules[name].instances:
