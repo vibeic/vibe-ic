@@ -449,6 +449,8 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
         state = f"vibeic_pending_{channel}"
         accepted = f"vibeic_accepted_{channel}"
         owed = f"vibeic_owed_{channel}"
+        seen = f"vibeic_reset_seen_{channel}"
+        active = f"vibeic_in_reset_{channel}"
         reset_index = next(i for i, (name, _) in enumerate(inputs) if name == reset)
         reset_wire = f"vibeic_xr_reset_{reset_index}"
         reset_active = f"{reset_wire} == 1'b{levels[reset]}"
@@ -458,8 +460,15 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
             # does not cancel a reply the other side still owes, so the count is kept.
             f"  reg [2:0] {state} = 0;",
             f"  wire {accepted} = vibeic_xr_x_{index} == 0 && vibeic_xr_d_{index} && {_id(grant)};",
-            f"  reg {owed} = 0;",
-            f"  always @({sample}) if (vibeic_xr_released && {reset_active} && {state} != 0) {owed} <= 1;",
+            # Coverage only. Witness a grant outstanding at reset entry and
+            # the first response after it, with no intervening response.
+            f"  reg {owed} = 0, {seen} = 0, {active} = 0;",
+            f"  always @({sample}) begin",
+            f"    {active} <= {reset_active};",
+            f"    if (vibeic_xr_released && {reset_active}) {seen} <= 1;",
+            f"    if ({_id(response)}) {owed} <= 0;",
+            f"    else if (vibeic_xr_released && {reset_active} && !{active}) {owed} <= {state} != 0;",
+            "  end",
             f"  always @({sample})",
             # Saturation only loosens the environment after the tracked history fills.
             # Legal traffic never needs to satisfy a monitor-capacity assertion.
@@ -467,8 +476,8 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
             f"      {state} <= {accepted} ? {state} + 1'b1 : {state} - ({state} != 0);",
             f"  always @({sample}) if (!({reset_active})) begin",
             f"    response_has_grant_{channel}: assume (!{_id(response)} || {state} != 0);",
-            f"    if (vibeic_xr_released) reply_{channel}: cover ({_id(response)} && {state} != 0);",
-            f"    if (vibeic_xr_released) reply_owed_across_reset_{channel}: cover ({_id(response)} && {owed} && {state} != 0);",
+            f"    if (vibeic_xr_released) reply_{channel}: cover ({_id(response)} && !{seen} && {state} != 0 && {state} != 7);",
+            f"    if (vibeic_xr_released) reply_owed_across_reset_{channel}: cover ({_id(response)} && {owed} && {state} != 0 && {state} != 7);",
             "  end",
         ]
     lines.append("  always @* if (vibeic_xr_released) begin")
