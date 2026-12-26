@@ -106,3 +106,22 @@ def test_exact_same_named_occurrences_merge_without_losing_provenance():
     clocks = [row for row in result["items"] if row["kind"] == "clock_frequency"]
     assert len(clocks) == 1 and clocks[0]["covered"]
     assert len(clocks[0]["clock_evidence_occurrences"]) == 2
+
+
+@pytest.mark.parametrize("tb", [
+    TB.replace(".tick_clk(", ".Tick_clk("),
+    TB.replace(".tick_clk(drive)", ".tick_clk(Drive)"),
+    TB.replace(".tick_clk(drive)", ".tick_clk(drive),.Tick_clk(drive)"),
+])
+def test_explicit_clock_connection_case_mismatch_not_covered(tb):
+    assert not any(row["covered"] for row in rows(HEADING + FIELD, tb))
+
+
+@pytest.mark.parametrize("tb", [
+    TB.replace("drive", "Drive"),
+    TB.replace(".tick_clk(drive),.out_clk(observe)", "drive,observe"),
+    TB.replace("drive", "tick_clk").replace(".tick_clk(tick_clk)", ".tick_clk"),
+])
+def test_explicit_clock_correct_case_and_connection_forms_remain_covered(tb):
+    result = rows(HEADING + FIELD, tb)
+    assert len(result) == 1 and result[0]["covered"]

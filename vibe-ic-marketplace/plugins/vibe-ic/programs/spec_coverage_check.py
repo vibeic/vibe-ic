@@ -3850,12 +3850,15 @@ def _tb_proves_clock_frequency(item: ChecklistItem, tb_code: str,
     if field:
         # Existing role dictionaries normalize identifiers; this explicit
         # HDL field must additionally bind its exact case-sensitive name.
-        from module_port_audit import lexical_mask
+        from module_port_audit import lexical_mask, parse_modules
         try:
             rtl_code = lexical_mask(rtl_text)
+            tb_mask = lexical_mask(tb_code)
             module_types = set(re.findall(r"\bmodule\s+([A-Za-z_]\w*)\b", rtl_code))
-            top, = _tb_instantiated_module_types(lexical_mask(tb_code), module_types)
+            top, = _tb_instantiated_module_types(tb_mask, module_types)
             _, ports = _SRC.parse_rtl_ports(rtl_code, top)
+            owner, = [(module, instance) for module in parse_modules(tb_mask, "<testbench>")
+                      for instance in module.instances if instance.module_name == top]
         except (ValueError, TypeError):
             return False, "explicit source clock has no unique DUT declaration"
         port = field["port"]
@@ -3863,6 +3866,33 @@ def _tb_proves_clock_frequency(item: ChecklistItem, tb_code: str,
         if (len(matches) != 1 or matches[0].name != port
                 or matches[0].direction.lower() != "input"):
             return False, "explicit source clock must name one actual input port"
+        module, instance = owner
+        if module.discovery_issues or instance.has_mixed_connections or instance.malformed_connections:
+            return False, "explicit source clock has an unresolved DUT connection"
+        connections = [c for c in instance.connections if c.port_name.lower() == port.lower()]
+        if connections:
+            if len(connections) != 1 or connections[0].port_name != port:
+                return False, "explicit source clock must bind the exact HDL port spelling"
+            local = connections[0].wire_expr
+        elif instance.positional_actuals:
+            if len(instance.positional_actuals) != len(ports):
+                return False, "explicit source clock has an unresolved positional connection"
+            local = instance.positional_actuals[ports.index(matches[0])]
+        elif instance.is_implicit:
+            local = port
+        else:
+            return False, "explicit source clock is not connected"
+        if (not re.fullmatch(r"[A-Za-z_]\w*", local)
+                or roles.get(port.lower()) != local.lower()):
+            return False, "explicit source clock has no unique bound local"
+        # The existing period proof normalizes local names. In this explicit
+        # field, do not let a distinct case variant of the bound HDL local
+        # satisfy that proof. Exclude instance formal labels from this check.
+        local_code = re.sub(r"\.\s*[A-Za-z_]\w*(?=\s*\()", "", code)
+        spellings = {token for token in re.findall(r"\b[A-Za-z_]\w*\b", local_code)
+                     if token.lower() == local.lower()}
+        if spellings != {local}:
+            return False, "explicit source clock local spelling is ambiguous"
     scope, subject, named_direction = _clock_target_named_scope(item, bound_ports=bound_ports)
     # Merging corroborating source spans must not hide an unresolved shared
     # condition on a later occurrence merely because the first row was clear.
