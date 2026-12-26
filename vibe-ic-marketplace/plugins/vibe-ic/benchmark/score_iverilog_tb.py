@@ -836,22 +836,117 @@ def _compile_with_tb_dialect(sources, tb: Path, binp: str,
 
 
 def _build_zero_stub(sample_text: str) -> Optional[str]:
-    """From an ANSI-header module, synthesize a trivially-WRONG stub with the same
-    name + ports but every output driven to constant 0 (reg stripped so `assign`
-    is legal). Used to detect non-discriminating testbenches — if this garbage
-    stub passes the same TB, the TB can't verify anything. Returns stub source, or
-    None if the header isn't a parseable ANSI module (then skip the guard)."""
-    m = re.search(r"\bmodule\s+(\w+)\s*\((.*?)\)\s*;", sample_text, re.S)
-    if not m:
+    """Build a constant-zero negative control from a supported ANSI header.
+
+    Preserve the parameter block verbatim (including defaults and expressions)
+    and every port declaration. Unsupported syntax is inconclusive, not a
+    partially driven negative control. Native compilation still validates the
+    generated header and elaboration.
+    """
+    # Tokenize comments and strings before inspecting punctuation: parentheses
+    # and commas in a quoted default or a comment do not delimit a header.
+    lex = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z0-9_$]*|[^\s]')
+    source = lex.sub(lambda m: " " * len(m.group()) if m.group().startswith(
+        ("//", "/*")) else m.group(), sample_text)
+    tokens = list(lex.finditer(source))
+    values = [t.group() for t in tokens]
+    name_re = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+    pairs = {"(": ")", "[": "]", "{": "}"}
+
+    def closing(i):
+        stack = []
+        for j in range(i, len(values)):
+            v = values[j]
+            if v in pairs:
+                stack.append(pairs[v])
+            elif v in pairs.values():
+                if not stack or stack.pop() != v:
+                    return None
+                if not stack:
+                    return j
         return None
-    name, ports = m.group(1), m.group(2)
-    # output port names (ANSI: `output [reg|wire] [width] name`, possibly listed)
-    outs = re.findall(r"\boutput\b[^,;]*?(\w+)\s*(?=,|$)", ports, re.S)
+
+    try:
+        i = values.index("module") + 1
+    except ValueError:
+        return None
+    if i >= len(values) or not name_re.fullmatch(values[i]):
+        return None
+    name = values[i]
+    i += 1
+    params = ""
+    if i < len(values) and values[i] == "#":
+        start = i
+        i += 1
+        if i >= len(values) or values[i] != "(":
+            return None
+        end = closing(i)
+        if end is None:
+            return None
+        params = " " + source[tokens[start].start():tokens[end].end()]
+        i = end + 1
+    if i >= len(values) or values[i] != "(":
+        return None
+    end = closing(i)
+    if end is None or end + 1 >= len(values) or values[end + 1] != ";":
+        return None
+
+    # Split only at top-level commas. The direction/type of a bare following
+    # identifier is inherited from the preceding ANSI declaration.
+    declarations = []
+    start = j = i + 1
+    while j <= end:
+        if j == end or values[j] == ",":
+            if start == j:
+                return None
+            declarations.append((start, j))
+            start = j + 1
+        elif values[j] in pairs:
+            k = closing(j)
+            if k is None or k >= end:
+                return None
+            j = k
+        j += 1
+
+    direction = None
+    outs, ports, seen = [], [], set()
+    port_types = {"wire", "reg", "logic", "bit", "tri", "integer", "int",
+                  "byte", "shortint", "longint", "time", "signed", "unsigned"}
+    for start, stop in declarations:
+        part = values[start:stop]
+        if part[0] in {"input", "output", "inout"}:
+            direction = part[0]
+            k = start + 1
+            # Recognize ordinary packed ANSI declarations. Reject e.g. an
+            # interface, default-driven port or unpacked array instead of
+            # guessing a name or accidentally leaving an output undriven.
+            while k < stop - 1:
+                if values[k] in port_types:
+                    k += 1
+                elif values[k] == "[":
+                    e = closing(k)
+                    if e is None or e >= stop - 1:
+                        return None
+                    k = e + 1
+                else:
+                    return None
+        else:
+            k = start
+        if direction is None or k != stop - 1 or not name_re.fullmatch(values[k]):
+            return None
+        port = values[k]
+        if port in port_types or port in {"input", "output", "inout"} or port in seen:
+            return None
+        seen.add(port)
+        raw = source[tokens[start].start():tokens[stop - 1].end()]
+        if direction == "output":
+            outs.append(port)
+            raw = re.sub(r"^output\s+reg\b", "output", raw)
+        ports.append(raw)
     if not outs:
         return None
-    header_ports = re.sub(r"\boutput\s+reg\b", "output", ports)
-    drives = "\n".join(f"    assign {o} = 0;" for o in dict.fromkeys(outs))
-    return f"module {name} ({header_ports});\n{drives}\nendmodule\n"
+    drives = "\n".join(f"    assign {o} = 0;" for o in outs)
+    return f"module {name}{params} ({', '.join(ports)});\n{drives}\nendmodule\n"
 
 
 def _control_marker_result(output: str, returncode: int, pass_re, fail_re,
@@ -1035,10 +1130,10 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
         run_out = out.split("__VBUILT__", 1)[1]
         if r.returncode in (124, 137) or "TIMEOUT" in run_out:
             return {"verdict": "FAIL", "reason": "sim_timeout", "_timeout_output": run_out}
-        if pass_re.search(run_out) and "TIMEOUT" not in run_out:
-            if fail_re and fail_re.search(run_out):
-                return {"verdict": "FAIL",
-                        "reason": "functional_mismatch (verilator)"}
+        if pass_re.search(run_out) and fail_re and fail_re.search(run_out):
+            return {"verdict": "FAIL",
+                    "reason": "functional_mismatch (verilator)"}
+        if _control_marker_result(run_out, r.returncode, pass_re, fail_re, "verilator") is True:
             # PASS per the benchmark's own marker. The discriminating-TB audit
             # (centralized in main(), gated by scorer_args.verify_discriminating)
             # then flags it non_discriminating_tb if a constant-0 stub also passes.
