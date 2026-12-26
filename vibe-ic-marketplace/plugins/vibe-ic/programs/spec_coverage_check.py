@@ -2185,6 +2185,11 @@ def _item_key(it: ChecklistItem) -> tuple:
         if it.clock_source_scope:
             owner = it.clock_source_scope
             scope += (owner.get("role"), owner.get("heading"), owner.get("source_start"))
+            field = owner.get("source_clock_field")
+            if field:
+                # Explicit HDL names are case-sensitive. Do not merge a
+                # conflicting spelling/alias into a proved occurrence.
+                scope += ("explicit_hdl_port", field.get("port"))
         named_scope, name, direction = _clock_target_named_scope(it)
         if named_scope == "named":
             scope += ("named", _clock_subject_key(name), direction)
@@ -3869,6 +3874,9 @@ def _tb_proves_clock_frequency(item: ChecklistItem, tb_code: str,
                          clock_source_scope=occurrence.get("source_scope"),
                          clock_evidence_occurrences=[])
         prior = _clock_target_named_scope(source, bound_ports=bound_ports)
+        other_field = (source.clock_source_scope or {}).get("source_clock_field")
+        if bool(field) != bool(other_field) or (field and other_field["port"] != field["port"]):
+            return False, "corroborating clock field does not identify the same exact HDL port"
         if (prior[0] != scope or prior[2] != named_direction or
                 (scope == "named" and _clock_subject_key(prior[1]) != _clock_subject_key(subject)) or
                 (scope != "named" and prior[1] != subject)):

@@ -32,7 +32,8 @@ def rows(source, tb=TB, rtl=RTL):
     return [row for row in SC.run({"user_prompt":source}, rtl, tb, None, True)["items"]
             if row["kind"] == "clock_frequency"]
 
-@pytest.mark.parametrize("prefix", ["", TABLE])
+@pytest.mark.parametrize("prefix", ["", TABLE, TABLE.split("\n\n", 1)[1],
+                                   TABLE.replace("Results are listed below.", "The following table shows the results:")])
 def test_explicit_source_clock_fatal_backed_period_covers(prefix):
     result = rows(prefix + HEADING + "##\n" + FIELD)
     assert len(result) == 1 and result[0]["covered"]
@@ -41,6 +42,16 @@ def test_explicit_source_clock_fatal_backed_period_covers(prefix):
 
 @pytest.mark.parametrize("source", [
     "During standby:\n" + HEADING + FIELD,
+    "The following measurements apply only in standby mode.\n" + TABLE + HEADING + FIELD,
+    "Unrelated free-form narrative.\n" + TABLE + HEADING + FIELD,
+    "```markdown\n" + TABLE + HEADING + FIELD,
+    "<!--\n" + TABLE + HEADING + FIELD,
+    "    " + HEADING + "\n".join("    " + line for line in FIELD.splitlines()),
+    HEADING + FIELD.replace("    - Clock", "   - Clock"),
+    HEADING + FIELD + "\n<!-- dedented comment -->\n    - Conditional on standby",
+    HEADING + FIELD + "\nDedented text\n    - Conditional on startup",
+    TABLE.replace("| alpha |", "    | alpha |") + HEADING + FIELD,
+
     "## Standby only\n" + TABLE + HEADING + FIELD,
     "During standby:\n" + TABLE + HEADING + FIELD,
     TABLE.replace("|---|---|", "|---|") + HEADING + FIELD,
@@ -71,4 +82,25 @@ def test_literal_generic_clock_name_does_not_double_count_role_alias():
     source = HEADING + FIELD.replace("tick_clk", "clk")
     result = rows(source, TB.replace("tick_clk", "clk"),
                   RTL.replace("tick_clk", "clk"))
+    assert len(result) == 1 and result[0]["covered"]
+
+@pytest.mark.parametrize("other", ["Tick_clk", "TICK_CLK"])
+def test_case_mismatched_source_occurrence_remains_uncovered(other):
+    source = HEADING + FIELD
+    result = SC.run({"user_prompt": source, "l_docs": source.replace("tick_clk", other)},
+                    RTL, TB, None, True)
+    clocks = [row for row in result["items"] if row["kind"] == "clock_frequency"]
+    assert len(clocks) == 2
+    assert sum(row["covered"] for row in clocks) == 1
+
+def test_exact_same_named_occurrences_merge_without_losing_provenance():
+    source = HEADING + FIELD
+    result = SC.run({"user_prompt": source, "l_docs": source}, RTL, TB, None, True)
+    clocks = [row for row in result["items"] if row["kind"] == "clock_frequency"]
+    assert len(clocks) == 1 and clocks[0]["covered"]
+    assert len(clocks[0]["clock_evidence_occurrences"]) == 2
+
+def test_explicit_sibling_list_owns_its_own_nested_condition():
+    source = HEADING + FIELD + "\n  - Reset conditions:\n    - Separate condition"
+    result = rows(source)
     assert len(result) == 1 and result[0]["covered"]

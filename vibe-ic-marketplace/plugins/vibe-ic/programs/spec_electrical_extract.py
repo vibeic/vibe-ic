@@ -125,15 +125,17 @@ _CLOCK_TEST_HEADING = re.compile(
 
 
 _SOURCE_CLOCK_LABEL = re.compile(
-    r"(?P<indent> *)[-+]\s+(?:\*\*Source Clock Frequency:\*\*|Source Clock Frequency:)\s*$",
+    r"(?P<indent> {0,3})[-+] (?:\*\*Source Clock Frequency:\*\*|Source Clock Frequency:)\s*$",
     re.I)
 _SOURCE_CLOCK_CHILD = re.compile(
-    r"(?P<indent> *)[-+]\s+Clock\s*\((?P<tick>`?)(?P<port>[A-Za-z_]\w*)(?P=tick)\)\s*:\s*"
+    r"(?P<indent> *)[-+] Clock\s*\((?P<tick>`?)(?P<port>[A-Za-z_]\w*)(?P=tick)\)\s*:\s*"
     r"(?P<rate>" + _NUM + r"\s*(?:GHz|MHz|kHz|KHz|Hz))\s*$", re.I)
 
 
 def _closed_result_table(lines):
     """A complete standalone Markdown table, not arbitrary enclosing prose."""
+    if any(not re.match(r" {0,3}\|", line) for line in lines):
+        return False
     rows = [line.strip() for line in lines]
     if len(rows) < 3 or not all(row.startswith("|") and row.endswith("|") for row in rows):
         return False
@@ -163,21 +165,30 @@ def _source_clock_field_scope(text, offset):
         return None
     row = lambda line: line.group().rstrip("\n")
     parent = _SOURCE_CLOCK_LABEL.fullmatch(row(lines[-1]))
-    if not parent or len(child["indent"]) <= len(parent["indent"]):
+    if not parent or len(child["indent"]) != len(parent["indent"]) + 2:
         return None
-    # A second nested child (of any kind) is not a single explicit field.
+    # Only a syntactically explicit sibling list item or top-level heading
+    # ends the field. Dedented comments, fences, prose or other ambiguous
+    # continuation cannot detach a later nested condition from this child.
     following = text[end + 1:].splitlines()
     for line in following:
         if not line.strip():
             continue
-        if len(line) - len(line.lstrip(" ")) > len(parent["indent"]):
-            return None
-        break
+        indentation = len(line) - len(line.lstrip(" "))
+        if indentation <= len(parent["indent"]) and re.match(r" *[-+] +[^ ]", line):
+            break
+        if re.fullmatch(r" {0,3}#{1,6} +[^ #].*", line):
+            break
+        return None
     heading_index = len(lines) - 2
     # Allow an empty Markdown heading marker as layout, never named context.
-    if heading_index >= 0 and re.fullmatch(r"\s*#{1,6}\s*", row(lines[heading_index])):
+    if heading_index >= 0 and re.fullmatch(r" {0,3}#{1,6} *", row(lines[heading_index])):
         heading_index -= 1
-    if heading_index < 0 or not _CLOCK_TEST_HEADING.fullmatch(row(lines[heading_index])):
+    if heading_index < 0:
+        return None
+    heading = row(lines[heading_index])
+    if (not re.fullmatch(r" {0,3}(?:#{1,6} +)?[^ #].*", heading)
+            or not _CLOCK_TEST_HEADING.fullmatch(heading)):
         return None
     preceding = [row(line) for line in lines[:heading_index]]
     if any(line.strip() for line in preceding):
@@ -192,9 +203,16 @@ def _source_clock_field_scope(text, offset):
             table.insert(0, preceding.pop())
         if not _closed_result_table(table):
             return None
-        if any(_FREQ_RE.search(line) or re.match(r"\s*#", line)
-               or re.match(r"\s*(?:during|when|if|unless|while|only)\b", line, re.I)
-               for line in preceding if line.strip()):
+        # Blank-separated table is only a source boundary when the preceding
+        # block is empty or an exact unconditional result-table introduction.
+        # Any other prose, even apparently innocuous design narrative, remains
+        # unresolved: syntax alone does not establish its semantic scope.
+        intro = [line for line in preceding if line.strip()]
+        introductory = re.compile(
+            r" {0,3}(?:Results are listed below[.:]|"
+            r"(?:The following table|The table below) (?:lists|shows) (?:the )?"
+            r"(?:results|measurements|observations)[.:])", re.I)
+        if intro and (len(intro) != 1 or not introductory.fullmatch(intro[0])):
             return None
     return {"role": "test_condition", "heading": row(lines[heading_index]).strip(),
             "source_start": lines[heading_index].start(),
