@@ -20,6 +20,15 @@ def write_json(path, document):
     Path(path).write_text(json.dumps(document, indent=2) + "\n")
 
 
+def indexed_fsm_words(encoding, top):
+    """Use validated indexed names literally, only in the flattened synthesis scope."""
+    words = [line.split() for line in Path(encoding).read_text().splitlines()
+             if line.split()[:1] == [".fsm"]]
+    if any(module != top for _, module, _ in words):
+        return None
+    return sorted(name.removeprefix("\\") for _, _, name in words)
+
+
 def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
                *, synthesis: Optional[dict] = None, views: Optional[Path] = None,
                liberty_files: Optional[list[Path]] = None,
@@ -40,7 +49,15 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
     words = fsm_signal_names(encoding, indexed_suffixes=True) if encoding and states is None else states
     split = ("splitnets" if states else
              _equiv_splitnets(encoding, words).replace("splitnets -ports", "splitnets", 1))
+    recoded_only = []
     if words and not states:
+        # Synthesis reports every state word it recoded. Any other word kept its RTL codes (a preserved
+        # sparse state register), so it stays a match point instead of opening its cone to every reader.
+        scoped = indexed_fsm_words(encoding, top)
+        if scoped:
+            # Yosys selections are globs. Match a literal opening bracket, not a character class.
+            recoded_only = ["setattr -unset fsm_encoding w:*" + "".join(
+                f" {top}/w:{name.replace('[', '[[]')} %d" for name in scoped)]
         # rename -hide preserves the detection attribute but loses the reported name.
         split = split.replace("w:*", "w:* a:fsm_encoding=auto %d", 1)
     rtl = [*rtl, *(model_verilog or [])]
@@ -77,7 +94,8 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
         "[gate]", *libraries, *gate_models,
         f"read_verilog -formal -sv -icells {netlist}", "",
         "[script]", f"hierarchy -top {top}", "proc",
-        *(["[gold]", "opt -nosdff -nodffe", "fsm_detect", "rename -hide a:fsm_encoding=auto", "[script]"]
+        *(["[gold]", *(["flatten"] if recoded_only else []), "opt -nosdff -nodffe", "fsm_detect", *recoded_only,
+            "rename -hide a:fsm_encoding=auto", "[script]"]
           if synthesis is not None and not states else []),
         f"prep -top {top} -flatten",
         "memory", *(["[gold]", f"write_json {views}/gold.before-normalization.json",
