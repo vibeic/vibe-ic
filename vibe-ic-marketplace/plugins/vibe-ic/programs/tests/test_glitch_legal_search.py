@@ -1094,10 +1094,10 @@ def test_guard_does_not_hide_a_legal_violation_in_the_same_batch_or_in_the_journ
 
 @pytest.mark.parametrize("old, new, legal, verdict", [
     (0.999999, 1.000001, True, "FAIL"), (1.000001, 0.999999, True, "NOT_MEASURED"),
-    (0.999999, 1.000001, False, "NOT_MEASURED")])
+    (0.999999, 1.000001, False, "NOT_MEASURED"), (0.999990, 1.000010, True, "FAIL")])
 def test_guard_replay_uses_the_current_level_and_legality(tmp_path, old, new, legal, verdict):
     _on_a_line(lambda x: old, lambda *_: 0, [(0, True)], journal=_journal(tmp_path), decision_band=lambda m: 0)
     found = _on_a_line(lambda x: new, lambda *_: 0, [(0, True)], journal=_journal(tmp_path),
-                       decision_band=lambda m: 0, legal=lambda r: legal and "receivers_v" in r)
+                       decision_band=lambda m: 0, legal=lambda r: legal and ("receivers_v" in r or old > 1))
     assert found["verdict"] == verdict and found["level_v"] == {"u/A": new}
     assert found["violation"] == (verdict == "FAIL")

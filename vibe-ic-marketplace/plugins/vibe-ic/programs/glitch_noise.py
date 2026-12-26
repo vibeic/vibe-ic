@@ -6347,7 +6347,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                                                 start, targets, responses[0], case["receivers"],
                                                 case.get("pad_sink_nets", ())),
                                             decision_band=(band if shortcut else None) if not retry else lambda m: 0.0)
-                earlier.append({"best": found.pop("best"), "violation": found["violation"]})
+                earlier.append({"best": found.pop("best"),
+                                "violation": found["violation"] or found.get("journal_violation", False)})
                 return {**found, "clock_uncertainty_s": slews["_clock_uncertainty_s"], "peaks_left_out": left_out}
 
             try:

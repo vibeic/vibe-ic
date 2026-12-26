@@ -576,15 +576,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         return d["legal"] and any(d["levels"][k] > m for k, m in margins.items())
 
     def violation():
-        return next(filter(violates, decks), None)
-
-    def native(entry):
-        """The deck's own full result, simulated here when the journal supplied it; None if it does not reproduce."""
-        if not entry["read"]:
-            return entry["result"]
-        result = run(entry["offsets"])
-        levels = result.get("receivers_level_v") or {}
-        return result if all(abs(levels.get(k, math.inf) - entry["levels"][k]) <= NOISE_V for k in margins) else None
+        return min(filter(violates, decks), key=lambda d: d["read"], default=None)
 
     def room(change):
         """The least any receiver keeps to its margin above highest level + guard + band + `change`."""
@@ -867,33 +859,38 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         why = why or "highest legal level + alignment guard + search residual is above a margin"
     if chosen and verdict == "NOT_MEASURED":
         record["guard_stop"] = True
-    result = native(chosen) if chosen else None
-    if chosen and chosen["read"] and result is not None:
-        # A few microvolts of replay tolerance can straddle a margin. Judge the actual deck.
+    result = chosen["result"] if chosen else None
+    if chosen and chosen["read"]:
+        if found:
+            record["journal_violation"] = True  # preserve the cross-tier veto even if replay disagrees
+        # A fresh legal failure stands on its own. Journal agreement is required to reuse a PASS.
+        result = run(chosen["offsets"])
         current = graded(chosen["offsets"], result)
         decks.pop()
-        if current["ratio"] is None or not (current["inside"] or current["legal"]):
+        matches = current["ratio"] is not None and all(
+            abs(current["levels"][k] - chosen["levels"][k]) <= NOISE_V for k in margins)
+        if not matches and not violates(current):
+            verdict, result = "NOT_MEASURED", None
+            why = "the deciding deck simulated again does not reproduce its journal entry"
+        elif not (current["inside"] or current["legal"]):
             verdict, why = "NOT_MEASURED", "the replayed deck is no longer in the search box or legal"
         else:
             record["legal"] += int(current["legal"]) - int(chosen["legal"])
             chosen.update(current)
             level = {k: max(d["levels"][k] for d in inside) for k in margins}
             if violates(chosen):
-                verdict, why, found = "FAIL", "a legal deck is above a margin", chosen
+                verdict, why = "FAIL", "a legal deck is above a margin"
+            elif verdict == "FAIL":
+                verdict, why = "NOT_MEASURED", "the violating deck simulated again is not a legal violation"
             elif record.get("guard_stop") and not guard_hit(current):
                 why = "the replayed deck no longer confirms the guard stop"
             elif verdict == "PASS" and any(level[k] + glitch._align_guard(guards, m) + residual[k] > m
                                             for k, m in margins.items()):
                 verdict, why = "NOT_MEASURED", "the replayed level no longer clears the alignment guard and residual"
-    if chosen and result is None:
-        verdict, why = "NOT_MEASURED", "the deciding deck simulated again does not reproduce its journal entry"
-    elif verdict == "FAIL" and not (legal(result) is True and any(
-            result["receivers_level_v"][k] > m for k, m in margins.items())):
-        verdict, why = "NOT_MEASURED", "the violating deck simulated again is not a legal violation"
     # A search under other numerics must start here too: the highest alignment in the box and the highest legal one.
     aimed = [d for d in decks if d.get("start") and d["inside"]]
     best = [max(group, key=lambda d: d["ratio"])["start"]
             for group in (aimed, [d for d in aimed if d["legal"]]) if group]
-    return {**record, "verdict": verdict, "violation": found is not None, "best": best, "why": why,
+    return {**record, "verdict": verdict, "violation": verdict == "FAIL", "best": best, "why": why,
             "level_v": level, "residual_v": residual, "offsets_s": chosen["offsets"] if chosen else None,
             "retried": len(retried), "result": result, "passes": passes}
