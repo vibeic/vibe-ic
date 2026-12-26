@@ -22905,7 +22905,7 @@ def gen_l1_datasheet(project: Path,
             entry["type_ref"] = type_ref
             if not width:
                 if type_ref in {"logic", "bit", "wire", "reg"}:
-                    entry.update(width=1, msb=0, lsb=0)
+                    entry.update(width=1, msb=0, lsb=0, _scalar_default=True)
                 else:
                     entry["width"] = None
                     entry["width_symbolic"] = type_ref
@@ -22939,9 +22939,22 @@ def gen_l1_datasheet(project: Path,
             if entry.get("type_ref") and not prev.get("type_ref"):
                 new_score = max(new_score, prev_score + 1)
             winner, loser = (entry, prev) if new_score > prev_score else (prev, entry)
+            # A scalar type with no width column is weaker evidence than
+            # an explicit numeric or symbolic width/type, irrespective of row order.
+            def explicit_width_claim(pin):
+                return not pin.get("_scalar_default") and (
+                    isinstance(pin.get("width"), int) or bool(pin.get("width_symbolic")))
+            if winner.get("_scalar_default") and explicit_width_claim(loser):
+                winner, loser = loser, winner
         for k in ("width", "msb", "lsb", "width_symbolic",
                   "description", "io_standard", "type_ref"):
             if _is_req_rsp_interface(winner) and k != "description":
+                continue
+            # Do not fill an explicitly unresolved type/range with the losing
+            # row's inferred 1-bit size or scalar bounds/type.
+            if (loser.get("_scalar_default") and not winner.get("_scalar_default")
+                    and (isinstance(winner.get("width"), int) or winner.get("width_symbolic"))
+                    and k in ("width", "msb", "lsb", "width_symbolic", "type_ref")):
                 continue
             if winner.get(k) in (None, "", "see datasheet") \
                     and loser.get(k) not in (None, "", "see datasheet"):
