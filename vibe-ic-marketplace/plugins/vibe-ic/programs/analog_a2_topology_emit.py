@@ -7359,6 +7359,11 @@ def build_ir(block: str, btype: str, entry: Dict[str, Any],
     # sizing that produced it.
     if split_refusals:
         raise CapacitorNotRealisable(split_refusals)
+    if sizing_inputs.get("capacitor_banks") and splits:
+        # A new split unit can alias a fixed bank device in the SPICE namespace.
+        names = [device["name"].casefold() for device in devices]
+        if len(set(names)) != len(names):
+            raise SizingInputsInvalid("duplicate device name after capacitor splitting")
     if coefficient_targets is not None:
         try:
             _ciff.validate_coefficient_capacitors(
