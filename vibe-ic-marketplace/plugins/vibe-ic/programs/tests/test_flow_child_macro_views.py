@@ -143,7 +143,9 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
         route={"delivery_target": "ip_hardmacro", "entry_step": "D1", "verify_through": "37.5ip"},
         from_name="macro_logical_and_timing_views", to_name="macro_logical_and_timing_views")
     row = report["steps"][0]
-    assert row["status"] == ("FAIL" if failure else "PASS"), row.get("detail")
+    # A child that crashed before its first report measured nothing.
+    expected = {False: "PASS", "crash": "NOT_MEASURED"}.get(failure, "FAIL")
+    assert row["status"] == expected, row.get("detail")
     assert len(calls) == 1 and "--route" in calls[0] and "ip" in calls[0]
     assert "37.5ip" in calls[0] and "compute_tile" in calls[0]
     assert {p.relative_to(tmp_path / "input"): p.read_bytes()
@@ -188,6 +190,59 @@ def test_child_native_production_and_failure_reach_macro_step(tmp_path, monkeypa
         assert applied.stdout.splitlines() == ["POWER -corner nom_neutral -inst u_tile -power 0.0054", *(["ROOT_AUTHORED"] if preexisting == "root-hook" else [])]
         assert {p.relative_to(tmp_path / "input"): p.read_bytes()
                 for p in (tmp_path / "input").rglob("*") if p.is_file()} == changed_input
+
+
+@pytest.mark.parametrize("code", [1, 9, -9, 0, 2])
+@pytest.mark.parametrize("rows", ["measured", "simulation-deferred"])
+def test_child_that_stops_without_a_failing_row_is_not_measured(tmp_path, monkeypatch, code, rows):
+    """Every row the child wrote passed, but its entry stopped before the final views."""
+    project(tmp_path)
+    native_run = adapters.Commands.run
+    calls = []
+
+    def public_run(commands, argv, **kwargs):
+        if argv[0] == "yosys":
+            return native_run(commands, argv, **kwargs)
+        calls.append(argv)
+        child = Path(argv[2])
+        steps = [{"name": "synthesis", "status": "PASS", "tool_exit_code": 0, "detail": "native outputs",
+                  "native_steps": [{"name": "Native", "ran": True, "exit_code": 0, "status": "PASS"}]}]
+        if rows == "simulation-deferred":
+            steps.append({"name": "functional_simulation_and_coverage", "status": "NOT_MEASURED",
+                          "native_steps": []})
+        report = child / "reports/flow_engine.json"
+        report.parent.mkdir(parents=True)
+        report.write_text(json.dumps({"fail": 0, "steps": steps}))
+        if rows == "simulation-deferred" and code not in (0, 2):
+            # Views of an unfinished child: its later rows never judged them.
+            state = {}
+            for key, ext in [("gds", "gds"), ("lef", "lef"), ("nl", "v"), ("lib", "lib"), ("spef", "spef")]:
+                path = child / f"tile.{ext}"
+                path.write_text(f"unfinished {key}\n")
+                state[key] = {"min_neutral": str(path)} if key in {"lib", "spef"} else str(path)
+            state["metrics"] = {"power__total__corner:min_neutral": 0.0031}
+            native_step = child / "steps/synthesis"
+            native_step.mkdir(parents=True)
+            (native_step / "state_out.json").write_text(json.dumps(state))
+        return subprocess.CompletedProcess(argv, code, "", "")
+
+    monkeypatch.setattr(adapters.Commands, "run", public_run)
+    report = engine.run(tmp_path, table=engine.read_json(engine.TABLE),
+        route={"delivery_target": "ip_hardmacro", "entry_step": "D1", "verify_through": "37.5ip"},
+        from_name="macro_logical_and_timing_views", to_name="macro_logical_and_timing_views")
+    row = report["steps"][0]
+    assert len(calls) == 1
+    assert row["status"] == "NOT_MEASURED", row["detail"]
+    published = tmp_path / "steps/macro_logical_and_timing_views/result.json"
+    assert engine.read_json(published)["status"] == "NOT_MEASURED"
+    assert "MACROS" not in engine.read_json(tmp_path / "work/flow/native_overrides.json")
+    if code in (0, 2):
+        assert "no native final State" in row["detail"]
+    else:
+        assert f"public entry exited {code}" in row["detail"]
+        assert row["tool_exit_code"] == code
+        assert [step for step in row["native_steps"] if step["status"] != "PASS"] == [
+            {"name": "Child compute_tile public entry", "ran": True, "exit_code": code, "status": "NOT_MEASURED"}]
 
 
 def test_declared_child_without_its_supplied_config_is_unmeasured(tmp_path):
@@ -317,7 +372,8 @@ def test_child_without_a_bench_defers_only_simulation_rows_to_the_parent():
     assert parent_context_rows(rows(synthesis="PASS")) == []
 
 
-def test_parent_and_child_are_built_from_the_one_produced_rtl(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code,complete", [(0, True), (2, False), (1, False), (1, True)])
+def test_parent_and_child_are_built_from_the_one_produced_rtl(tmp_path, monkeypatch, code, complete):
     source = project(tmp_path)
     produced = tmp_path / "phase2/stage1/rtl"
     produced.mkdir(parents=True)
@@ -333,8 +389,14 @@ def test_parent_and_child_are_built_from_the_one_produced_rtl(tmp_path, monkeypa
         assert (child / "input/rtl/tile.v").read_bytes() == (produced / "tile.v").read_bytes()
         report = child / "reports/flow_engine.json"
         report.parent.mkdir(parents=True)
-        report.write_text(json.dumps({"fail": 0, "steps": [{"name": "synthesis", "status": "PASS",
-            "tool_exit_code": 0, "native_steps": []}]}))
+        steps = [{"name": "synthesis", "status": "PASS", "tool_exit_code": 0, "native_steps": []}]
+        if code == 1:
+            steps.extend([{"name": "functional_simulation_and_coverage", "status": "NOT_MEASURED"},
+                          {"name": "signoff_aggregation", "status": "FAIL"}])
+        selected = [row["name"] for row in steps] + ["ip_release_views_and_documentation"]
+        if complete:
+            steps.append({"name": selected[-1], "status": "PASS"})
+        report.write_text(json.dumps({"fail": int(code == 1), "steps": steps, "selected_names": selected}))
         final = child / "phase3/stage4/hardmacro"
         final.mkdir(parents=True)
         state = {}
@@ -351,12 +413,16 @@ def test_parent_and_child_are_built_from_the_one_produced_rtl(tmp_path, monkeypa
         native_step = child / "steps/synthesis"
         native_step.mkdir(parents=True)
         (native_step / "state_out.json").write_text(json.dumps(state))
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, code, "", "")
 
     monkeypatch.setattr(adapters.Commands, "run", public_run)
     for attempt in ("first", "again"):
         fresh = adapters.execute(tmp_path, tmp_path / attempt, {"adapter": "macro_views"},
                                  {"delivery_target": "ip_hardmacro"})
+        if not complete:
+            assert engine.evaluate(engine.ToolResult(**fresh), []) == "NOT_MEASURED"
+            assert "MACROS" not in engine.read_json(tmp_path / "work/flow/native_overrides.json")
+            continue
         assert engine.evaluate(engine.ToolResult(**fresh), []) == "PASS"
         config = engine.read_json(tmp_path / "work/flow/native_overrides.json")
         # The hardened child is read from MACROS; its produced RTL leaves the parent's sources.

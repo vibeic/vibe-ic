@@ -20,17 +20,29 @@ if {[regexp {\[-scene[[:space:]]} $spef_args]} {
 } else {
     error "read_spef has no per-corner or per-scene selector"
 }
+set used_spefs [dict create]
+set spef_coverage 1
 foreach corner [lln::get_corner_names] {
     set matched 0
     foreach {pattern spef} $::env(VIBEIC_ROUTED_SPEFS) {
         if {[string match $pattern $corner]} {
+            if {$matched} {
+                # Keep the native first-match selection, but an overlapping
+                # pattern cannot prove that all supplied inputs were consumed.
+                set spef_coverage 0
+                continue
+            }
             read_spef $spef_selector $corner $spef
+            dict set used_spefs $pattern 1
             set matched 1
-            break
         }
     }
     if {!$matched} {error "No routed SPEF for corner $corner"}
 }
+if {[dict size $used_spefs] != [dict size $::env(VIBEIC_ROUTED_SPEFS)]} {
+    set spef_coverage 0
+}
+utl::metric_integer vibeic__postroute__spef_coverage $spef_coverage
 
 set sizing_args [list]
 append_if_exists_argument sizing_args VIBEIC_PRR_LIMIT_SIZING_AREA -limit_sizing_area
