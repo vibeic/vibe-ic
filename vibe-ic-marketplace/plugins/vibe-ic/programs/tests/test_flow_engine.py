@@ -1750,6 +1750,11 @@ def test_routed_activity_requires_adopted_route_state(tmp_path, control):
         (producer / "result.json").write_text("{" if control == "truncated" else json.dumps(result))
     tool = {"steps": ["Vibeic.PostRouteSizing", "OpenROAD.STAPostPNR"]}
     assert engine.routed_activity_input(tmp_path, digest, tool) == (control in {"success", "limit_fail"})
+    (producer / "native").mkdir()
+    old = tmp_path / "gone"
+    (producer / "native/config.json").write_text(json.dumps({"DESIGN_DIR": str(old)}))
+    (producer / "state_out.json").write_text(json.dumps({"nl": str(old / "input.v")}))
+    assert engine.routed_activity_input(tmp_path, digest, tool) == (control in {"success", "limit_fail"})
 
 
 @pytest.mark.parametrize("prefix", ["preparation", "unconfigured", "failed", "plan_step", "after_start"])
@@ -2035,3 +2040,188 @@ def test_resume_uses_latest_applicable_physical_state(tmp_path, monkeypatch, tar
              "delivery_target": target, "input_contract": "structured"}
     engine.run(tmp_path, table=table, route=route, from_name=consumer, to_name=consumer)
     assert restored == [expected]
+
+
+def test_project_state_rebases_only_design_views(tmp_path):
+    old = tmp_path / "source/design"
+    project = tmp_path / "elsewhere/copy"
+    row = project / "steps/extraction"
+    engine.write_json(row / "first/config.json", {"DESIGN_DIR": str(old)})
+    engine.write_json(row / "second/config.json", {"DESIGN_DIR": str(old) + "/"})
+    external = str(old / "../pdk/cell.lib")
+    sibling = str(old.with_name("design-extra") / "cell.lib")
+    netlist = str(old / "steps/synth/top.v")
+    state = {"nl": netlist, "lib": {"tt": [str(old / "top.lib"), external, sibling]},
+             "sdc": "relative.sdc", "odb": None, "metrics": {"source": netlist}}
+    engine.write_json(row / "state_out.json", state)
+    assert engine.project_state(project, row) == {
+        **state, "nl": str(project / "steps/synth/top.v"),
+        "lib": {"tt": [str(project / "top.lib"), external, sibling]}}
+    assert engine.read_json(row / "state_out.json") == state
+
+
+@pytest.mark.parametrize("config", [[], {"DESIGN_DIR": ["bad"]}, {"DESIGN_DIR": "/"},
+                                    {"DESIGN_DIR": "relative"}, {"DESIGN_DIR": "/other"}])
+def test_invalid_or_conflicting_design_root_cannot_reuse_original(tmp_path, config):
+    project = tmp_path / "copy"
+    row = project / "steps/post_route_timing_repair"
+    old = tmp_path / "original"
+    old.mkdir()
+    netlist = old / "top.v"
+    netlist.write_text("module top; endmodule\n")
+    digest = hashlib.sha256(netlist.read_bytes()).hexdigest()
+    sta = "OpenROAD.STAPostPNR"
+    engine.write_json(row / "first/config.json", {"DESIGN_DIR": str(old)})
+    engine.write_json(row / "second/config.json", config)
+    engine.write_json(row / "state_out.json", {"nl": str(netlist)})
+    engine.write_json(row / "result.json", {"tool_exit_code": 0, "power_netlist_sha256": digest,
+        "native_steps": [{"name": sta, "ran": True, "exit_code": 0, "status": "PASS"}]})
+    with pytest.raises(ValueError):
+        engine.project_state(project, row)
+    assert not engine.routed_activity_input(project, digest, {"steps": [sta]})
+
+
+def test_restore_moved_state_uses_local_views_even_if_original_exists(tmp_path):
+    import shutil
+
+    source = tmp_path / "old"
+    row = source / "steps" / "synthesis"
+    native = row / "synth"
+    native.mkdir(parents=True)
+    (native / "config.json").write_text(json.dumps({"DESIGN_DIR": str(source)}))
+    netlist = native / "top.v"
+    netlist.touch()
+    external = tmp_path / "library.lib"
+    external.touch()
+    (row / "state_out.json").write_text(json.dumps({
+        "nl": str(netlist), "lib": {"corner": str(external)}, "metrics": {"source": str(netlist)}}))
+    project = tmp_path / "copy"
+    shutil.copytree(source, project)
+    chain = object.__new__(engine.NativeChain)
+    chain.project = project
+    chain.restore(project / "steps/synthesis")
+    assert str(chain.state["nl"]) == str(project / "steps/synthesis/synth/top.v")
+    assert str(chain.state["lib"]["corner"]) == str(external)
+    assert chain.state.metrics["source"] == str(netlist)
+
+
+@pytest.mark.parametrize("root_kind", ["malformed_nul", "unrelated", "missing", "local_symlink",
+                                      "local_changed", "local_missing", "local_same"])
+def test_moved_routed_state_never_uses_original_netlist(tmp_path, root_kind):
+    source = tmp_path / "source"
+    source.mkdir()
+    original = source / "top.v"
+    original.write_text("module neutral; endmodule\n")
+    project = tmp_path / "copy"
+    row = project / "steps/post_route_timing_repair"
+    (row / "native").mkdir(parents=True)
+    local = project / "top.v"
+    root = str(source)
+    if root_kind == "malformed_nul":
+        root += "\x00"
+    elif root_kind == "unrelated":
+        root = str(tmp_path / "other")
+    elif root_kind == "local_symlink":
+        local.symlink_to(original)
+    elif root_kind == "local_changed":
+        local.write_text("module changed; endmodule\n")
+    elif root_kind == "local_same":
+        local.write_bytes(original.read_bytes())
+    if root_kind != "missing":
+        engine.write_json(row / "native/config.json", {"DESIGN_DIR": root})
+    engine.write_json(row / "state_out.json", {"nl": str(original)})
+    digest = hashlib.sha256(original.read_bytes()).hexdigest()
+    sta = "OpenROAD.STAPostPNR"
+    engine.write_json(row / "result.json", {"tool_exit_code": 0, "power_netlist_sha256": digest,
+        "native_steps": [{"name": sta, "ran": True, "exit_code": 0, "status": "PASS"}]})
+    if root_kind in {"malformed_nul", "unrelated", "missing", "local_symlink"}:
+        with pytest.raises(ValueError):
+            engine.project_state(project, row)
+    assert engine.routed_activity_input(project, digest, {"steps": [sta]}) == (root_kind == "local_same")
+    assert original.read_text() == "module neutral; endmodule\n"
+
+
+@pytest.mark.parametrize("root_kind", ["missing", "current"])
+@pytest.mark.parametrize("view", ["nl", "pnl", "odb"])
+def test_direct_restore_rejects_external_generated_views_without_move(tmp_path, root_kind, view):
+    pytest.importorskip("librelane")
+    original = tmp_path / "original"
+    original.mkdir()
+    stale = original / ("unit." + view)
+    stale.touch()
+    project = tmp_path / "copy"
+    row = project / "steps/synthesis"
+    row.mkdir(parents=True)
+    if root_kind == "current":
+        engine.write_json(row / "native/config.json", {"DESIGN_DIR": str(project)})
+    engine.write_json(row / "state_out.json", {view: str(stale)})
+    chain = engine.NativeChain(project, {"delivery_target": "ip_hardmacro"})
+    with pytest.raises(ValueError, match="outside the current design"):
+        chain.restore(row)
+    assert chain.state is None and stale.is_file()
+
+
+@pytest.mark.parametrize("root_kind", ["missing", "current"])
+def test_direct_restore_keeps_local_generated_views_and_external_pdk(tmp_path, root_kind):
+    pytest.importorskip("librelane")
+    project = tmp_path / "copy"
+    row = project / "steps/synthesis"
+    row.mkdir(parents=True)
+    if root_kind == "current":
+        engine.write_json(row / "native/config.json", {"DESIGN_DIR": str(project)})
+    netlist = row / "unit.v"
+    database = row / "unit.odb"
+    external = tmp_path / "library.lib"
+    for p in (netlist,database,external):p.touch()
+    engine.write_json(row / "state_out.json", {"nl": str(netlist), "odb": str(database),
+        "lib": {"corner": str(external)}, "metrics": {"source": str(external)}})
+    chain = engine.NativeChain(project, {"delivery_target": "ip_hardmacro"})
+    chain.restore(row)
+    assert str(chain.state["nl"]) == str(netlist)
+    assert str(chain.state["odb"]) == str(database)
+    assert str(chain.state["lib"]["corner"]) == str(external)
+    assert chain.state.metrics["source"] == str(external)
+
+
+def test_project_state_canonicalizes_relative_generated_views(tmp_path, monkeypatch):
+    project = tmp_path / "copy"
+    row = project / "steps/synthesis"
+    row.mkdir(parents=True)
+    unrelated = tmp_path / "worker"
+    unrelated.mkdir()
+    monkeypatch.chdir(unrelated)
+    expected = {"nl": row / "unit.v", "pnl": row / "unit.pnl.v", "odb": row / "unit.odb"}
+    for path in expected.values():
+        path.touch()
+    state = {key: str(path.relative_to(project)) for key, path in expected.items()}
+    state.update({"sdc": "not-a-generated-view.sdc", "metrics": {"source": "relative/path"}})
+    engine.write_json(row / "state_out.json", state)
+    actual = engine.project_state(project, row)
+    assert all(actual[key] == str(path) for key, path in expected.items())
+    assert actual["sdc"] == state["sdc"] and actual["metrics"] == state["metrics"]
+    assert engine.read_json(row / "state_out.json") == state
+
+
+@pytest.mark.parametrize("root_kind", ["missing", "current", "moved"])
+def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_path, monkeypatch, root_kind):
+    pytest.importorskip("librelane")
+    project = tmp_path / "copy"
+    row = project / "steps/synthesis"
+    row.mkdir(parents=True)
+    unrelated = tmp_path / "worker"
+    unrelated.mkdir()
+    monkeypatch.chdir(unrelated)
+    if root_kind != "missing":
+        root = project if root_kind == "current" else tmp_path / "old"
+        engine.write_json(row / "native/config.json", {"DESIGN_DIR": str(root)})
+    expected = {"nl": row / "unit.v", "pnl": row / "unit.pnl.v", "odb": row / "unit.odb"}
+    external = tmp_path / "library.lib"
+    for path in [*expected.values(), external]:
+        path.touch()
+    engine.write_json(row / "state_out.json", {**{k: str(p.relative_to(project)) for k,p in expected.items()},
+        "lib": {"corner": str(external)}, "metrics": {"source": "relative/path"}})
+    chain = engine.NativeChain(project, {"delivery_target": "ip_hardmacro"})
+    chain.restore(row)
+    assert all(str(chain.state[key]) == str(path) for key, path in expected.items())
+    assert str(chain.state["lib"]["corner"]) == str(external)
+    assert chain.state.metrics["source"] == "relative/path"
