@@ -194,3 +194,115 @@ def test_fresh_normal_review_clears_waiting_worklist_but_still_requires_proof(tm
     result = json.loads((run / "solve_report.json").read_text())["results"][0]
     assert result["awaiting_spec_clarification"] is False
     bd._require_program_first_ai_acceptance(run)
+
+
+def test_post_repair_task_advertises_and_preserves_source_clarification(tmp_path, monkeypatch):
+    # Synthetic contract: an explicit low-input obligation survives repair,
+    # while two mutually exclusive high-input clauses remain unresolved.
+    prompt = ("Design module dut with input a and output y. "
+              "When a is low, y must be low. "
+              "When a is high, y must be high. "
+              "When a is high, y must be low.\n")
+    run = tmp_path / "run"
+    (run / "responses").mkdir(parents=True)
+    project = fixtures._project(tmp_path)
+    (project / "input/phase1_prompt.md").write_text(prompt)
+    (project / "phase2/stage1/rtl/dut.v").write_text(
+        "module dut(input wire a, output wire y); assign y = ~a; endmodule\n")
+    fixtures.bio._stage_public_original("p1", prompt, {}, project)
+    parent = bd._make_ai_review_task(
+        "p1", project, fixtures.bio.collect("rtllm", "p1", project),
+        fixtures.ROUTING, 0, run, "PROGRAM")
+    inherited = fixtures._write_challenge(
+        parent, "prior-low-input.sv",
+        "module vibeic_ai_challenge_tb; reg a; wire y; dut candidate(.a(a), .y(y)); "
+        "initial begin a=0; #1; if(y !== 0) $fatal(1); "
+        '$display("VIBEIC_AI_CHALLENGE=PASS"); $finish; end endmodule\n',
+        [{"excerpt": "When a is low, y must be low.",
+          "supports": "A low input requires a low output."}],
+        "Low input must give low output.",
+        "The immutable test covers the unambiguous low-input obligation.",
+        inherited=True)
+    inherited["reviewed_rtl_sha256"] = parent["rtl_sha256"]
+    protected = Path(inherited["path"]).read_bytes()
+    project = Path(parent["project"])
+    working = project / "phase2/stage1/rtl/dut.v"
+    working.write_text(
+        "module dut(input wire a, output wire y); assign y = a; endmodule\n")
+    record = {
+        "schema": bd._AI_REPAIR_RECORD_SCHEMA, "id": parent["id"],
+        "prompt_sha256": parent["prompt_sha256"],
+        "parent_rtl_sha256": parent["rtl_sha256"],
+        "repaired_rtl_sha256": bd._sha256_text(bd._candidate_text([working])),
+        "challenge_sha256": inherited["sha256"],
+        "author": {"kind": "AI", "model": "synthetic-repair-author"},
+        "oracle_accessed": False,
+        "rationale": "Correct the explicit low-input obligation without changing its test.",
+    }
+    record_path = bd._repair_record_path(run, parent)
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(json.dumps(record))
+    provenance, reasons = bd._validate_repair_record(
+        bd._repair_record_path(run, parent), parent,
+        record["repaired_rtl_sha256"], inherited)
+    assert reasons == []
+    task = bd._make_ai_review_task(
+        parent["id"], project, fixtures.bio.collect("rtllm", parent["id"], project),
+        fixtures.ROUTING, 0, run, "AI_REPAIR",
+        verification_challenges=[inherited],
+        program_candidate=parent["candidate_snapshot"],
+        repair_parent_candidate=parent["candidate_snapshot"],
+        repair_provenance=provenance)
+    assert bd._validate_embedded_repair_provenance(task) == []
+    assert task["review_requirements"]["semantic_verdicts"] == [
+        "PASS", "FAIL", "NEEDS_CLARIFICATION"]
+    review = fixtures._valid_review(task)
+    review.pop("verification_test", None)
+    review["semantic_review"].update({
+        "verdict": "NEEDS_CLARIFICATION",
+        "rationale": "The two high-input obligations require incompatible observable outputs.",
+    })
+    sha = task["prompt_sha256"]
+    review["spec_clarification"] = {
+        "schema": "vibeic.spec_clarification.v1", "source_sha256": [sha],
+        "requests": [{
+            "source_sha256": sha,
+            "excerpt": "When a is high, y must be high.",
+            "missing_information": "Which of the two high-input clauses takes precedence.",
+            "question": "For the identical high input, what output is required?",
+            "readings": [
+                {"source_sha256": sha, "excerpt": "When a is high, y must be high.",
+                 "supports": "At a=1, output y is high."},
+                {"source_sha256": sha, "excerpt": "When a is high, y must be low.",
+                 "supports": "At a=1, output y is low."}],
+        }],
+    }
+    fixtures._write_review(task, review)
+    monkeypatch.setattr(bd, "_run_verification_challenge",
+                        lambda *args, **kwargs: pytest.fail("clarification must not execute tests"))
+    before = copy.deepcopy(task)
+    outcome = bd._validate_ai_review(task)
+    assert outcome["status"] == "SPEC_CLARIFICATION_REQUIRED", outcome
+    assert outcome["verified_challenge"] is None
+    assert outcome["challenge_supersessions"] == []
+    assert outcome["inherited_challenge_results"] == [{
+        "status": "NOT_RUN", "reason": "awaiting spec clarification",
+        "challenge_sha256": inherited["sha256"]}]
+    assert task == before
+    assert Path(inherited["path"]).read_bytes() == protected
+    assert not Path(task["response_path"]).exists()
+    fixtures._solve_report(run, task)
+    solve_path = run / "solve_report.json"
+    solve = json.loads(solve_path.read_text())
+    solve["results"][0]["candidate_origin"] = "AI_REPAIR"
+    solve_path.write_text(json.dumps(solve))
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 2
+    acceptance = json.loads((run / bd._ACCEPTANCE_REPORT).read_text())
+    assert acceptance["status"] == "PENDING"
+    assert acceptance["accepted"] == 0
+    assert acceptance["pending_backup"] == 1
+    handoff, = bd._read_jsonl(run / bd._BACKUP_WORKLIST)
+    assert handoff["prior_review_task"]["verification_challenges"] == [inherited]
+    assert handoff["review_required_after_regating"] is True
+    assert Path(inherited["path"]).read_bytes() == protected
+    assert not Path(task["response_path"]).exists()

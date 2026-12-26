@@ -2587,7 +2587,17 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                 "OVERRIDE_PROGRAM is allowed when the AI supplies prompt-bound "
                 "evidence or a detailed interpretation and names the program "
                 "limitation; AI semantic judgment is authoritative"),
-            "semantic_verdicts": ["PASS", "FAIL"],
+            "semantic_verdicts": ["PASS", "FAIL", "NEEDS_CLARIFICATION"],
+            "semantic_clarification_action": (
+                "Available at every RTL review, including after AI_REPAIR. Use "
+                "NEEDS_CLARIFICATION only for two genuinely mutually exclusive "
+                "source-bound observable readings at the same allowed history or "
+                "parameter point, not compatible implementation choices. Supply "
+                "spec_clarification under the required envelope. This holds "
+                "acceptance; retain every inherited test unchanged, without "
+                "executing, superseding or waiving it during clarification. "
+                "Fresh authoring, native gates and independent review are still "
+                "required before acceptance or scoring."),
             "semantic_fail_action": (
                 "Reject only for explicit visible-input obligations; cite the exact clause "
                 "imposing each rejected check. General defaults guide authors but add no unstated "
