@@ -143,24 +143,16 @@ def _section_ports(prompt: str, header_words, params) -> List[Port]:
     return ports
 
 
-def _dedup(ports: List[Port]) -> List[Port]:
-    seen = set()
-    out: List[Port] = []
-    for n, w in ports:
-        if n in seen:
-            continue
-        seen.add(n)
-        out.append((n, w))
-    return out
-
-
 def _interface(prompt: str) -> Optional[Tuple[List[Port], List[Port], Dict[str, int]]]:
     params = _param_defaults(prompt)
-    ins = _dedup(_section_ports(
-        prompt, ("inputs", "input ports", "input port", "input"), params))
-    outs = _dedup(_section_ports(
-        prompt, ("outputs", "output ports", "output port", "output"), params))
-    if ins and outs:
+    ins = _section_ports(
+        prompt, ("inputs", "input ports", "input port", "input"), params)
+    outs = _section_ports(
+        prompt, ("outputs", "output ports", "output port", "output"), params)
+    # Identical declarations may repeat, but two widths or two directions
+    # for the same name require clarification, independent of source order.
+    ins, outs = list(dict.fromkeys(ins)), list(dict.fromkeys(outs))
+    if ins and outs and len({n for n, _ in ins + outs}) == len(ins) + len(outs):
         return ins, outs, params
     return None
 
@@ -314,7 +306,7 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         return None
 
     clk = _clk(ins)
-    if clk is None:
+    if clk is None or clk[1] != 1:
         return None
     W = None
     for pkey in ("DATA_WIDTH", "WIDTH", "DWIDTH"):
@@ -323,9 +315,9 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
             break
     depth = _depth(prompt, params)
     wdata = _find_re(ins, r"(write_?data|wr_?data|w_?data|data_?in|din|wdata)",
-                     width=lambda w: w > 1)
+                     width=lambda w: w >= 1)
     rdata = _find_re(outs, r"(read_?data|rd_?data|r_?data|data_?out|dout|rdata|q)",
-                     width=lambda w: w > 1)
+                     width=lambda w: w >= 1)
     if wdata is None or rdata is None:
         return None
     if W is None:
@@ -338,8 +330,10 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
 
     wen = _find_re(ins, r"^(write_?en|wr_?en|wen|w_en|we|write)$",
                    width=lambda w: w == 1)
-    waddr = _find_re(ins, r"(write_?addr|wr_?addr|w_?addr|waddr)")
-    raddr = _find_re(ins, r"(read_?addr|rd_?addr|r_?addr|raddr)")
+    # Exact role names: an unanchored r_?addr also matched wr_addr,
+    # making a valid separate-read/write interface declare one port twice.
+    waddr = _find_re(ins, r"^(write_?addr|wr_?addr|w_?addr|waddr)$")
+    raddr = _find_re(ins, r"^(read_?addr|rd_?addr|r_?addr|raddr)$")
     addr = _find_re(ins, r"(^addr$|^address$|^a$)")
     ren = _find_re(ins, r"^(read_?en|rd_?en|ren|r_en|re|read)$",
                    width=lambda w: w == 1)
@@ -352,6 +346,56 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         return None
     if wen is None:
         return None
+    addresses = (waddr, raddr) if dual else (addr,)
+    expected = [clk, wen, wdata, *addresses]
+    if len({port[0] for port in expected}) != len(expected) or set(expected) != set(ins):
+        return None
+    # Never infer a different port width from depth. An undersized address
+    # cannot reach every stated entry. A wider explicit bus is supported only
+    # with an explicit invalid-address contract we can implement.
+    if any(port[1] < aw for port in addresses):
+        return None
+    oversized = any(port[1] > aw for port in addresses)
+    # Recognize only the precise supplied zero-read/no-write contract.
+    # A second, unsupported out-of-range clause cannot be silently ignored.
+    # Match affirmative standalone clauses, not a phrase inside a negated,
+    # conditional, or quoted statement. Also admit the explicit conjunction.
+    clause_start = r"(?:^|(?<=[.;!?\n]))\s*"
+    clause_end = r"(?=\s*(?:[.;!?\n]|$))"
+    read_zero = r"out[-\s]+of[-\s]+range\s+reads?\s+(?:return|produce)\s+(?:zero|0)\b"
+    write_ignored = r"out[-\s]+of[-\s]+range\s+writes?\s+(?:are\s+ignored|have\s+no\s+effect)\b"
+    invalid_reads = re.findall(clause_start + read_zero + clause_end, low)
+    invalid_writes = re.findall(clause_start + write_ignored + clause_end, low)
+    combined = re.findall(clause_start + r"(?:" + read_zero + r"\s+and\s+" + write_ignored +
+                          r"|" + write_ignored + r"\s+and\s+" + read_zero + r")" + clause_end, low)
+    invalid_mentions = re.findall(r"\bout[-\s]+of[-\s]+range\b", low)
+    # Do not silently pick a winner if the input also describes another
+    # address/range mapping. Such behavior needs the existing fallback.
+    address_subject = r"\b(?:address(?:es)?|access(?:es)?|indices|index|locations?)\b"
+    alternate = (r"\b(?:wrap\w*|alias\w*|modulo|truncat\w*|clip\w*|saturat\w*|"
+                 r"mirror\w*|fold\w*)\b")
+    beyond = r"\b(?:above|beyond|outside|exceed\w*)\b"
+    within_clause = r"[^.?!;\n]{0,120}"
+    other_invalid = bool(re.search(r"\binvalid\s+address(?:es)?\b|" + address_subject +
+                                   within_clause + r"(?:" + beyond + r"|" + alternate + r")|" +
+                                   alternate + within_clause + address_subject, low))
+    valid_only_mentions = re.findall(r"\bonly\s+address(?:es)?\b", low)
+    valid_only_clauses = re.findall(clause_start +
+        rf"only\s+address(?:es)?\s+0\s*(?:through|to|\.\.|-)\s*{depth-1}\b"
+        r"\s+(?:are\s+(?:used|accessed)|may\s+be\s+accessed)\b" + clause_end, low)
+    valid_only = bool(valid_only_clauses and len(valid_only_clauses) == len(valid_only_mentions))
+    if (oversized or invalid_mentions or valid_only_mentions) and re.search(
+            address_subject + within_clause + r"\bmap(?:s|ped|ping)?\b|" +
+            r"\bmap(?:s|ped|ping)?\b" + within_clause + address_subject, low):
+        other_invalid = True
+    if valid_only_mentions and not valid_only:
+        return None
+    guard_invalid = bool((invalid_reads or combined) and (invalid_writes or combined) and not other_invalid
+                         and len(invalid_mentions) == len(invalid_reads) + len(invalid_writes) + 2 * len(combined))
+    if (invalid_mentions or other_invalid) and not guard_invalid:
+        return None
+    if oversized and not (guard_invalid or valid_only):
+        return None
 
     sync_read = bool(re.search(
         r"\bsynchronous\s+read|registered\s+read|read\s+is\s+synchronous|"
@@ -361,6 +405,26 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         r"asynchronous\s+read|combinational\s+read|read\s+is\s+(?:asynchronous|"
         r"combinational)|read\s+data\s+is\s+available\s+(?:immediately|"
         r"combinational)", low))
+    # Only a continuously visible word updated by the write edge is
+    # implemented. Do not silently turn hold/read-first into write-through.
+    # Match the complete supported clause so a negation or condition cannot
+    # accidentally authorize it. Leave other policies for the author.
+    for clause in re.split(r"[.?!;\n]", low):
+        if re.fullmatch(r"\s*on (?:a )?same[- ]address collision,? (?:the )?read "
+                        r"returns (?:the )?new (?:word|data|value) after the write edge\s*", clause):
+            continue
+        if re.search(r"\b(?:read[- ]first|no[- ]change|read[- ]during[- ]write|"
+                     r"collisions?|(?:previous|old)[- ](?:word|data|value|contents)|same[- ]address(?:es)?|"
+                     r"matching addresses|simultaneous read/write|(?:holds?|retains?) (?:its |the )?"
+                     r"(?:output|value|data))\b", clause):
+            return None
+        # An explicitly returned pre-write value is not the continuously
+        # visible post-edge word implemented here. Recognize that requirement
+        # independent of port names or whether the collision is spelled out.
+        if re.search(r"\b(?:returns?|reads?)\s+(?:the\s+)?(?:stored\s+)?"
+                     r"(?:contents|word|data|value)\s+(?:from\s+)?"
+                     r"(?:before|prior\s+to)\s+(?:the\s+)?write\b", clause):
+            return None
     if sync_read or not async_read:
         # Registered-read latency is not parsed by this emitter.
         return None
@@ -382,10 +446,10 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         decls.append(_decl("input", rst[0], 1))
     decls.append(_decl("input", wen_n, 1))
     if dual:
-        decls.append(_decl("input", waddr_n, aw))
-        decls.append(_decl("input", raddr_n, aw))
+        decls.append(_decl("input", waddr_n, waddr[1]))
+        decls.append(_decl("input", raddr_n, raddr[1]))
     else:
-        decls.append(_decl("input", addr[0], aw))
+        decls.append(_decl("input", addr[0], addr[1]))
     decls.append(_decl("input", wdata_n, W))
     if ren:
         decls.append(_decl("input", ren[0], 1))
@@ -401,10 +465,14 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         f"    localparam DEPTH = {depth};",
         f"    reg [{W-1}:0] mem [0:DEPTH-1];",
         f"    always @(posedge {clk_n}) begin",
-        f"        if ({wen_n}) mem[{waddr_n}] <= {wdata_n};",
+        f"        if ({wen_n}" + (f" && {waddr_n} < DEPTH" if guard_invalid else "") +
+        f") mem[{waddr_n}] <= {wdata_n};",
         "    end",
     ]
-    lines += [f"    assign {rdata_n} = mem[{raddr_n}];"]
+    read_expr = f"mem[{raddr_n}]"
+    if guard_invalid:
+        read_expr = f"({raddr_n} < DEPTH) ? {read_expr} : {W}'d0"
+    lines += [f"    assign {rdata_n} = {read_expr};"]
     lines += ["endmodule", ""]
     return "\n".join(lines)
 

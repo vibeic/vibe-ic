@@ -848,6 +848,16 @@ measurements and decisions case by case between baseline and candidate,
 including unresolved cases and near-limit cases that reach the reference
 tier. Record CPU time by tier after establishing numerical parity.
 
+### Large Step 70 runs
+
+Prepare once with `glitch_shards.py`. Run repaired victims and hard cases first,
+then finish the worst corner, the second worst and the rest. Budget one search
+per core and cap concurrent simulators across all ranges at the granted cores.
+Read non-PASS results as they arrive. Collect related failing victims for one
+reroute once a native violation establishes the need for repair. Investigate
+missing measurements separately. Prepare the changed route afresh and merge
+each complete round, including reopened cases, before claiming a result.
+
 ## Captured rule — glitch margins and repairs use the receiver's own levels
 
 A slope-based RC estimate is an observation, not a bound; only the charge-sharing

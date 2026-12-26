@@ -797,6 +797,87 @@ def eqy_clock_structure(directory, script, commands):
                           "flip-flop as ungated, so equivalence is not measured."), reports
 
 
+def eqy_register_source(directory, source, top, encoding, commands):
+    """The EQY script for several independent clocks, compared register by register.
+
+    Returns (script, detail, reports); script None where eqy_register_points does not apply."""
+    from eqy_register_points import clock_step_map, lowering, register_points
+    from flow_native_adapters import _word
+    from lec_run import fsm_signal_names
+    from librelane_eqy import indexed_fsm_words
+
+    # The probe stops before reset replay. Never pair a different initial design.
+    if re.search(r"(?m)^sim ", source):
+        return None, "", []
+    techmap, recoding = directory / "clock_step.v", directory / "gold_fsm_encoding.enc"
+    hidden = "rename -hide a:fsm_encoding=auto\n"
+    recoded = []
+    if encoding:
+        recoded = fsm_signal_names(encoding, indexed_suffixes=True)
+        if recoded and fsm_signal_names(encoding) is None:
+            if hidden not in source:
+                return None, "", []
+            recoded = indexed_fsm_words(encoding, top)
+        if recoded is None:
+            return None, "", []
+        # Recode in gold the state words that synthesis recoded, with the same native passes.
+        source = source.replace(hidden, "fsm_extract\nfsm_opt\nopt_clean\nfsm_opt\n"
+                                f"fsm_recode -encfile {recoding.name}\nfsm_map\nopt_clean\n" if recoded else "", 1)
+    techmap.write_text(clock_step_map())
+    clean = {"gold": ["opt_dff -sat", "opt_merge", "opt_clean"], "gate": []}
+    steps = {side: [*clean[side], *lowering(side, _word(techmap))] for side in clean}
+    reads, body = eqy_probe_scripts(source)
+    reports, designs = [techmap], {}
+    for side in steps:
+        probe, designs[side] = directory / f"register_probe_{side}.ys", directory / f"register_probe_{side}.json"
+        probe.write_text("\n".join([*reads[side], *body[side], *steps[side], "techmap", "simplemap", "opt_clean",
+                                    f"write_json {_word(designs[side])}"]) + "\n")
+        reports.append(probe)
+        completed = commands.run(["yosys", "-s", probe])
+        if completed is None or completed.returncode or not designs[side].is_file():
+            return None, "", reports
+
+    def codes(path):
+        table = {}
+        for line in Path(path).read_text().splitlines():
+            fields = line.split()
+            if fields[:1] == [".fsm"]:
+                key = tuple(fields[1:])
+                if key in table:
+                    return None
+                table[key] = []
+            elif fields[:1] == [".map"]:
+                table[key].append(fields[1:])
+        return table
+
+    if recoded and "fsm_recode -encfile" in source:
+        if not fsm_signal_names(recoding, indexed_suffixes=True):
+            return None, "", reports
+        gold = codes(recoding)
+        if not gold or gold != codes(encoding):
+            return None, "", reports
+    points, detail = register_points(designs["gold"], designs["gate"], top, recoded)
+    for path in designs.values():
+        path.unlink()
+    if points is None:
+        return None, "", reports
+    source = re.sub(r"(?m)^(?:(?:no)?amend|group) .*\n|^\[(?:partition|collect) \*\]\n", "", source)
+    source = source.replace("async2sync\n", "".join(
+        f"[{side}]\n" + "\n".join([*steps[side], *points[side]]) + "\n" for side in steps) + "[script]\n", 1)
+    # With every register cut, a partition is one step of logic: the word-level prover comes first and
+    # the bounded-variable SAT strategy, which is slow on wide data-path logic, last.
+    strategies = re.findall(r"(?ms)^\[strategy \w+\]\n.*?(?=^\[|\Z)", source)
+    rank = {"bitwuzla": 0, "pdr": 1}
+    for text in strategies:
+        source = source.replace(text, "", 1)
+    source = source.rstrip("\n") + "\n\n" + "".join(sorted(
+        strategies, key=lambda text: rank.get(re.match(r"\[strategy (\w+)", text)[1], 2)))
+    if points["groups"]:
+        source += "\n[collect *]\n" + "\n".join(
+            "group /^(?:" + "|".join(map(re.escape, names)).replace("/", r"\x2f") + ")$/" for names in points["groups"]) + "\n"
+    return source, detail, reports
+
+
 def synthesis_fsm_encoding(project, netlist):
     """The synthesis row's FSM encoding report for a later netlist of the same step tree."""
     from lec_run import FSM_ENCFILE_NAME
@@ -811,6 +892,7 @@ def synthesis_fsm_encoding(project, netlist):
 def eqy(project, directory, tool, commands, *, state, config, route=None):
     from librelane_eqy import eqy_script, failed_partition_merges
     from flow_config import design_parameters
+    from lec_run import fsm_encfile_beside_netlist
     from sdf_gate_sim import netlist_used_cells, verilog_model_closure
     from flow_chip_inputs import _paths
     from _pad_ring import lef_database
@@ -964,7 +1046,7 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
     both_edges = edges == {"rise", "fall"} and bool(scan_mode and "tap_tck" in scan_mode["chain"])
     clock_lowered = bool(clock_gates or both_edges)
     lower_clocks = "formalff -declockgate\nopt_clean\nclk2fflogic\n"
-    declocked, clock_note = False, ""
+    declocked, by_register, clock_note = False, False, ""
     if not clock_lowered:
         model, clock_note, probe_reports = eqy_clock_structure(directory, source, commands)
         if model == "unresolved":
@@ -975,6 +1057,14 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
                 "clock_gates": clock_gates, "logical_netlist": str(state.get("nl")), "detail": clock_note}]
             return result
         clock_lowered, declocked = model == "clk2fflogic", model == "declockgate"
+        if clock_lowered:
+            encoding = synthesis_fsm_encoding(project, Path(netlist)) or fsm_encfile_beside_netlist(str(netlist))
+            registers, register_note, register_reports = eqy_register_source(directory, source, top, encoding, commands)
+            probe_reports = [*probe_reports, *register_reports]
+            if registers:
+                source, clock_lowered, by_register = registers, False, True
+                clock_note = ("Several independent clock inputs and no latch: every flip-flop is one state bit that "
+                              "loads in the steps of its own clock. " + register_note)
         wrapper_detail = (wrapper_detail + " " + clock_note).strip()
     if declocked:
         source = source.replace("async2sync\n", "formalff -declockgate\nopt_clean\nasync2sync\n")
@@ -1096,7 +1186,8 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         result["exit_code"] = completed.returncode
     result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
                                "exit_code": completed.returncode, "status": status,
-        "clock_model": "clk2fflogic" if clock_lowered else "declockgate" if declocked else "async2sync",
+        "clock_model": ("clk2fflogic" if clock_lowered else "declockgate" if declocked
+                        else "independent_clocks" if by_register else "async2sync"),
         "clock_gates": clock_gates, "logical_netlist": str(state.get("nl"))}]
     if wrapper_count is not None:
         result["native_steps"].append({"name": "Yosys.Wrapper", "ran": True,

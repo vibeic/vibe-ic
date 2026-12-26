@@ -78,8 +78,10 @@ def test_markerless_report_retains_completed_processes_without_feedback_leak(
     summary = json.loads((run / "pass_at_1.json").read_text())
     row = summary["results"][0]
     assert {key: row[key] for key in ("design", "verdict", "reason", "tool")} == {
-        "design": "case", "verdict": "FAIL", "reason": "no_pass_marker",
+        "design": "case", "verdict": "FAIL",
+        "reason": "no_pass_marker" if returncode == 0 else "runtime_inconclusive",
         "tool": "iverilog-g2012"}
+    assert row.get("measurement_status") == ("NOT_MEASURED" if returncode else None)
     assert (summary["total"], summary["passed"], summary["pass_at_1_pct"]) == (1, 0, 0.0)
     assert len(state["calls"]) == 2
     compile_cp, _compile_kwargs = state["calls"][0]
@@ -99,7 +101,7 @@ def test_markerless_report_retains_completed_processes_without_feedback_leak(
     assert set(feedback) == {
         "id", "prior_sample", "prompt", "verdict", "reason", "retry_budget",
         "blind_contract"}
-    assert (feedback["verdict"], feedback["reason"]) == ("FAIL", "no_pass_marker")
+    assert (feedback["verdict"], feedback["reason"]) == ("FAIL", row["reason"])
     author_output = feedback_text + capsys.readouterr().out
     assert "private runtime payload" not in author_output
     assert "private stderr payload" not in author_output
@@ -109,15 +111,16 @@ def test_markerless_report_retains_completed_processes_without_feedback_leak(
 
 @pytest.mark.parametrize("stdout,compile_rc,runtime_rc,timeout,verdict,reason", [
     ("OFFICIAL PASS", 0, 0, False, "PASS", None),
-    ("OFFICIAL PASS", 0, 17, False, "PASS", None),
+    ("OFFICIAL PASS", 0, 17, False, "FAIL", "runtime_inconclusive"),
+    ("OFFICIAL PASS\nFATAL: neutral failure", 0, 0, False, "FAIL", "runtime_inconclusive"),
     ("OFFICIAL PASS\nOFFICIAL FAIL\n2 / 3 failures", 0, 0, False,
      "FAIL", "functional_mismatch (2 / 3 failures)"),
     ("OFFICIAL FAIL", 0, 0, False, "FAIL", "no_pass_marker (some Test failed)"),
     ("", 1, 0, False, "FAIL", "compile_error"),
     ("", 0, 0, True, "FAIL", "sim_timeout"),
-], ids=["pass", "pass_nonzero_rc", "functional_mismatch", "markerless_failure",
+], ids=["pass", "pass_nonzero_rc", "fatal_after_pass", "functional_mismatch", "markerless_failure",
         "compile_error", "sim_timeout"])
-def test_existing_shape_b_verdicts_stay_unchanged(
+def test_shape_b_verdicts_require_clean_completion(
         case, stdout, compile_rc, runtime_rc, timeout, verdict, reason):
     dataset, run, layout, args, state = case
     state.update(stdout=stdout, compile_rc=compile_rc,
@@ -128,7 +131,9 @@ def test_existing_shape_b_verdicts_stay_unchanged(
     assert row["verdict"] == verdict
     assert row.get("reason") == reason
     assert len(state["calls"]) == (1 if compile_rc or timeout else 2)
-    if reason and reason.startswith("no_pass_marker"):
+    if reason == "runtime_inconclusive":
+        assert row.get("measurement_status") == "NOT_MEASURED"
+    if reason and (reason.startswith("no_pass_marker") or reason == "runtime_inconclusive"):
         assert row.get("diagnostics", {}).get("runtime", {}).get("stdout") == stdout
     else:
         assert "diagnostics" not in row

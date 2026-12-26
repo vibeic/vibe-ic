@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 import fnmatch
 import importlib
+from itertools import zip_longest
 import json
 import math
 import operator
@@ -460,6 +461,68 @@ def power_netlist_sha256(project: Path, state) -> str | None:
         return None
 
 
+def _local_native_design_view(project: Path, value) -> Path | None:
+    """Resolve a generated view in this project, not the worker's CWD."""
+    if not isinstance(value, (str, os.PathLike)) or not value:
+        return None
+    try:
+        resolved = (project / value).resolve()
+        return resolved if resolved.is_relative_to(project.resolve()) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def project_state(project: Path, directory: Path):
+    data = read_json(directory / "state_out.json")
+    if not isinstance(data, dict):
+        return data
+    # Falling back to an ambiguous absolute path can read the original
+    # project's netlist even when the copy has changed.
+    old = None
+    for path in directory.glob("*/config.json"):
+        config = read_json(path)
+        if not isinstance(config, dict):
+            raise ValueError(f"Expected an object in {path}")
+        if "DESIGN_DIR" not in config:
+            continue
+        value = config["DESIGN_DIR"]
+        root = Path(os.path.normpath(value)) if isinstance(value, str) and "\x00" not in value else None
+        if root is None or not root.is_absolute() or not root.name:
+            raise ValueError(f"Invalid DESIGN_DIR in {path}")
+        if old is not None and old != root:
+            raise ValueError(f"Conflicting DESIGN_DIR values in {directory}")
+        old = root
+    if old is not None and old != project:
+        def local(value):
+            if isinstance(value, dict):
+                return {k: local(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [local(v) for v in value]
+            if isinstance(value, str):
+                # is_relative_to alone accepts e.g. design/../pdk.
+                view = Path(os.path.normpath(value))
+                if view.is_relative_to(old):
+                    return str(project / view.relative_to(old))
+            return value
+
+        data = {key: value if key == "metrics" else local(value) for key, value in data.items()}
+    # Native synthesis/physical checkpoint views are project-produced.
+    # Lack of a root or an already-current root cannot authorize stale
+    # external generated views. A copied symlink back into the old project
+    # likewise cannot establish the new project's State. PDK/library views
+    # and metrics may legitimately remain external and are untouched.
+    for key in ("nl", "pnl", "odb"):
+        if data.get(key) is None:
+            continue
+        view = _local_native_design_view(project, data[key])
+        if view is None:
+            raise ValueError(f"Native {key} view is outside the current design in {directory}")
+        # LibreLane State.load validates/retains relative paths against its
+        # worker CWD. Publish the actual local absolute path we just checked.
+        data[key] = str(view)
+    return data
+
+
 def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict) -> bool:
     """A repair row can write fallback State; match the native plan and STA input."""
     if not netlist_digest:
@@ -467,12 +530,13 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
     producer = project / "steps" / "post_route_timing_repair"
     try:
         result = read_json(producer / "result.json")
-        state = read_json(producer / "state_out.json")
+        state = project_state(project, producer)
     except (OSError, ValueError):
         return False
     if not isinstance(result, dict) or not isinstance(state, dict):
         return False
     if (type(result.get("tool_exit_code")) is not int or result["tool_exit_code"] != 0
+            or not _local_native_design_view(project, state.get("nl"))
             or result.get("power_netlist_sha256") != netlist_digest
             or power_netlist_sha256(project, state) != netlist_digest):
         return False
@@ -599,6 +663,126 @@ def command_tool(project: Path, directory: Path, tool: dict) -> ToolResult:
     return result
 
 
+def repair_view_paths(value):
+    if isinstance(value, dict):
+        return {corner: str(path) if path else None for corner, path in value.items()}
+    return str(value) if value else None
+
+
+def repair_view_stamp(path, stream=None):
+    # A retained round may be reused only while its transient native files
+    # still have the identity and modification times observed on production.
+    stat = os.fstat(stream.fileno()) if stream is not None else path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def repair_round_equal(first, second):
+    """Actual native-file equality; counters only narrow possible matches."""
+    if first[0] != second[0] or len(first[1]) != len(second[1]):
+        return False
+    try:
+        for (label, a, stamp_a), (other_label, b, stamp_b) in zip(first[1], second[1]):
+            if label != other_label or repair_view_stamp(a) != stamp_a or repair_view_stamp(b) != stamp_b:
+                return False
+            with a.open("rb") as left, b.open("rb") as right:
+                if repair_view_stamp(a, left) != stamp_a or repair_view_stamp(b, right) != stamp_b:
+                    return False
+                if label.startswith("SPEF:"):
+                    # Only the OpenRCX timestamp is nonphysical.
+                    a_lines = (line for line in left if not line.startswith(b"*DATE "))
+                    b_lines = (line for line in right if not line.startswith(b"*DATE "))
+                else:
+                    a_lines = iter(lambda: left.read(1024 * 1024), b"")
+                    b_lines = iter(lambda: right.read(1024 * 1024), b"")
+                if any(a_chunk != b_chunk for a_chunk, b_chunk in zip_longest(a_lines, b_lines)):
+                    return False
+                if repair_view_stamp(a, left) != stamp_a or repair_view_stamp(b, right) != stamp_b:
+                    return False
+            if repair_view_stamp(a) != stamp_a or repair_view_stamp(b) != stamp_b:
+                return False
+        if any(repair_view_stamp(path) != stamp
+               for _, path, stamp in (*first[1], *second[1])):
+            return False
+    except OSError:
+        return False
+    return True
+
+
+def repair_round_key(calls, state, emitted_views, expected_corners):
+    """Compare complete rounds and the native views handed to the next repair."""
+    from librelane.state import DesignFormat
+
+    reports = []
+    files = []
+    try:
+        if not calls or any(call.get("status") != "PASS" for call in calls):
+            return None
+        for call in calls:
+            # RCX emits SPEFs per configured corner, and fill emits layout
+            # views; neither needs aggregate counters to prove its output.
+            if call["name"] in ("Vibeic.FillInsertionAfterRuleRepair", "Vibeic.RCXAfterRuleRepair"):
+                continue
+            directory = Path(call["reports"])
+            metrics = read_json(directory / "or_metrics_out.json")
+            if not isinstance(metrics, dict) or not metrics:
+                return None
+            # FastRoute wall times change even on identical routes.
+            values = {k: v for k, v in metrics.items()
+                      if not (k.startswith("global_route__fastroute__") and k.endswith("_s"))}
+            reports.append(json.dumps(values, sort_keys=True))
+        repair = calls[0]
+        log = Path(repair["reports"]) / (repair["name"].lower().replace(".", "-") + ".log")
+        with log.open("rb") as report:
+            rows = [line for line in report if b"|" in line]
+        if not any(re.match(rb"^\s*(?:final|\d+)\s*\|\s*[-+]?(?:\d|\.\d)", row, re.I)
+                   for row in rows):
+            return None
+        reports.append(tuple(rows))
+
+        # Equal counters do not establish equal geometry or connectivity. Use
+        # the actual end-of-round views, not filenames (which change each round).
+        formats = (DesignFormat.ODB, DesignFormat.DEF, DesignFormat.NETLIST,
+                   DesignFormat.POWERED_NETLIST, DesignFormat.SDC, DesignFormat.SPEF)
+        if any(not state.get(fmt) or repair_view_paths(state.get(fmt)) != repair_view_paths(emitted_views.get(fmt)) for fmt in formats):
+            return None
+        views = {fmt.id: state.get(fmt) for fmt in formats[:-1]}
+        spefs = state.get(DesignFormat.SPEF)
+        if not isinstance(spefs, dict) or not expected_corners or set(spefs) != set(expected_corners):
+            return None
+        views.update({f"SPEF:{corner}": path for corner, path in spefs.items()})
+        for label, value in sorted(views.items()):
+            if not value:
+                return None
+            path = Path(value)
+            if not path.is_file():
+                return None
+            stamp = repair_view_stamp(path)
+            if not stamp[2]:
+                return None
+            if label.startswith("SPEF:"):
+                header = design = net = end = False
+                with path.open("rb") as stream:
+                    if repair_view_stamp(path, stream) != stamp:
+                        return None
+                    for line in stream:
+                        header |= line.startswith(b"*SPEF ")
+                        design |= line.startswith(b"*DESIGN ")
+                        net |= line.startswith(b"*D_NET ")
+                        end |= line.rstrip() == b"*END"
+                        if header and design and net and end:
+                            break
+                    if repair_view_stamp(path, stream) != stamp:
+                        return None
+                if not (header and design and net and end):
+                    return None
+            if repair_view_stamp(path) != stamp:
+                return None
+            files.append((label, path, stamp))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (tuple(reports), tuple(files))
+
+
 class NativeChain:
     def __init__(self, project: Path, route: dict, pdk: str | None = None):
         self.project, self.route = project, route
@@ -713,7 +897,7 @@ class NativeChain:
         from librelane.state import State
         path = directory / "state_out.json"
         if path.is_file():
-            restored = State.load(read_json(path))
+            restored = State.load(project_state(self.project, directory))
             self.state = restored
             geometry = {key: [float(value) for value in bounds.split()] if isinstance(bounds, str) else bounds
                 for metric, key in (("design__die__bbox", "DIE_AREA"), ("design__core__bbox", "CORE_AREA"))
@@ -741,6 +925,10 @@ class NativeChain:
         repeat = tool.get("repeat_while_changed", {})
         restart = repeat.get("restart_after", {})
         edited = False
+        round_views = {}
+        round_corners = None
+        accepted_input = None
+        input_evidence = None
 
         def planned():
             limit = repeat.get("rounds")
@@ -752,6 +940,8 @@ class NativeChain:
                 reclose = (name == restart.get("step") and edited
                            and result.native_steps[-1].get("status") == "PASS")
                 if repeat and (name == repeat["steps"][-1] or reclose):
+                    seen = {}
+                    pending = None
                     while limit is None or round_number <= limit:
                         if result.exit_code or (not reclose and result.metrics.get(repeat["metric"]) != 1):
                             break
@@ -760,6 +950,22 @@ class NativeChain:
                                 and not (call.get("native_config_disabled") or call.get("native_no_change"))
                                 for call in result.native_steps):
                             break
+                        if limit is None and not reclose:
+                            block = result.native_steps[-len(repeat["steps"]):]
+                            # A round's output becomes recurrence evidence only after
+                            # the following native repair actually accepts it as input.
+                            if pending is not None and accepted_input == pending:
+                                seen.setdefault(pending[0], []).append((round_number - 2, pending))
+                            key = repair_round_key(block, self.state, round_views, round_corners)
+                            earlier = next((number for number, prior in seen.get(key[0], [])
+                                            if repair_round_equal(prior, key)), None) if key is not None else None
+                            if earlier is not None:
+                                detail = (f" Repair round {round_number - 1} repeated round {earlier}"
+                                          " with edits still reported. Closure not measured.")
+                                block[0].update(status="NOT_MEASURED", detail=detail)
+                                result.detail += detail
+                                break
+                            pending = key
                         for again in repeat["steps"]:
                             yield again, round_number
                         reclose = False
@@ -768,6 +974,12 @@ class NativeChain:
         for name, round_number in planned():
             if repeat and repeat.get("rounds") is None and name == repeat["steps"][0]:
                 result.metrics.pop(repeat["metric"], None)
+                previous = result.native_steps[-len(repeat["steps"]):]
+                input_evidence = ((previous, self.state, round_views.copy(), round_corners)
+                                  if [call["name"] for call in previous] == repeat["steps"] else None)
+                accepted_input = None
+                round_views.clear()
+                round_corners = None
             unchanged = tool.get("skip_when_unchanged", [])
             if any(name in group["steps"] and result.metrics.get(group["metric"]) == 0
                    for group in ([unchanged] if isinstance(unchanged, dict) else unchanged)):
@@ -786,6 +998,7 @@ class NativeChain:
                                             "native_config_disabled": True})
                 continue
             emitted = {}
+            emitted_views = {}
             entered_run = False
 
             class ObservedStep(step_class):
@@ -800,6 +1013,7 @@ class NativeChain:
                     entered_run = True
                     views, metrics = super().run(*args, **kwargs)
                     emitted.update(metrics)
+                    emitted_views.update(views)
                     return views, metrics
 
             destination = directory / (name.lower().replace(".", "_")
@@ -875,6 +1089,35 @@ class NativeChain:
                     "tool_seconds": elapsed, "detail": detail, "reports": str(destination)}
             result.native_steps.append(call)
             result.detail += detail
+            if repeat and repeat.get("rounds") is None and name in repeat["steps"] and status == "PASS":
+                # Step.start writes the native input/output State snapshots and
+                # validates the returned State. Admit only fresh views actually
+                # emitted by the native owner and present in that snapshot.
+                try:
+                    native_out = read_json(destination / "state_out.json")
+                    if not isinstance(native_out, dict):
+                        raise ValueError("invalid native state_out")
+                    for fmt, value in emitted_views.items():
+                        paths = value.values() if isinstance(value, dict) else [value]
+                        if (native_out.get(fmt.id) == repair_view_paths(value) and all(
+                                path and Path(path).resolve().is_relative_to(destination.resolve())
+                                for path in paths)):
+                            round_views[fmt] = value
+                        else:
+                            round_views.pop(fmt, None)
+                    if (name == repeat["steps"][0] and input_evidence is not None
+                            and type(emitted.get("vibeic__postroute__spef_coverage")) is int
+                            and emitted["vibeic__postroute__spef_coverage"] == 1):
+                        _, previous_state, previous_views, _ = input_evidence
+                        native_in = read_json(destination / "state_in.json")
+                        if previous_views and all(native_in.get(fmt.id) == repair_view_paths(previous_state.get(fmt))
+                                                  for fmt in previous_views):
+                            accepted_input = repair_round_key(*input_evidence)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    round_views.clear()
+                    accepted_input = None
+                if name == repeat["steps"][-1]:
+                    round_corners = config.get("RCX_RULESETS")
             if repeat and name == repeat["steps"][0]:
                 metric = repeat["metric"]
                 call["metrics"] = {metric: emitted[metric]} if metric in emitted else {}

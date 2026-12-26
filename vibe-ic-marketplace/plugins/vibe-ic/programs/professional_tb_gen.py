@@ -428,8 +428,13 @@ def classify_dut(project: Path, ic_class: str, *, rtl: Optional[List[Path]] = No
             and len(serial_outs) >= 1 and op):
         function, reference_refusal = _aog.declared_function(project)
         if function:
-            reference_refusal = _aog.serial_function_role_refusal(
-                function, parallel_ins[0]['name'], serial_ins[0]['name'], serial_outs[0]['name'])
+            # This modular-product fallback has the same supported integer
+            # representations as the arithmetic owner. Explicit unsupported
+            # or conflicting formats cannot re-enter via alternate routing.
+            _, reference_refusal = _aog._declared_encoding(project)
+            if not reference_refusal:
+                reference_refusal = _aog.serial_function_role_refusal(
+                    function, parallel_ins[0]['name'], serial_ins[0]['name'], serial_outs[0]['name'])
             if not reference_refusal:
                 return ({"kind": "serial_stream", "top": top, "cr": cr,
                          "operator": op, "width": width, "ports": ports,

@@ -650,7 +650,21 @@ class GlitchNoise(Step):
                     seconds=glitch.SIMULATION_SECONDS, workers=decks,
                     batch_candidates=deck_cache is None, holding_chords=chords, **options)
 
-            if shards is None:
+            project = self.config.get("DESIGN_DIR")
+            if (selected and project and shards is None and not shadow_rcx and not judgement_shadow
+                    and deck_cache is None and not (Path(project) / glitch_deck_cache.REQUEST_REL).exists()
+                    and not (Path(project) / glitch_deck_cache.LEDGER_REL).exists()):
+                from glitch_shards import GlitchShards
+                corners = sorted({corner_of[id(case)] for case, _ in selected})
+                with GlitchShards.whole_with_views(project, root, analysed, corners, settings) as (checkpoint, views):
+                    if checkpoint is not None:
+                        result = checkpoint.merge(
+                            name, analysed, selected, settings, decks, on_settled=on_settled, checkpoint=True,
+                            simulate_missing=lambda cases, **kw: simulate(cases, prepared_views=views, **kw),
+                            checkpoint_fallback=lambda: simulate(selected, on_settled=on_settled))
+                    else:
+                        result = simulate(selected, on_settled=on_settled)
+            elif shards is None:
                 result = simulate(selected, on_settled=on_settled)
             else:
                 result = shards.merge(

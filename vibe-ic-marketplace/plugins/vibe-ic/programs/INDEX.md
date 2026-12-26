@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 769
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 769)
+- **Total programs (excluding helpers / shims):** 770
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 770)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 768 |
+| `any` | 769 |
 
 ## Alphabetical listing
 
@@ -242,6 +242,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `encoder_decoder_synth` | any | — | Emit input-specified priority encoder structures, or return None. |
 | `encoder_synth` | any | — | Emit input-specified priority encoder and decoder structures, or return None. |
 | `environment_contracts` | any | — | Declared environment contracts of a design's top ports (design input). |
+| `eqy_register_points` | any | — | Compare two netlists register by register when they have several independent clocks. |
 | `espi_protocol_synth` | any | — | Enhanced Serial Peripheral Interface (eSPI) protocol synth helper. |
 | `ethercat_protocol_synth` | any | v0.1.84 | EtherCAT-class protocol synth helper. |
 | `ethernet_800g_protocol_synth` | any | v0.1.89 | IEEE 802.3df 800 Gigabit Ethernet (800GBASE) protocol synth helper. |
@@ -821,7 +822,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (768 programs)
+### `any` (769 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1039,6 +1040,7 @@ _(no programs in this group)_
 - `encoder_decoder_synth` — Emit input-specified priority encoder structures, or return None.
 - `encoder_synth` — Emit input-specified priority encoder and decoder structures, or return None.
 - `environment_contracts` — Declared environment contracts of a design's top ports (design input).
+- `eqy_register_points` — Compare two netlists register by register when they have several independent clocks.
 - `espi_protocol_synth` — Enhanced Serial Peripheral Interface (eSPI) protocol synth helper.
 - `ethercat_protocol_synth` — EtherCAT-class protocol synth helper.  _[v0.1.84]_
 - `ethernet_800g_protocol_synth` — IEEE 802.3df 800 Gigabit Ethernet (800GBASE) protocol synth helper.  _[v0.1.89]_

@@ -79,7 +79,8 @@ def test_native_x_after_reset(tmp_path, defect):
 
 
 @pytest.mark.parametrize("observable", [False, True])
-def test_native_unreset_datapath_flop_fails_only_when_observable(tmp_path, observable):
+@pytest.mark.parametrize("guarded", [False, True])
+def test_native_unreset_datapath_flop_fails_only_when_observable(tmp_path, observable, guarded):
     """A minimal-reset design: `data` has no reset and is loaded before `valid` lets it out."""
     _native()
     from flow_native_adapters import Commands
@@ -96,13 +97,21 @@ def test_native_unreset_datapath_flop_fails_only_when_observable(tmp_path, obser
   assign q = {gate} & data;
 endmodule
 """)
+    if guarded:
+        if not shutil.which("bitwuzla"):
+            pytest.skip("Bitwuzla required")
+        formal = tmp_path / "phase2/stage1/formal"
+        formal.mkdir(parents=True)
+        (formal / "x_after_reset_lemmas.json").write_text(json.dumps([
+            {"unless": {"valid": 0}, "flops": ["data"]},
+            {"when": {"valid": 1}, "then": {"load": 1}},
+        ]))
     work = tmp_path / "native"
     work.mkdir()
     result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
     row = result["row"]
     assert row["checked_signals"] == 1, result
-    # `data` is X after reset, so the flop-strengthened property never decides here.
-    assert row["flop_lemma_proof"]["status"] != "PASS", result
+    assert (row["flop_lemma_proof"]["status"] == "PASS") is (guarded and not observable), result
     assert row["status"] == ("FAIL" if observable else "PASS"), result
     assert row["unknown_after_reset"] == (["q"] if observable else []), result
 
@@ -581,3 +590,272 @@ endmodule
     assert result["row"]["status"] == "NOT_MEASURED", result
     assert declaration in result["detail"] and diagnostic in result["detail"]
     assert not (work / "x_after_reset/x_after_reset.sby").exists()
+
+
+def test_guarded_flop_masks_leave_outputs_unconditional():
+    from formal_x_after_reset import wrapper
+    args = ("dut", [("rst_n", 1)], [("out", 1), ("valid", 1), ("data", 8)], {"rst_n": 0}, 1)
+    rules = [{"unless": {"valid": 0}, "flops": ["data"]}]
+    text, _ = wrapper(*args, lemmas=rules, outputs={"out"})
+    assert "known_0: assert (vibeic_xr_x_0 == 0);" in text
+    assert "known_2: assert (vibeic_xr_x_2 == 0 || ((vibeic_xr_x_1 == 0 && vibeic_xr_d_1 == 0)));" in text
+    assert "assume" not in text
+    rules[0]["flops"] = ["out"]
+    with pytest.raises(ValueError):
+        wrapper(*args, lemmas=rules, outputs={"out"})
+
+
+def test_conditional_flop_invariant_needs_known_values():
+    from formal_x_after_reset import wrapper
+
+    args = ("dut", [("rst_n", 1)], [("out", 1), ("a", 1), ("b", 2), ("c", 1), ("d", 2)], {"rst_n": 0}, 1)
+    rules = [{"unless": {"a": 0, "b": 2}, "flops": ["c"]},
+             {"when": {"a": 1, "b": 2}, "then": {"c": 0, "d": 3}}]
+    text, _ = wrapper(*args, lemmas=rules, outputs={"out"})
+    assert "known_0: assert (vibeic_xr_x_0 == 0);" in text
+    assert ("known_3: assert (vibeic_xr_x_3 == 0 || "
+            "((vibeic_xr_x_1 == 0 && vibeic_xr_d_1 == 0) && "
+            "(vibeic_xr_x_2 == 0 && vibeic_xr_d_2 == 2)));" in text)
+    assert ("assert (((vibeic_xr_x_1 == 0 && vibeic_xr_d_1 != 1) || "
+            "(vibeic_xr_x_2 == 0 && vibeic_xr_d_2 != 2)) || "
+            "((vibeic_xr_x_3 == 0 && vibeic_xr_d_3 == 0) && "
+            "(vibeic_xr_x_4 == 0 && vibeic_xr_d_4 == 3)));" in text)
+    assert "assume" not in text
+
+
+@pytest.mark.parametrize("case", ["unknown_guard", "unknown_consequent", "unknown_antecedent"])
+def test_native_conditional_flop_invariant_rejects_unknown_values(tmp_path, case):
+    """Output is independently safe, but X-valued internal hints cannot be proved."""
+    _native()
+    if not shutil.which("bitwuzla"):
+        pytest.skip("Bitwuzla required")
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text("""module dut(input clk, rst_n, d, v, output q);
+  reg load, ready, data, valid;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin load <= 0; ready <= 0; end
+    else begin load <= 1; ready <= load; end
+  always @(posedge clk) if (load) begin data <= d; valid <= v; end
+  assign q = ready & (data ^ valid);
+endmodule
+""")
+    hints = [{"unless": {"ready": 0}, "flops": ["valid"]}]
+    if case == "unknown_guard":
+        hints += [{"unless": {"valid": 0}, "flops": ["data"]}]
+    else:
+        hints += [{"unless": {"ready": 0}, "flops": ["data"]}]
+        if case == "unknown_consequent":
+            hints += [{"when": {"ready": 0}, "then": {"data": 0}}]
+        else:
+            hints += [{"when": {"valid": 1}, "then": {"ready": 1}}]
+    formal = tmp_path / "phase2/stage1/formal"
+    formal.mkdir(parents=True)
+    (formal / "x_after_reset_lemmas.json").write_text(json.dumps(hints))
+    work = tmp_path / "native"
+    work.mkdir()
+    row = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
+    assert row["flop_lemma_proof"]["status"] == "FAIL", row
+    assert row["status"] == row["native_status"] == "PASS", row
+    assert row["unknown_after_reset"] == [] and row["checked_signals"] == 1, row
+
+
+@pytest.mark.parametrize("stale, fallback, rc, expected", [
+    ("flop_lemmas/proof", None, 127, "NOT_MEASURED"),
+    ("proof", None, 127, "NOT_MEASURED"),
+    ("flop_lemmas/proof", "FAIL", 2, "FAIL"),
+    ("flop_lemmas/proof", "PASS", 0, "PASS"),
+])
+def test_sby_reentry_does_not_reuse_pass(tmp_path, stale, fallback, rc, expected):
+    from types import SimpleNamespace
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    work = tmp_path / "work"
+    old = work / "x_after_reset" / stale
+    old.mkdir(parents=True)
+    (old / "status").write_text("PASS 0 0")
+    attempts = []
+
+    def run(args, cwd):
+        if args[0] == "sby":
+            attempts.append(args[3].relative_to(work / "x_after_reset").as_posix())
+            if attempts[-1] == "proof" and fallback:
+                args[3].mkdir(exist_ok=True)
+                (args[3] / "status").write_text(fallback)
+                return SimpleNamespace(returncode=rc)
+            return SimpleNamespace(returncode=127)
+        assert args[0] == "yosys"
+        inputs = ("clk", "rst_n", "d")
+        for name, outputs in (("before_expose", ("q", "o")), ("xprop", ("q_x", "o_x", "q_d", "o_d"))):
+            ports = {pin: {"direction": "input" if pin in inputs else "output", "bits": [i]}
+                     for i, pin in enumerate(inputs + outputs, 2)}
+            (cwd / f"design_{name}.json").write_text(json.dumps({"modules": {"dut": {"ports": ports}}}))
+        (cwd / "design_xprop.il").touch()
+        return SimpleNamespace(returncode=0)
+
+    row = prove(tmp_path, work, SimpleNamespace(run=run), lambda: ([rtl], "dut", {}))["row"]
+    assert row["flop_lemma_proof"]["status"] == "NOT_MEASURED"
+    assert row["status"] == expected
+    assert row["exit_code"] == rc
+    assert attempts == ["flop_lemmas/proof", "proof"]
+
+
+@pytest.mark.parametrize("rc, fresh, expected", [
+    (0, None, "NOT_MEASURED"),
+    (127, "PASS", "NOT_MEASURED"),
+    (2, "FAIL", "FAIL"),
+    (0, "PASS", "PASS"),
+])
+def test_sby_reentry_cover_status(tmp_path, rc, fresh, expected):
+    from types import SimpleNamespace
+    from formal_x_after_reset import _run_sby
+
+    cover = tmp_path / "cover"
+    cover.mkdir()
+    status = cover / "status"
+    status.write_text("PASS 0 0")
+
+    def run(args, cwd):
+        assert not status.exists()
+        if fresh:
+            status.write_text(f"{fresh} 0 0")
+        return SimpleNamespace(returncode=rc)
+
+    _, verdict = _run_sby(SimpleNamespace(run=run), cover, tmp_path / "cover.sby")
+    assert verdict == expected
+BUS = """module gate(input clk, en, output gclk);
+  reg latched;
+  always @* if (!clk) latched = en;
+  assign gclk = clk & latched;
+endmodule
+module dut(input clk, rst_n, start, gnt, rvalid, input [3:0] d, output req, output [3:0] addr, output reg [3:0] q);
+  reg busy, granted;
+  reg [3:0] tag;
+  wire c;
+  CLOCK
+  always @(posedge c or negedge rst_n)
+    if (!rst_n) begin busy <= 0; granted <= 0; q <= 0; end
+    else begin
+      if (busy ? gnt : start) busy <= !busy;
+      granted <= busy & gnt;
+      if (rvalid) q <= CAPTURE;
+    end
+  always @(posedge c) if (LOAD) tag <= d;
+  assign req = busy;
+  assign addr = ADDRESS;
+endmodule
+"""
+BUS_DECLARATION = {
+    "memory": {"bus_request": "req", "bus_request_active": "high", "bus_address": "addr"},
+    "delayed_response_channels": [{"request": "req", "grant": "gnt", "response": "rvalid", "reset": "rst_n",
+                                   "source": "bus.md: one reply per accepted request"}]}
+BUS_HELPERS = {
+    "signals": {"asking": "busy", "owed": {"outstanding_replies": "rvalid"}},
+    "known_when": [{"signal": "tag", "when": "asking || owed != 0"}],
+    "invariants": [{"holds": "owed <= 7"}]}
+
+
+def _bus(tmp_path, *, gated=False, late_tag=False, helpers=None):
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text(BUS.replace("CLOCK", "gate g(clk, 1'b1, c);" if gated else "assign c = clk;")
+                   .replace("LOAD", "granted" if late_tag else "start && !busy")
+                   .replace("ADDRESS", "4'd0" if late_tag else "tag")
+                   .replace("CAPTURE", "granted ? d : tag" if late_tag else "tag"))
+    (tmp_path / "plugin_output").mkdir()
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(BUS_DECLARATION))
+    if helpers is not None:
+        (tmp_path / "phase2/stage1/formal").mkdir(parents=True)
+        (tmp_path / "phase2/stage1/formal/x_after_reset_helpers.json").write_text(json.dumps(helpers))
+    return rtl
+
+
+def _prove(tmp_path, rtl):
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    work = tmp_path / "native"
+    work.mkdir()
+    return prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+
+
+def test_native_reply_owed_across_a_reset_is_not_assumed_away(tmp_path):
+    """`tag` is loaded one cycle after the grant, with a bypass for the earliest reply.
+    A reset in that cycle keeps it X while the bus still owes the reply, and the
+    reply then shows it at q. Without a reset in flight, no legal reply shows X."""
+    _native()
+    result = _prove(tmp_path, _bus(tmp_path, late_tag=True))
+    assert result["row"]["status"] == "FAIL", result
+    assert result["row"]["unknown_after_reset"] == ["q"], result
+
+
+@pytest.mark.parametrize("gated", [False, True])
+def test_native_declared_replies_are_disclosed_and_covered(tmp_path, gated):
+    _native()
+    result = _prove(tmp_path, _bus(tmp_path, gated=gated, helpers=BUS_HELPERS))
+    row = result["row"]
+    assert row["status"] == "PASS", result
+    assert row["flop_lemma_proof"]["status"] == "PASS" and row["flop_lemma_proof"]["helper_assertions"] > 0, row
+    assert row["checked_signals"] == 3, row
+    assert row["delayed_response_cover"]["status"] == "PASS", row
+    assert any(item.startswith("delayed_response_channels: rvalid") and "bus.md" in item
+               for item in row["assumptions"]), row
+    assert "asserted, none assumed" in result["detail"]
+
+
+def test_native_wrong_helper_is_refuted_and_never_believed(tmp_path):
+    _native()
+    wrong = {**BUS_HELPERS, "invariants": [{"holds": "!asking"}]}
+    row = _prove(tmp_path, _bus(tmp_path, late_tag=True, helpers=wrong))["row"]
+    assert row["flop_lemma_proof"]["status"] != "PASS", row
+    assert row["status"] == "FAIL" and row["unknown_after_reset"] == ["q"], row
+
+
+@pytest.mark.parametrize("text", [
+    "1); assume (0", "asking) || (1", "$anyconst", "other", "known(owed)", "known(1)", "`define", "", "asking; 1"])
+def test_helper_expression_stays_one_assertion_condition(text):
+    from formal_x_after_reset import helper_expression
+
+    names = {"asking": ("d", "x"), "owed": ("vibeic_pending_0", None)}
+    with pytest.raises(ValueError):
+        helper_expression(text, names)
+    assert helper_expression("!known(asking) || owed[0] == 1'b1", names) == "! (x == 0) || vibeic_pending_0 [ 0 ] == 1'b1"
+
+
+def test_reply_after_drained_reset_is_not_cross_reset(tmp_path):
+    """A reply in reset drains the first grant. The next reply is fresh."""
+    import subprocess
+    from formal_x_after_reset import wrapper
+
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("requires Icarus Verilog")
+    text, _ = wrapper("dut", [("rst", 1), ("clk", 1), ("gnt", 1), ("reply", 1)],
+                      [("req", 1)], {"rst": 1}, 1, ("clk", "posedge"),
+                      channels=[("req", "gnt", "reply", "rst")])
+    monitor = text[text.index("  reg [2:0] vibeic_pending_0"):].split("    response_has_grant_0:")[0]
+    condition = text.split("reply_owed_across_reset_0: cover (")[1].split(");")[0]
+    bench = """
+module tb;
+  reg clk=0, vibeic_xr_reset_0=0, gnt=0, reply=0;
+  wire vibeic_xr_released=1, vibeic_xr_x_0=0, vibeic_xr_d_0=1;
+""" + monitor + """
+  end
+  wire hit = """ + condition + """;
+  task tick(input [2:0] signals);
+    begin {vibeic_xr_reset_0,gnt,reply}=signals; #1 clk=1; #1 clk=0; end
+  endtask
+  initial begin
+    tick(3'b010); tick(3'b101); tick(3'b010);
+    reply=1; gnt=0; #1;
+    if (hit !== 0) $fatal(1, "fresh response counted as owed");
+    tick(3'b001); tick(3'b010); tick(3'b100);
+    vibeic_xr_reset_0=0; reply=1; #1;
+    if (hit !== 1) $fatal(1, "surviving response missed");
+  end
+endmodule
+"""
+    (tmp_path / "tb.sv").write_text(bench)
+    subprocess.run(["iverilog", "-g2012", "tb.sv"], cwd=tmp_path, check=True)
+    subprocess.run(["vvp", "a.out"], cwd=tmp_path, check=True)

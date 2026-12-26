@@ -1940,7 +1940,8 @@ def tied_value(spef, libs, inst, port):
     net = spef["node_net"].get(f"{inst}{spef.get('divider', ':')}{port}") if inst else None
     driver = ((spef["nets"].get(net) or {}).get("driver") or {}) if net else {}
     _, cell = _cell(libs, driver.get("cell")) if driver.get("cell") else (None, None)
-    function = ((cell or {"pins": {}})["pins"].get(driver.get("pin")) or {}).get("function", "").strip()
+    pin = (cell or {"pins": {}})["pins"].get(driver.get("pin")) or {}
+    function = (pin.get("function") or "").strip()
     return int(function) if function in ("0", "1") else None
 
 
@@ -4756,12 +4757,14 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
         name = "screen" if size >= copies else f"screen_{first}"
         wave, deck_path = folder / f"{name}.txt", folder / f"{name}.sp"
         wave.unlink(missing_ok=True)
+        vectors = [f"v({c})" for _, _, c in columns]
+        # ngspice rejects oversized save commands and then retains the entire network.
+        # Successive saves accumulate. Only wrdata needs repeated columns.
+        unique = list(dict.fromkeys(vectors))
+        saves = "".join("save " + " ".join(unique[i:i + 128]) + "\n" for i in range(0, len(unique), 128))
         deck_path.write_text("\n".join(lines) + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=8\n"
-                             # Only the columns read back are kept: ngspice otherwise holds every node of the N-copy
-                             # network for the whole transient (gigabytes on a large net), with no effect on the values.
-                             "save " + " ".join(dict.fromkeys(f"v({c})" for _, _, c in columns)) + "\n"
-                             f"tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
-                             f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + "\n.endc\n.end\n")
+                             f"{saves}tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
+                             f"wrdata {wave} " + " ".join(vectors) + "\n.endc\n.end\n")
         if timing is not None:
             timing["deck_generation"] += time.monotonic() - began
         began = time.monotonic()
@@ -5693,6 +5696,8 @@ def prepare_candidate_models(place, cells, models, ports, spefs, libs, power, gr
     The inventory instantiates each cell type once, with the same model file,
     startup, and binning option. No operating-point or transient analysis runs.
     """
+    from _progress_run import Stalled
+
     used_cells = set()
     for spef in spefs:
         for net in spef["nets"].values():
@@ -5742,6 +5747,8 @@ def prepare_candidate_models(place, cells, models, ports, spefs, libs, power, gr
         temporary = reduced.with_suffix(".tmp")
         temporary.write_bytes(b"".join(kept))
         temporary.replace(reduced)
+    except (Stalled, InterruptedError):
+        raise  # Native findings and cancellation must never become optimization fallback.
     except OSError:
         # The ordinary view is still available if the optional optimization fails.
         return

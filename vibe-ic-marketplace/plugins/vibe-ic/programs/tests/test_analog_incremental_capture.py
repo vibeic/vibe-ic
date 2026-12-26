@@ -341,6 +341,7 @@ def _series(tmp_path, monkeypatch):
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps({"specs": [{"name": "enob", "min": 14}]}))
     views = {role: {"path": str(spec), "sha256": "fixture"} for role in ("spec", "netlist", "topology", "testbench")}
+    views["spec"]["sha256"] = capture.bound.sha(spec)
     points = []
     for n in range(64):
         angle = 2 * math.pi * 9 * n / 64
@@ -468,7 +469,8 @@ def test_series_generates_recorded_held_inputs_and_scores_only_native_points(tmp
         destination = Path(argv[argv.index("--out") + 1])
         settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
         launched.append(settings)
-        (destination / "result.json").write_text(json.dumps({"status": "PASS", "settings": settings}))
+        (destination / "result.json").write_text(json.dumps({"status": "PASS", "settings": settings,
+            "native_inputs": {"spec": capture._spec_source(tmp_path / "phase3/analog/converter/spec.json")[1]}}))
     monkeypatch.setattr(capture, "validate_point", lambda record: (True, "orchestration component fixture"))
     monkeypatch.setattr(capture, "score_main", lambda argv: scored.append(argv) or 2)
     assert capture.series_main(args, native_fixture) == 2
@@ -484,7 +486,8 @@ def test_series_prints_one_progress_line_per_finished_point(tmp_path, monkeypatc
     def native_fixture(argv):
         destination = Path(argv[argv.index("--out") + 1])
         settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
-        (destination / "result.json").write_text(json.dumps({"status": "PASS", "settings": settings}))
+        (destination / "result.json").write_text(json.dumps({"status": "PASS", "settings": settings,
+            "native_inputs": {"spec": capture._spec_source(tmp_path / "phase3/analog/converter/spec.json")[1]}}))
     monkeypatch.setattr(capture, "validate_point", lambda record: (True, "orchestration component fixture"))
     monkeypatch.setattr(capture, "score_main", lambda argv: 0)
     assert capture.series_main(args, native_fixture) == 0
@@ -1133,3 +1136,46 @@ def test_series_compares_declared_nominal_condition(tmp_path, monkeypatch, diffe
         assert condition["window_clocks"] == 512
         assert condition["clock_hz"] == pytest.approx(1e6)
         assert condition["equivalent_tone_hz"] == pytest.approx(1e6 / 512 * 9 / 64)
+
+
+def test_actual_point_producer_records_consumed_spec_bytes_and_refuses_legacy_or_changed_reuse(tmp_path):
+    project, settings_path, source_dir, fixture = _method_record(tmp_path)
+    paths = fixture["native_inputs"]
+    spec_path = Path(paths["spec"]["path"])
+    settings = {**fixture["settings"], "compress_capture": False}
+    def native(deck, target):
+        # This is a neutral software-fixture callback, not a simulator launch.
+        transcript = target / "ngspice.log"
+        transcript.write_text((source_dir / "ngspice.log").read_text())
+        (target / "conversion.dat").write_bytes((source_dir / "conversion.dat").read_bytes())
+        views = json.loads((target / "native_inputs.json").read_text())
+        assert views["spec"]["sha256"] == capture.bound.sha(spec_path)
+        return {"returncode": 0, "log": str(transcript), "native_inputs": views}
+
+    record = capture.run_point(project, Path(paths["netlist"]["path"]), Path(paths["testbench"]["path"]),
+        spec_path, Path(paths["topology"]["path"]), settings, tmp_path / "fresh", native)
+    assert record["status"] == "PASS" and capture.validate_point(record)[0]
+    assert record["native_inputs"]["spec"]["sha256"] == capture.bound.sha(spec_path)
+    legacy = {**record, "native_inputs": {**record["native_inputs"],
+              "spec": {"path": str(spec_path.resolve())}}}
+    assert "lacks measurement specification digest" in capture.validate_point(legacy)[1]
+    # Change bytes, not path; even an equivalent formatting edit is a new receipt.
+    spec_path.write_bytes(spec_path.read_bytes() + b"\n")
+    assert "specification bytes differ" in capture.validate_point(record)[1]
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_consumer_refuses_retained_method_after_spec_revision(tmp_path, legacy):
+    project, settings, directory, record = _method_record(tmp_path)
+    if legacy:
+        record["native_inputs"]["spec"].pop("sha256")
+        (directory / "result.json").write_text(json.dumps(record))
+    else:
+        spec = Path(record["native_inputs"]["spec"]["path"])
+        spec.write_bytes(spec.read_bytes() + b"\n")
+    entry = {"kind": "incremental_capture", "settings": str(settings),
+             "result": str(directory.parent / "score.json")}
+    row = capture.consume_study(project, "converter", entry, {"image": "test-image"},
+        lambda *args: {"returncode": 2}, "A06")
+    assert row["status"] == "NOT_MEASURED" and not row["measurements"]
+    assert "specification" in row["detail"]

@@ -859,6 +859,22 @@ no verdict, and the unchanged outputs-only proof decides; an unreset flop that
 never reaches an output is still not a failure. An undriven net is X: it never
 yields a PASS. Do not shorten the outputs-only proof to get a verdict.
 
+## Captured rule — X-after-reset on a minimal-reset design: declare the bus, prove the helpers
+
+On a processor core that leaves its instruction register out of the reset, the
+counterexample was an unsolicited load reply: it wrote the register file at an
+unknown address. The documents allow one reply per accepted request, so the fix
+was the environment, not a reset value. Declare only the channel the proof needs
+in `delayed_response_channels`, with its document line. The model does not let a
+reset cancel a reply the bus still owes; covers must reach such a reply.
+
+If the outputs-only proof then does not converge, write
+`phase2/stage1/formal/x_after_reset_helpers.json`: `signals` (aliases of
+flip-flops), `known_when` (the control condition under which an unreset flop is
+known) and `invariants`. Read each induction trace, name the unreachable state,
+and add the invariant that excludes it. Every entry is asserted in the same
+induction and none is assumed, so a wrong helper costs a proof and never makes one.
+
 ## Captured rule — count the document requirements closed, not the assertions proven
 
 Before the generated safety assertions, write one property for each document

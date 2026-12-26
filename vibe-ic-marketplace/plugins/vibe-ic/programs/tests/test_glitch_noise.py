@@ -1716,6 +1716,13 @@ def test_several_driving_cells_for_one_port_take_the_worst_for_each_role(tmp_pat
     assert (driver["cell"], driver["aggressor"]) == ("INV", {"cell": "INVS", "pin": "Y"})
     assert glitch._switching(driver)["cell"] == "INVS" and glitch._switching({"cell": "INV"}) == {"cell": "INV"}
 
+def test_output_without_a_liberty_function_is_not_a_tie():
+    libs = [{"cells": {"DRIVER": {"pins": {"Y": {"function": None}}}}}]
+    spef = {"node_net": {"u:B": "sig"},
+            "nets": {"sig": {"driver": {"cell": "DRIVER", "pin": "Y"}}}}
+    assert glitch.tied_value(spef, libs, "u", "B") is None
+
+
 def test_netlist_ties_set_load_inputs_and_constrain_driver_plans(tmp_path):
     """An input the routed netlist ties to a constant (tie-high / tie-low cell) takes that value in the deck:
     a load's tied input is no longer forced to 0, and a driver plan never sets a tied input otherwise."""
