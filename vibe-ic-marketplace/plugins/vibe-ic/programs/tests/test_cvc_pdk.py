@@ -533,3 +533,23 @@ def test_selected_pad_views_bind_by_master(tmp_path, definition):
     text = assemble_cdl(die, config, tmp_path, "", source)
     assert "Xu g p s block" in text and "Rpad A VG 100" in text and "Rother" not in text
     assert "Xv g p supply" in text and "Rfeed VG VP 10" in text
+
+
+@pytest.mark.parametrize("ports", ["G P", "P G"])
+def test_nested_helper_must_match_the_calling_view(tmp_path, ports):
+    from _cvc_pdk import assemble_cdl
+    source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
+    die = ".subckt die P G\nXu P G block\n.ends\n"
+    source.write_text(".subckt block P G\n.ends\n" + die)
+    cells.write_text(".subckt link P G\nD1 P G diode\n.ends\n")
+    view.write_text(".subckt block P G\nXl G P link\n.ends\n"
+                    f".subckt link {ports}\nD1 P G diode\n.ends\n")
+    config = {"CELL_CDLS": [cells], "MACROS": {"block": {"spice": [view]}}}
+    if ports == "G P":
+        with pytest.raises(ValueError, match="link"):
+            assemble_cdl(die, config, tmp_path, "", source)
+    else:
+        text = assemble_cdl(die, config, tmp_path, "", source)
+        assert "Xl G P link" in text
+        assert text.count(".subckt link") == 1
+        assert ".subckt link P G\nD1 P G diode" in text

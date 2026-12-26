@@ -102,6 +102,7 @@ def assemble_cdl(text, config, pdk, models, source):
             if active is not None:
                 headers[active] = words[2:]
     circuits, bindings = {}, {}
+    local_blocks = {}
     block_pattern = r"(?ims)^[ \t]*\.subckt[ \t]+(\S+)[^\n]*\n.*?^[ \t]*\.ends\b[^\n]*"
     for path in dict.fromkeys(map(str, paths)):
         if path.endswith(".gz"):
@@ -111,12 +112,14 @@ def assemble_cdl(text, config, pdk, models, source):
             library = Path(path).read_text()
         for block in re.finditer(block_pattern, library):
             name = block[1].casefold()
+            definition = block[0]
+            local_blocks.setdefault((path, name), []).append(definition)
             if name in selected:
                 if path not in selected[name]:
                     continue
                 if name in circuits:
                     raise ValueError(f"Multiple definitions of {name} in selected SPICE views")
-            circuits.setdefault(name, (block[0], path))
+            circuits.setdefault(name, (definition, path))
 
     def references(source):
         result = set()
@@ -146,7 +149,19 @@ def assemble_cdl(text, config, pdk, models, source):
             target = re.split(r"(?i)\s+params:|\s+\w+\s*=", header, maxsplit=1)[0].split()[2:]
             bindings[name] = ([pin.casefold() for pin in headers[name]],
                               [pin.casefold() for pin in target])
-        pending.update(references(block) - defined)
+        # Library calls are positional. A different helper can silently swap
+        # pins even when both views have the same arity. Check each call edge,
+        # including helpers already emitted for another caller.
+        children = references(block)
+        for child in children:
+            if child not in circuits:
+                continue
+            chosen, origin = circuits[child]
+            for view in selected.get(name, (path,)):
+                for local in local_blocks.get((view, child), ()):
+                    if logical_lines(local) != logical_lines(chosen):
+                        raise ValueError(f"Conflicting definitions of {child} in {view} and {origin}")
+        pending.update(children - defined)
     output = []
     for line in logical_lines(text):
         if line[:1].casefold() == "x":
