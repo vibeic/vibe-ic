@@ -183,9 +183,10 @@ def test_declaration_scan_ignores_outside_symlink_before_reading(tmp_path, suffi
     assert set(modules) == {'packet_unit'}
 
 
-def test_package_port_described_as_scalar(tmp_path):
+@pytest.mark.parametrize('scalar', ['logic', 'reg'])
+def test_package_port_described_as_scalar(tmp_path, scalar):
     stage(tmp_path)
-    doc = DOC.replace('typo_pkg::payload_t', 'logic').split('The payload consumer')[0]
+    doc = DOC.replace('typo_pkg::payload_t', scalar).split('The payload consumer')[0]
     (tmp_path / 'input/docs/interface.md').write_text(doc)
     docs = {'interface.md': doc}
     l1 = json.loads(producer.gen_l1_datasheet(tmp_path, docs).path.read_text())
@@ -205,3 +206,21 @@ def test_missing_package_does_not_confirm_scalar_description(tmp_path):
     pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
     assert pin.get('width') is None, pin
     assert gate.evaluate(tmp_path)['verdict'] == 'FAIL'
+
+
+def test_explicit_scalar_width_is_not_an_inferred_default(tmp_path):
+    stage(tmp_path)
+    doc = """# Packet interface
+Module name: packet_unit
+
+| Signal | Direction | Type | Width | Description |
+| --- | --- | --- | --- | --- |
+| payload_i | input | logic | 1 | Explicit width. |
+| clk_i | input | logic | 1 | Input clock. |
+"""
+    (tmp_path / 'input/docs/interface.md').write_text(doc)
+    l1 = json.loads(producer.gen_l1_datasheet(
+        tmp_path, {'interface.md': doc}).path.read_text())
+    pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
+    assert pin['width'] == 1, pin
+    assert 'native_package_type_width' not in pin['extraction_strategy']

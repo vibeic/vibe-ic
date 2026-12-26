@@ -275,12 +275,12 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
         port = by_name.get(pin.get("name"), {})
         typ = port.get("data_type", "")
         # A scalar document type cannot establish the size of a package type.
-        scalar = pin.get("width") == 1 and pin.get("type_ref") in ("logic", "bit", "wire")
+        scalar = pin.pop("_scalar_default", False) and pin.get("width") == 1
         if ((pin.get("width") is None or scalar) and not port.get("width_expr")
                 and not port.get("unpacked_dims")
                 and re.fullmatch(r"[A-Za-z_]\w*::[A-Za-z_]\w*", typ)):
             if scalar:
-                pin.update(width=None, type_ref=typ, width_symbolic=typ)
+                pin.update(width=None, type_ref=typ, width_symbolic=typ, width_unresolved=True)
                 pin.pop("msb", None)
                 pin.pop("lsb", None)
             selected.append((pin, port))
@@ -329,6 +329,7 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
             if pin["name"] not in measured:
                 continue
             width = int(measured[pin["name"]])
+            pin.pop("width_unresolved", None)
             pin.update(width=width, msb=width - 1, lsb=0,
                        data_type=port["data_type"],
                        rtl_declaration_evidence=port["source_file"],

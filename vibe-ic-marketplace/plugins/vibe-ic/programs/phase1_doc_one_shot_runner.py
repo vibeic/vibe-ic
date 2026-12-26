@@ -22866,7 +22866,7 @@ def gen_l1_datasheet(project: Path,
             entry["type_ref"] = type_ref
             if not width:
                 if type_ref in {"logic", "bit", "wire", "reg"}:
-                    entry.update(width=1, msb=0, lsb=0)
+                    entry.update(width=1, msb=0, lsb=0, _scalar_default=True)
                 else:
                     entry["width"] = None
                     entry["width_symbolic"] = type_ref
