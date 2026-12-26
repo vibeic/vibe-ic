@@ -119,3 +119,11 @@ def test_chip_and_core_sections_in_one_document(tmp_path):
     top, ports = interface(tmp_path, combined=CHIP_DOC + "\n" + CORE_DOC)
     assert top == "chip_top"
     assert set(ports) == {"clk_i", "rst_ni", "link_i", "state_o"}
+
+
+def test_sparse_chip_interface_excludes_enclosed_port_bullets(tmp_path):
+    chip = CHIP_DOC.split("| `link_i`")[0]
+    core = CORE_DOC + "\n- `secret_i`: input signal\n"
+    top, ports = interface(tmp_path, chip=chip, core=core)
+    assert top == "chip_top"
+    assert set(ports) == {"clk_i", "rst_ni"}
