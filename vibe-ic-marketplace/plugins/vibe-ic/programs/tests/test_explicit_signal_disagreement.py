@@ -57,3 +57,45 @@ def test_all_disagreeing_widths_survive_in_two_reading_questions():
     assert len(checked["requests"]) == 2
     assert {r["excerpt"] for q in checked["requests"] for r in q["readings"]} == set(
         sources["request"].splitlines())
+
+
+@pytest.mark.parametrize("first,second", [
+    ("- input data (8 bits)", "- output data (8 bits)"),
+    ("- data (8 bits)", "- output data (8 bits)"),
+    ("- input data (8 bits)", "- data (8 bits)"),
+    ("- data (8 bits)", "- data (8 bits)"),
+])
+def test_same_named_module_conventional_port_groups_disagree(first,second):
+    src="# Module bridge\n## Input Ports\n"+first+"\n\n## Output Ports\n"+second+"\n"
+    row,=explicit_signal_conflicts(src)
+    assert row["module"]=="bridge" and row["signal"]=="data" and row["field"]=="direction"
+    assert {a["value"] for a in row["readings"]}=={"input","output"}
+    assert validate_spec_clarification(explicit_conflict_review({"doc":src}),{"doc":src})["status"]=="SPEC_CLARIFICATION_REQUIRED"
+
+
+@pytest.mark.parametrize("src", [
+    "# Module alpha\n## Input Ports\n- data (8 bits)\n# Module beta\n## Output Ports\n- data (8 bits)",
+    "# Module bridge\n## Serial interface\n### Input Ports\n- data (8 bits)\n## Parallel interface\n### Output Ports\n- data (8 bits)",
+    "# Example\n## Module bridge\n### Input Ports\n- data (8 bits)\n### Output Ports\n- data (8 bits)",
+    "# Module bridge\n## Input Ports\n- data (8 bits)\nDuring diagnostic mode.\n## Output Ports\n- data (8 bits)",
+    "## Input Ports\n- data (8 bits)\n## Output Ports\n- data (8 bits)",
+])
+def test_port_group_scope_does_not_merge_unrelated_or_non_governing_sources(src):
+    assert not explicit_signal_conflicts(src)
+
+
+def test_named_plain_module_port_groups_route_before_authoring(tmp_path):
+    src="Module named bridge.\nInput Ports:\n- data (8 bits)\n\nOutput Ports:\n- data (8 bits)\n"
+    source=tmp_path/"phase1/input_prompt/request.txt"
+    source.parent.mkdir(parents=True)
+    source.write_text(src)
+    result=step_rtl_gen(tmp_path,"digital")
+    review=result.extras["spec_clarification"]
+    assert validate_spec_clarification(review,{str(source.relative_to(tmp_path)):src})["status"]=="SPEC_CLARIFICATION_REQUIRED"
+    assert result.status=="PASS_WITH_WAIVERS" and not result.output_files
+
+
+def test_port_group_clarification_never_combines_documents():
+    sources={"a":"# Module bridge\n## Input Ports\n- data (8 bits)",
+             "b":"# Module bridge\n## Output Ports\n- data (8 bits)"}
+    assert explicit_conflict_review(sources) is None

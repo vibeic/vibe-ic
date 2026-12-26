@@ -2160,22 +2160,27 @@ def _explicit_signal_claims(text: str) -> dict:
     fence = None
     comment = False
     blocked_level = None
+    group_scope = None
+    group_direction = None
     for line_number, raw in enumerate(text.splitlines()):
         # Normalize a top-level bullet before interpreting its context; an
         # indented bullet remains untrusted as possible nested/quoted content.
         line = re.sub(r'^(?:[-*+]\s+|\d+\.\s+)', '', raw.strip())
         if comment:
+            group_scope = group_direction = None
             if '-->' in line or '*/' in line:
                 comment = False
             run += 1
             continue
         if '<!--' in line or '/*' in line:
+            group_scope = group_direction = None
             comment = ('<!--' in line and '-->' not in line or
                        '/*' in line and '*/' not in line)
             run += 1
             continue
         marker = re.match(r'^\s*(`{3,}|~{3,})', raw)
         if marker:
+            group_scope = group_direction = None
             token = marker.group(1)
             if fence is None:
                 fence = token
@@ -2184,12 +2189,26 @@ def _explicit_signal_claims(text: str) -> dict:
             run += 1
             continue
         if fence is not None or line.startswith(('>', '//', '"', "'")):
+            group_scope = group_direction = None
             run += 1
             continue
         heading = re.fullmatch(r'(#{1,6})\s+(.+)', line)
         if heading:
             level, title = len(heading[1]), heading[2]
             headings = [(n, h, i) for n, h, i in headings if n < level]
+            # Two conventional sibling port headings may share the explicit
+            # owning module/interface scope; arbitrary headings never do.
+            group = re.fullmatch(r"(input|output|inout)\s+ports?\s*:?", title, re.I)
+            if (group and module_scope is not None and blocked_level is None
+                    and not any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings)):
+                parent_scope = (module_scope, tuple(headings))
+                if group_scope is None or group_scope[:2] != parent_scope:
+                    group_scope = (*parent_scope, run)
+                group_direction = group[1].lower()
+                headings.append((level, title, line_number))
+                run += 1
+                continue
+            group_scope = group_direction = None
             headings.append((level, title, line_number))
             module = _MODULE_SCOPE_RE.match(title)
             if module:
@@ -2217,10 +2236,12 @@ def _explicit_signal_claims(text: str) -> dict:
                 and context_level <= blocked_level
                 and not any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings)):
             blocked_level = None
+            group_scope = group_direction = None
             run += 1
             continue
         module = _MODULE_SCOPE_RE.match(line)
         if module and not _NON_GOVERNING_SECTION.search(line):
+            group_scope = group_direction = None
             # A module mentioned inside an alternative/conditional context
             # cannot itself revoke that context.
             if blocked_level is None:
@@ -2229,11 +2250,21 @@ def _explicit_signal_claims(text: str) -> dict:
             continue
         if (blocked_level is not None or any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings)
                 or raw.startswith((' ', '\t'))):
+            group_scope = group_direction = None
+            run += 1
+            continue
+        group = re.fullmatch(r"(input|output|inout)\s+ports?\s*:", line, re.I)
+        if group and module_scope is not None:
+            parent_scope = (module_scope, tuple(headings))
+            if group_scope is None or group_scope[:2] != parent_scope:
+                group_scope = (*parent_scope, run)
+            group_direction = group[1].lower()
             run += 1
             continue
         # A port-list label starts a fresh declaration run, but must not
         # reactivate declarations in a conditional or quoted scope.
         if re.fullmatch(r"(?:interface|ports?|port list)\s*:", line, re.I):
+            group_scope = group_direction = None
             run += 1
             continue
         # Only whole declaration bullets. A trailing condition, a symbolic
@@ -2241,14 +2272,18 @@ def _explicit_signal_claims(text: str) -> dict:
         bullet = raw.strip()
         decl = bullet.removesuffix(".").rstrip()
         port = _NL_PORT_LABEL.fullmatch(decl) or _NL_PORT.fullmatch(decl)
-        if port and not port.groupdict().get("tail"):
-            direction, name, width = port.group(1, 2, 3)
+        implicit = (re.fullmatch(r"[-*]\s+`?([A-Za-z_]\w*)`?\s*(?:\(\s*(\d+)\s*bits?\s*\))?", decl, re.I)
+                    if group_direction and port is None else None)
+        if (port and not port.groupdict().get("tail")) or implicit:
+            direction, name, width = (port.group(1, 2, 3) if port
+                                      else (group_direction, implicit[1], implicit[2]))
             if not _nl_port_is_prose(name, "", bool(width)):
-                owner = ((module_scope, tuple(headings), run), "port", name)
+                owner = (group_scope or (module_scope, tuple(headings), run), "port", name)
                 claims.setdefault((*owner, "direction"), {}).setdefault(direction.lower(), bullet)
                 if width and width.isdecimal():
                     claims.setdefault((*owner, "width"), {}).setdefault(width.lstrip("0") or "0", bullet)
                 continue
+        group_scope = group_direction = None
         sentences = re.split(r'(?<=\.)[ \t]+', line)
         parsed = []
         for sentence in sentences:
