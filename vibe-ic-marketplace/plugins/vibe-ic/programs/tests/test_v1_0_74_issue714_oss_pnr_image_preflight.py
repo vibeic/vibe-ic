@@ -204,3 +204,16 @@ def test_noleak_sibling_repo_not_flagged(tmp_path, monkeypatch):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_preflight_stays_local_without_permission(monkeypatch):
+    import subprocess
+    monkeypatch.delenv("VIBEIC_ALLOW_INPUT_DOWNLOADS", raising=False)
+    monkeypatch.setattr(E.shutil, "which", lambda _: "docker")
+    calls = []
+
+    def inspect(cmd):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1)
+    assert E._image_pullable("local:missing", runner=inspect) is None
+    assert calls == [["docker", "image", "inspect", "local:missing"]]

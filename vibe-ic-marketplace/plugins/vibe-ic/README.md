@@ -15,7 +15,7 @@ deliberately leave.
 
 Keep designs and results on this machine. A run does not authorize sending
 anything elsewhere. Use local inputs and installed tools. For explicitly
-requested pinned instruction suites or upstream corrections only, set
+requested pinned instruction suites, upstream corrections or scoring image metadata, set
 `VIBEIC_ALLOW_INPUT_DOWNLOADS=1` for that invocation to allow downloads.
 
 ## ► The one front door

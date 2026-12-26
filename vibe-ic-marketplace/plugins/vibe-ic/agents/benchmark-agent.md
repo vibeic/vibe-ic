@@ -153,19 +153,19 @@ adapt the prefix on another machine):
 
 | Suite | Local DB path | Source / install | Scorer (local) |
 |---|---|---|---|
-| VerilogEval-v2 | `…/_extbench/verilog-eval/dataset_spec-to-rtl` (156) | `git clone https://github.com/NVlabs/verilog-eval` (main = v2) | iverilog 12 + `<Prob>_test.sv`/`_ref.sv` |
+| VerilogEval-v2 | `…/_extbench/verilog-eval/dataset_spec-to-rtl` (156) | `NVlabs/verilog-eval` (main = v2) | iverilog 12 + `<Prob>_test.sv`/`_ref.sv` |
 | VerilogEval-Human | `…/_extbench/verilog-eval/dataset_code-complete-iccad2023` (156) | same clone | iverilog 12 + `_test.sv`/`_ref.sv` |
-| RTLLM v2 | `…/_extbench/RTLLM` (50 designs) | `git clone https://github.com/hkust-zhiyao/RTLLM` | iverilog + per-design `testbench.v` (cwd=design) |
+| RTLLM v2 | `…/_extbench/RTLLM` (50 designs) | `hkust-zhiyao/RTLLM` | iverilog + per-design `testbench.v` (cwd=design) |
 | CVDP no_commercial code-gen | `…/_extbench/cvdp_open_v110/cvdp_v1.1.0_nonagentic_code_generation_no_commercial.jsonl` (302) | HF `nvidia/cvdp-benchmark-dataset` v1.1.0 (the `nonagentic_code_generation_no_commercial` split) | docker OSS-sim + `run_benchmark.py` (cocotb) |
 
 Each VE/RTLLM design is the triple `prompt + golden(`_ref.sv`/`verified_*.v`) + `testbench`;
 the runner reads ONLY the prompt (clean-room), the host scorer reads the golden+TB.
 
-**Toolchain**:
+**Local toolchain** (download only when the user explicitly requests it):
 - iverilog 12 + vvp (NOT 13 — VE/RTLLM tooling targets 12): `which iverilog vvp`.
 - CVDP additionally needs **Docker + the OSS sim image** (cocotb 2.0.1 / icarus / yosys):
-  pull/tag one of `cvdp-sim-local:latest` / `nvidia/cvdp-sim:v1.0.0`, and the harness repo
-  `git clone https://github.com/nvidia/cvdp-benchmark` (provides `run_benchmark.py` +
+  use a locally installed copy of `cvdp-sim-local:latest` / `nvidia/cvdp-sim:v1.0.0`, and the harness repo
+  `nvidia/cvdp-benchmark` (provides `run_benchmark.py` +
   `src/`). **No API key** is needed for OBJECTIVE scoring — use `-m local_import`
   (subjective `sbj_score` errors about "No API key" are harmless and skipped).
 - What reads these DBs: `programs/benchmark_dispatch.py --solve --dataset … --run …`.

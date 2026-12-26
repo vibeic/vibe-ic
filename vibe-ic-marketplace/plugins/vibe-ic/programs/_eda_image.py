@@ -378,7 +378,7 @@ def local_digest(ref: str) -> Tuple[Optional[str], str, str]:
     return None, "", f"{ref} is present but carries no usable digest"
 
 
-def image_digest(ref: str, *, allow_registry: bool = True
+def image_digest(ref: str, *, allow_registry: bool = False
                  ) -> Tuple[Optional[str], str, str]:
     """`(digest, kind, why_not)` — local first, then the registry if permitted.
 
@@ -458,7 +458,7 @@ def registry_version_label(ref: str) -> Tuple[Optional[str], str]:
     return got, ""
 
 
-def image_version(ref: str) -> Tuple[Optional[str], str, str]:
+def image_version(ref: str, *, allow_registry: bool = False) -> Tuple[Optional[str], str, str]:
     """`(version, source, why_not)` — what the image SAYS its version is.
 
     Believed verbatim. This function does not know what a vibeic-eda version
@@ -469,6 +469,8 @@ def image_version(ref: str) -> Tuple[Optional[str], str, str]:
     version, why_local = local_version_label(ref)
     if version:
         return version, "local-label", ""
+    if not allow_registry:
+        return None, "", why_local
     version, why_remote = registry_version_label(ref)
     if version:
         return version, "registry-label", ""
@@ -540,14 +542,14 @@ def _judged_image(env=None, *, explicit: Optional[str] = None,
         if _pin.is_bare_image_id(chosen):
             return JudgedImage(None, None, "", "override",
                                image_id_refusal(chosen))
-        digest, kind, why = image_digest(chosen)
+        digest, kind, why = image_digest(chosen, allow_registry=allow_pull)
         if not digest:
             return JudgedImage(None, None, "", "override", (
                 f"{chosen} was named explicitly but no immutable digest could be "
                 f"resolved for it ({why}); a verdict about an image that cannot "
                 f"be identified again is not reproducible"))
         return _with_version(JudgedImage(_pinned(chosen, digest, kind), digest,
-                                         kind, "override", ""))
+                                         kind, "override", ""), allow_pull)
 
     # THE PIN, RESOLVED BY DIGEST. Not the newest local tag: MEASURED
     # 2026-09-07 on 8hd-3, this rung returned `ghcr.io/vibeic/vibeic-eda@
@@ -562,7 +564,7 @@ def _judged_image(env=None, *, explicit: Optional[str] = None,
     present, why_absent = _pin.pinned_image_present(env)
     if present:
         return _with_version(JudgedImage(present, _pin.IMAGE_DIGEST,
-                                         "repo-digest", "pinned", ""))
+                                         "repo-digest", "pinned", ""), allow_pull)
 
     if allow_pull:
         # The registry is asked about THE PINNED DIGEST, never about `latest`.
@@ -580,7 +582,7 @@ def _judged_image(env=None, *, explicit: Optional[str] = None,
         remote, kind, _why = image_digest(ref, allow_registry=True)
         if remote == _pin.IMAGE_DIGEST:
             return _with_version(JudgedImage(ref, _pin.IMAGE_DIGEST,
-                                             kind, "registry", ""))
+                                             kind, "registry", ""), allow_pull)
 
     # NO FALLBACK. Not another tag, not another version, not the upstream
     # image: each of those is an answer about a DIFFERENT toolchain, and
@@ -595,7 +597,7 @@ def _judged_image(env=None, *, explicit: Optional[str] = None,
     return JudgedImage(None, None, "", "", tried)
 
 
-def _with_version(judged: JudgedImage) -> JudgedImage:
+def _with_version(judged: JudgedImage, allow_pull: bool) -> JudgedImage:
     """Ask the image what version it is, and record the answer or the reason.
 
     Asked ONCE, here, so a report cannot carry a digest and a version that were
@@ -603,7 +605,7 @@ def _with_version(judged: JudgedImage) -> JudgedImage:
     (measured); the registry path is only reached for an image this host does
     not hold, which is already the slow case.
     """
-    version, source, why = image_version(judged.ref or "")
+    version, source, why = image_version(judged.ref or "", allow_registry=allow_pull)
     return judged._replace(version=version, version_source=source,
                            version_why_not=why)
 
