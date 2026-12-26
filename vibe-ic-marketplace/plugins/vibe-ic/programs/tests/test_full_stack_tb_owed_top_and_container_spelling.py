@@ -97,3 +97,168 @@ def test_a_path_no_mount_covers_is_left_as_printed(monkeypatch):
 
 
 UNUSED = "module spare_unused(input a, output b); assign b = a; endmodule\n"
+
+
+def test_a_bench_drives_the_inout_input_pads_of_the_chip(tmp_path):
+    """A pad ring declares the pads of core inputs inout; a testbench variable may not connect to those."""
+    import shutil
+    import subprocess
+    import full_stack_functional_tb as full_stack
+    top = ("module chip(inout wire clk, inout wire [1:0] d, output wire [1:0] q);\n"
+           "  bufif1 (pull0, pull1) off(clk, 1'b0, 1'b0);\n  core u_core(.clk(clk), .d(d), .q(q));\nendmodule\n"
+           "module core(input clk, input [1:0] d, output reg [1:0] q); always @(posedge clk) q <= d; endmodule\n")
+    bench = ("module tb; reg clk = 0; reg [1:0] d = 0; wire [1:0] q; always #5 clk = ~clk;\n"
+             "  chip u_dut (.clk(clk), .d(d), .q(q));\n"
+             "  initial begin d = 2; repeat (2) @(posedge clk); #1 $display(\"q=%0d\", q); $finish; end\nendmodule\n")
+    ports = [("input", "", "clk"), ("input", "[1:0]", "d"), ("output", "[1:0]", "q")]
+    text = full_stack.drive_inout_inputs(bench, "chip", top, ports)
+    assert ".q(q)" in text and ".clk(clk)" not in text and ".d(d)" not in text
+    assert full_stack.drive_inout_inputs(bench, "chip", top.replace("inout", "input"), ports) == bench
+    unread = bench.replace("chip u_dut", "chip #(.W(2)) u_dut")
+    assert full_stack.drive_inout_inputs(unread, "chip", top, ports) == unread
+    if not (shutil.which("iverilog") and shutil.which("vvp")):
+        return
+    (tmp_path / "top.v").write_text(top)
+    for name, source, builds in (("authored", bench, False), ("driven", text, True)):
+        (tmp_path / f"{name}.v").write_text(source)
+        built = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", tmp_path / name, tmp_path / f"{name}.v",
+                                tmp_path / "top.v"], capture_output=True, text=True)
+        assert (built.returncode == 0) is builds, built.stderr
+    assert "q=2" in subprocess.run(["vvp", "-n", tmp_path / "driven"], capture_output=True, text=True).stdout
+
+
+def test_input_pad_bridge_preserves_open_resolved_nets_and_contention(tmp_path):
+    import shutil
+    import subprocess
+    import full_stack_functional_tb as full_stack
+    import pytest
+    if not (shutil.which("iverilog") and shutil.which("vvp")):
+        pytest.skip("native Icarus unavailable")
+    # The core-input pads can be open or attached to a resolved testbench net.
+    # The chip driver is deliberately enabled in the negative control.
+    top = """module chip(inout wire d, inout wire sense, inout wire stimulus);
+      assign sense = MUTANT ? 1'b0 : 1'bz;
+    endmodule
+    """
+    bench = """module tb;
+      reg stimulus = 1'b1;
+      wire sense;
+      pullup(sense);
+      chip dut (.d(), .sense(sense), .stimulus(stimulus));
+      initial begin
+        #1;
+        if (sense !== 1'b1 || dut.d !== 1'bz || dut.stimulus !== 1'b1)
+          $fatal(1, "resolved pad or stimulus mismatch");
+        $display("PASS pad");
+        $finish;
+      end
+    endmodule
+    """
+    ports = [("input", "", name) for name in ("d", "sense", "stimulus")]
+    for mutated in (False, True):
+        chip = top.replace("MUTANT", "1'b1" if mutated else "1'b0")
+        source = full_stack.drive_inout_inputs(bench, "chip", chip, ports)
+        assert ".d()" in source and ".sense(sense)" in source
+        assert ".stimulus(stimulus)" not in source
+        (tmp_path / "chip.v").write_text(chip)
+        (tmp_path / "tb.v").write_text(source)
+        built = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", tmp_path / "sim",
+                                tmp_path / "chip.v", tmp_path / "tb.v"], capture_output=True, text=True)
+        assert built.returncode == 0, built.stderr
+        result = subprocess.run(["vvp", "-n", tmp_path / "sim"], capture_output=True, text=True)
+        assert (result.returncode == 0) is not mutated, result.stdout
+        assert ("PASS pad" in result.stdout) is not mutated
+
+
+def test_input_pad_bridge_preserves_net_actual_and_unreadable_bindings():
+    import full_stack_functional_tb as full_stack
+    top = "module chip(inout wire d); endmodule"
+    ports = [("input", "", "d")]
+    for source in (
+        "module tb; wire logic d;\n chip dut(.d(d)); endmodule",
+        "module tb; wire d; // reg d;\n chip dut(.d(d)); endmodule",
+        "module tb; reg d;\n chip dut(.d()); endmodule",
+        "module tb; reg d;\n chip dut(/* .d(d) */ .d()); endmodule",
+        "module other; reg d; endmodule\nmodule tb; wire d;\n chip dut(.d(d)); endmodule",
+        "module tb; reg d;\n if (1) begin: g wire d;\n chip dut(.d(d)); end endmodule",
+    ):
+        assert full_stack.drive_inout_inputs(source, "chip", top, ports) == source
+
+
+def test_input_pad_bridge_keeps_native_net_resolution(tmp_path):
+    import shutil
+    import subprocess
+    import full_stack_functional_tb as full_stack
+    import pytest
+    if not (shutil.which("iverilog") and shutil.which("vvp")):
+        pytest.skip("native Icarus unavailable")
+    ports = [("input", "", "d")]
+    for source, driver, expected in (
+        ("wire d; pulldown(d);", "1'b1", "1"),
+        ("wire d; assign d = 1'b1;", "1'bz", "1"),
+        ("wire d; assign d = 1'b1;", "1'b0", "x"),
+    ):
+        top = f"module chip(inout wire d); assign d = {driver}; endmodule"
+        bench = f"""module tb; {source}
+          chip dut(.d(d));
+          initial begin #1; $display("pad=%b", d);
+            if (d !== 1'b1) $fatal(1, "contention"); $finish; end
+        endmodule"""
+        rewritten = full_stack.drive_inout_inputs(bench, "chip", top, ports)
+        assert rewritten == bench
+        (tmp_path / "chip.v").write_text(top)
+        (tmp_path / "tb.v").write_text(rewritten)
+        built = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", tmp_path / "sim",
+                                tmp_path / "chip.v", tmp_path / "tb.v"], capture_output=True, text=True)
+        assert built.returncode == 0, built.stderr
+        result = subprocess.run(["vvp", "-n", tmp_path / "sim"], capture_output=True, text=True)
+        assert f"pad={expected}" in result.stdout
+        assert (result.returncode == 0) is (expected == "1")
+
+
+def test_input_pad_bridge_requires_procedural_stimulus(tmp_path):
+    import shutil
+    import subprocess
+    import full_stack_functional_tb as full_stack
+    import pytest
+    if not (shutil.which("iverilog") and shutil.which("vvp")):
+        pytest.skip("native Icarus unavailable")
+    ports = [("input", "", "d")]
+    top = "module chip(inout wire d); assign d = 1'b0; endmodule"
+    cases = [
+        ("logic d; assign d = 1'b1;", False, False),
+        ("reg d;", False, True),
+        ("reg d;", True, True),
+        ("logic d;", True, True),
+    ]
+    for decl, procedural, builds in cases:
+        # Read-only variable must keep DUT observation; a continuously driven
+        # variable must keep the simulator's own unresolved-driver error.
+        stimulus = "initial d = 1'b0;" if procedural else ""
+        actual_check = "dut.d" if procedural else "d"
+        bench = f"""module tb; {decl}
+          chip dut(.d(d));
+          {stimulus}
+          initial begin #1; if ({actual_check} !== 1'b0) $fatal(1);
+             $display("PASS pad"); $finish; end
+        endmodule"""
+        actual = full_stack.drive_inout_inputs(bench, "chip", top, ports)
+        assert (actual != bench) is procedural
+        (tmp_path / "chip.v").write_text(top)
+        (tmp_path / "tb.v").write_text(actual)
+        built = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", tmp_path / "sim",
+                                tmp_path / "chip.v", tmp_path / "tb.v"], capture_output=True, text=True)
+        assert (built.returncode == 0) is builds, built.stderr
+        if builds:
+            run = subprocess.run(["vvp", "-n", tmp_path / "sim"], capture_output=True, text=True)
+            assert run.returncode == 0 and "PASS pad" in run.stdout, run.stdout
+
+
+def test_bridge_refuses_ambiguous_variable_drivers():
+    import full_stack_functional_tb as full_stack
+    top = "module chip(inout wire d); endmodule"
+    ports = [("input", "", "d")]
+    for driver in ("assign d=1'b1;", "buf(d,1'b1);", "alias d = other;",
+                   "other u(.out(d));", "initial force d=1'b1;"):
+        bench = f"module tb; reg d=0; {driver}\n chip dut(.d(d)); endmodule"
+        assert full_stack.drive_inout_inputs(bench, "chip", top, ports) == bench

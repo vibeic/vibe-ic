@@ -398,6 +398,93 @@ def retarget_instance(text: str, core: str, top: str,
             f"core `{core}` instance retargeted to the full-stack top `{top}`")
 
 
+def drive_inout_inputs(text: str, top: str, top_text: str,
+                       core_ports: List[Tuple[str, str, str]]) -> str:
+    """Drive the chip's inout pads of core inputs through nets.
+
+    A pad ring declares an input pad as inout, and Verilog refuses a testbench
+    variable on an inout port. The gate-level replay's bridge puts a net that
+    follows the variable between them; stimulus and checks stay as authored."""
+    from _specrtl_common import parse_rtl_ports
+    from sdf_gate_sim import bridge_bench_inputs, _INSTANCE_STMT_RE, _CONN_RE
+    inputs = {name for direction, _width, name in core_ports if direction == "input"}
+    _module, ports = parse_rtl_ports(top_text, top)
+    pads = {port.name: port.width for port in ports
+            if port.direction == "inout" and port.name in inputs}
+    instance = dut_instance_name(text, top)
+    if not pads or not instance:
+        return text
+    blank = _hdl_text.strip_hdl_comments_and_strings(text)
+    match = next((m for m in _INSTANCE_STMT_RE.finditer(blank)
+                  if m[1] == top and m[2].lstrip("\\") == instance), None)
+    if match is None:
+        return text
+    # Only an explicitly declared bench variable needs conversion. Open ports,
+    # resolved nets and ambiguous bindings must remain as authored.
+    header = list(re.finditer(r"\bmodule\s+\w+\s*;", blank[:match.start()]))
+    if not header:
+        return text
+    prefix = blank[header[-1].end():match.start()]
+    if re.search(r"`|\b(?:endmodule|begin|generate|function|task|fork|class|interface|checker|covergroup|property|sequence)\b", prefix):
+        return text  # do not guess at preprocessed or nested-scope declarations
+    variables = {}
+    for decl in re.finditer(r"(?:^|(?<=;))\s*(?:reg|logic|bit)\s+"
+                            r"(?:(?:signed|unsigned)\s+)?(?:\[[^;]+?\]\s*)*([^;]+);",
+                            prefix):
+        for item in split_top_level(decl[1]):
+            name = re.fullmatch(r"\s*([A-Za-z_][\w$]*)(?:\s*=(.*))?\s*", item, re.DOTALL)
+            if name:
+                variables[name[1]] = (decl.span(), name[2] is not None)
+    # A commented-out connection must not be selected by the shared bridge.
+    raw = next((m for m in _INSTANCE_STMT_RE.finditer(text)
+                if m[1] == top and m[2].lstrip("\\") == instance), None)
+    if (raw is None or raw.span() != match.span()
+            or raw[3] != match[3]):
+        return text
+    body_end = re.search(r"\bendmodule\b", blank[match.end():])
+    if body_end is None:
+        return text
+    suffix = blank[match.end():match.end() + body_end.start()]
+    if "`" in suffix:
+        return text
+    connections = _CONN_RE.findall(match[3])
+
+    def drives_variable(actual: str) -> bool:
+        if actual not in variables:
+            return False
+        (start, end), initialized = variables[actual]
+        token = r"(?<![\w$])" + re.escape(actual) + r"(?![\w$])"
+        # An initialization must be the variable's sole occurrence in its
+        # declaration; repeated or additional uses might be output/ref bindings.
+        if len(re.findall(token, prefix[start:end])) != 1:
+            return False
+        if sum(a.strip() == actual for _, a in connections) != 1:
+            return False
+        # Exclude just the declared variable and its one named DUT actual. All
+        # remaining uses must be recognizable procedural drives or clock reads.
+        # Continuous assigns, primitive/module pins, alias/ref, force and
+        # unrecognized expressions cannot authorize a one-way bridge.
+        other = (prefix[:start] + ";" + prefix[end:] + ";" + suffix)
+        remaining_conns = re.sub(r"\.\s*[\w$]+\s*\(\s*" + token
+                                 + r"\s*\)", "", match[3], count=1)
+        if re.search(token, remaining_conns):
+            return False
+        drive = re.compile(r"(?:\b(?:initial|always|always_ff|always_comb|always_latch|begin)\b|(?<=;))"
+                           r"\s*(?:#\s*\d+\s*)?" + token
+                           + r"\s*(?:<=|=(?!=))\s*[^;()]*;")
+        other, count = drive.subn(";", other)
+        other = re.sub(r"@\s*\(\s*(?:posedge|negedge)\s+" + token + r"\s*\)", "", other)
+        other = re.sub(r"(?<![\w$.])" + re.escape(instance) + r"\s*\.\s*" + token, "", other)
+        return (initialized or count > 0) and not re.search(token, other)
+
+    pads = {pin: pads[pin] for pin, actual in connections
+            if pin in pads and drives_variable(actual.strip())}
+    try:
+        return bridge_bench_inputs(text, top, instance, pads, top_text)[0] if pads else text
+    except ValueError:  # an instance or a width it cannot read: the simulator judges the bench as authored
+        return text
+
+
 # ---------------------------------------------------------------------------
 # TRANSCRIPT SCORING — shared with the gate, which re-scores the logs
 # ---------------------------------------------------------------------------
@@ -1359,7 +1446,9 @@ def generate(project: Path, container: Optional[str] = None,
     dut_mod = top["module"] if top["pad_ring"] else core_mod
     _dut_ports = (_tbg._parse_ports(top_text, top["module"])
                   if top["pad_ring"] else core_ports)
-    rec["dut_ports"] = [{"name": n, "direction": d}
+    # The inout pad of a core input is driven by the bench, as `drive_inout_inputs` does.
+    driven = {n for d, _w, n in core_ports if d == "input"} if top["pad_ring"] else set()
+    rec["dut_ports"] = [{"name": n, "direction": "input" if d == "inout" and n in driven else d}
                         for d, _w, n in _dut_ports or []]
     rec["sources"] = [{"path": _rel(project, s), "sha256": sha256_file(s)}
                       for s in sources]
@@ -1529,7 +1618,7 @@ def generate(project: Path, container: Optional[str] = None,
                 entry.update(state=NO_ORACLE, reason=rwhy,
                              tb=_rel(project, path))
                 continue
-            text = new
+            text = drive_inout_inputs(new, top["module"], (project / top["source"]).read_text(errors="replace"), core_ports)
             path.write_text(text)
             entry["retarget"] = rwhy
         entry["tb"] = _rel(project, path)
@@ -1733,6 +1822,7 @@ def _datapath_case(project: Path, core_mod: str, core_ports: list,
         if text is None:
             entry.update(state=NO_ORACLE, reason=rwhy)
             return entry
+        text = drive_inout_inputs(text, top["module"], top_text, core_ports)
         entry["retarget"] = rwhy
     path = fdir / f"{name}.v"
     path.write_text(text)
