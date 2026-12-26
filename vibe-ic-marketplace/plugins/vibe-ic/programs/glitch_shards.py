@@ -11,6 +11,15 @@ every stored native result that decides its case under the new limits is taken
 over, and tier2/to_simulate.json lists the cases left for `run`, which reads the
 earlier jobs' search decks with --legal-journal. `merge` stays the only verdict.
 
+Run `plan DIRECTORY tier2 --repaired NET --first WORST SECOND` after preparation
+and as results arrive. Execute each argv in writable scratch, then execute the
+job's publish_argv on the coordinator (with its result.json available at the
+indicated scratch path). The publisher atomically links a complete result without
+replacing an existing file. If the destination or case range is occupied, it refuses;
+the scratch file remains intact on both success and failure.
+Replan only after outstanding jobs finish. When jobs is empty use merge; a plan
+is never a round verdict.
+
 Use `pack <prepared> <output> <corner> [<corner> ...]` once before dispatch to
 give each worker just its corner's input. Pass <output>/<corner> to `run`
 and keep the full prepared directory on the coordinator for `merge`.
@@ -35,6 +44,10 @@ import gzip
 import hashlib
 import marshal
 import json
+import math
+import os
+import re
+import stat
 from pathlib import Path
 import pickle
 import shutil
@@ -256,26 +269,192 @@ class GlitchShards:
     def _range_name(self, content):
         return hashlib.sha256(self.root.name.encode() + content).hexdigest() + ".json"
 
+    @staticmethod
+    def _validated_selection(name, selected):
+        """An actual prepared case may be selected at most once per round."""
+        seen = set()
+        if type(selected) is not list:
+            raise IncompleteRound(f"{name} invalid prepared case list")
+        for entries in selected:
+            if type(entries) is not list:
+                raise IncompleteRound(f"{name} invalid prepared corner list")
+            local = set()
+            for pair in entries:
+                if (type(pair) is not list or len(pair) != 2
+                        or any(type(n) is not int or n < 0 for n in pair)):
+                    raise IncompleteRound(f"{name} invalid prepared case identity")
+                case_index, index = pair
+                if index in seen or case_index in local:
+                    raise IncompleteRound(f"{name} duplicate prepared case identity {index}")
+                seen.add(index)
+                local.add(case_index)
+        return selected
+
+    def _round_inputs(self, name):
+        if name != "tier2" and not re.fullmatch(r"tier2_reopen_[0-9]+", name):
+            raise IncompleteRound(f"unknown Tier 2 round: {name}")
+        folder = self.root / name
+        results = folder / "results"
+        cases = folder / "cases.json"
+        if (not results.is_dir() or results.resolve() != results
+                or not cases.is_file() or cases.resolve() != cases):
+            raise IncompleteRound(f"{name} missing or linked prepared case list/results directory")
+        # Explicit coordinator ranges require a prepared round; a whole-run
+        # checkpoint has a separate writer and content-addressed records.
+        if not self.prepared.is_file() or self.prepared.resolve() != self.prepared:
+            raise IncompleteRound(f"{name} missing or linked prepared round data")
+        try:
+            return results, self._validated_selection(name, json.loads(cases.read_text()))
+        except (TypeError, ValueError, KeyError, IndexError) as exc:
+            raise IncompleteRound(f"{name} invalid prepared case list") from exc
+
+    @staticmethod
+    def _range_record(name, selected, raw, label):
+        """Validate identity against the actual prepared case selection."""
+        try:
+            round_name, corner, start, stop, grant, native = json.loads(raw)
+            if not (round_name == name and all(type(n) is int for n in (corner, start, stop, grant))
+                    and 0 <= corner < len(selected) and 0 <= start < stop <= len(selected[corner])
+                    and isinstance(native, list) and len(native) == stop - start and grant > 0):
+                raise ValueError("invalid range")
+            seen = set()
+            for offset, (index, result, spent, waiting) in enumerate(native, start):
+                expected = selected[corner][offset][1]
+                if type(index) is not int or type(expected) is not int or index != expected or index in seen:
+                    raise ValueError("duplicate or unexpected case")
+                seen.add(index)
+                if not isinstance(result, dict):
+                    raise ValueError("missing native result")
+                if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                       for value in (spent, waiting)):
+                    raise ValueError("invalid native timing")
+        except (TypeError, ValueError, IndexError, KeyError, OverflowError) as exc:
+            raise IncompleteRound(f"{name} invalid range in {label}") from exc
+        return corner, start, stop, grant, native
+
     def _records(self, name, selected, *, checkpoint=False):
         """({case index: its native record}, CPU grants) of a round's range results."""
+        self._validated_selection(name, selected)
         records = {}
         grants = []
-        for path in sorted((self.root / name / "results").glob("*.json")):
+        directory = self.root / name / "results"
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise IncompleteRound(f"{name} invalid results directory")
+        for path in sorted(directory.glob("*.json")):
+            if path.is_symlink() or not path.is_file():
+                raise IncompleteRound(f"{name} invalid result file: {path.name}")
             content = path.read_bytes()
             if checkpoint and path.name != self._range_name(content):
                 raise IncompleteRound(f"{name} mismatched range in {path.name}")
-            round_name, corner, start, stop, grant, native = json.loads(content)
-            if not (round_name == name and 0 <= corner < len(selected)
-                    and 0 <= start < stop <= len(selected[corner])
-                    and len(native) == stop - start and grant > 0):
-                raise IncompleteRound(f"{name} invalid range in {path.name}")
+            _, _, _, grant, native = self._range_record(name, selected, content, path.name)
             grants.append(grant)
-            for offset, (index, result, spent, waiting) in enumerate(native, start):
-                expected = selected[corner][offset][1]
-                if index != expected or index in records:
+            for index, result, spent, waiting in native:
+                if index in records:
                     raise IncompleteRound(f"{name} duplicate or unexpected case {index} in {path.name}")
                 records[index] = (index, result, spent, waiting)
         return records, grants
+
+    def publish_result(self, name, source, destination):
+        """Coordinator-only no-replace publication; preserve source on every exit."""
+        results, selected = self._round_inputs(name)
+        source, destination = Path(source).absolute(), Path(destination).absolute()
+        if (destination.parent != results or destination.resolve() != destination
+                or source.resolve() != source or not source.is_file() or source.is_relative_to(results)):
+            raise IncompleteRound(f"{name} invalid result source or destination")
+        with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                raise IncompleteRound(f"{name} result source is not an ordinary file")
+            raw = stream.read()
+            after = os.fstat(stream.fileno())
+            if ((before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    != (after.st_size, after.st_mtime_ns, after.st_ctime_ns) or len(raw) != before.st_size):
+                raise IncompleteRound(f"{name} result source changed during capture")
+        corner, start, stop, _, native = self._range_record(name, selected, raw, source.name)
+        tag = f"{corner}-{start}-{stop}"
+        if not re.fullmatch(re.escape(tag) + r"(?:-[0-9a-f]{32})?\.json", destination.name):
+            raise IncompleteRound(f"{name} result destination does not match its range")
+        # Serialize cooperating publishers, including different filenames
+        # which might otherwise publish duplicate case ranges. Readers need
+        # no lock: the hidden temporary is never part of their *.json roster.
+        lockfd = os.open(results / ".publish.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(lockfd, "rb+") as lock:
+            if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+                raise IncompleteRound(f"{name} invalid publication lock")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current_results, current_selection = self._round_inputs(name)
+            if current_results != results or current_selection != selected:
+                raise IncompleteRound(f"{name} case selection changed before publication")
+            if destination.exists() or destination.is_symlink():
+                raise IncompleteRound(f"{name} result destination already occupied: {destination.name}")
+            records, _ = self._records(name, selected)
+            if any(index in records for index, *_ in native):
+                raise IncompleteRound(f"{name} case range already occupied")
+            with tempfile.NamedTemporaryFile(prefix=".publish-", dir=results, delete=False) as stream:
+                temporary = Path(stream.name)
+                try:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    stream.close()
+                    # Atomic, same filesystem, never replaces a directory entry.
+                    try:
+                        os.link(temporary, destination, follow_symlinks=False)
+                    except FileExistsError as exc:
+                        raise IncompleteRound(f"{name} result destination already occupied: {destination.name}") from exc
+                finally:
+                    temporary.unlink(missing_ok=True)
+
+    def plan(self, name, repaired, first, size):
+        """Prioritize likely violations without changing selection or grading."""
+        import sys
+        import uuid
+
+        attempt = Path("jobs") / uuid.uuid4().hex
+
+        results, selected = self._round_inputs(name)
+        if size < 1 or any(not 0 <= c < len(selected) for c in first):
+            raise ValueError("Expected a positive range size and valid corner indices")
+        records, _ = self._records(name, selected)
+        analysed = self.load()["analysed"]
+        non_pass = []
+        priority, hard, bulk = [], [], []
+        for corner in dict.fromkeys([*first, *range(len(selected))]):
+            cases = analysed[corner][2]
+            for pos, (index, number) in enumerate(selected[corner]):
+                case = cases[index]
+                if number in records:
+                    glitch._decide(case, records[number][1])
+                    if case["verdict"] != "PASS":
+                        non_pass.append(dict(corner=corner, position=pos, net=case["net"],
+                                             state=case["state"], verdict=case["verdict"], reason=case["reason"]))
+                elif case["net"] in repaired:
+                    priority.append((corner, pos, pos + 1))
+                elif ((case.get("peak_v") or 0) >= 0.85 * case["margin_v"]
+                      or (case.get("pad_driven") and len(case["aggressors"]) > 1)):
+                    hard.append((corner, pos, pos + 1))
+                elif bulk and bulk[-1][0] == corner and bulk[-1][2] == pos and pos - bulk[-1][1] < size:
+                    bulk[-1] = (corner, bulk[-1][1], pos + 1)
+                else:
+                    bulk.append((corner, pos, pos + 1))
+        jobs = []
+        for bounds in priority + hard + bulk:
+            tag = "-".join(map(str, bounds))
+            output = attempt / tag
+            destination = results / (tag + ".json")
+            # A result's range is determined by its content, not its filename.
+            # Preserve any existing range record even when its filename looks
+            # like the range we are about to dispatch.
+            if destination.exists() or destination.is_symlink():
+                destination = results / f"{tag}-{attempt.name}.json"
+                if destination.exists() or destination.is_symlink():
+                    raise IncompleteRound(f"{name} result destination already occupied: {destination.name}")
+            jobs.append(dict(range=bounds, argv=[sys.executable, str(Path(__file__).resolve()), "run",
+                             str(self.root), name, *map(str, bounds), str(output)],
+                             destination=str(destination),
+                             publish_argv=[sys.executable, str(Path(__file__).resolve()), "publish",
+                                           str(self.root), name, str(output / "result.json"), str(destination)]))
+        return dict(done=len(records), total=sum(map(len, selected)), non_pass=non_pass, jobs=jobs)
 
     def _corner_inputs(self, prepared, corner):
         """What every deck of a corner is built from besides its case, and the clock uncertainty of its searches."""
@@ -483,7 +662,7 @@ class GlitchShards:
         prepared = self.load()
         gc.freeze()  # a range's own decks are short-lived; a full collection must not walk the whole round again
         analysed = prepared["analysed"]
-        selected = json.loads((self.root / name / "cases.json").read_text())
+        selected = self._validated_selection(name, json.loads((self.root / name / "cases.json").read_text()))
         if not 0 <= corner < len(selected) or not 0 <= start < stop <= len(selected[corner]):
             raise ValueError(f"Invalid corner {corner} case range [{start}, {stop})")
         _, spef, cases, libs, key, _, slews = analysed[corner]
@@ -522,6 +701,17 @@ def main():
     prepare = commands.add_parser("prepare", help="Prepare from a native config and State")
     for name in ("directory", "output", "config", "state"):
         prepare.add_argument(name, type=Path)
+    plan = commands.add_parser("plan", help="Report non-PASS cases and list missing range commands in priority order")
+    plan.add_argument("directory", type=Path)
+    plan.add_argument("round")
+    plan.add_argument("--first", type=int, nargs="+", default=[], help="Corner indices, worst first")
+    plan.add_argument("--repaired", action="append", default=[], help="Prioritize this net (repeatable)")
+    plan.add_argument("--size", type=int, default=80)
+    publish = commands.add_parser("publish", help="Atomically publish one completed worker result without replacement")
+    publish.add_argument("directory", type=Path)
+    publish.add_argument("round")
+    publish.add_argument("source", type=Path)
+    publish.add_argument("destination", type=Path)
     worker = commands.add_parser("run", help="Run one native shard in the granted container")
     worker.add_argument("directory", type=Path)
     worker.add_argument("round")
@@ -543,6 +733,12 @@ def main():
     merge.add_argument("output", type=Path)
     args = parser.parse_args()
     shards = GlitchShards(args.directory)
+    if args.action == "plan":
+        print(json.dumps(shards.plan(args.round, args.repaired, args.first, args.size)))
+        return
+    if args.action == "publish":
+        shards.publish_result(args.round, args.source, args.destination)
+        return
     if args.action == "run":
         shards.run_range(args.round, args.corner, args.start, args.stop, args.output,
                          journal=args.legal_journal, clock_uncertainty_s=args.clock_uncertainty_s)

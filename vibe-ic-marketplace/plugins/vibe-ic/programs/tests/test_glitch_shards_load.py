@@ -687,3 +687,314 @@ def test_whole_round_nested_native_preparation_preserves_terminal_error(tmp_path
         assert seen.value is failure
     assert observed == [stage]
     assert len(scratch) == 1 and not scratch[0].exists()
+
+
+def test_plan_priority_and_partial_round(tmp_path):
+    shards = glitch_shards.GlitchShards(tmp_path)
+    cases = [dict(net=str(i), state="low", margin_v=1, peak_v=0.9 if i == 1 else 0.1)
+             for i in range(5)]
+    shards.save({"analysed": [(None, None, cases)] * 3})
+    folder = tmp_path / "tier2"
+    (folder / "results").mkdir(parents=True)
+    (folder / "cases.json").write_text(json.dumps([[[i, c * 5 + i] for i in range(5)] for c in range(3)]))
+    (folder / "results/a.json").write_text(json.dumps(["tier2", 2, 3, 4, 1, [[13, {"error": "x"}, 1, 0]]]))
+    plan = shards.plan("tier2", ["2"], [2, 1], 80)
+    assert plan["done"] == 1 and plan["total"] == 15
+    assert plan["non_pass"][0]["verdict"] == "NOT_MEASURED"
+    ranges = [job["range"] for job in plan["jobs"]]
+    assert ranges[:3] == [(c, 2, 3) for c in (2, 1, 0)]
+    assert ranges[3:6] == [(c, 1, 2) for c in (2, 1, 0)]
+    assert ranges[6:] == [(2, 0, 1), (2, 4, 5), (1, 0, 1), (1, 3, 5), (0, 0, 1), (0, 3, 5)]
+    output = Path(plan["jobs"][0]["argv"][-1])
+    assert not output.is_absolute()
+    retry = shards.plan("tier2", ["2"], [2, 1], 80)
+    assert retry["jobs"][0]["argv"][-1] != str(output)
+
+
+def test_plan_preserves_range_record_with_colliding_filename(tmp_path):
+    shards = glitch_shards.GlitchShards(tmp_path)
+    cases = [dict(net=str(i), state="low", margin_v=1, peak_v=0.1) for i in range(2)]
+    shards.save({"analysed": [(None, None, cases)]})
+    folder = tmp_path / "tier2"
+    results = folder / "results"
+    results.mkdir(parents=True)
+    selected = [[[0, 10], [1, 11]]]
+    (folder / "cases.json").write_text(json.dumps(selected))
+    # The reader identifies ranges by their contents, not the filename.
+    # An arbitrary existing filename happens to look like the missing range.
+    old = results / "0-1-2.json"
+    old.write_text(json.dumps(["tier2", 0, 0, 1, 1, [[10, {"error": "first"}, 1, 0]]]))
+    original = old.read_bytes()
+    plan = shards.plan("tier2", [], [], 80)
+    assert (plan["done"], plan["total"]) == (1, 2)
+    assert [job["range"] for job in plan["jobs"]] == [(0, 1, 2)]
+    destination = Path(plan["jobs"][0]["destination"])
+    assert destination.parent == results
+    assert destination != old and not destination.exists()
+    # The coordinator can accept the new result without replacing any old data.
+    source = tmp_path / "scratch.json"
+    source.write_text(json.dumps(["tier2", 0, 1, 2, 1, [[11, {"error": "second"}, 1, 0]]]))
+    shards.publish_result("tier2", source, destination)
+    assert source.is_file()
+    assert old.read_bytes() == original
+    records, grants = shards._records("tier2", selected)
+    assert set(records) == {10, 11} and grants == [1, 1]
+    completed = shards.plan("tier2", [], [], 80)
+    assert (completed["done"], completed["total"], completed["jobs"]) == (2, 2, [])
+    assert len(completed["non_pass"]) == 2
+
+
+def test_plan_refuses_when_both_destination_names_already_hold_records(tmp_path, monkeypatch):
+    import uuid
+
+    shards = glitch_shards.GlitchShards(tmp_path)
+    cases = [dict(net=str(i), state="low", margin_v=1, peak_v=0.1) for i in range(3)]
+    shards.save({"analysed": [(None, None, cases)]})
+    folder = tmp_path / "tier2"
+    results = folder / "results"
+    results.mkdir(parents=True)
+    (folder / "cases.json").write_text(json.dumps([[[0, 10], [1, 11], [2, 12]]]))
+    attempt = uuid.UUID("9fd77fa3-2dd6-4d37-8bac-6ac624459c7a")
+    monkeypatch.setattr(uuid, "uuid4", lambda: attempt)
+    originals = {}
+    for position, path in enumerate([results / "0-2-3.json", results / f"0-2-3-{attempt.hex}.json"]):
+        path.write_text(json.dumps(["tier2", 0, position, position + 1, 1,
+                                    [[10 + position, {"error": "record"}, 1, 0]]]))
+        originals[path] = path.read_bytes()
+    with pytest.raises(glitch_shards.IncompleteRound, match="result destination already occupied"):
+        shards.plan("tier2", [], [], 80)
+    assert {path: path.read_bytes() for path in results.glob("*.json")} == originals
+
+
+def _publication_fixture(tmp_path):
+    shards = glitch_shards.GlitchShards(tmp_path / "prepared")
+    cases = [dict(net=str(i), state="low", margin_v=1, peak_v=0.1) for i in range(2)]
+    shards.save({"analysed": [(None, None, cases)]})
+    results = shards.root / "tier2/results"
+    results.mkdir(parents=True)
+    selected = [[[0, 10], [1, 11]]]
+    (results.parent / "cases.json").write_text(json.dumps(selected))
+    raw = json.dumps(["tier2", 0, 0, 2, 1, [[10, {"error": "first"}, 1, 0],
+                                            [11, {"error": "second"}, 1, 0]]]).encode()
+    return shards, results, selected, raw
+
+
+def test_publish_concurrent_plans_never_replace_or_duplicate(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    shards, results, selected, raw = _publication_fixture(tmp_path)
+    barrier = Barrier(2)
+    def worker(number):
+        plan = shards.plan("tier2", [], [], 80)
+        job = plan["jobs"][0]
+        destination = Path(job["destination"])
+        assert job["publish_argv"][-1] == str(destination)
+        source = tmp_path / f"scratch-{number}.json"
+        source.write_bytes(raw)
+        barrier.wait(timeout=5)
+        try:
+            shards.publish_result("tier2", source, destination)
+            published = True
+        except glitch_shards.IncompleteRound:
+            published = False
+        return published, source, destination
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        a, b = executor.map(worker, (1, 2))
+    assert a[2] == b[2]
+    assert sorted((a[0], b[0])) == [False, True]
+    assert a[1].read_bytes() == b[1].read_bytes() == a[2].read_bytes() == raw
+    assert set(shards._records("tier2", selected)[0]) == {10, 11}
+    with pytest.raises(glitch_shards.IncompleteRound, match="case range already occupied"):
+        shards.publish_result("tier2", a[1], results / ("0-0-2-" + "a" * 32 + ".json"))
+    assert list(results.glob("*.json")) == [a[2]]
+
+
+def test_publisher_exposes_only_complete_file_and_refuses_link_race(tmp_path, monkeypatch):
+    shards, results, selected, raw = _publication_fixture(tmp_path)
+    source = tmp_path / "scratch.json"
+    source.write_bytes(raw)
+    destination = results / "0-0-2.json"
+    original_link = glitch_shards.os.link
+    def competing_link(temporary, final, **kwargs):
+        # A reader sees no publication while the complete hidden temp exists.
+        assert Path(temporary).read_bytes() == raw
+        assert shards._records("tier2", selected)[0] == {}
+        # A noncooperating writer wins after the locked existence check.
+        Path(final).write_bytes(raw + b" ")
+        return original_link(temporary, final, **kwargs)
+
+    monkeypatch.setattr(glitch_shards.os, "link", competing_link)
+    with pytest.raises(glitch_shards.IncompleteRound, match="destination already occupied"):
+        shards.publish_result("tier2", source, destination)
+    assert source.read_bytes() == raw
+    assert destination.read_bytes() == raw + b" "
+    assert set(shards._records("tier2", selected)[0]) == {10, 11}
+    assert not list(results.glob(".publish-*"))
+
+
+def test_publish_rejects_wrong_scope_missing_directory_and_links(tmp_path):
+    shards, results, selected, raw = _publication_fixture(tmp_path)
+    source = tmp_path / "scratch.json"
+    source.write_bytes(raw)
+    for destination in (tmp_path / "0-0-2.json", results / "0-0-1.json"):
+        with pytest.raises(glitch_shards.IncompleteRound):
+            shards.publish_result("tier2", source, destination)
+    destination = results / "0-0-2.json"
+    destination.symlink_to(tmp_path / "missing")
+    with pytest.raises(glitch_shards.IncompleteRound):
+        shards.publish_result("tier2", source, destination)
+    with pytest.raises(glitch_shards.IncompleteRound, match="invalid result file"):
+        shards.plan("tier2", [], [], 80)
+    assert destination.is_symlink()
+    destination.unlink()
+    results.rmdir()
+    with pytest.raises(glitch_shards.IncompleteRound, match="missing or linked"):
+        shards.plan("tier2", [], [], 80)
+    with pytest.raises(glitch_shards.IncompleteRound, match="missing or linked"):
+        shards.publish_result("tier2", source, destination)
+    assert source.read_bytes() == raw
+
+
+def test_publish_rejects_wrong_case_identity(tmp_path):
+    shards, results, selected, raw = _publication_fixture(tmp_path)
+    source = tmp_path / "scratch.json"
+    data = json.loads(raw)
+    data[-1][0][0] = 999
+    source.write_text(json.dumps(data))
+    with pytest.raises(glitch_shards.IncompleteRound, match="invalid range"):
+        shards.publish_result("tier2", source, results / "0-0-2.json")
+    assert not list(results.glob("*.json"))
+
+
+def test_publish_cli_reader_sees_only_complete_record(tmp_path, monkeypatch):
+    shards, results, selected, raw = _publication_fixture(tmp_path)
+    plan = shards.plan("tier2", [], [], 80)
+    job = plan["jobs"][0]
+    source = tmp_path / "scratch.json"
+    source.write_bytes(raw)
+    destination = Path(job["destination"])
+    original_link = glitch_shards.os.link
+    observations = []
+    def observe_link(temporary, final, **kwargs):
+        observations.append(set(shards._records("tier2", selected)[0]))
+        assert Path(temporary).read_bytes() == raw
+        original_link(temporary, final, **kwargs)
+        observations.append(set(shards._records("tier2", selected)[0]))
+    monkeypatch.setattr(glitch_shards.os, "link", observe_link)
+    argv = job["publish_argv"][1:]
+    argv[-2] = str(source)
+    monkeypatch.setattr(sys, "argv", argv)
+    glitch_shards.main()
+    assert observations == [set(), {10, 11}]
+    assert source.read_bytes() == destination.read_bytes() == raw
+    assert not list(results.glob(".publish-*"))
+
+
+@pytest.mark.parametrize('field,value', [
+    (0, True), (0, 1.0), (0, '1'),
+    (1, None), (1, 'native'), (1, ['NOT_MEASURED']), (1, 1),
+    (2, None), (2, True), (2, '1'), (2, -0.1), (2, float('nan')), (2, float('inf')), (2, float('-inf')),
+    (3, None), (3, False), (3, '0'), (3, -1), (3, float('nan')), (3, float('inf')),
+])
+def test_malformed_native_range_preserves_existing_record_and_source(tmp_path, field, value):
+    shards, results, _, _ = _publication_fixture(tmp_path)
+    selected = [[[0, 0], [1, 1]]]
+    (results.parent / 'cases.json').write_text(json.dumps(selected))
+    existing = results / '0-0-1.json'
+    original = json.dumps(['tier2', 0, 0, 1, 1, [[0, {'error': 'prior native record'}, 1, 0]]]).encode()
+    existing.write_bytes(original)
+    data = ['tier2', 0, 1, 2, 1, [[1, {'status': 'NOT_MEASURED'}, 1.0, 0]]]
+    data[-1][0][field] = value
+    raw = json.dumps(data).encode()
+    source = tmp_path / 'scratch.json'; source.write_bytes(raw)
+    destination = results / '0-1-2.json'
+    with pytest.raises(glitch_shards.IncompleteRound, match='invalid range'):
+        shards.publish_result('tier2', source, destination)
+    assert source.read_bytes() == raw
+    assert existing.read_bytes() == original and not destination.exists()
+    assert not list(results.glob('.publish-*'))
+    # Existing historical malformed bytes are also refused without editing them.
+    destination.write_bytes(raw)
+    with pytest.raises(glitch_shards.IncompleteRound, match='invalid range'):
+        shards._records('tier2', selected)
+    assert existing.read_bytes() == original and destination.read_bytes() == raw
+
+
+def test_valid_native_not_measured_record_remains_unmodified(tmp_path):
+    shards, results, selected, _ = _publication_fixture(tmp_path)
+    source = tmp_path / 'scratch.json'
+    result = {'status': 'NOT_MEASURED', 'error': 'neutral native timeout'}
+    raw = json.dumps(['tier2', 0, 0, 1, 1, [[10, result, 0, 0.25]]]).encode()
+    source.write_bytes(raw)
+    destination = results / '0-0-1.json'
+    shards.publish_result('tier2', source, destination)
+    records, grants = shards._records('tier2', selected)
+    assert records == {10: (10, result, 0, 0.25)} and grants == [1]
+    assert source.read_bytes() == destination.read_bytes() == raw
+
+
+@pytest.mark.parametrize('selected', [
+    [[[0, 10], [1, 10]]],                      # duplicate identity within one range
+    [[[0, 10], [1, 11]], [[0, 10]]],            # duplicate identity in another corner
+    [[[0, 10], [0, 11]]],                      # one prepared case selected twice
+    [[{'0': 0, '1': 10}, [1, 11]]],             # malformed mapping instead of pair
+    {'0': [[0, 10], [1, 11]]},                 # malformed mapping instead of corner list
+], ids=['duplicate-in-range', 'duplicate-other-corner', 'duplicate-position', 'dict-pair', 'dict-round'])
+def test_publish_invalid_prepared_plan_never_publishes(tmp_path, selected):
+    shards, results, _, _ = _publication_fixture(tmp_path)
+    original = results / 'earlier.json'
+    original.write_bytes(json.dumps(['tier2', 0, 0, 1, 1, [[10, {'error': 'previous'}, 0, 0]]]).encode())
+    original_bytes = original.read_bytes()
+    (results.parent / 'cases.json').write_text(json.dumps(selected))
+    source = tmp_path / 'scratch.json'
+    raw = json.dumps(['tier2', 0, 1, 2, 1, [[11, {'status': 'NOT_MEASURED'}, 0, 0]]]).encode()
+    source.write_bytes(raw)
+    destination = results / '0-1-2.json'
+    with pytest.raises(glitch_shards.IncompleteRound, match='prepared'):
+        shards.publish_result('tier2', source, destination)
+    with pytest.raises(glitch_shards.IncompleteRound, match='prepared'):
+        shards.plan('tier2', [], [], 80)
+    with pytest.raises(glitch_shards.IncompleteRound, match='prepared'):
+        shards._records('tier2', selected)
+    assert source.read_bytes() == raw and original.read_bytes() == original_bytes
+    assert not destination.exists() and not list(results.glob('.publish-*'))
+
+
+@pytest.mark.parametrize('selected', [[[[0, 10], [1, 10]]], [[{'zero': 0, 'one': 10}]]])
+def test_range_record_duplicate_or_malformed_index_cannot_escape_reader(tmp_path, selected):
+    raw = json.dumps(['tier2', 0, 0, len(selected[0]), 1,
+                      [[10, {'status': 'NOT_MEASURED'}, 0, 0] for _ in selected[0]]]).encode()
+    with pytest.raises(glitch_shards.IncompleteRound, match='invalid range'):
+        glitch_shards.GlitchShards._range_record('tier2', selected, raw, 'neutral')
+
+
+def test_explicit_publisher_cannot_admit_whole_round_checkpoint_directory(tmp_path):
+    shards, analysed, pending = _checkpoint_inputs(tmp_path)
+    def native(cases, *, collect_records):
+        collect_records([(i, {'standard_b': {'tier': 'screen'}}, 1, 0) for i in range(len(cases))])
+    shards.merge('tier2', analysed, pending, {}, 1, checkpoint=True, simulate_missing=native)
+    results = shards.root / 'tier2/results'
+    before = {p.name: p.read_bytes() for p in results.glob('*.json')}
+    source = tmp_path / 'scratch.json'
+    raw = json.dumps(['tier2', 0, 0, 1, 1, [[0, {'status': 'NOT_MEASURED'}, 0, 0]]]).encode()
+    source.write_bytes(raw)
+    with pytest.raises(glitch_shards.IncompleteRound, match='prepared round data'):
+        shards.publish_result('tier2', source, results / '0-0-1.json')
+    assert source.read_bytes() == raw
+    assert before == {p.name: p.read_bytes() for p in results.glob('*.json')}
+
+
+def test_duplicate_case_record_cannot_poison_empty_prepared_round(tmp_path):
+    shards, results, _, _ = _publication_fixture(tmp_path)
+    invalid = [[[0, 10], [1, 10]]]
+    (results.parent / 'cases.json').write_text(json.dumps(invalid))
+    source = tmp_path / 'scratch.json'
+    raw = json.dumps(['tier2', 0, 0, 2, 1,
+                      [[10, {'status': 'NOT_MEASURED'}, 0, 0],
+                       [10, {'status': 'NOT_MEASURED'}, 0, 0]]]).encode()
+    source.write_bytes(raw)
+    with pytest.raises(glitch_shards.IncompleteRound, match='duplicate prepared'):
+        shards.publish_result('tier2', source, results / '0-0-2.json')
+    assert source.read_bytes() == raw and not list(results.glob('*.json'))
