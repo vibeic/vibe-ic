@@ -2497,10 +2497,10 @@ def simulation_records(pending, simulate, workers, *, share_pool=False):
                 yield future.result()
 
 
-def resolve(pending, seconds, simulate, workers=1, *, on_settled=None):
+def resolve(pending, seconds, simulate, workers=1, *, on_settled=None, share_pool=False):
     """Simulate all pending cases and apply the same reducer used for a merged round."""
-    return reduce_simulations(pending, simulation_records(pending, simulate, workers), seconds, workers,
-                              on_settled=on_settled)
+    return reduce_simulations(pending, simulation_records(pending, simulate, workers, share_pool=share_pool), seconds,
+                              workers, on_settled=on_settled)
 
 
 def _reference_retry(result):
@@ -6420,10 +6420,10 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         return {**decided, "passes": passes, "numerics": "REF-B", "stage_seconds": timing,
                 "original_receivers_level_v": result.get("receivers_level_v")}
 
+    share = workers > 1 and seconds is None
     if collect_records is not None:
-        share = workers > 1 and prepared_views is not None and seconds is None
         return collect_records(simulation_records(pending, simulate, workers, share_pool=share))
-    return resolve(pending, seconds, simulate, workers, on_settled=on_settled)
+    return resolve(pending, seconds, simulate, workers, on_settled=on_settled, share_pool=share)
 
 
 def characterizer(libs, cell_sources, tech_dir, power, ground, directory, run, workers=1):

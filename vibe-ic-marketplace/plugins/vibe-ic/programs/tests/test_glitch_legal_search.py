@@ -232,7 +232,7 @@ def test_a_start_is_left_out_only_when_its_deck_is_the_guard_below_a_climb_and_t
     assert skipped["start"] == 1 and skipped["level_v"]["u1/A"] < level * (1 - 1.2 * 0.07)
 
 
-def _on_a_line(level, error, begin, samples=(), band=None, journal=None):
+def _on_a_line(level, error, begin, samples=(), band=None, journal=None, each=None):
     """decide() on two aggressors where only x = crossing of a - crossing of b counts: level(x in ps), a's crossing
     error(offset of a, deck number), starts (x in ps, always), margin 1 V."""
     spans, count = {"a": (1e-9, 3e-9), "b": (1.9e-9, 2.1e-9)}, []
@@ -246,7 +246,7 @@ def _on_a_line(level, error, begin, samples=(), band=None, journal=None):
     starts = [{"targets": {"a": x * 1e-12, "b": 0.0}, "range": {"a": (-900e-12, 900e-12)}, "always": always}
               for x, always in begin]
     return search.decide(case, spans, PERIOD, starts, deck, {}, lambda result: glitch._windows_admit(
-        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples, journal, band=band)
+        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples, journal, each, band=band)
 
 
 def _second_hill(x):
@@ -664,7 +664,8 @@ def test_the_candidate_numerics_count_the_search_residual_in_their_band():
 
 
 @pytest.mark.parametrize("bounded,pads", [(True, None), (False, None), (True, ["a"])])
-def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, monkeypatch, bounded, pads):
+@pytest.mark.parametrize("whole", [False, True])
+def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, monkeypatch, bounded, pads, whole):
     spans = SPANS if bounded else {**SPANS, "c": None}
     circuit, numerics_seen, admitted = Circuit(), set(), []
     (tmp_path / "deck.sp").write_text("* deck\n")
@@ -695,12 +696,18 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
     monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: admitted.append(peaks) or True)
 
     def run():
+        settled = []
+        if whole:
+            monkeypatch.setattr(glitch, "spice_views", lambda *args: (None, None, {}))
+        options = ({"on_settled": lambda case, result: settled.append(result)} if whole else
+                   {"prepared_views": {"key": (tmp_path, None, None, {})}, "collect_records": list})
         records = glitch.settle([(case, ("key", SPEF, [{"voltage": 5.5}], _slews(spans)))], cell_sources=[],
                                 tech_dir=tmp_path, power="VDD", ground="VSS", folder=tmp_path / "work",
                                 run=lambda argv, cwd: SimpleNamespace(peak_rss_bytes=230 << 20),
                                 seconds=None, workers=3, two_stage=glitch.TWO_STAGE["gf180mcuD"],
-                                prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list,
-                                legal_journal=tmp_path / "journal")
+                                legal_journal=tmp_path / "journal", **options)
+        if whole:
+            return settled[0]
         result = records[0][1]
         glitch.reduce_simulations([(case, None)], records, None, 3)
         return result
@@ -719,6 +726,15 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
     again = run()
     assert again["standard_b"]["max_level_v"] == result["standard_b"]["max_level_v"]
     assert len(circuit.decks) - done <= 5  # the samples and the deciding deck
+
+
+def test_the_deck_that_decides_does_not_depend_on_which_deck_ends_first():
+    def last_first(calls):
+        return [call() for call in calls[::-1]][::-1]
+    found = [_on_a_line(lambda x: 1.2 + x / 1000, lambda offset, number: 0.0, [(0, True), (100, True)], each=each)
+             for each in (None, last_first)]
+    serial, reversed_ = ({key: f[key] for key in ("verdict", "offsets_s", "result", "level_v", "passes")} for f in found)
+    assert serial == reversed_ and serial["verdict"] == "FAIL"
 
 
 @pytest.mark.parametrize("reference", ["agrees", "lower", "samples_clear"])
