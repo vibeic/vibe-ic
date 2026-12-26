@@ -101,6 +101,42 @@ def test_prompt_only_admits_real_structural_counterexample_without_program_pass(
     assert verdict["status"] == "REPAIR_REQUIRED", verdict["reasons"]
 
 
+@pytest.mark.parametrize("measurement,expected", [
+    ("PASS", "ACCEPTED"), ("FAIL", "REJECTED"),
+    ("REFUSED", "REJECTED"), ("NOT_MEASURED", bd._NOT_MEASURED),
+    ("UNEXPECTED", "REJECTED"), (None, "ACCEPTED"),
+])
+def test_semantic_pass_requires_declared_native_structure(tmp_path, monkeypatch,
+                                                         measurement, expected):
+    monkeypatch.setattr(existing, "PROMPT", PROMPT)
+    monkeypatch.setattr(bd, "_task_rtl_input", lambda task: "original")
+    task, review = task_and_review(tmp_path, {"backend": "host"}, existing.RIGHT)
+    review["semantic_review"].update(verdict="PASS", findings=[],
+        rationale="The complete scalar selection truth table agrees with the source.")
+    structure = review["structural_verification"]
+    if measurement is None:
+        review.pop("structural_verification")
+    save_review(task, review)
+    calls = []
+
+    def observer(current_task, candidate, declaration, prompt):
+        assert current_task == task and candidate == task["candidate_snapshot"]
+        assert declaration == structure and prompt == PROMPT
+        calls.append(declaration)
+        return {"verdict": measurement, "findings": []}
+
+    monkeypatch.setattr(bd, "_run_review_structural_proof", observer)
+    monkeypatch.setattr(bd, "_run_verification_challenge", lambda *args: {"status": "PASS"})
+    verdict = bd._validate_ai_review(task)
+    assert verdict["challenge_result"]["status"] == "PASS"
+    assert verdict["status"] == expected, verdict
+    if measurement is None:
+        assert calls == [] and verdict["structural_result"] is None
+    else:
+        assert calls == [structure]
+        assert verdict["structural_result"]["verdict"] == measurement
+
+
 @pytest.mark.parametrize("case", ["wrong_function", "correct_structure", "unbound_dut", "inherited_failure"])
 def test_prompt_only_does_not_admit_unproven_rejection(tmp_path, native, case):
     candidate = existing.WRONG

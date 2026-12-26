@@ -274,6 +274,52 @@ def test_existing_authorizer_admits_native_process_fail_with_independent_functio
     assert verdict["verified_structural_contract"] == structural
 
 
+@pytest.mark.parametrize("correct_shape", [True, False])
+def test_semantic_pass_native_source_count_controls(tmp_path, native, monkeypatch,
+                                                    correct_shape):
+    import json
+    import test_prompt_structural_repair_contract as harness
+    import test_issue3655_structural_repair_contract as shared
+    container = os.environ.get("VIBEIC_STRUCTURAL_TEST_CONTAINER")
+    if not container:
+        pytest.skip("select actual configured container for full review control")
+    info = json.loads(subprocess.run(["docker", "inspect", container],
+        capture_output=True, text=True, check=True).stdout)[0]
+    image_id = subprocess.run(["docker", "image", "inspect", native, "--format", "{{.Id}}"],
+        capture_output=True, text=True, check=True).stdout.strip()
+    assert info["Image"] == image_id
+    phrase = "The implementation shall use exactly two always procedures."
+    prompt = "Module name: neutral_select\nOutput y selects a when s is zero and b when s is one. " + phrase
+    candidate = ("module neutral_select(input wire a,b,s, output reg y);\n"
+                 "reg temp;\nalways @* temp=s ? b : a;\nalways @* y=temp;\nendmodule\n"
+                 if correct_shape else shared.RIGHT)
+    monkeypatch.setattr(harness, "PROMPT", prompt)
+    monkeypatch.setattr(shared, "PROMPT", prompt)
+    monkeypatch.setattr(shared, "IMAGE", native)
+    monkeypatch.setattr(shared, "IMAGE_ID", image_id)
+    monkeypatch.setattr(dispatch, "_task_rtl_input", lambda task: "original")
+    task, review = harness.task_and_review(tmp_path, {
+        "backend": "native", "selection": "explicit-neutral-test-runtime",
+        "container": container, "container_id": info["Id"], "image_id": image_id,
+        "image_digest": native.split("@", 1)[1],
+    }, candidate=candidate)
+    structural = declaration(candidate)
+    structural.update(top="neutral_select", candidate_path="neutral_select.sv")
+    structural["requirement_source"].update(sha256=rc.sha256_text(prompt),
+        quote=phrase, quote_sha256=rc.sha256_text(phrase))
+    review["structural_verification"] = structural
+    review["semantic_review"].update(verdict="PASS", findings=[],
+        rationale="The review claims source procedure shape and scalar function agree.",
+        prompt_evidence=[{"excerpt": phrase, "supports": "The top source procedure count is exactly two."}])
+    Path(task["review_path"]).write_text(json.dumps(review))
+    verdict = dispatch._validate_ai_review(task)
+    assert verdict["challenge_result"]["status"] == "PASS", verdict
+    assert verdict["structural_result"]["verdict"] == ("PASS" if correct_shape else "FAIL"), verdict
+    assert verdict["structural_result"]["observation"]["source_process_counts"]["always_family"] == (2 if correct_shape else 0)
+    assert verdict["structural_result"]["execution"]["source_cst_json_sha256"]
+    assert verdict["status"] == ("ACCEPTED" if correct_shape else "REJECTED"), verdict
+
+
 def test_wrong_auxiliary_top_cannot_be_selected_by_reviewer(tmp_path, monkeypatch):
     source = CORRECT + """module auxiliary(input a, output reg y);
 always @* y=a;

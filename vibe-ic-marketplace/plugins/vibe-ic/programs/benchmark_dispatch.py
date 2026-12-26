@@ -2467,10 +2467,12 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                 },
                 "structural_verification": {
                     "_optional_when": (
-                        "semantic_review.verdict is FAIL, Program functional_evidence "
-                        "is PASS, and the public input uniquely declares an implementation "
-                        "structure. verification_test remains required and must PASS; "
-                        "this native proof, not a fabricated simulation failure, must FAIL"),
+                        "the public input uniquely declares an implementation structure. "
+                        "For semantic PASS, a declared native structural proof must PASS. "
+                        "For structural-only semantic FAIL, Program functional_evidence "
+                        "must be PASS (except the prompt-only alternative below). "
+                        "verification_test remains required and must PASS; this native "
+                        "proof, not a fabricated simulation failure, must FAIL"),
                     "schema": "vibeic.native_structural_contract.v1",
                     "_prompt_only_alternative": (
                         "For source-verified spec_generation/completion with original input selection, use "
@@ -5105,36 +5107,42 @@ def _validate_ai_review(task: dict, *,
     raw_supersessions = review.get("challenge_supersessions")
     supersession_requested = (
         isinstance(raw_supersessions, list) and bool(raw_supersessions))
+    if structural_declaration is not None and semantic_verdict in {"PASS", "FAIL"}:
+        if (semantic_verdict == "FAIL" and functional_evidence != "PASS"
+                and not prompt_structural):
+            reasons.append(
+                "structural-only repair admission requires existing Program "
+                "functional evidence PASS; structure cannot replace function")
+        structural_result = _run_review_structural_proof(
+            task, candidate, structural_declaration, prompt_text)
+        structural_status = structural_result.get("verdict")
+        if structural_status == "NOT_MEASURED":
+            unmeasurable.append(
+                "the declared native structural proof was NOT_MEASURED: "
+                + "; ".join(str(item.get("message") or item.get("code"))
+                            for item in structural_result.get("findings") or []))
+        elif structural_status == "REFUSED":
+            reasons.append(
+                "native structural proof was refused: "
+                + "; ".join(str(item.get("message") or item.get("code"))
+                            for item in structural_result.get("findings") or []))
+        elif semantic_verdict == "PASS":
+            if structural_status != "PASS":
+                reasons.append(
+                    "AI semantic PASS is not confirmed: the frozen candidate "
+                    "must PASS its declared source-bound native structural contract")
+        elif (structural_status == "FAIL"
+              and not any(item.get("code") == "STRUCTURAL_CONTRACT_VIOLATION"
+                          for item in structural_result.get("findings") or []
+                          if isinstance(item, dict))):
+            reasons.append(
+                "AI structural finding is not proven: a generic structural "
+                "FAIL is not a measured STRUCTURAL_CONTRACT_VIOLATION")
+        elif structural_status != "FAIL":
+            reasons.append(
+                "AI structural finding is not proven: the frozen candidate "
+                "must FAIL its source-bound native structural contract")
     if semantic_verdict == "FAIL":
-        if structural_declaration is not None:
-            if functional_evidence != "PASS" and not prompt_structural:
-                reasons.append(
-                    "structural-only repair admission requires existing Program "
-                    "functional evidence PASS; structure cannot replace function")
-            structural_result = _run_review_structural_proof(
-                task, candidate, structural_declaration, prompt_text)
-            structural_status = structural_result.get("verdict")
-            if structural_status == "NOT_MEASURED":
-                unmeasurable.append(
-                    "the declared native structural proof was NOT_MEASURED: "
-                    + "; ".join(str(item.get("message") or item.get("code"))
-                                for item in structural_result.get("findings") or []))
-            elif structural_status == "REFUSED":
-                reasons.append(
-                    "native structural proof was refused: "
-                    + "; ".join(str(item.get("message") or item.get("code"))
-                                for item in structural_result.get("findings") or []))
-            elif (structural_status == "FAIL"
-                  and not any(item.get("code") == "STRUCTURAL_CONTRACT_VIOLATION"
-                              for item in structural_result.get("findings") or []
-                              if isinstance(item, dict))):
-                reasons.append(
-                    "AI structural finding is not proven: a generic structural "
-                    "FAIL is not a measured STRUCTURAL_CONTRACT_VIOLATION")
-            elif structural_status != "FAIL":
-                reasons.append(
-                    "AI structural finding is not proven: the frozen candidate "
-                    "must FAIL its source-bound native structural contract")
         challenge, challenge_reasons = _challenge_from_review(
             task, review, prompt_text)
         reasons.extend(challenge_reasons)
