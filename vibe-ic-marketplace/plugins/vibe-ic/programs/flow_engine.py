@@ -1839,6 +1839,13 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
                                      ("signoff_record.json", "manual_rule_review.json"))
         except (OSError, ValueError, TypeError, KeyError) as exc:
             result["observations"].append({"metric": "signoff_record", "status": "NOT_MEASURED", "reason": str(exc)})
+    if (not diagnostic and result["status"] == "PASS"
+            and tool.get("adapter") in ("ip_release_docs", "design_release")):
+        from release_record import retain
+        try:
+            result["release_files"] = retain(project, tool, config["DESIGN_NAME"])
+        except (OSError, EOFError, ValueError, KeyError) as exc:
+            result.update(status="NOT_MEASURED", detail=f"Could not retain release files: {exc}")
     return result
 
 
@@ -2469,6 +2476,14 @@ def refresh_report(project: Path) -> dict:
         names = report.get("selected_names", [row["name"] for row in report["steps"]])
         rows = [read_json(project / "steps" / name / "result.json") for name in names]
         rows = [row for row in rows if row]
+        for row in rows:
+            if row.get("status") == "PASS" and "release_files" in row:
+                from release_record import verify_release
+                tool = next(step["tool"] for step in read_json(TABLE)["steps"] if step["name"] == row["name"])
+                try:
+                    verify_release(project, tool, row)
+                except (KeyError, TypeError, OSError, ValueError) as exc:
+                    row.update(status="NOT_MEASURED", detail=f"Release unavailable: {exc}")
     if diagnostic:
         report["evidence_class"] = "diagnostic"
     report.update(steps=rows, run=len(rows),

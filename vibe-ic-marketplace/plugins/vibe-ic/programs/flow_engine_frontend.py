@@ -775,6 +775,8 @@ def run_public(args):
             output = project / "reports/flow_engine.json"
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps(summary, indent=2, default=str) + "\n")
+            from release_record import announce
+            announce(project, summary)
         return 1 if summary.get("fail") else 2 if summary.get("not_measured") or registry else 0
 
     if (scope == "all" and not any(getattr(args, flag, False)

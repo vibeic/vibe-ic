@@ -1,0 +1,339 @@
+"""Keep the exported views with the reports and build a public record.
+
+LibreLane exports a snapshot but does not archive the release or assemble
+publication files across resumed flow windows. Never infer PASS from a window.
+"""
+import argparse
+import functools
+import gzip
+import hashlib
+import json
+import lzma
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import socket
+import zlib
+import subprocess
+import tempfile
+
+import flow_engine as engine
+from _ic_release_artefacts import rel
+from _release_docs_contract import doc_dir
+from foundry_handoff_package_check import sha256_file
+
+
+def inventory(project, tool, top):
+    root = project / tool["destination"]
+    roots = [root]
+    if tool.get("adapter") == "ip_release_docs":
+        roots.append(project / doc_dir("ip") / top)
+    files = {rel(project, p): p for folder in roots for p in folder.rglob("*") if p.is_file()}
+    for suffix in tool["formats"].values():
+        if rel(project, root / (top + suffix)) not in files:
+            raise ValueError(f"Missing release view {top}{suffix}")
+    return files
+
+
+def archive_hash(path):
+    digest = hashlib.sha256()
+    try:
+        with gzip.open(path, "rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(chunk)
+    except (EOFError, zlib.error, OSError) as exc:
+        raise ValueError("Missing or corrupt compressed release file") from exc
+    return digest.hexdigest()
+
+
+def retain(project, tool, top):
+    folder = project / "reports/release"
+    folder.mkdir(parents=True, exist_ok=True)
+    records = {}
+    for name, path in sorted(inventory(project, tool, top).items()):
+        digest = sha256_file(path)
+        target = folder / (digest + ".gz")
+        if not target.exists():
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                stage = Path(temp) / "data"
+                with path.open("rb") as src, gzip.open(stage, "wb", compresslevel=6) as dst:
+                    shutil.copyfileobj(src, dst)
+                stage.replace(target)
+        if archive_hash(target) != digest:
+            raise ValueError(f"Changed release file {name}")
+        records[name] = dict(bytes=path.stat().st_size, sha256=digest, archive=rel(project, target))
+    return records
+
+
+def check(project):
+    summary = engine.read_json(project / "reports/flow_engine.json")
+    if engine.diagnostic_path(project) or engine.diagnostic_report(summary):
+        raise ValueError("Diagnostic project")
+    table = engine.read_json(engine.TABLE)
+    selected = engine.select_steps(table, summary["route"], summary["features"], None, None)
+    rows = {}
+    for step in selected:
+        name = step["name"]
+        row = engine.retained_step_result(project / "steps" / name / "result.json")
+        if (row.get("name") != name or row.get("status") != "PASS" or row.get("tool_ran") is not True
+                or "tool_exit_code" not in row or row["tool_exit_code"] not in (0, None)
+                or row.get("ai_review") == "FINDING" or row.get("waived_findings")
+                or any(m.get("status") != "PASS" for m in row["metrics"])
+                or any(s.get("status") in ("FAIL", "NOT_MEASURED", "PASS_WITH_WAIVERS")
+                       for s in row.get("native_steps", []))):
+            raise ValueError(f"{name} lacks a native PASS")
+        rows[name] = row
+    if not selected or selected[-1]["name"] not in ("design_release", "ip_release_views_and_documentation"):
+        raise ValueError("No physical release selected")
+    layout = verify_release(project, selected[-1]["tool"], row)
+    return summary, rows, layout
+
+
+def verify_release(project, tool, row):
+    root = project / tool["destination"]
+    layouts = list(root.glob("*.gds"))
+    if len(layouts) != 1:
+        raise ValueError("Expected one top-level release GDS")
+    layout = layouts[0]
+    files = inventory(project, tool, layout.stem)
+    # Earlier releases already bound the exported views in their native report hashes.
+    records = row.get("release_files")
+    hashes = row.get("gate_evidence", {}).get("reports", {})
+    expected = {k: v for k, v in hashes.items() if k.startswith("phase3/")}
+    if "release_files" not in row:
+        records = {k: {"sha256": v} for k, v in expected.items()}
+    if not isinstance(records, dict) or records.keys() != files.keys():
+        raise ValueError("Release file list changed")
+    for name, path in files.items():
+        item = records[name]
+        digest = sha256_file(path)
+        if (digest != item["sha256"] or digest != expected.get(name, digest)
+                or ("release_files" in row and (item["bytes"] != path.stat().st_size
+                    or item["archive"] != f"reports/release/{digest}.gz"
+                    or archive_hash(project / item["archive"]) != digest))):
+            raise ValueError(f"Changed release file {name}")
+    return layout
+
+
+def announce(project, summary):
+    if (not summary.get("steps") or summary["steps"][-1]["name"] not in
+            ("design_release", "ip_release_views_and_documentation")
+            or summary.get("pass") != summary.get("selected") or engine.diagnostic_report(summary)):
+        return
+    try:
+        check(project)
+    except (KeyError, ValueError, OSError, EOFError, TypeError):
+        return
+    print(f"Chip passed. Release files in {project}/reports/release. Build the public record with "
+          f"python3 programs/release_record.py {shlex.quote(str(project))}", flush=True)
+
+
+def private(match):
+    # Distinct path keys in JSON must remain distinct after redaction.
+    return "<private-" + hashlib.sha256(match[0].encode()).hexdigest()[:16] + ">"
+
+
+@functools.lru_cache(maxsize=1)
+def identities():
+    return {socket.gethostname(), os.getenv("USER"), Path.home().name}
+
+
+def clean(text):
+    text = re.sub(r"(?<![\w.+-])[\w.+-]+@[\w.-]+", "[email removed]", text)
+    text = re.sub(r"(?<=reports/native/)[^/\s\"]+", private, text)
+    text = re.sub(r"/(?:home|root|mnt|Users|scratch|tmp|work)/[\w./@+-]+", private, text)
+    text = re.sub(r"(?<![\w./:])/(?:[\w.+@:-]+/)+[\w.+@:-]*", private, text)
+    text = re.sub(r"(?<![\w./:])/(?:home|root|tmp|mnt|Users|scratch|work)\b", private, text)
+    text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "<address>", text)
+    text = re.sub(r'(?i)(["\']?\b(?:host(?:name)?|user(?:name)?|worker|login)\b["\']?\s*[:=]\s*["\']?)(?!null\b|true\b|false\b)[a-z_][\w.-]*',
+                  r"\1<private>", text)
+    for value in identities():
+        if value and len(value) > 2:
+            text = re.sub(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])", "<private>", text, flags=re.I)
+    return text
+
+
+def versions(producer):
+    version, head = producer.get("plugin_version"), producer.get("plugin_commit")
+    image = producer.get("image") or {}
+    ahead = "UNKNOWN"
+    if re.fullmatch(r"[0-9.]+", version or "") and re.fullmatch(r"[a-f0-9]{7,40}(-dirty)?", head or ""):
+        git = ["git", "-C", str(Path(__file__).parent)]
+        tag, commit = "v" + version, head.split("-")[0]
+        try:
+            subprocess.run([*git, "merge-base", "--is-ancestor", tag, commit], check=True, capture_output=True)
+            ahead = subprocess.check_output([*git, "rev-list", "--count", tag + ".." + commit],
+                                            text=True, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    return (f"Plugin {version or 'UNKNOWN'}, commit {head or 'UNKNOWN'}, unreleased commits {ahead}, "
+            f"image {image.get('reference') or image.get('version') or 'UNKNOWN'}")
+
+
+def benches(root):
+    return {rel(root, p): sha256_file(p) for p in (root / "phase2/stage1").glob("**/tb/**/*")
+            if p.is_file() and p.suffix in (".sv", ".v", ".vhd", ".py")}
+
+
+def build(project, output, notes, previous=None):
+    summary, rows, layout = check(project)
+    if not notes.strip() or re.search(r"(?i)\b(?:TODO|TBD)\b|{{", notes):
+        raise ValueError("Fill the author notes before building")
+    if output.resolve().is_relative_to(project.resolve()):
+        raise ValueError("Choose an output outside the project")
+    table = engine.read_json(engine.TABLE)["steps"]
+    route = "ic" if "design_release" in rows else "ip"
+    pdk = summary["route"].get("pdk", "UNKNOWN")
+    labels = {s["name"]: f"{i} {s['name']}" for i, s in enumerate(table, 1)}
+    groups = {}
+    for name, row in rows.items():
+        groups.setdefault(json.dumps(row.get("produced_by", {}), sort_keys=True), []).append(name)
+    lines = [f"# {layout.stem} {pdk} {route.upper()}", "", f"{len(rows)} selected native rows passed.",
+             "The flow report describes the last invocation. Step results cover the full selection.", "",
+             "## Versions"]
+    for producer, names in groups.items():
+        lines.append(f"- {versions(json.loads(producer))}. Rows {', '.join(names)}")
+    lines += ["", "## Outside the selected route", ", ".join(labels[n] for n in labels if n not in rows),
+              "", "## Test benches"]
+    current = benches(project)
+    if previous:
+        if not (previous / "phase2/stage1").is_dir():
+            raise ValueError("Missing previous bench tree")
+        old = benches(previous)
+        for key in sorted(old.keys() | current.keys()):
+            if current.get(key) != old.get(key):
+                change = "added" if key not in old else "removed" if key not in current else "changed"
+                lines.append(f"- {change} {key}")
+    else:
+        lines.append("Changes UNKNOWN without --previous. Present benches: " + ", ".join(sorted(current)))
+    lines += ["", "## Author disclosures", notes, "", "## Native results and limits"]
+    lines.extend(f"- [{labels.get(n, n)}](steps/{n}/result.json) PASS" for n in rows)
+    sources = {f"steps/{n}/result.json": f"steps/{n}/result.json" for n in rows}
+    sources["reports/flow_engine.json"] = "flow_engine.json"
+    for n in rows:
+        for tail in ("aggregate.json", "waiver_match.json", "*/reports/lvs.netgen.rpt",
+                     "*/reports/lvs.netgen.json", "*/reports/drc.magic.rpt", "*/reports/drc.klayout.json"):
+            for path in (project / "steps" / n).glob(tail):
+                sources[rel(project, path)] = rel(project, path)
+    for tree in ("input", "phase1", "phase2/stage1", "reports/runtime"):
+        for path in (project / tree).rglob("*"):
+            if (path.is_file() and "/functional/models/" not in path.as_posix()
+                    and path.suffix.lower() in {".json", ".md", ".txt", ".v", ".sv", ".vhd", ".vh",
+                                               ".svh", ".sby", ".log", ".hex", ".py", ".yaml", ".sdc"}):
+                sources[rel(project, path)] = rel(project, path)
+    for name in ("reports/public-command.json", "reports/metrics.json"):
+        if (project / name).is_file():
+            sources[name] = name
+    for path in (project / "steps/stream_out/klayout_render").glob("*.png"):
+        sources[rel(project, path)] = rel(project, path)
+    lef = layout.with_suffix(".lef")
+    if lef.is_file():
+        sources[rel(project, lef)] = "phase3/stage4/lef/" + lef.name
+    gds = "phase3/stage4/gds/" + layout.name
+    sources[rel(project, layout)] = gds + ".xz"
+    for key in sources:
+        if (project / key).is_symlink():
+            raise ValueError("Symlink in published files")
+    output.mkdir(parents=True, exist_ok=False)
+    records = []
+
+    def put(name, data):
+        path = output_path(output, name)
+        path.write_bytes(data)
+        return dict(path=name, bytes=len(data), sha256=sha256_file(path))
+
+    # Group large scratch populations by directory, keeping a digest of the
+    # sorted member hashes. Do not publish private scratch filenames.
+    scratch = {}
+    for path in sorted(project.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        key = rel(project, path)
+        if key.startswith("reports/release/"):
+            continue
+        if key not in sources and key.startswith(("reports/native/", "work/")):
+            folder = rel(project, path.parent)
+            count, size, digest = scratch.get(folder, (0, 0, hashlib.sha256()))
+            digest.update(f"{sha256_file(path)}  {path.name}\n".encode())
+            scratch[folder] = count + 1, size + path.stat().st_size, digest
+            continue
+        item = dict(source_path=clean(key), source_bytes=path.stat().st_size, source_sha256=sha256_file(path),
+                    decision="OUT_OF_PUBLISHED_SCOPE", published=[])
+        records.append(item)
+        if key not in sources:
+            continue
+        if path.is_symlink() or not path.resolve().is_relative_to(project.resolve()):
+            raise ValueError("External publication input")
+        name = sources[key]
+        if clean(name) != name:
+            raise ValueError("Private publication filename")
+        if path == layout:
+            with path.open("rb") as src, lzma.open(output_path(output, name), "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            packed = output / name
+            published = dict(path=name, bytes=packed.stat().st_size, sha256=sha256_file(packed))
+            manifest = (f"{layout.name} {item['source_bytes']}B sha256:{item['source_sha256']}\n"
+                        f"{packed.name} {published['bytes']}B sha256:{published['sha256']}\n")
+        else:
+            raw = path.read_bytes()
+            data = raw if path.suffix == ".png" else clean(raw.decode()).encode()
+            published = put(name, data)
+            published["redacted"] = data != raw
+        item.update(decision="PUBLISHED", published=[published])
+    if sources.keys() - {i["source_path"] for i in records if i["published"]}:
+        raise ValueError("Incomplete publication inputs")
+    for folder, (count, size, digest) in scratch.items():
+        records.append(dict(source_path=clean(folder) + "/", source_files=count, source_bytes=size,
+                            source_sha256=digest.hexdigest(), source_sha256_of="file hashes sorted by name",
+                            decision="OUT_OF_PUBLISHED_SCOPE", published=[]))
+    generated = {
+        "RESULT.md": "\n".join(lines) + "\n",
+        "GDS_MANIFEST.txt": manifest,
+        "phase3/stage4/gds/GDS_MANIFEST.txt": manifest,
+        "STEP_ROUTING.txt": "".join(f"{n} PASS steps/{n}/result.json\n" for n in rows),
+        "OUTPUTS_MANIFEST.txt": "".join(f"{i['source_path']} {i['source_bytes']}B sha256:{i['source_sha256']} "
+                                        f"{i['decision']}\n" for i in records),
+    }
+    generated["RESULT.md"] = clean(generated["RESULT.md"])
+    labels = [put(name, text.encode()) for name, text in generated.items()]
+    put("PUBLICATION-MANIFEST.json", json.dumps(dict(route=route, pdk=clean(pdk), records=records,
+        generated_publication_files=labels), indent=1).encode())
+
+
+def output_path(output, name):
+    path = output / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--notes", type=Path)
+    parser.add_argument("--previous", type=Path, help="Previous public record for bench comparison")
+    args = parser.parse_args()
+    project = args.project.resolve()
+    output = args.output or project.with_name(project.name + "-record")
+    notes = args.notes or project.with_name(project.name + "-notes.md")
+    try:
+        if not notes.exists():
+            check(project)
+            with notes.open("x") as stream:
+                stream.write("TODO Describe run windows, source changes, coverage gaps and limitations.\n")
+            parser.error(f"Complete {notes} and repeat this command")
+        with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+            stage = Path(temp) / "record"
+            build(project, stage, notes.read_text(), args.previous)
+            if output.exists():
+                raise ValueError("Output already exists")
+            stage.rename(output)
+    except (ValueError, OSError, KeyError, TypeError, EOFError) as exc:
+        parser.error(str(exc))
+    print(output)
+
+
+if __name__ == "__main__":
+    main()
