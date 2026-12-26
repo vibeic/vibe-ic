@@ -133,3 +133,76 @@ def test_native_controls_under_identical_conditions(tmp_path):
                              text=True, timeout=15)
         assert run.returncode == 0
         assert marker(run.stdout + run.stderr, run.returncode, PASS, FAIL, "iverilog") is expected
+
+
+CONDITIONAL = """
+`ifdef ENABLE_ALTERNATE
+module choice(output wire [0:0] z);
+    assign z = 1'b1;
+endmodule
+`else
+module choice(output wire [7:0] z);
+    assign z = 8'b00000001;
+endmodule
+`endif
+"""
+WIDTH_ONLY_TB = """
+module test_unit;
+    wire [7:0] z;
+    choice dut(z);
+    initial begin
+        #1;
+        if ($bits(dut.z) == 8) $display("GOOD");
+        else $display("BAD");
+        $finish;
+    end
+endmodule
+"""
+
+
+@pytest.mark.parametrize("source", [
+    CONDITIONAL,
+    "`define WIDTH 8\nmodule choice(output wire [`WIDTH-1:0] z); endmodule",
+    'module choice(output wire z); endmodule\n`define TB_OPTION',
+    '`include "port_definitions.vh"\nmodule choice(output wire z); endmodule',
+    "`timescale 1ns/1ps\nmodule choice(output wire z); endmodule",
+])
+def test_directive_context_is_inconclusive(source):
+    assert stub(source) is None
+
+
+def test_backticks_in_strings_and_comments_are_not_directives():
+    source = """
+// `define UNUSED 3
+module choice #(parameter LABEL = "`ifdef") (output wire z);
+    /* `endif */
+endmodule
+"""
+    assert stub(source) is not None
+
+
+@pytest.mark.skipif(not shutil.which("iverilog") or not shutil.which("vvp"),
+                    reason="native Icarus unavailable")
+def test_inactive_interface_would_falsely_qualify_testbench(tmp_path):
+    # The real active interface and its actual zero mutant BOTH pass this weak
+    # testbench. A different-width inactive interface must not be used to claim
+    # that the testbench discriminates.
+    assert stub(CONDITIONAL) is None
+    cases = [
+        ("reference", CONDITIONAL, True),
+        ("exact_zero", "module choice(output wire [7:0] z); assign z=0; endmodule", True),
+        ("wrong_interface_zero", "module choice(output wire [0:0] z); assign z=0; endmodule", False),
+    ]
+    for label, rtl, expected in cases:
+        work = tmp_path / label
+        work.mkdir()
+        (work / "dut.sv").write_text(rtl)
+        (work / "tb.sv").write_text(WIDTH_ONLY_TB)
+        build = subprocess.run(
+            ["iverilog", "-g2012", "-s", "test_unit", "-o", "sim", "dut.sv", "tb.sv"],
+            cwd=work, capture_output=True, text=True, timeout=15)
+        assert build.returncode == 0, build.stderr
+        run = subprocess.run(["vvp", "sim"], cwd=work, capture_output=True,
+                             text=True, timeout=15)
+        assert run.returncode == 0
+        assert marker(run.stdout + run.stderr, run.returncode, PASS, FAIL, "iverilog") is expected

@@ -850,6 +850,13 @@ def _build_zero_stub(sample_text: str) -> Optional[str]:
         ("//", "/*")) else m.group(), sample_text)
     tokens = list(lex.finditer(source))
     values = [t.group() for t in tokens]
+    # Source text alone cannot determine the active declaration when macros or
+    # compiler directives participate. Even a directive after the header can
+    # affect preprocessing of the companion testbench. Do not turn an inactive
+    # or unexpanded interface into an apparently discriminating zero control.
+    # The lexer leaves quoted backticks atomic and removes comments first.
+    if "`" in values:
+        return None
     name_re = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
     pairs = {"(": ")", "[": "]", "{": "}"}
 
