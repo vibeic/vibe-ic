@@ -1034,28 +1034,158 @@ def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[st
         ports.append(raw)
     if not outs:
         return None
-    # A Verilog net declared input may be coerced to a bidirectional net by
-    # the native elaborator when the module drives it. This is not a valid
-    # output-only mutation. Reject uncertain assignment forms involving an
-    # input, including selects and concatenated targets.
+    # An input driven by the DUT can be coerced to an inout by native
+    # elaboration. Establish the roots of all write targets, rather than
+    # searching for input names followed by a particular assignment spelling.
+    # This is intentionally a conservative subset, not a Verilog parser:
+    # unknown declarations, scope and lvalue forms cannot qualify a control.
+    brackets = {}
+    stack = []
     for j, token in enumerate(body):
-        if token not in inputs:
+        if token in pairs:
+            stack.append(j)
+        elif token in pairs.values():
+            if not stack or pairs[body[stack[-1]]] != token:
+                return None
+            opening = stack.pop()
+            brackets[opening] = j
+            brackets[j] = opening
+    if stack:
+        return None
+
+    local_types = port_types | {"genvar"}
+    unsupported_declarations = {
+        "supply0", "supply1", "tri0", "tri1", "trireg", "triand", "trior",
+        "wand", "wor", "uwire", "interconnect", "input", "output", "inout",
+        "ref", "deassign", "typedef", "nettype", "struct", "union", "enum"
+    }
+    if any(token in unsupported_declarations for token in body):
+        return None
+
+    # Admit only explicit, unambiguous module-scope local declarations.
+    # An identifier declared only within a block cannot justify a write
+    # elsewhere: it might resolve into a different elaborated scope.
+    writable = set(outs)
+    initializer_operators = set()
+    scope_depth = 0
+    j = 0
+    while j < len(body):
+        token = body[j]
+        if token in {"begin", "generate", "case", "casex", "casez", "fork"}:
+            scope_depth += 1
+        elif token in {"end", "endgenerate", "endcase", "join"}:
+            scope_depth -= 1
+        if token in pairs:
+            j = brackets[j] + 1
             continue
-        k = j + 1
-        while k < len(body) and body[k] == "[":
-            close = closing(end + 2 + k)
-            if close is None or close >= module_end:
+        if (scope_depth == 0 and token in (local_types | {"localparam"})
+                and (j == 0 or body[j-1] in {";", "end", "endgenerate"})):
+            constant = token == "localparam"
+            k = j + int(constant)
+            while k < len(body) and (body[k] in local_types or body[k] == "["):
+                k = brackets[k] + 1 if body[k] == "[" else k + 1
+            while k < len(body):
+                local_name = body[k]
+                if not name_re.fullmatch(local_name) or local_name in seen:
+                    return None
+                if not constant:
+                    writable.add(local_name)
+                k += 1
+                while k < len(body) and body[k] == "[":
+                    k = brackets[k] + 1
+                if k < len(body) and body[k] == "=":
+                    initializer_operators.add(k)
+                    k += 1
+                    while k < len(body) and body[k] not in {",", ";"}:
+                        k = brackets[k] + 1 if body[k] in pairs else k + 1
+                if k >= len(body) or body[k] not in {",", ";"}:
+                    return None
+                if body[k] == ";":
+                    break
+                k += 1
+            if k >= len(body):
                 return None
-            k = close - (end + 2) + 1
-        if k < len(body) and body[k] in {"=", "<", "+", "-", "*", "/", "%", "&", "|", "^", "{", "}"}:
-            # Exclude ordinary binary expressions; assignment or increment
-            # operators retain their punctuation as adjacent tokens.
-            tail = body[k:k+2]
-            if ((body[k] == "=" and tail != ["=", "="]) or body[k] == "}"
-                    or (len(tail) == 2 and (tail[1] == "=" or tail in (["+", "+"], ["-", "-"])))):
-                return None
-        if j >= 2 and body[j-2:j] in (["+", "+"], ["-", "-"]):
+        j += 1
+
+    def target_back(stop):
+        """Parse a complete select/concatenation lvalue right-to-left."""
+        if stop <= 0:
             return None
+        k = stop - 1
+        if body[k] == "}":
+            opening = brackets[k]
+            cursor = k
+            while True:
+                cursor = target_back(cursor)
+                if cursor is None or cursor <= opening:
+                    return None
+                if cursor == opening + 1:
+                    return opening
+                if body[cursor - 1] != ",":
+                    return None
+                cursor -= 1
+        while k >= 0 and body[k] == "]":
+            k = brackets[k] - 1
+        if k >= 0 and body[k] in writable and body[k] not in inputs:
+            return k
+        return None
+
+    def target_forward(start):
+        if start >= len(body) or body[start] not in writable or body[start] in inputs:
+            return None
+        k = start + 1
+        while k < len(body) and body[k] == "[":
+            k = brackets[k] + 1
+        return k
+
+    # '=' identifies assignment or a declaration initializer, except
+    # equality/comparison operators. For '<=' inside parenthesized expressions
+    # (not a for header) or an already established RHS, it is relational.
+    # Assignment expressions and increment/decrement within expressions are
+    # still checked independently. Uncertain writes always abstain.
+    parens = []
+    rhs = False
+    for j, token in enumerate(body):
+        if token == "(":
+            parens.append(j)
+        elif token == ")":
+            if parens:
+                opening = parens.pop()
+                if opening and body[opening-1] in {"if", "for", "while", "repeat", "case", "casex", "casez", "@"}:
+                    rhs = False
+        elif token in {";", "begin", "end", "else"}:
+            rhs = False
+        if token == "=":
+            if j in initializer_operators:
+                rhs = True
+                continue
+            prev = body[j-1] if j else ""
+            following = body[j+1] if j+1 < len(body) else ""
+            if prev in {"=", "!", ">"} or following == "=":
+                # A right-shift compound assignment is not a comparison.
+                if not (prev == ">" and j >= 2 and body[j-2] == ">"):
+                    continue
+            if prev == "<" and not (j >= 2 and body[j-2] == "<"):
+                if rhs or any(p == 0 or body[p-1] != "for" for p in parens):
+                    continue
+            stop = j
+            if prev in {"<", ">", "+", "-", "*", "/", "%", "&", "|", "^"}:
+                stop -= 1
+                if prev in {"<", ">"}:
+                    while stop and body[stop-1] == prev:
+                        stop -= 1
+            if target_back(stop) is None:
+                return None
+            rhs = True
+        if token in {"+", "-"} and j+1 < len(body) and body[j+1] == token:
+            # A prefix follows a delimiter/operator; a postfix follows its
+            # target. Never accept an unknown target on either side.
+            previous = body[j-1] if j else ""
+            if previous in writable or previous in inputs or previous in {"]", "}"}:
+                if target_back(j) is None:
+                    return None
+            elif target_forward(j+2) is None:
+                return None
     drives = "\n".join(f"    assign {o} = 0;" for o in outs)
     return f"module {name}{params} ({', '.join(ports)});\n{drives}\nendmodule\n"
 

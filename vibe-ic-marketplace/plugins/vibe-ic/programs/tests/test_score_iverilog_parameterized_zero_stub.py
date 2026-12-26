@@ -597,3 +597,73 @@ def test_termination_or_console_effect_cannot_qualify_a_weak_testbench(tmp_path,
     assert env["_tb_is_non_discriminating"](
         rtl, tmp_path / "reference" / "tb.sv", tmp_path / "reference",
         PASS, FAIL, top="unit") is None
+
+@pytest.mark.parametrize("body", [
+    "assign {a,z}=2'b11;",
+    "assign {z,a}=2'b11;",
+    "wire x; assign {z,a,x}=3'b111;",
+    "wire x; assign {z,{a,x}}=3'b111;",
+    "wire x; assign {z,{a[0],x}}=3'b111;",
+    "assign a[0]=1;",
+    "assign unknown=1;",
+    "initial a=1;",
+    "always @* {a,z}=2'b11;",
+    "always @* {z,{a,z}}<=3'b111;",
+    "integer i; initial for(i=0;i<2;i=i+1) a <= 1;",
+    "initial a++;",
+    "initial ++a;",
+    "initial a <<= 1;",
+    "wire a=1;",
+    "tri1 a;",
+])
+def test_unproven_write_target_requires_abstention(body):
+    assert stub("module unit(input [0:0] a, output z); " + body + " endmodule") is None
+
+
+@pytest.mark.parametrize("body", [
+    "wire x; assign {z,x}=2'b11;",
+    "wire [1:0] x; assign {z,{x[0],x[1]}}=3'b111;",
+    "wire x=a; assign z=x;",
+    "localparam N=1; assign z=N;",
+    "assign z=(a<=1);",
+    "assign z=a<=1;",
+    "integer i; always @* begin for(i=0;i<2;i++) z=a; end",
+    "always @* if(a<=1) z=a;",
+])
+def test_supported_ordinary_write_targets(body):
+    assert stub("module unit(input a, output reg z); " + body + " endmodule") is not None
+
+
+@pytest.mark.skipif(not shutil.which("iverilog") or not shutil.which("vvp"),
+                    reason="native Icarus unavailable")
+@pytest.mark.parametrize("drives_input", [True, False])
+def test_native_concat_target_fidelity(tmp_path, drives_input):
+    rtl = ("module unit(input a, output z); assign {a,z}=2'b11; endmodule"
+           if drives_input else
+           "module unit(input a, output z); wire x; assign {x,z}=2'b11; endmodule")
+    wrong = rtl.replace("2'b11", "2'b10")
+    stripped_zero = "module unit(input a, output z); assign z=0; endmodule"
+    condition = "a===1'b1" if drives_input else "z===1'b1"
+    tb = ("module test_unit; wire a,z; unit dut(a,z); initial begin #1; "
+          f'if ({condition}) $display("GOOD"); else $display("BAD"); '
+          "$finish; end endmodule")
+    for label, dut, expected in [
+        ("reference", rtl, True), ("candidate", rtl, True),
+        ("actual_wrong", wrong, drives_input), ("stripped_zero", stripped_zero, False),
+    ]:
+        work = tmp_path / label
+        work.mkdir()
+        (work / "dut.sv").write_text(dut)
+        (work / "tb.sv").write_text(tb)
+        built = subprocess.run(
+            ["iverilog", "-g2012", "-s", "test_unit", "-o", "sim", "dut.sv", "tb.sv"],
+            cwd=work, capture_output=True, text=True, timeout=15)
+        assert built.returncode == 0, built.stderr
+        run = subprocess.run(["vvp", "sim"], cwd=work, capture_output=True,
+                             text=True, timeout=15)
+        assert marker(run.stdout + run.stderr, run.returncode, PASS, FAIL, "iverilog") is expected
+    env = _native_functions(tmp_path)
+    assert (stub(rtl, "unit") is None) is drives_input
+    assert env["_tb_is_non_discriminating"](
+        rtl, tmp_path / "reference" / "tb.sv", tmp_path / "reference",
+        PASS, FAIL, top="unit") is (None if drives_input else False)
