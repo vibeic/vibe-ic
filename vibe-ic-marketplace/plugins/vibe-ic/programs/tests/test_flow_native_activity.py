@@ -718,6 +718,13 @@ def test_instance_port_nets_reads_the_core_instance_connections():
     assert flow_activity._instance_port_nets(wrapper, "unit", "absent", core) == {}
 
 
+def test_wrapper_activity_refuses_ranges_from_another_module():
+    core = "module unit(input a, output [1:0] y); endmodule"
+    wrapper = ("module chip(input a); wire [0:1] link; unit u(.a(a), .y(link)); endmodule\n"
+               "module other(); wire [1:0] link; endmodule")
+    assert "y" not in flow_activity._instance_port_nets(wrapper, "unit", "u", core)
+
+
 @pytest.mark.parametrize("bounds", ["[0:1]", "[2:1]", "[3:0]", "[W:0]", ""])
 def test_wrapper_activity_refuses_unproven_bit_identity(bounds):
     core = "module unit(input a, output [1:0] y); endmodule"

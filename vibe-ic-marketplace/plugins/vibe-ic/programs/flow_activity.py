@@ -108,6 +108,9 @@ def _instance_port_nets(wrapper_text, module, instance, core_text):
     """{core port: chip net} for the simple named connections of one instance."""
     from _hdl_code_text import strip_hdl_comments_and_strings
     code = strip_hdl_comments_and_strings(wrapper_text)
+    # Only the generated single-module wrapper has one unambiguous net scope.
+    if len(re.findall(r"\b(?:module|macromodule)\b", code)) != 1:
+        return {}
     found = re.search(r"\b" + re.escape(module) + r"\s*(?:#\s*\((?:[^()]|\([^()]*\))*\)\s*)?"
                       + re.escape(instance) + r"\s*\(((?:[^()]|\([^()]*\))*)\)\s*;", code)
     if not found:
