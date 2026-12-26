@@ -4048,7 +4048,9 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
     # Keep the unrounded property values. Only a single report row proves a unique
     # launch clock here. Never pick the first path of a multi-clock fan-in.
     domain = r"""
-set multiple_clocks [expr {[llength [all_clocks]] > 1}]
+set clock_count [llength [all_clocks]]
+puts "CLK_COUNT $clock_count"
+set multiple_clocks [expr {$clock_count > 1}]
 proc arrival_domain {obj} {
     if {!$::multiple_clocks} {return}
     sta::redirect_string_begin
@@ -4099,8 +4101,17 @@ proc arrival_domain {obj} {
              "_port_loads": resolved_sdc_loads(readback) if readback else {},
              "_port_pins": {_plain(pin): _plain(port) for port, pin
                             in re.findall(r"^PORTPIN (\S+) (\S+)$", process.stdout, re.M)}}
-    slews["_clocks"] = {name: float(period) * time_s
-                        for name, period in re.findall(r"^CLK (\S+) ([-+\d.eE]+)$", process.stdout, re.M)}
+    # A missed clock must never turn a multiclock run into a single-clock run.
+    clocks = {}
+    for name, period in re.findall(r"^CLK (.+) (\S+)$", process.stdout, re.M):
+        try:
+            value = float(period) * time_s
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            clocks[name] = value
+    counts = re.findall(r"^CLK_COUNT (.*)$", process.stdout, re.M)
+    slews["_clocks"] = clocks if counts == [str(len(clocks))] else {}
     domains = {}
     for pin, clock in re.findall(r"^DOMAIN (\S+) ([^\n]*)$", process.stdout, re.M):
         key = _plain(pin)
@@ -4122,10 +4133,15 @@ def propagated_clocks(sdc, clocks):
     """Clock names the constraints propagate through their tree (set_propagated_clock), so that
     OpenSTA's arrivals include the clock tree; [all_clocks] names every clock."""
     found = set()
-    for target in re.findall(r"^\s*set_propagated_clock\s+(.*)$", sdc, re.M):
-        if "all_clocks" in target:
-            found |= set(clocks)
-        found |= set(re.findall(r"[\w\[\].$/-]+", " ".join(re.findall(r"get_clocks\s+\{?([^}\]]*)", target))))
+    for target in re.findall(r"^[ \t]*set_propagated_clock[ \t]+(.+)$", sdc, re.M):
+        target = target.strip()
+        if target == "[all_clocks]":
+            return set(clocks)
+        match = re.fullmatch(r"\[get_clocks\s+(?:\{([^{}]+)\}|([\w./:-]+))\]", target)
+        if match:
+            name = match[1] or match[2]
+            if name in clocks:
+                found.add(name)
     return found
 
 
