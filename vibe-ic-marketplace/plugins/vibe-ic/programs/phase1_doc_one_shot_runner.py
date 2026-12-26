@@ -22900,6 +22900,11 @@ def gen_l1_datasheet(project: Path,
             if entry.get("type_ref") and not prev.get("type_ref"):
                 new_score = max(new_score, prev_score + 1)
             winner, loser = (entry, prev) if new_score > prev_score else (prev, entry)
+            # A scalar type with no width column is weaker evidence than
+            # an explicit numeric width, regardless of table order.
+            if (winner.get("_scalar_default") and not loser.get("_scalar_default")
+                    and isinstance(loser.get("width"), int)):
+                winner, loser = loser, winner
         for k in ("width", "msb", "lsb", "width_symbolic",
                   "description", "io_standard", "type_ref"):
             if _is_req_rsp_interface(winner) and k != "description":
