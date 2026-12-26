@@ -116,3 +116,45 @@ def test_unresolved_scalar_not_submitted_to_semantic_confirmation(monkeypatch):
     result=extract_spec_contract(source,confirm=True)
     assert result.semantic_confirmations==[]
     assert len([n for n in result.notes if 'source clarification' in n])==3
+
+
+@pytest.mark.parametrize('source', [
+    'Clock domain A.\nReset rst is synchronous.\nClock domain B.\nReset rst is asynchronous.',
+    'Module A controls the serial interface.\nOutput done is registered.\nModule B controls the parallel interface.\nOutput done is combinational.',
+    '- In diagnostic operation.\n- Reset rst is synchronous.\n- In normal operation.\n- Reset rst is asynchronous.',
+    'Obsolete behavior.\nReset rst is asynchronous.\n\nCurrent behavior.\nReset rst is synchronous.',
+    'Output q is registered.\n\nOutput q is combinational.',
+    'Reset r is synchronous.\nThe interface is being described under a different condition.\nReset r is asynchronous.',
+])
+def test_uncertain_scope_or_original_document_boundary_is_not_conflict(source):
+    assert explicit_signal_conflicts(source)==[]
+    assert explicit_conflict_review({'doc':source}) is None
+    assert not any('source clarification' in note for note in extract_spec_contract(source,confirm=False).notes)
+
+
+def test_joined_documents_do_not_erase_legacy_latency():
+    a='Output q is registered.'
+    b='Output q is combinational.'
+    assert explicit_conflict_review({'a.md':a,'b.md':b}) is None
+    got=extract_spec_contract(a+'\n\n'+b,confirm=False)
+    assert got.latency_registered is not None
+    assert not any('source clarification' in note for note in got.notes)
+
+
+def test_selected_module_is_not_cleared_by_other_module_conflict():
+    source=('Module named alpha.\nOutput done is registered.\n'
+            'Module named beta.\nOutput q is registered.\nOutput q is combinational.')
+    alpha=extract_spec_contract(source,top='alpha',confirm=False)
+    beta=extract_spec_contract(source,top='beta',confirm=False)
+    assert alpha.latency_registered is True
+    assert not any('source clarification' in note for note in alpha.notes)
+    assert beta.latency_registered is None
+    assert any('source clarification' in note for note in beta.notes)
+
+
+def test_named_other_output_does_not_erase_unassociated_global_scalar():
+    source=('Output q is registered.\nOutput q is combinational.\n'
+            'Output done is registered.')
+    got=extract_spec_contract(source,confirm=False)
+    assert got.latency_registered is not None
+    assert any('source clarification' in note for note in got.notes)

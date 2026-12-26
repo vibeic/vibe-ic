@@ -940,6 +940,8 @@ def explicit_conflict_review(sources: Dict[str, str]) -> Optional[dict]:
     for source, text in by_hash.items():
         for row in explicit_signal_conflicts(text):
             subject = f"{row['role']} {row['signal']}"
+            if row.get('module'):
+                subject += f" in module {row['module']}"
             field = row['field']
             readings = []
             for reading in row['readings']:

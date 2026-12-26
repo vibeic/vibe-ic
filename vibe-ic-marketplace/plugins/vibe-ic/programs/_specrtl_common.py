@@ -2125,32 +2125,40 @@ _SIGNAL_VALUES = {
 _NON_GOVERNING_SECTION = re.compile(
     r"\b(?:examples?|illustrations?|alternatives?|options?|variants?|modes?|"
     r"conditional|legacy|historical|history|discussion|comparison|scenario|"
-    r"tests?|reference|proposal|draft|if|when)\b", re.I)
+    r"tests?|reference|proposal|draft|obsolete|superseded|deprecated|prior|"
+    r"previous|formerly|earlier|if|when)\b", re.I)
+_MODULE_SCOPE_RE = re.compile(
+    r'(?:module\s+name:\s*|module(?:\s+named)?\s+)`?([A-Za-z_]\w*)`?(?:\b|\s|\.|$)', re.I)
 
 
-def explicit_signal_conflicts(text: str) -> List[dict]:
-    """Find opposing explicit named declarations in one document section.
+def _explicit_signal_claims(text: str) -> dict:
+    """Retain only consecutive explicit source statements in one known scope.
 
-    This bounded grammar deliberately does not infer contradictions across
-    documents, sections, distinct signals or unqualified prose. It does not
-    resolve a contract, infer a reset mode from a name, or reinterpret a
-    conditional assertion. Each finding preserves the exact source excerpts.
+    A blank line (also the source gatherer's document separator), nondeclaration,
+    heading, quote or code block starts a new assertion run. Unknown intervening
+    context may describe another domain, module, or historical condition: it is
+    never evidence that two separated statements govern the same signal.
     """
     claims = {}
     headings = []
     module_scope = None
+    run = 0
     fence = None
     comment = False
     conditional_block = False
     for line_number, raw in enumerate(text.splitlines()):
-        line = raw.strip()
+        # Normalize a top-level bullet before interpreting its context; an
+        # indented bullet remains untrusted as possible nested/quoted content.
+        line = re.sub(r'^(?:[-*+]\s+|\d+\.\s+)', '', raw.strip())
         if comment:
             if '-->' in line or '*/' in line:
                 comment = False
+            run += 1
             continue
         if '<!--' in line or '/*' in line:
             comment = ('<!--' in line and '-->' not in line or
                        '/*' in line and '*/' not in line)
+            run += 1
             continue
         marker = re.match(r'^\s*(`{3,}|~{3,})', raw)
         if marker:
@@ -2159,38 +2167,50 @@ def explicit_signal_conflicts(text: str) -> List[dict]:
                 fence = token
             elif token[0] == fence[0] and len(token) >= len(fence):
                 fence = None
+            run += 1
             continue
         if fence is not None or line.startswith(('>', '//', '"', "'")):
+            run += 1
             continue
         heading = re.fullmatch(r'(#{1,6})\s+(.+)', line)
         if heading:
             level, title = len(heading[1]), heading[2]
             headings = [(n, h, i) for n, h, i in headings if n < level]
             headings.append((level, title, line_number))
+            module = _MODULE_SCOPE_RE.match(title)
+            if module:
+                module_scope = module[1]
+            elif level == 1:
+                module_scope = None
             conditional_block = False
+            run += 1
             continue
-        # A declaration of a different module changes the owner even without
-        # markdown headings. Never merge repeated local port names across it.
-        module = re.fullmatch(r'(?:module(?:\s+named)?\s+|module\s+name:\s*)`?([A-Za-z_]\w*)`?\.?', line, re.I)
-        if module and not conditional_block and not any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings):
-            module_scope = module[1]
-            continue
-        # An unlabeled conditional paragraph/indented example cannot turn an
-        # otherwise explicit declaration into a global authority statement.
         if not line:
-            # Blank lines inside a conditional or illustrative block are not
-            # evidence that its context ended; require a section boundary.
+            # This also preserves the boundary of text joined from distinct
+            # source files. Never bind opposing statements across that join.
+            run += 1
             continue
         if (line.endswith(':') or _NON_GOVERNING_SECTION.match(line)
                 or re.match(r'^(?:for|in|during|under|while)\b', line, re.I)):
-            conditional_block = True
+            # A recognized module heading is a new owner rather than a
+            # conditional; all other uncertain contexts remain conservatively
+            # non-governing until an explicit section/module boundary.
+            module = _MODULE_SCOPE_RE.match(line)
+            if module and not _NON_GOVERNING_SECTION.search(line):
+                module_scope, conditional_block = module[1], False
+            else:
+                conditional_block = True
+            run += 1
+            continue
+        module = _MODULE_SCOPE_RE.match(line)
+        if module and not _NON_GOVERNING_SECTION.search(line):
+            module_scope, conditional_block = module[1], False
+            run += 1
             continue
         if (conditional_block or any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings)
                 or raw.startswith((' ', '\t'))):
+            run += 1
             continue
-        line = re.sub(r'^(?:[-*+]\s+|\d+\.\s+)', '', line)
-        # Multiple complete independent sentences on a single line are okay;
-        # reject a line containing *any* outside text (e.g. a condition or quote).
         sentences = re.split(r'(?<=\.)[ \t]+', line)
         parsed = []
         for sentence in sentences:
@@ -2205,11 +2225,77 @@ def explicit_signal_conflicts(text: str) -> List[dict]:
             parsed.extend((role, name, *_SIGNAL_VALUES[role][value], sentence) for value in literals)
         else:
             for role, name, field, value, quote in parsed:
-                key = ((module_scope, tuple(headings)), role, name, field)
+                key = ((module_scope, tuple(headings), run), role, name, field)
                 claims.setdefault(key, {}).setdefault(value, quote)
-    return [{'role': role, 'signal': name, 'field': field,
+            continue
+        run += 1
+    return claims
+
+
+def _signal_conflicts(claims: dict) -> List[dict]:
+    return [{'module': scope[0], 'role': role, 'signal': name, 'field': field,
              'readings': [{'value': value, 'excerpt': quote} for value, quote in alternatives.items()]}
-            for (_, role, name, field), alternatives in claims.items() if len(alternatives) == 2]
+            for (scope, role, name, field), alternatives in claims.items() if len(alternatives) == 2]
+
+
+def explicit_signal_conflicts(text: str) -> List[dict]:
+    """Find opposing explicit named declarations without inferring scope.
+
+    It neither resolves a contract nor interprets conditions. Per-document
+    callers retain the original source boundaries and exact excerpts.
+    """
+    return _signal_conflicts(_explicit_signal_claims(text))
+
+
+def _module_matches(module: Optional[str], top: Optional[str], modules: Set[str]) -> bool:
+    if top is None:
+        return len(modules) <= 1
+    if module is None:
+        return not modules or modules == {top}
+    return module == top
+
+
+def _scoped_scalar_declarations(claims: dict, conflicts: List[dict], top: Optional[str],
+                               ports: List[Port], reset_signal: Optional[str]) -> Tuple[dict, List[dict]]:
+    """Return only explicit declarations associated with the selected owner.
+
+    A global legacy scalar cannot represent arbitrary independent outputs or
+    reset domains. Retain legacy behavior where no unique named association
+    is proven; never clear an unrelated module's or signal's requirement.
+    """
+    modules = {scope[0] for scope, _, _, _ in claims if scope[0] is not None}
+    applicable = {key: values for key, values in claims.items()
+                  if _module_matches(key[0][0], top, modules)}
+    scoped_conflicts = [row for row in conflicts if _module_matches(row['module'], top, modules)]
+    names = {role: {name for _, kind, name, _ in applicable if kind == role}
+             for role in ('reset', 'output')}
+    outputs = {p.name for p in ports if p.direction in ('output', 'inout')}
+    inputs = {p.name for p in ports if p.direction in ('input', 'inout')}
+    selected = {}
+    owned_outputs = outputs if outputs else names['output']
+    if len(owned_outputs) == 1 and names['output'] == owned_outputs:
+        selected['output'] = next(iter(owned_outputs))
+    if reset_signal in names['reset'] and (not inputs or reset_signal in inputs):
+        selected['reset'] = reset_signal
+    elif len(names['reset']) == 1:
+        name = next(iter(names['reset']))
+        if not inputs or (name in inputs and reset_signal not in inputs):
+            selected['reset'] = name
+    declarations = {}
+    for role, name in selected.items():
+        by_field = {}
+        for (_, kind, signal, field), alternatives in applicable.items():
+            if kind == role and signal == name:
+                by_field.setdefault(field, set()).update(alternatives)
+        for field, values in by_field.items():
+            if any(row['role'] == role and row['signal'] == name and row['field'] == field
+                   for row in scoped_conflicts):
+                declarations[field] = None
+            elif len(values) == 1:
+                declarations[field] = next(iter(values))
+            # Opposing values in *different* runs are not a proven conflict;
+            # do not select either as a new authority or erase the legacy field.
+    return declarations, scoped_conflicts
 
 
 def _detect_reset(text: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
@@ -2528,18 +2614,16 @@ def extract_spec_contract(text: str, is_json: bool = False,
             mod = mm.group(1)
     mode, polarity, signal = _detect_reset(text)
     latency = _detect_latency(text)
-    conflicts = explicit_signal_conflicts(text)
-    fields = {row['field'] for row in conflicts}
-    # A scalar legacy field cannot represent an unresolved conflicting
-    # declaration, and must not become an LLM-confirmable candidate.
-    if 'reset_mode' in fields:
-        mode = None
-    if 'reset_polarity' in fields:
-        polarity = None
-    if 'latency_registered' in fields:
-        latency = None
+    claims = _explicit_signal_claims(text)
+    conflicts = _signal_conflicts(claims)
+    declarations, scoped_conflicts = _scoped_scalar_declarations(claims, conflicts, top or mod, ports, signal)
+    # A conflicting associated scalar is unresolved, not an LLM-confirmable
+    # candidate; an unambiguous declaration of the selected owner is explicit.
+    mode = declarations.get('reset_mode', mode)
+    polarity = declarations.get('reset_polarity', polarity)
+    latency = declarations.get('latency_registered', latency)
     table_notes.extend(f"Conflicting explicit {row['field']} for {row['role']} {row['signal']}; requires source clarification."
-                       for row in conflicts)
+                       for row in scoped_conflicts)
     contract = SpecContract(module=mod, ports=ports, reset_mode=mode,
                             reset_polarity=polarity, reset_signal=signal,
                             latency_registered=latency,
