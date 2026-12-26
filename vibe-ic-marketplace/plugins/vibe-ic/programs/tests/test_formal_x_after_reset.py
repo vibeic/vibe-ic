@@ -603,3 +603,69 @@ def test_guarded_flop_masks_leave_outputs_unconditional():
     rules[0]["flops"] = ["out"]
     with pytest.raises(ValueError):
         wrapper(*args, lemmas=rules, outputs={"out"})
+
+
+@pytest.mark.parametrize("stale, fallback, rc, expected", [
+    ("flop_lemmas/proof", None, 127, "NOT_MEASURED"),
+    ("proof", None, 127, "NOT_MEASURED"),
+    ("flop_lemmas/proof", "FAIL", 2, "FAIL"),
+    ("flop_lemmas/proof", "PASS", 0, "PASS"),
+])
+def test_sby_reentry_does_not_reuse_pass(tmp_path, stale, fallback, rc, expected):
+    from types import SimpleNamespace
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    work = tmp_path / "work"
+    old = work / "x_after_reset" / stale
+    old.mkdir(parents=True)
+    (old / "status").write_text("PASS 0 0")
+    attempts = []
+
+    def run(args, cwd):
+        if args[0] == "sby":
+            attempts.append(args[3].relative_to(work / "x_after_reset").as_posix())
+            if attempts[-1] == "proof" and fallback:
+                args[3].mkdir(exist_ok=True)
+                (args[3] / "status").write_text(fallback)
+                return SimpleNamespace(returncode=rc)
+            return SimpleNamespace(returncode=127)
+        assert args[0] == "yosys"
+        inputs = ("clk", "rst_n", "d")
+        for name, outputs in (("before_expose", ("q", "o")), ("xprop", ("q_x", "o_x", "q_d", "o_d"))):
+            ports = {pin: {"direction": "input" if pin in inputs else "output", "bits": [i]}
+                     for i, pin in enumerate(inputs + outputs, 2)}
+            (cwd / f"design_{name}.json").write_text(json.dumps({"modules": {"dut": {"ports": ports}}}))
+        (cwd / "design_xprop.il").touch()
+        return SimpleNamespace(returncode=0)
+
+    row = prove(tmp_path, work, SimpleNamespace(run=run), lambda: ([rtl], "dut", {}))["row"]
+    assert row["flop_lemma_proof"]["status"] == "NOT_MEASURED"
+    assert row["status"] == expected
+    assert row["exit_code"] == rc
+    assert attempts == ["flop_lemmas/proof", "proof"]
+
+
+@pytest.mark.parametrize("rc, fresh, expected", [
+    (0, None, "NOT_MEASURED"),
+    (127, "PASS", "NOT_MEASURED"),
+    (2, "FAIL", "FAIL"),
+    (0, "PASS", "PASS"),
+])
+def test_sby_reentry_cover_status(tmp_path, rc, fresh, expected):
+    from types import SimpleNamespace
+    from formal_x_after_reset import _run_sby
+
+    cover = tmp_path / "cover"
+    cover.mkdir()
+    status = cover / "status"
+    status.write_text("PASS 0 0")
+
+    def run(args, cwd):
+        assert not status.exists()
+        if fresh:
+            status.write_text(f"{fresh} 0 0")
+        return SimpleNamespace(returncode=rc)
+
+    _, verdict = _run_sby(SimpleNamespace(run=run), cover, tmp_path / "cover.sby")
+    assert verdict == expected

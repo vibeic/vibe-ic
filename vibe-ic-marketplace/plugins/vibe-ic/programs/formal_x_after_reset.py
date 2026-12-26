@@ -396,6 +396,18 @@ def _similar_port_name(declared, port):
 
 
 
+def _run_sby(commands, work, deck):
+    # A failed launch can leave a previous run's status intact even with -f.
+    path = work / "status"
+    path.unlink(missing_ok=True)
+    completed = commands.run(["sby", "-f", "-d", work, deck], cwd=deck.parent)
+    words = path.read_text().split() if path.is_file() else []
+    status = words[0] if words else "NOT_MEASURED"
+    if status == "PASS" and (completed is None or completed.returncode != 0):
+        status = "NOT_MEASURED"
+    return completed, status
+
+
 def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered, hints=None):
     """Prove the output assertions and optional guarded flop invariants together.
 
@@ -437,9 +449,8 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
                     "chformal -cover -remove\n\n"
                     f"[files]\n{model}\n{work / 'wrapper.sv'}\n")
     proof = work / "proof"
-    completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=work)
-    words = (proof / "status").read_text().split() if (proof / "status").is_file() else []
-    return {"status": words[0] if words else "NOT_MEASURED", "deck": deck, "proof": proof,
+    completed, status = _run_sby(commands, proof, deck)
+    return {"status": status, "deck": deck, "proof": proof,
             "flops": len(labels) - len(outputs), "depth": depth, "completed": completed, "guarded": bool(lemmas),
             "reports": [script, model.with_suffix(".json"), work / "wrapper.sv", work / "known_signals.json", deck,
                         *sorted(proof.glob("*.txt"))]}
@@ -602,10 +613,9 @@ def prove(project, directory, commands, rtl_inputs):
     if lemma and lemma["status"] == "PASS":
         # The stronger property is proven; the outputs-only deck stays written for a rerun.
         deck, proof, completed = lemma["deck"], lemma["proof"], lemma["completed"]
+        status = lemma["status"]
     else:
-        completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=output)
-    words = (proof / "status").read_text().split() if (proof / "status").is_file() else []
-    status = words[0] if words else ""
+        completed, status = _run_sby(commands, proof, deck)
     failed = unknown_after_reset((proof / "logfile.txt").read_text(errors="replace"), labels, status) \
         if (proof / "logfile.txt").is_file() else []
     witness = None
@@ -627,9 +637,7 @@ def prove(project, directory, commands, rtl_inputs):
                               "chformal -assert -remove\n\n"
                               f"[files]\n{model}\n{output / 'wrapper.sv'}\n")
         cover = output / "cover"
-        commands.run(["sby", "-f", "-d", cover, cover_deck], cwd=output)
-        cover_words = (cover / "status").read_text().split() if (cover / "status").is_file() else []
-        cover_status = cover_words[0] if cover_words else "NOT_MEASURED"
+        _, cover_status = _run_sby(commands, cover, cover_deck)
         if not fetch["strobes"]:
             cover_status = "NOT_MEASURED"
         row["instruction_stream_convention"].update(vacuity_cover=cover_status, cover_status_file=str(cover / "status"),
