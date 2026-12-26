@@ -2176,6 +2176,53 @@ def test_eqy_matches_data_beside_indexed_recoded_state(tmp_path, different):
     assert sorted(compared) == sorted(outputs + [(f"data_q[{bit}]", 0) for bit in range(8)])
 
 
+@pytest.mark.parametrize("different", [False, True])
+def test_eqy_compares_the_state_words_synthesis_did_not_recode(tmp_path, different):
+    """A state register that kept its codes stays a match point beside recoded ones."""
+    if not all(shutil.which(name) for name in ("yosys", "eqy")):
+        pytest.skip("Native Yosys and EQY are required")
+    reset_docs(tmp_path)
+    rtl = """module unit(input clk,rst_n,input [1:0] start,output [1:0] done,safe);
+    for (genvar i=0; i<2; i=i+1) begin : lane
+      reg [1:0] state_q;
+      always @(posedge clk) if (!rst_n) state_q<=0; else case (state_q)
+        0: if (start[i]) state_q<=1;
+        1: state_q<=2;
+        2: state_q<=3;
+        3: state_q<=0;
+      endcase
+      assign done[i] = (state_q==3);
+      reg [4:0] guard_cs;
+      always @(posedge clk) if (!rst_n) guard_cs<=5'b01110; else case (guard_cs)
+        5'b01110: if (start[i]) guard_cs<=5'b11000;
+        5'b11000: guard_cs<=5'b00001;
+        5'b00001: guard_cs<=5'b01110;
+        default: guard_cs<=5'b01110;
+      endcase
+      assign safe[i] = (guard_cs==5'b00001);
+    end
+    endmodule
+    """
+    gold, source, gate, cells = [tmp_path / n for n in ("unit.v", "mapped.v", "unit.nl.v", "cells.lib")]
+    gold.write_text(rtl)
+    source.write_text((rtl.replace("5'b11000: guard_cs<=5'b00001", "5'b11000: guard_cs<=5'b01110")
+                       if different else rtl).replace("reg [4:0]", '(* fsm_encoding="none" *) reg [4:0]'))
+    cells.write_text("library(neutral) {}\n")
+    report = tmp_path / "fsm_encoding.enc"
+    subprocess.run(["yosys", "-p", f"read_verilog -sv {source}; synth -top unit -flatten -encfile {report}; "
+                    f"splitnets; write_verilog -noattr -noexpr {gate}"], check=True)
+    assert ".state_q" in report.read_text() and "guard_cs" not in report.read_text()
+    config = {"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+              "LIB": {"typical": [str(cells)]}}
+    result = eqy(tmp_path, tmp_path, {}, Commands(tmp_path), state={"nl": str(gate)}, config=config)
+    rows = {row["name"]: row["status"] for row in result["native_steps"]}
+    assert rows["Yosys.EQY"] == ("FAIL" if different else "PASS"), result
+    matched = (tmp_path / "scratch/matched.ids").read_text()
+    assert ".state_q[" not in matched
+    # Synthesis may drop state bits of the changed machine, which never reaches its last code.
+    assert different or all(f"lane[{lane}].guard_cs[{bit}]" in matched for lane in range(2) for bit in range(5))
+
+
 def test_later_netlist_uses_the_synthesis_fsm_encoding_report(tmp_path):
     from flow_native_verification import synthesis_fsm_encoding
     synthesis = tmp_path / "steps/synthesis/yosys_synthesis"
