@@ -877,13 +877,21 @@ def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[st
     # Removing helper instances can change the set of elaborated roots.
     # Until the control can preserve that hierarchy, only a single module
     # matching the declared DUT identity is a supported negative control.
-    modules = [i for i, v in enumerate(values) if v == "module"]
-    if len(modules) != 1:
+    # The complete compilation unit must be exactly one ordinary module,
+    # not merely contain one occurrence of the keyword "module". For example
+    # a macromodule, program or package beside it would otherwise be silently
+    # discarded, potentially changing auto-elaborated roots or TB context.
+    # Leading/trailing comments and whitespace were already tokenized away.
+    if (not values or values[0] != "module" or values.count("module") != 1
+            or values.count("endmodule") != 1 or "\\" in values):
         return None
-    i = modules[0] + 1
+    module_end = values.index("endmodule")
+    i = 1
     if i >= len(values) or not name_re.fullmatch(values[i]):
         return None
     name = values[i]
+    if values[module_end + 1:] not in ([], [":", name]):
+        return None
     if top is not None and name != top:
         return None
     i += 1
@@ -906,8 +914,33 @@ def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[st
 
     # A body parameter can be overridden by the testbench and is part
     # of the interface even when it is not used in a port width.
-    if "parameter" in values[end + 2:]:
+    body = values[end + 2:module_end]
+    if end >= module_end or any(v in body for v in (
+            "parameter", "bind", "defparam", "macromodule", "interface",
+            "program", "package", "checker", "primitive", "config", ".")):
         return None
+    # An instance of a definition supplied by the companion compilation unit
+    # can change native auto-top selection even when this source contains only
+    # one module. Parameterized instances and possible unqualified instances
+    # (including arrays) are inconclusive. Known declaration/control words
+    # may occur before a parenthesis or packed declaration without being a
+    # module instance.
+    declaration_or_control = {
+        "wire", "reg", "logic", "bit", "tri", "integer", "int", "byte",
+        "shortint", "longint", "time", "signed", "unsigned", "localparam",
+        "function", "task", "automatic", "static", "input", "output", "inout",
+        "else", "if", "for", "while", "repeat", "case", "casex", "casez",
+        "always", "always_comb", "always_ff", "always_latch", "initial",
+        "begin", "end", "assign", "return", "generate", "endgenerate"
+    }
+    for j in range(len(body)-2):
+        a, b, c = body[j:j+3]
+        if a == "#" and b == "(":
+            return None
+        if (name_re.fullmatch(a) and name_re.fullmatch(b)
+                and c in ("(", "[") and a not in declaration_or_control
+                and b not in declaration_or_control):
+            return None
 
     # Split only at top-level commas. The direction/type of a bare following
     # identifier is inherited from the preceding ANSI declaration.
@@ -1037,8 +1070,8 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
         mdir = f"{container_stage}/obj"
         cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cd)} && "
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
-               f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
-               f"timeout 90 {shlex.quote(mdir)}/V* 2>&1")
+               f"-Mdir {shlex.quote(mdir)} -o native_sim {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
+               f"timeout 90 {shlex.quote(mdir + '/native_sim')} 2>&1")
         r = _run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
                            capture_output=True, text=True, timeout=300)
         out = r.stdout + r.stderr
@@ -1144,8 +1177,8 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
         mdir = f"{container_stage}/obj"
         cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cd)} && "
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
-               f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
-               f"timeout 90 {shlex.quote(mdir)}/V* 2>&1")
+               f"-Mdir {shlex.quote(mdir)} -o native_sim {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
+               f"timeout 90 {shlex.quote(mdir + '/native_sim')} 2>&1")
         r = _run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
                            capture_output=True, text=True, timeout=300)
         out = r.stdout + r.stderr
@@ -1572,19 +1605,17 @@ def _unsatisfiable_tb_compile_audit_shape_b(design: str, dataset: Path,
 
 
 def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: Path,
-                                          layout: dict, args: dict):
-    """The primary simulator could not pass this problem's OWN reference, so it is
-    not a qualified judge FOR THIS PROBLEM. Re-decide on the escalation rung the
-    scorer already owns -- the GOLDEN first (does the higher rung actually qualify?),
-    and only then the candidate.
+                                          layout: dict, args: dict,
+                                          trigger="golden_ref_fails_own_tb_runtime"):
+    """Qualify the alternate simulator after either a measured reference runtime
+    failure or an explicit native compile-tool-gap diagnostic. A candidate
+    functional failure alone does not authorize escalation.
 
-    Why this cannot launder a wrong candidate:
-      * the trigger is the GOLDEN failing under the primary tool, NEVER the
-        candidate failing;
-      * after escalating, the candidate must still print the benchmark's own
-        pass marker on its own, judged by the same official TB;
-      * if the higher rung ALSO cannot pass the golden, we escalate nothing and the
-        caller keeps its existing suspected-defect disclosure and the FAIL.
+    The benchmark-owned positive reference and the interface-preserving negative
+    control must pass and fail respectively under the same alternate runner.
+    Only then may the candidate be re-decided by that runner and the unchanged
+    testbench protocol. An unavailable or inconclusive arm does not establish
+    qualification; the caller retains its original failure or unmeasured result.
 
     Returns a replacement result dict, or None for "no determination".
 
@@ -1649,12 +1680,13 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
          "reason": "recovered_via_verilator" if candidate_passes else
                    "functional_mismatch (verilator)", "tool": "verilator",
          "discrimination_audit_status": "DISCRIMINATING"}
-    note = ("primary simulator could not pass this problem's own reference; "
-            "re-decided on the qualified escalation rung (verilator)")
+    note = ("primary simulator tool gap; " if trigger == "primary_candidate_compile_tool_gap"
+            else "primary simulator could not pass this problem's own reference; ")
+    note += "re-decided on the qualified escalation rung (verilator)"
     out = {**v, "design": design, "verdict": v["verdict"],
            "reason": f"{v.get('reason', '')} [{note}]".strip(),
            "tool_escalation": "verilator",
-           "tool_escalation_trigger": "golden_ref_fails_own_tb_runtime"}
+           "tool_escalation_trigger": trigger}
     return out
 
 
@@ -1764,7 +1796,7 @@ def _score_shape_b(design: str, samples: Path, dataset: Path,
     # there is no failure here for the dataset to be blamed for. Skip the
     # golden-audit entirely — running it would only invite a dataset_defect
     # annotation onto a verdict about the submitter.
-    if res.get("reason") == "harness_verdict_forgery":
+    if res.get("reason") in {"harness_verdict_forgery", "unqualified_tool_gap"}:
         return res
     if res.get("reason") == "compile_error":
         defect, reason = _unsatisfiable_tb_compile_audit_shape_b(
@@ -1858,16 +1890,19 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                     "measurement_status": "NOT_MEASURED", "tool": f"iverilog-{dialect}",
                     "log": (c.stdout + c.stderr)[-400:]}
         if tool_gap:
-            v = _verilator_compile_run(
-                design, sample_c, tb,
-                (dataset / design) if args.get("cwd_design_dir", True) else Path(os.getcwd()),
-                pass_re, fail_re)
+            # Candidate-only execution on an alternate simulator is not a
+            # qualified recovery. Reuse the existing three-arm qualification
+            # with the same alternate runner, or leave the result unmeasured.
+            v = _primary_tool_disqualified_escalation(
+                design, samples, dataset, layout, args,
+                trigger="primary_candidate_compile_tool_gap")
             if v is not None:
-                output = v.pop("_timeout_output", "")
-                v = _shape_b_timeout_rule(v, output, design, dataset, layout, args,
-                                          None, "verilator")
-                v["design"] = design
                 return v
+            return {"design": design, "verdict": "FAIL",
+                    "reason": "unqualified_tool_gap",
+                    "measurement_status": "NOT_MEASURED",
+                    "tool": f"iverilog-{dialect}",
+                    "log": (c.stdout + c.stderr)[-400:]}
         if c.returncode != 0:
             compile_log = c.stdout + c.stderr
             return {"design": design, "verdict": "FAIL", "reason": "compile_error",

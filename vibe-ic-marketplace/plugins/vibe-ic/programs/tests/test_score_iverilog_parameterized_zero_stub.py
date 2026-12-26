@@ -404,3 +404,127 @@ def test_discrimination_summary_counts_only_measured_controls(tmp_path):
         {"verdict": "FAIL", "discrimination_audit_status": "DISCRIMINATING"},
     ]
     assert env["_discrimination_counts"](rows) == (1, 1, 2)
+
+@pytest.mark.parametrize("source", [
+    'macromodule auxiliary; endmodule\nmodule unit(output z); endmodule',
+    'module unit(output z); endmodule\nmacromodule auxiliary; endmodule',
+    'module unit(output z); endmodule\nprogram extra; endprogram',
+    'package shared; endpackage\nmodule unit(output z); endmodule',
+    'module unit(output z); endmodule\ninterface extra; endinterface',
+    'module unit(output z); endmodule\nunknown_root',
+    'module unit(output z); helper inst(); endmodule',
+    'module unit(output z); helper #(.W(1)) inst(); endmodule',
+    'module unit(output z); helper inst[0:1](); endmodule',
+    'module unit(output z); bind helper another inst(); endmodule',
+    'module unit(output z); initial tb.ready=1; endmodule',
+])
+def test_unknown_compilation_roots_are_inconclusive(source):
+    assert stub(source, "unit") is None
+
+
+def test_single_module_with_safe_trivia():
+    assert stub("/* extra program */ module unit(output z); assign z=1; "
+                "endmodule : unit // trailing comment", "unit") is not None
+
+
+@pytest.mark.skipif(not shutil.which("iverilog") or not shutil.which("vvp"),
+                    reason="native Icarus unavailable")
+def test_native_auto_top_extra_root_does_not_qualify(tmp_path):
+    normal = "module unit(output z); assign z=1; endmodule"
+    extra = "macromodule auxiliary; initial begin #1; tb.ready=1; end endmodule"
+    tb = tmp_path / "tb.v"
+    tb.write_text('module tb; reg ready=0; wire z; unit dut(z); initial begin '
+                  '#2; if (ready) $display("GOOD"); else $display("BAD"); '
+                  '$finish; end endmodule')
+    for idx, (rtl, expected) in enumerate([
+        (normal + "\n" + extra, True),
+        ("module unit(output z); assign z=0; endmodule\n" + extra, True),
+        ("module unit(output z); assign z=0; endmodule", False),
+    ]):
+        dut = tmp_path / f"dut{idx}.v"
+        dut.write_text(rtl)
+        exe = tmp_path / f"sim{idx}"
+        build = subprocess.run(["iverilog", "-g2012", "-o", str(exe), str(dut), str(tb)],
+                               capture_output=True, text=True, timeout=15)
+        assert build.returncode == 0, build.stderr
+        run = subprocess.run(["vvp", str(exe)], capture_output=True, text=True, timeout=15)
+        assert run.returncode == 0
+        assert marker(run.stdout + run.stderr, run.returncode, PASS, FAIL, "iverilog") is expected
+    # Both real arms pass; a dropped root would falsely qualify the ignored output.
+    assert stub(normal + "\n" + extra, "unit") is None
+
+
+def test_direct_compile_gap_requires_three_arm_qualification(tmp_path):
+    from types import SimpleNamespace
+    env = _native_functions(tmp_path)
+    design = tmp_path / "unit"
+    design.mkdir()
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    rtl = "module unit(input a, output z); assign z=a; endmodule"
+    (samples / "unit.v").write_text(rtl)
+    (design / "reference.v").write_text(rtl)
+    (design / "test.v").write_text("module test_unit; endmodule")
+    layout = {"tb_filename": "test.v", "ref_glob": "reference.v"}
+    args = {"pass_regex": PASS.pattern, "fail_regex": FAIL.pattern}
+    env["_compile_with_tb_dialect"] = lambda *_: (
+        SimpleNamespace(stdout="", stderr="sorry: unsupported", returncode=1), "g2012")
+    for arms, expected in [
+        ([(True, True), (True, True)], "NOT_MEASURED"),
+        ([(True, True), (True, None)], "NOT_MEASURED"),
+        ([(True, False)], "NOT_MEASURED"),
+        ([(True, True), (True, False), (True, True)], "PASS"),
+        ([(True, True), (True, False), (True, False)], "FAIL"),
+    ]:
+        calls = []
+        def run(*_):
+            calls.append(1)
+            return arms[len(calls)-1]
+        env["_verilator_run_text"] = run
+        result = env["_score_shape_b_impl"]("unit", samples, tmp_path, layout, args)
+        assert result.get("measurement_status", result["verdict"]) == expected
+        assert len(calls) == len(arms)
+        if expected == "PASS":
+            assert result["tool_escalation_trigger"] == "primary_candidate_compile_tool_gap"
+
+
+def test_production_verilator_auto_top_qualification():
+    """Opt-in native test through the real production wrapper and Docker route.
+
+    The caller supplies a dedicated, resource-bounded container and equivalent
+    host/container mount; no production benchmark files or mocks are read.
+    """
+    import importlib.util
+    import os
+    import tempfile
+    fixture_root = os.environ.get("VIBEIC_NEUTRAL_VERILATOR_FIXTURE_ROOT")
+    if not fixture_root:
+        pytest.skip("dedicated native fixture container not configured")
+    spec = importlib.util.spec_from_file_location("neutral_scorer", SOURCE)
+    scorer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scorer)
+    with tempfile.TemporaryDirectory(dir=fixture_root) as path:
+        root = Path(path)
+        design = root / "unit"
+        design.mkdir()
+        samples = root / "samples"
+        samples.mkdir()
+        rtl = "module unit #(parameter W=2)(input wire [W-1:0] a, output wire [W-1:0] z); assign z=a; endmodule"
+        wrong = rtl.replace("assign z=a", "assign z=~a")
+        (design / "reference.v").write_text(rtl)
+        sample = samples / "unit.v"
+        sample.write_text(rtl)
+        tb = design / "test.v"
+        tb.write_text('module neutral_test; reg [2:0] a; wire [2:0] z; '
+                      'unit #(.W(3)) dut(a,z); initial begin a=3; #1; '
+                      'if(z===a) $display("GOOD"); else $display("BAD"); '
+                      '$finish; end endmodule')
+        layout = {"tb_filename": "test.v", "ref_glob": "reference.v"}
+        args = {"pass_regex": PASS.pattern, "fail_regex": FAIL.pattern}
+        result = scorer._primary_tool_disqualified_escalation(
+            "unit", samples, root, layout, args,
+            trigger="primary_candidate_compile_tool_gap")
+        assert result and result["verdict"] == "PASS", result
+        assert result["discrimination_audit_status"] == "DISCRIMINATING"
+        assert scorer._verilator_run_text(wrong, "unit", tb, design, PASS, FAIL,
+                                          "neutral_wrong") == (True, False)
