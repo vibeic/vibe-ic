@@ -2126,7 +2126,7 @@ _NON_GOVERNING_SECTION = re.compile(
     r"\b(?:examples?|illustrations?|alternatives?|options?|variants?|modes?|"
     r"conditional|legacy|historical|history|discussion|comparison|scenario|"
     r"tests?|reference|proposal|draft|obsolete|superseded|deprecated|prior|"
-    r"previous|formerly|earlier|if|when)\b", re.I)
+    r"previous|formerly|earlier|optional|quoted|quotation|if|when)\b", re.I)
 _MODULE_SCOPE_RE = re.compile(
     r'(?:module\s+name:\s*|module(?:\s+named)?\s+)`?([A-Za-z_]\w*)`?(?:\b|\s|\.|$)', re.I)
 
@@ -2145,7 +2145,7 @@ def _explicit_signal_claims(text: str) -> dict:
     run = 0
     fence = None
     comment = False
-    conditional_block = False
+    blocked_level = None
     for line_number, raw in enumerate(text.splitlines()):
         # Normalize a top-level bullet before interpreting its context; an
         # indented bullet remains untrusted as possible nested/quoted content.
@@ -2182,7 +2182,12 @@ def _explicit_signal_claims(text: str) -> dict:
                 module_scope = module[1]
             elif level == 1:
                 module_scope = None
-            conditional_block = False
+            # An introductory non-governing paragraph owns its nested
+            # headings; a heading inside it is not a fresh source authority.
+            if blocked_level is not None and level <= blocked_level:
+                blocked_level = None
+            if _NON_GOVERNING_SECTION.search(title):
+                blocked_level = level if blocked_level is None else min(level, blocked_level)
             run += 1
             continue
         if not line:
@@ -2190,24 +2195,15 @@ def _explicit_signal_claims(text: str) -> dict:
             # source files. Never bind opposing statements across that join.
             run += 1
             continue
-        if (line.endswith(':') or _NON_GOVERNING_SECTION.match(line)
-                or re.match(r'^(?:for|in|during|under|while)\b', line, re.I)):
-            # A recognized module heading is a new owner rather than a
-            # conditional; all other uncertain contexts remain conservatively
-            # non-governing until an explicit section/module boundary.
-            module = _MODULE_SCOPE_RE.match(line)
-            if module and not _NON_GOVERNING_SECTION.search(line):
-                module_scope, conditional_block = module[1], False
-            else:
-                conditional_block = True
-            run += 1
-            continue
         module = _MODULE_SCOPE_RE.match(line)
         if module and not _NON_GOVERNING_SECTION.search(line):
-            module_scope, conditional_block = module[1], False
+            # A module mentioned inside an alternative/conditional context
+            # cannot itself revoke that context.
+            if blocked_level is None:
+                module_scope = module[1]
             run += 1
             continue
-        if (conditional_block or any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings)
+        if (blocked_level is not None or any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings)
                 or raw.startswith((' ', '\t'))):
             run += 1
             continue
@@ -2228,6 +2224,13 @@ def _explicit_signal_claims(text: str) -> dict:
                 key = ((module_scope, tuple(headings), run), role, name, field)
                 claims.setdefault(key, {}).setdefault(value, quote)
             continue
+        # Inspect the whole nondeclaration, not just its first word. An
+        # explicit signal named 'mode' is parsed above and is not mistaken
+        # for contextual prose. Unknown text still separates assertion runs.
+        if (line.endswith(':') or _NON_GOVERNING_SECTION.search(line)
+                or re.match(r'^(?:for|in|during|under|while)\b', line, re.I)
+                or re.search(r'\b(?:do not use|not applicable|ignore the following)\b', line, re.I)):
+            blocked_level = headings[-1][0] if headings else 0
         run += 1
     return claims
 
@@ -2287,14 +2290,29 @@ def _scoped_scalar_declarations(claims: dict, conflicts: List[dict], top: Option
         for (_, kind, signal, field), alternatives in applicable.items():
             if kind == role and signal == name:
                 by_field.setdefault(field, set()).update(alternatives)
+        values_for_owner = {}
+        uncertain = False
         for field, values in by_field.items():
             if any(row['role'] == role and row['signal'] == name and row['field'] == field
                    for row in scoped_conflicts):
-                declarations[field] = None
+                values_for_owner[field] = None
             elif len(values) == 1:
-                declarations[field] = next(iter(values))
-            # Opposing values in *different* runs are not a proven conflict;
-            # do not select either as a new authority or erase the legacy field.
+                values_for_owner[field] = next(iter(values))
+            else:
+                # Opposing values in *different* runs are not a proven
+                # conflict. Do not establish a new scalar owner from them.
+                uncertain = True
+        if uncertain and role == 'reset':
+            continue
+        if role == 'reset' and values_for_owner:
+            # The legacy extractor selected its signal by a corpus-wide name
+            # heuristic. Bind the explicitly selected owner and its fields
+            # atomically rather than combining another signal's semantics.
+            values_for_owner['reset_signal'] = name
+            if reset_signal != name or len(modules) > 1 or len(names['reset']) > 1:
+                values_for_owner.setdefault('reset_mode', None)
+                values_for_owner.setdefault('reset_polarity', None)
+        declarations.update(values_for_owner)
     return declarations, scoped_conflicts
 
 
@@ -2621,6 +2639,7 @@ def extract_spec_contract(text: str, is_json: bool = False,
     # candidate; an unambiguous declaration of the selected owner is explicit.
     mode = declarations.get('reset_mode', mode)
     polarity = declarations.get('reset_polarity', polarity)
+    signal = declarations.get('reset_signal', signal)
     latency = declarations.get('latency_registered', latency)
     table_notes.extend(f"Conflicting explicit {row['field']} for {row['role']} {row['signal']}; requires source clarification."
                        for row in scoped_conflicts)
@@ -2637,5 +2656,6 @@ def extract_spec_contract(text: str, is_json: bool = False,
         except ImportError:
             from .llm_semantic_confirm import confirm_contract, manifest  # packaged
         contract.semantic_confirmations = manifest(
-            confirm_contract(contract, text, client_factory=client_factory))
+            confirm_contract(contract, text, client_factory=client_factory,
+                             preserve_fields=tuple(declarations)))
     return contract

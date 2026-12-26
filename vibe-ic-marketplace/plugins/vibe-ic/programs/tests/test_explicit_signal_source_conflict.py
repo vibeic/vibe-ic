@@ -158,3 +158,52 @@ def test_named_other_output_does_not_erase_unassociated_global_scalar():
     got=extract_spec_contract(source,confirm=False)
     assert got.latency_registered is not None
     assert any('source clarification' in note for note in got.notes)
+
+
+@pytest.mark.parametrize('source', [
+    'Do not use the following obsolete requirements.\nOutput done is registered.\nOutput done is combinational.',
+    'These requirements apply only if the optional diagnostics module is installed.\nReset rst is synchronous.\nReset rst is asynchronous.',
+    'The following alternatives are quoted for comparison.\nOutput done is registered.\nOutput done is combinational.',
+    'Do not use the following obsolete requirements.\n# Module legacy\nOutput done is registered.\nOutput done is combinational.',
+    '# Description\nThe following alternatives are quoted for comparison.\n## Module helper\nReset r is synchronous.\nReset r is asynchronous.',
+    'These requirements are optional.\nModule named auxiliary.\nReset r is synchronous.\nReset r is asynchronous.',
+])
+def test_introductory_non_governing_context_is_not_cleared_by_nested_scope(source):
+    assert explicit_signal_conflicts(source)==[]
+    assert explicit_conflict_review({'doc':source}) is None
+
+
+def test_explicit_named_signal_mode_still_conflicts():
+    source='Output mode is registered.\nOutput mode is combinational.'
+    assert len(explicit_signal_conflicts(source))==1
+    assert extract_spec_contract(source,confirm=False).latency_registered is None
+
+
+def test_selected_reset_signal_and_its_semantics_are_bound_atomically():
+    source=('Module named alpha.\nReset alpha_rst is synchronous and active-low.\n'
+            'Module named beta.\nReset beta_rst is asynchronous and active-high.')
+    alpha=extract_spec_contract(source,top='alpha',confirm=False)
+    beta=extract_spec_contract(source,top='beta',confirm=False)
+    assert (alpha.reset_signal,alpha.reset_mode,alpha.reset_polarity)==('alpha_rst','synchronous','active-low')
+    assert (beta.reset_signal,beta.reset_mode,beta.reset_polarity)==('beta_rst','asynchronous','active-high')
+
+
+def test_absent_polarity_is_not_borrowed_from_other_module():
+    source=('Module named alpha.\nReset alpha_rst is synchronous.\n'
+            'Module named beta.\nReset beta_rst is asynchronous and active-high.')
+    alpha=extract_spec_contract(source,top='alpha',confirm=False)
+    assert (alpha.reset_signal,alpha.reset_mode,alpha.reset_polarity)==('alpha_rst','synchronous',None)
+
+
+def test_scoped_reset_semantics_cannot_be_overwritten_by_global_confirmation(monkeypatch):
+    import llm_semantic_confirm as confirm
+    seen=[]
+    def observe(field, *args, **kwargs):
+        seen.append(field)
+        assert field not in {'reset_mode','reset_polarity','latency_registered'}
+        return confirm.Confirmation(field, args[0], args[0], False, None, 'neutral', 'neutral')
+    monkeypatch.setattr(confirm,'confirm_semantic',observe)
+    source=('Module named alpha.\nReset alpha_rst is synchronous and active-low.\nOutput a is registered.\n'
+            'Module named beta.\nReset beta_rst is asynchronous and active-high.\nOutput b is combinational.')
+    alpha=extract_spec_contract(source,top='alpha',confirm=True)
+    assert (alpha.reset_signal,alpha.reset_mode,alpha.reset_polarity,alpha.latency_registered)==('alpha_rst','synchronous','active-low',True)
