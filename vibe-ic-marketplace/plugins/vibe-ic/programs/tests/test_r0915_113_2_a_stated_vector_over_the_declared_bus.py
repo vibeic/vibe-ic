@@ -352,17 +352,20 @@ def test_the_tb_drives_the_designs_own_signal_names():
 
 @pytest.mark.skipif(shutil.which("iverilog") is None, reason="needs Icarus")
 def test_the_inputs_move_after_the_clock_has_crossed_a_clock_tree(tmp_path):
-    """A netlist after CTS has clock branches of different depth. In a zero-delay
-    simulation a flop behind a deep branch must sample the same input as one at the root."""
+    """A netlist after CTS has clock branches of different depth. With a small clock
+    skew a flop behind a deep branch must sample the same input as one at the root."""
     text, _ = G.emit_case_stated_vector_bus(ABC, L4, "sha256", PORTS)
     bench, dut = tmp_path / "tb.v", tmp_path / "dut.v"
     bench.write_text(text)
     dut.write_text('''module sha256(input clk, input reset_n, input cs, input we, input [7:0] address,
   input [31:0] write_data, output [31:0] read_data, output error);
-wire [40:0] c; assign c[0] = clk; assign read_data = 0; assign error = 0;
-genvar j; generate for (j = 0; j < 40; j = j + 1) begin : tree buf b(c[j+1], c[j]); end endgenerate
+wire [40:0] c; assign c[0] = clk; assign read_data = 32'd1; assign error = 0;
+genvar j; generate for (j = 0; j < 40; j = j + 1) begin : tree buf #0.01 b(c[j+1], c[j]); end endgenerate
 wire [42:0] d = {reset_n, cs, we, address, write_data}; reg [42:0] root, leaf; integer n = 0;
-always @(posedge clk) root <= d;
+always @(posedge clk) begin
+  root <= d;
+  if (cs && we && address == 8'h10 && write_data == 32'h61626380) $display("FIRST WRITE");
+end
 always @(posedge c[40]) leaf <= d;
 always @(negedge clk) begin n = n + 1; if (n < 20 && root !== leaf) $display("RACE %h %h", root, leaf);
   if (n == 20) begin $display("SAMPLED"); $finish; end end
@@ -370,7 +373,7 @@ endmodule
 ''')
     subprocess.run(["iverilog", "-g2012", "-o", tmp_path / "t.vvp", bench, dut], check=True)
     out = subprocess.run(["vvp", "-n", tmp_path / "t.vvp"], capture_output=True, text=True).stdout
-    assert "SAMPLED" in out and "RACE" not in out, out
+    assert "FIRST WRITE" in out and "SAMPLED" in out and "RACE" not in out, out
 
 
 def test_a_two_block_message_uses_the_continue_bit():
