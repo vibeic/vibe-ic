@@ -372,7 +372,8 @@ def test_child_without_a_bench_defers_only_simulation_rows_to_the_parent():
     assert parent_context_rows(rows(synthesis="PASS")) == []
 
 
-def test_parent_and_child_are_built_from_the_one_produced_rtl(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code,complete", [(0, True), (2, False), (1, False), (1, True)])
+def test_parent_and_child_are_built_from_the_one_produced_rtl(tmp_path, monkeypatch, code, complete):
     source = project(tmp_path)
     produced = tmp_path / "phase2/stage1/rtl"
     produced.mkdir(parents=True)
@@ -388,8 +389,14 @@ def test_parent_and_child_are_built_from_the_one_produced_rtl(tmp_path, monkeypa
         assert (child / "input/rtl/tile.v").read_bytes() == (produced / "tile.v").read_bytes()
         report = child / "reports/flow_engine.json"
         report.parent.mkdir(parents=True)
-        report.write_text(json.dumps({"fail": 0, "steps": [{"name": "synthesis", "status": "PASS",
-            "tool_exit_code": 0, "native_steps": []}]}))
+        steps = [{"name": "synthesis", "status": "PASS", "tool_exit_code": 0, "native_steps": []}]
+        if code == 1:
+            steps.extend([{"name": "functional_simulation_and_coverage", "status": "NOT_MEASURED"},
+                          {"name": "signoff_aggregation", "status": "FAIL"}])
+        selected = [row["name"] for row in steps] + ["ip_release_views_and_documentation"]
+        if complete:
+            steps.append({"name": selected[-1], "status": "PASS"})
+        report.write_text(json.dumps({"fail": int(code == 1), "steps": steps, "selected_names": selected}))
         final = child / "phase3/stage4/hardmacro"
         final.mkdir(parents=True)
         state = {}
@@ -406,12 +413,16 @@ def test_parent_and_child_are_built_from_the_one_produced_rtl(tmp_path, monkeypa
         native_step = child / "steps/synthesis"
         native_step.mkdir(parents=True)
         (native_step / "state_out.json").write_text(json.dumps(state))
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, code, "", "")
 
     monkeypatch.setattr(adapters.Commands, "run", public_run)
     for attempt in ("first", "again"):
         fresh = adapters.execute(tmp_path, tmp_path / attempt, {"adapter": "macro_views"},
                                  {"delivery_target": "ip_hardmacro"})
+        if not complete:
+            assert engine.evaluate(engine.ToolResult(**fresh), []) == "NOT_MEASURED"
+            assert "MACROS" not in engine.read_json(tmp_path / "work/flow/native_overrides.json")
+            continue
         assert engine.evaluate(engine.ToolResult(**fresh), []) == "PASS"
         config = engine.read_json(tmp_path / "work/flow/native_overrides.json")
         # The hardened child is read from MACROS; its produced RTL leaves the parent's sources.

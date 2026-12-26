@@ -532,6 +532,12 @@ def produce(project, directory, commands, route):
         deferred.update({name: in_parent} if in_parent else {})
         # The entry exits 1 to report a FAIL row; any other abnormal exit left the child unfinished.
         stopped = code not in (None, 0, 2) and not (code == 1 and failed)
+        # An exception can leave a running report and usable views from an earlier row.
+        reported = {row["name"] for row in summary.get("steps", [])}
+        missing = set(summary.get("selected_names", [])) - reported
+        if missing and (in_parent or not failed):
+            stopped = True
+            failed = []  # Deferred aggregate failures are not native child failures.
         if stopped or not in_parent and (failed or summary.get("fail")):
             native_steps.extend({"name": row.get("title", row["name"]),
                 "ran": row.get("tool_ran", True), "exit_code": row.get("tool_exit_code"),
