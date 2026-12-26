@@ -1940,7 +1940,8 @@ def tied_value(spef, libs, inst, port):
     net = spef["node_net"].get(f"{inst}{spef.get('divider', ':')}{port}") if inst else None
     driver = ((spef["nets"].get(net) or {}).get("driver") or {}) if net else {}
     _, cell = _cell(libs, driver.get("cell")) if driver.get("cell") else (None, None)
-    function = ((cell or {"pins": {}})["pins"].get(driver.get("pin")) or {}).get("function", "").strip()
+    pin = (cell or {"pins": {}})["pins"].get(driver.get("pin")) or {}
+    function = (pin.get("function") or "").strip()
     return int(function) if function in ("0", "1") else None
 
 
