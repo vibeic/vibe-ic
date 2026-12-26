@@ -5,6 +5,8 @@ inside the chip, so ports that end inside the chip top must not become chip port
 import json
 from pathlib import Path
 
+import pytest
+
 import phase1_doc_one_shot_runner as phase1
 from flow_native_adapters import _PROJECT_CHIP_L9, declared_async_input_ports
 
@@ -86,3 +88,34 @@ def test_core_documented_as_the_top_keeps_every_port(tmp_path):
     top, ports = interface(tmp_path, core=CORE_DOC)
     assert top == "widget"
     assert {"clk_i", "rst_ni", "link_i", "key_i", "state_o"} <= ports.keys()
+
+
+def test_enclosed_declaration_cannot_retype_a_chip_port(tmp_path):
+    chip = CHIP_DOC.replace("state_o` | 4", "state_o` | 1")
+    top, ports = interface(tmp_path, chip=chip, core=CORE_DOC)
+    assert top == "chip_top"
+    assert ports["state_o"]["width"] == 1
+    assert "rtl_declaration_evidence" not in ports["state_o"]
+    assert "declared_by_staged_top" not in ports["state_o"]
+    assert "key_i" not in ports
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_unrelated_table_does_not_establish_chip_port_ownership(tmp_path, combined):
+    neighbor = """# Peripheral interface
+
+| Port | Width | Direction | Description |
+|---|---|---|---|
+| `busy_o` | 1 | output | Busy |
+"""
+    docs = {"chip": CHIP_TOP_ONLY + neighbor} if combined else {
+        "chip": CHIP_TOP_ONLY, "neighbor": neighbor}
+    top, ports = interface(tmp_path, core=CORE_DOC, **docs)
+    assert top == "chip_top"
+    assert "key_i" in ports
+
+
+def test_chip_and_core_sections_in_one_document(tmp_path):
+    top, ports = interface(tmp_path, combined=CHIP_DOC + "\n" + CORE_DOC)
+    assert top == "chip_top"
+    assert set(ports) == {"clk_i", "rst_ni", "link_i", "state_o"}
