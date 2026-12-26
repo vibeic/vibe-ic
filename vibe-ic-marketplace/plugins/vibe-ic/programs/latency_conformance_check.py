@@ -1593,7 +1593,8 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
                          localparams: Optional[set] = None,
                          event_value: Optional[str] = None,
                          source_timing: Optional[Dict] = None,
-                         ready_port: Optional[PortInfo] = None) -> str:
+                         ready_port: Optional[PortInfo] = None,
+                         held_port: Optional[PortInfo] = None) -> str:
     """Emit the self-contained canonical-latency measurement TB.
 
     Convention:
@@ -1639,6 +1640,9 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
     if source_timing is not None:
         used = {p.name for p in [event_port, output_port, *resets, *others,
                                 *([ready_port] if ready_port is not None else [])]}
+        if held_port is not None:
+            used.add(held_port.name)
+            tb_names["saved"] = "saved"
         for role in tb_names:
             name = f"__latency_{role}"
             while name in used:
@@ -1679,6 +1683,10 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
         L.append(f"  reg {tb_names['accepted']};")
         if ready_port is not None:
             L.append(f"  wire {ready_port.name};")
+        if held_port is not None:
+            width = _decl_width(held_port, params)
+            L.append(f"  wire{width} {held_port.name};")
+            L.append(f"  reg{width} {tb_names['saved']};")
     # DUT instance (named connections; only declared TB nets are wired). The
     # resolved params are passed through #(.NAME(VAL)) so the design's own
     # internal `WIDTH`-typed signals + the --expect resolution agree.
@@ -1704,6 +1712,8 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
     conns.append(f".{output_port.name}({output_port.name})")
     if ready_port is not None:
         conns.append(f".{ready_port.name}({ready_port.name})")
+    if held_port is not None:
+        conns.append(f".{held_port.name}({held_port.name})")
     L.append(f"  {top}{inst_params} dut({', '.join(conns)});")
     L.append(f"  always #5 {tb_clk} = ~{tb_clk};")
     ev = event_port.name
@@ -1943,6 +1953,29 @@ def _source_timing_sequence(L, ev, out, resets, reset_polarity, ready, timing,
     L.append(f"      if (^{out} === 1'bx) begin")
     L.append('        $display("LATENCY_SOURCE_UNKNOWN"); $finish; end')
     L.append(f"      if ({out} === {value}) begin")
+    if "sink_ready" in timing:
+        # Measure latency to first valid, not to transfer. At pre-edge
+        # observation the first blocked edge is this edge. For post-edge
+        # valid it is the next one. Data must survive through acceptance,
+        # but may change immediately after the accepting edge.
+        sink, data = timing["sink_ready"], timing["held_output"]
+        saved = names["saved"]
+        L.append(f"        {saved} = {data};")
+        L.append(f"        if (^{saved} === 1'bx) begin")
+        L.append('          $display("LATENCY_SOURCE_UNKNOWN"); $finish; end')
+        if not post:
+            L.append("        #1;")
+        L.append(f"        {ev} = {timing['event_idle']};")
+        L.append(f"        repeat ({timing['stall_cycles'] - int(not post)}) begin")
+        L.append(f"          @({edge} {clock});")
+        L.append(f"          if ({out} !== {value} || {data} !== {saved}) begin")
+        L.append('            $display("LATENCY_SOURCE_UNSTABLE"); $finish; end')
+        L.append("          #1;")
+        L.append("        end")
+        L.append(f"        {sink} = ~{sink};")
+        L.append(f"        @({edge} {clock});")
+        L.append(f"        if ({out} !== {value} || {data} !== {saved}) begin")
+        L.append('          $display("LATENCY_SOURCE_UNSTABLE"); $finish; end')
     L.append(f'        $display("MEASURED_LATENCY=%0d", {cycle}); $finish; end')
     if not post:
         L.append("      #1; // drive away from the active edge")
@@ -1951,7 +1984,7 @@ def _source_timing_sequence(L, ev, out, resets, reset_polarity, ready, timing,
     L.append(f'    $display("LATENCY_TIMEOUT %0d", {max_cycles}); $finish;')
     L.append("  end")
     L.append("  initial begin")
-    L.append(f"    #{(2 * max_cycles + reset_hold + 32) * 10 * 4};")
+    L.append(f"    #{(2 * max_cycles + reset_hold + timing.get('stall_cycles', 0) + 32) * 10 * 4};")
     L.append(f'    $display("LATENCY_TIMEOUT %0d", {max_cycles}); $finish;')
     L.append("  end")
     L.append("endmodule")
@@ -2040,6 +2073,7 @@ def measure_latency(rtl_path: Path, tb_text: str, workdir: Path,
     for marker, status in (("LATENCY_SOURCE_PRECONDITION", "source_precondition"),
                            ("LATENCY_SOURCE_UNKNOWN", "source_unknown"),
                            ("LATENCY_SOURCE_EARLY", "source_early"),
+                           ("LATENCY_SOURCE_UNSTABLE", "source_unstable"),
                            ("LATENCY_SOURCE_ACCEPT_TIMEOUT", "source_accept_timeout")):
         if re.search(r"^" + marker + r"\s*$", sim, re.M):
             return None, status, ""
@@ -2062,7 +2096,7 @@ def measure_latency(rtl_path: Path, tb_text: str, workdir: Path,
 
 
 # ─── orchestration ───────────────────────────────────────────────────────────
-def _validate_source_timing(timing, clk, event, out, ready, others, params):
+def _validate_source_timing(timing, clk, event, out, ready, others, params, held=None):
     t = dict(timing)
     required = {"clock", "clock_edge", "observation", "event_idle", "event_value", "output_value"}
     if not required <= t.keys():
@@ -2099,6 +2133,18 @@ def _validate_source_timing(timing, clk, event, out, ready, others, params):
     if set(declared) != set(by_name):
         missing, extra = set(by_name) - set(declared), set(declared) - set(by_name)
         raise ValueError(f"source timing requires each held input value; missing={sorted(missing)}, extra={sorted(extra)}")
+    if t.keys() & {"sink_ready", "stall_cycles", "held_output"}:
+        sink = by_name.get(t.get("sink_ready"))
+        cycles = t.get("stall_cycles")
+        if (sink is None or sink.is_array or _resolved_output_width(sink.width_str, params) != 1
+                or held is None or held.direction != "output" or held.is_array
+                or held.name in (out.name, t.get("accept_ready"))
+                or _resolved_output_width(out.width_str, params) != 1
+                or type(cycles) is not int or not 1 <= cycles <= _MAX_EXPECT
+                or t["event_hold_cycles"] != 1):
+            raise ValueError("stall measurement requires a driven sink-ready bit, valid bit, "
+                             "distinct held output, positive bounded stall cycles and a single request")
+        literal(held, 0)  # reject unresolved or unsupported bus widths
     t["input_values"] = {name: literal(by_name[name], value) for name, value in declared.items()}
     return t
 
@@ -2167,7 +2213,7 @@ def run_latency_conformance(
     clk, resets, event_port, output_port, others = classify_ports(
         ports, event, output, reset_override, unpacked_map)
 
-    ready_port = None
+    ready_port = held_port = None
     if source_timing is not None:
         required = {"clock", "clock_edge", "observation", "event_idle", "event_value", "output_value"}
         if not required <= source_timing.keys() or (source_timing.get("accept_ready") is None) != ("ready_value" not in source_timing):
@@ -2179,6 +2225,7 @@ def run_latency_conformance(
         by_name = {n: PortInfo(n, d, w, unpacked_map.get(n, "")) for d, w, n in ports}
         selected = by_name.get(source_timing.get("clock"))
         ready_port = by_name.get(source_timing.get("accept_ready"))
+        held_port = by_name.get(source_timing.get("held_output"))
         if (selected is None or selected.direction != "input"
                 or selected.name in (event, reset_override)
                 or event_port is None or event_port.direction != "input"
@@ -2411,7 +2458,7 @@ def run_latency_conformance(
             return 2, report
         try:
             source_timing = _validate_source_timing(source_timing, clk, event_port, output_port,
-                                                    ready_port, others, params)
+                                                    ready_port, others, params, held_port)
         except ValueError as exc:
             report.update(verdict="ERROR", reason=str(exc))
             return 2, report
@@ -2468,7 +2515,7 @@ def run_latency_conformance(
         return 0, report
     report["tool_available"] = True
 
-    exact_builder_args = ({"source_timing": source_timing, "ready_port": ready_port}
+    exact_builder_args = ({"source_timing": source_timing, "ready_port": ready_port, "held_port": held_port}
                           if source_timing is not None else {})
     tb = build_measurement_tb(top, clk, resets, event_port, output_port,
                               others, reset_active_low_map, input_const,
@@ -2731,12 +2778,13 @@ def run_latency_conformance(
         report["verdict"] = "ERROR"
         report["reason"] = err
         return 2, report
-    if status in ("source_precondition", "source_unknown", "source_early", "source_accept_timeout"):
+    if status in ("source_precondition", "source_unknown", "source_early", "source_unstable", "source_accept_timeout"):
         report["verdict"] = status.upper()
         report["measured_latency"] = None
         report["reason"] = {"source_precondition": "declared result already present or unknown before isolated request",
                             "source_unknown": "unknown source-declared observation or acceptance value",
                             "source_early": "output appeared before request acceptance",
+                            "source_unstable": "valid or payload changed before sink acceptance",
                             "source_accept_timeout": "held request was not accepted within the bounded window"}[status]
         return (2 if status == "source_precondition" else 1), report
     if status == "precondition_high":
@@ -2932,6 +2980,9 @@ def main(argv=None) -> int:
     ap.add_argument("--output-value", type=lambda s: int(s, 0), default=None)
     ap.add_argument("--accept-ready", default=None, help="source-declared acceptance-ready output; hold event until accepted")
     ap.add_argument("--ready-value", type=lambda s: int(s, 0), default=None)
+    ap.add_argument("--sink-ready", help="sink input driven inactive via --input-drive until release")
+    ap.add_argument("--stall-cycles", type=int, help="number of valid edges blocked before sink acceptance")
+    ap.add_argument("--held-output", help="payload that must remain stable with the valid --output")
     ap.add_argument("--event-hold-cycles", type=int, default=None,
                     help="hold event for this many active edges (without ready); default 1")
     ap.add_argument("--input-drive", action="append", default=[],
@@ -2986,7 +3037,7 @@ def main(argv=None) -> int:
 
     declared_options = (args.clock, args.clock_edge, args.observation, args.event_idle_value,
                         args.event_value, args.output_value, args.accept_ready, args.ready_value,
-                        args.event_hold_cycles)
+                        args.event_hold_cycles, args.sink_ready, args.stall_cycles, args.held_output)
     source_timing = None
     if args.source_exact:
         if (not args.clock or not args.clock_edge or not args.observation or not args.latency_origin
@@ -3014,6 +3065,11 @@ def main(argv=None) -> int:
                          "input_values": drives}
         if args.ready_value is not None:
             source_timing["ready_value"] = args.ready_value
+        if any(v is not None for v in (args.sink_ready, args.stall_cycles, args.held_output)):
+            if not args.sink_ready or not args.held_output or args.stall_cycles is None:
+                ap.error("--sink-ready, --held-output and --stall-cycles are required together")
+            source_timing.update(sink_ready=args.sink_ready, held_output=args.held_output,
+                                 stall_cycles=args.stall_cycles)
     elif any(v is not None for v in declared_options) or args.input_drive:
         ap.error("source timing options require --source-exact")
 
