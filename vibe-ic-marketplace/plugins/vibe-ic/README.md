@@ -46,6 +46,22 @@ Other public options include `--pdk`, `--ic-name`, `--top-name`, `--container`,
 `--skip-phase3`, `--skip-analog`, `--skip-hardware`, and `--no-dashboard`.
 Use `python3 programs/vibe_ic_one_shot_runner.py --help` for the full parser.
 
+### Keep and publish a physical release
+
+Keep the entire project for publication. The release result lists each original
+path, size, SHA-256 and gzip file under `reports/release/`. To recover a view
+from a reports backup, use its entry in `reports/flow_engine.json`, decompress
+the named archive with `gzip -dc` and compare the raw SHA-256.
+
+Run `python3 programs/release_record.py PROJECT` after the physical flow passes.
+Complete the generated sibling `PROJECT-notes.md` with limitations, run windows
+and any changes the tool could not infer, then repeat the command. Use
+`--previous RECORD` to compare test benches. The command checks all selected
+rows and release bytes, then builds `PROJECT-record/` locally. Older projects
+need the original report hashes for all delivered files. Review the public
+text, inputs, layout and any separately stored runtime or simulation evidence
+before sharing. The command does not upload files.
+
 ### Execution and review
 
 [`flow/phase1_phase2_phase3.yaml`](flow/phase1_phase2_phase3.yaml) provides the

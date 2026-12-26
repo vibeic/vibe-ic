@@ -76,18 +76,22 @@ def check(project):
     rows = {}
     for step in selected:
         name = step["name"]
-        row = engine.retained_step_result(project / "steps" / name / "result.json")
-        if (row.get("name") != name or row.get("status") != "PASS" or row.get("tool_ran") is not True
-                or "tool_exit_code" not in row or row["tool_exit_code"] not in (0, None)
+        row = engine.read_json(project / "steps" / name / "result.json")
+        native = engine.ToolResult(row.get("tool_ran"), row.get("tool_exit_code"),
+                                   native_steps=row.get("native_steps", []))
+        # finish_step reuses a producer verdict for report-only rows.
+        reused = (engine.choose_tool(step["tool"], summary["features"])["kind"] == "native_report" and row.get("reports")
+                  and not row.get("metrics") and not native.native_steps)
+        if (row.get("name") != name or engine.acceptance_status(row) != "PASS"
+                or native.ran is not True or "tool_exit_code" not in row or native.exit_code not in (0, None)
                 or row.get("ai_review") == "FINDING" or row.get("waived_findings")
                 or any(m.get("status") != "PASS" for m in row["metrics"])
-                or any(s.get("status") in ("FAIL", "NOT_MEASURED", "PASS_WITH_WAIVERS")
-                       for s in row.get("native_steps", []))):
+                or (not reused and engine.evaluate(native, row["metrics"]) != "PASS")):
             raise ValueError(f"{name} lacks a native PASS")
         rows[name] = row
     if not selected or selected[-1]["name"] not in ("design_release", "ip_release_views_and_documentation"):
         raise ValueError("No physical release selected")
-    layout = verify_release(project, selected[-1]["tool"], row)
+    layout = verify_release(project, selected[-1]["tool"], rows[selected[-1]["name"]])
     return summary, rows, layout
 
 
@@ -100,7 +104,10 @@ def verify_release(project, tool, row):
     files = inventory(project, tool, layout.stem)
     # Earlier releases already bound the exported views in their native report hashes.
     records = row.get("release_files")
-    hashes = row.get("gate_evidence", {}).get("reports", {})
+    evidence = row.get("gate_evidence", {})
+    if "rtl" in evidence and evidence["rtl"] != engine.rtl_inputs(project):
+        raise ValueError("The released RTL has changed")
+    hashes = evidence.get("reports", {})
     expected = {k: v for k, v in hashes.items() if k.startswith("phase3/")}
     if "release_files" not in row:
         records = {k: {"sha256": v} for k, v in expected.items()}
@@ -118,7 +125,7 @@ def verify_release(project, tool, row):
 
 
 def announce(project, summary):
-    if (not summary.get("steps") or summary["steps"][-1]["name"] not in
+    if (not summary.get("steps") or summary["steps"][-1].get("name") not in
             ("design_release", "ip_release_views_and_documentation")
             or summary.get("pass") != summary.get("selected") or engine.diagnostic_report(summary)):
         return
@@ -141,14 +148,16 @@ def identities():
 
 
 def clean(text):
+    text = re.sub(r'(?<=")/(?=[\w.~-])[^"\\\n]+', private, text)
     text = re.sub(r"(?<![\w.+-])[\w.+-]+@[\w.-]+", "[email removed]", text)
     text = re.sub(r"(?<=reports/native/)[^/\s\"]+", private, text)
     text = re.sub(r"/(?:home|root|mnt|Users|scratch|tmp|work)/[\w./@+-]+", private, text)
     text = re.sub(r"(?<![\w./:])/(?:[\w.+@:-]+/)+[\w.+@:-]*", private, text)
     text = re.sub(r"(?<![\w./:])/(?:home|root|tmp|mnt|Users|scratch|work)\b", private, text)
     text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "<address>", text)
-    text = re.sub(r'(?i)(["\']?\b(?:host(?:name)?|user(?:name)?|worker|login)\b["\']?\s*[:=]\s*["\']?)(?!null\b|true\b|false\b)[a-z_][\w.-]*',
-                  r"\1<private>", text)
+    identity = r"(?:host(?:name)?|user(?:name)?|worker|login)"
+    text = re.sub(r'("' + identity + r'"\s*:\s*")[^"]*"', r'\1<private>"', text, flags=re.I)
+    text = re.sub(r'(\b' + identity + r'\s*[:=]\s*)[\w.-]+(?![\w.=-])', r"\1<private>", text, flags=re.I)
     for value in identities():
         if value and len(value) > 2:
             text = re.sub(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])", "<private>", text, flags=re.I)
@@ -233,9 +242,10 @@ def build(project, output, notes, previous=None):
         sources[rel(project, lef)] = "phase3/stage4/lef/" + lef.name
     gds = "phase3/stage4/gds/" + layout.name
     sources[rel(project, layout)] = gds + ".xz"
-    for key in sources:
-        if (project / key).is_symlink():
-            raise ValueError("Symlink in published files")
+    for row in rows.values():
+        for key, digest in row.get("gate_evidence", {}).get("reports", {}).items():
+            if key in sources and sha256_file(project / key) != digest:
+                raise ValueError(f"Changed published report {key}")
     output.mkdir(parents=True, exist_ok=False)
     records = []
 
@@ -264,7 +274,7 @@ def build(project, output, notes, previous=None):
         records.append(item)
         if key not in sources:
             continue
-        if path.is_symlink() or not path.resolve().is_relative_to(project.resolve()):
+        if not path.resolve().is_relative_to(project.resolve()):
             raise ValueError("External publication input")
         name = sources[key]
         if clean(name) != name:
@@ -279,6 +289,8 @@ def build(project, output, notes, previous=None):
         else:
             raw = path.read_bytes()
             data = raw if path.suffix == ".png" else clean(raw.decode()).encode()
+            if path.suffix == ".json":
+                json.loads(data)
             published = put(name, data)
             published["redacted"] = data != raw
         item.update(decision="PUBLISHED", published=[published])

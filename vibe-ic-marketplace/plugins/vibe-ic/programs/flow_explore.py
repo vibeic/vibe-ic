@@ -451,6 +451,9 @@ def explore_public(project, *, level, level_source, flow_args=(), spool=None, na
                         "native_child_cpu_hours": (sum(row["cpu_hours"] for row in result["variants"])
                                                    if all("cpu_hours" in row for row in result["variants"]) else None)})
     (project / "reports/flow_engine.json").write_text(json.dumps(summary, indent=2) + "\n")
+    if chosen:
+        from release_record import announce
+        announce(project, summary)
     return 0 if chosen else 1 if any(row["status"] == "FAIL"
                                    for row in summary.get("steps", [])) else 2
 

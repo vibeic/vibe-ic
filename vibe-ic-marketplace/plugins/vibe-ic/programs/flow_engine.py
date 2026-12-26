@@ -1491,6 +1491,14 @@ def retained_step_result(path: Path, *, diagnostic=False) -> dict:
         return {}
     if not diagnostic and diagnostic_row(result):
         result["status"] = acceptance_status(result)
+    if (not diagnostic and result.get("status") == "PASS"
+            and result.get("name") in ("design_release", "ip_release_views_and_documentation")):
+        from release_record import verify_release
+        step = next(s for s in read_json(TABLE)["steps"] if s["name"] == result["name"])
+        try:
+            verify_release(path.parents[2], step["tool"], result)
+        except (KeyError, TypeError, OSError, ValueError) as exc:
+            result.update(status="NOT_MEASURED", detail=f"Release unavailable: {exc}")
     return result
 
 
@@ -2474,16 +2482,8 @@ def refresh_report(project: Path) -> dict:
         rows = diagnostic_rows(report)
     else:
         names = report.get("selected_names", [row["name"] for row in report["steps"]])
-        rows = [read_json(project / "steps" / name / "result.json") for name in names]
+        rows = [retained_step_result(project / "steps" / name / "result.json") for name in names]
         rows = [row for row in rows if row]
-        for row in rows:
-            if row.get("status") == "PASS" and "release_files" in row:
-                from release_record import verify_release
-                tool = next(step["tool"] for step in read_json(TABLE)["steps"] if step["name"] == row["name"])
-                try:
-                    verify_release(project, tool, row)
-                except (KeyError, TypeError, OSError, ValueError) as exc:
-                    row.update(status="NOT_MEASURED", detail=f"Release unavailable: {exc}")
     if diagnostic:
         report["evidence_class"] = "diagnostic"
     report.update(steps=rows, run=len(rows),
