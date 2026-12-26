@@ -104,7 +104,7 @@ def _read_sdc(path, environment):
 
 
 
-def _instance_port_nets(wrapper_text, module, instance):
+def _instance_port_nets(wrapper_text, module, instance, core_text):
     """{core port: chip net} for the simple named connections of one instance."""
     from _hdl_code_text import strip_hdl_comments_and_strings
     code = strip_hdl_comments_and_strings(wrapper_text)
@@ -112,8 +112,21 @@ def _instance_port_nets(wrapper_text, module, instance):
                       + re.escape(instance) + r"\s*\(((?:[^()]|\([^()]*\))*)\)\s*;", code)
     if not found:
         return {}
-    return {port: net for port, net in re.findall(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([A-Za-z_][\w$]*)\s*\)",
-                                                   found.group(1))}
+    # Appending the core index is valid only for identical declared ranges.
+    def ranges(text, kinds):
+        return {name: (left, right) for left, right, name in re.findall(
+            rf"\b(?:{kinds})\s+(?:wire\s+)?(?:\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*)?"
+            r"([A-Za-z_][\w$]*)\s*(?=[,;)])", text)}
+
+    core = re.search(r"\bmodule\s+" + re.escape(module) + r"\s*\((.*?)\bendmodule\b",
+                     strip_hdl_comments_and_strings(core_text), re.S)
+    if not core:
+        return {}
+    ports = ranges(core[1], "input|output|inout")
+    nets = ranges(code, "wire|input|output|inout")
+    connections = re.findall(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([A-Za-z_][\w$]*)\s*\)", found.group(1))
+    return {port: net for port, net in connections if port in ports and ports[port] == nets.get(net)}
+
 
 def _cocotb_activity(files, bench, top, directory, commands):
     from flow_native_adapters import cocotb_run
@@ -354,15 +367,14 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         scenarios = [bench for bench in testbenches(project, tool) if bench.is_file()]
         candidates = [bench for bench in scenarios if bench.suffix in {".v", ".sv"}]
         simulation_top, simulation_netlist, simulation_sdc, core_scope = top, netlist, sdc, ""
-        core_port_nets = {}
         benches = [bench for bench in candidates if sim_activity_dump.dut_instance(bench.read_text(), top)]
         sizing = project / "work/flow/chip/sizing.json"
         if not benches and sizing.is_file():
             core = json.loads(sizing.read_text())
-            wrapped = sim_activity_dump.dut_instance((sizing.parent / "wrapper.v").read_text(), core["top"])
+            wrapper = (sizing.parent / "wrapper.v").read_text()
+            wrapped = sim_activity_dump.dut_instance(wrapper, core["top"])
             if wrapped and wrapped[0] == top:
                 simulation_top, core_scope = core["top"], wrapped[1]
-                core_port_nets = _instance_port_nets((sizing.parent / "wrapper.v").read_text(), core["top"], wrapped[1])
                 core_state_path = Path(core["state_out"])
                 core_state = json.loads(core_state_path.read_text())
                 core_config_path = core_state_path.with_name("config.json")
@@ -600,10 +612,18 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                  *_read_sdc(sdc[0], environment),
                  *("read_spef " + _word(path) for path in spef)]
         if core_scope:
+            core_port_nets = _instance_port_nets(wrapper, simulation_top, core_scope, simulation_netlist[0].read_text())
             lines += ["set core_scope " + _word(core_scope),
-                "set port_nets {" + " ".join(f"{_word(port)} {_word(net)}" for port, net in sorted(core_port_nets.items())) + "}",
+                "set port_nets {}",
                 "set chip_nets {}",
                 "foreach net [get_nets -hierarchical *] {dict set chip_nets [get_full_name $net] $net}",
+                # A wrapper connection alone cannot identify the linked core.
+                "foreach name [concat [dict keys $core_activity] [dict keys $core_ports]] {",
+                '  if {[dict exists $chip_nets "$core_scope/$name"] || [dict exists $chip_nets "$core_scope.$name"]} {',
+                "    set port_nets {" + " ".join(f"{_word(port)} {_word(net)}" for port, net in sorted(core_port_nets.items())) + "}",
+                "    break",
+                "  }",
+                "}",
                 "foreach name [dict keys $core_activity] {",
                 "  lassign [dict get $core_activity $name] density duty",
                 '  set targets [list "$core_scope/$name" "$core_scope.$name"]',
