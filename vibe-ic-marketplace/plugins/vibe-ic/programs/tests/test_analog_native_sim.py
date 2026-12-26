@@ -1966,3 +1966,34 @@ def test_reused_a05_op_bench_needs_its_own_calibration_before_the_count_is_publi
     assert result["metrics"].get("known_stimulus_calibration") == published
     rows = result["metrics"]["known_stimulus_calibration_studies"]
     assert any(row.get("bench") == "reused A05 operating point" and row["status"] == op_status for row in rows)
+
+
+@pytest.mark.parametrize("unit,status,definitions,analyses,expected", [
+    ("bit", "PASS", ["enob"], [".tran"], 0),
+    ("bits", "PASS", ["enob"], [".tran"], 0),
+    ("V", "PASS", ["enob"], [".tran"], 1),
+    (None, "PASS", ["enob"], [".tran"], None),
+    (" ", "PASS", ["enob"], [".tran"], None),
+    ("bit", "NOT_MEASURED", ["enob"], [".tran"], None),
+    ("bit", "PASS", [], [".tran"], None),
+    ("bit", "PASS", ["enob"], [], None),
+])
+def test_a06_incremental_method_units_without_nominal_value(
+        project, monkeypatch, unit, status, definitions, analyses, expected):
+    import analog_incremental_capture as incremental
+
+    source = {"name": "enob", "target": 12}
+    if unit is not None:
+        source["unit"] = unit
+    (project / "phase3/analog/stage/spec.json").write_text(json.dumps({"specs": [source]}))
+    monkeypatch.setattr(incremental, "consume_study", lambda *args: {
+        "status": status, "definitions": definitions, "analyses": analyses, "measurements": {},
+        "calibration": {"status": "PASS", "value": 0}})
+    config = {"blocks": {"stage": {"measurement_studies": [{"kind": "incremental_capture"}]}}}
+    metrics = sim.run_step("A06", project, {"name": "stage"}, _options(config=config), _never)["metrics"]
+    assert metrics["source_measurement_coverage"]["measured"] == []
+    assert "enob" not in metrics
+    if expected is None:
+        assert "unit_mismatches" not in metrics
+    else:
+        assert metrics["unit_mismatches"] == expected

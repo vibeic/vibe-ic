@@ -757,6 +757,25 @@ def _calibrate_bench(project, name, step, netlist, template, bindings_path, opti
     return {**calibration, "report": str(report)}, execution
 
 
+def _incremental_method_mismatch(spec, study):
+    """Check the validated TRAN decoder's output unit before nominal scoring."""
+    from flow_native_analog import _source_unit_value
+
+    if (study["status"] != "PASS" or "enob" not in study.get("definitions", [])
+            or ".tran" not in study.get("analyses", [])):
+        return None
+    sources = [row for row in (_read(spec) or {}).get("specs", [])
+               if isinstance(row, dict) and _measurement_key(row.get("name")) == "enob"]
+    if len(sources) != 1:
+        return None
+    unit = sources[0].get("unit")
+    if not isinstance(unit, str) or not unit.strip():
+        return None
+    # Convert one bit to check compatibility only. No ENOB value is observed here.
+    _, reason = _source_unit_value(1.0, "enob", sources[0], "bit")
+    return bool(reason)
+
+
 def _bound_studies(project, name, config, options, run, step):
     """Consume/run ordinary explicit measurement inputs, keeping scope partial."""
     netlist, _deck, spec = _inputs(project, name, config)
@@ -772,6 +791,7 @@ def _bound_studies(project, name, config, options, run, step):
     values, units, studies, outputs, executions = {}, {}, [], [], []
     attributed, methods, analyses, native_inputs = [], [], set(), {}
     calibrations = []
+    method_mismatches = []
     if completed is not None:
         studies.append({key: completed[key] for key in ("status", "scope", "reused", "measurements")})
         outputs += completed["outputs"]
@@ -847,6 +867,7 @@ def _bound_studies(project, name, config, options, run, step):
             row = incremental.consume_study(project, name, entry, options, run, step)
             studies.append(row)
             if step == "A06":
+                method_mismatches.append(_incremental_method_mismatch(spec, row))
                 calibrations.append(row.get("calibration") or {"status": "NOT_MEASURED",
                                     "detail": "the study produced no calibration: " + str(row.get("detail"))})
             outputs += row.get("outputs", [])
@@ -969,6 +990,10 @@ def _bound_studies(project, name, config, options, run, step):
                                                         if row["status"] == "OBSERVED"})}
     if completed is not None:
         metrics.update(op_measurements=completed["measurements"], op_units=completed["units"])
+    if step == "A06":
+        checks = method_mismatches + [row["unit_mismatch"] for row in attributed]
+        if checks and None not in checks:
+            metrics["unit_mismatches"] = sum(checks)
     if calibrations:
         metrics["known_stimulus_calibration_studies"] = [
             {key: row.get(key) for key in ("bench", "status", "value", "detail", "criterion", "reference", "report",
@@ -1538,16 +1563,12 @@ def run_step(step_id, project, block, options, run):
         metrics = {"required_measurements": required}
         if deck.is_file():
             metrics["measurement_window_errors"] = _measurement_window_errors(_top_text(deck))
-        def counted(values):
-            # Units compared on this block's graded native measurements.
-            rows = values.get("attributed_measurements") or []
-            return {**values, "unit_mismatches": sum(bool(row.get("unit_mismatch")) for row in rows)} if rows else values
         if status != "PASS":
             studies = _bound_studies(project, name, config, options, run, step_id) if (
                 status == "NOT_MEASURED" and netlist.is_file()) else None
             if studies is not None:
                 result = _result(studies["status"], studies["detail"], outputs=studies["outputs"],
-                    metrics=counted({**metrics, **studies["metrics"]}), executions=studies["executions"])
+                    metrics={**metrics, **studies["metrics"]}, executions=studies["executions"])
                 result["native_inputs"] = studies.get("native_inputs", {})
                 if studies.get("reused_native"):
                     result["reused_native"] = True
@@ -1572,7 +1593,7 @@ def run_step(step_id, project, block, options, run):
                 studies = _bound_studies(project, name, config, options, run, step_id)
             if studies is not None:
                 status, detail = studies["status"], studies["detail"]
-                metrics = counted({**metrics, **studies["metrics"]})
+                metrics = {**metrics, **studies["metrics"]}
                 outputs += studies["outputs"]
                 executions += studies["executions"]
         result = _result(status, detail, outputs=outputs, metrics=metrics, executions=executions)
