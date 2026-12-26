@@ -2231,6 +2231,24 @@ def _explicit_signal_claims(text: str) -> dict:
                 or raw.startswith((' ', '\t'))):
             run += 1
             continue
+        # A port-list label starts a fresh declaration run, but must not
+        # reactivate declarations in a conditional or quoted scope.
+        if re.fullmatch(r"(?:interface|ports?|port list)\s*:", line, re.I):
+            run += 1
+            continue
+        # Only whole declaration bullets. A trailing condition, a symbolic
+        # width or an omitted width cannot establish a numeric disagreement.
+        bullet = raw.strip()
+        decl = bullet.removesuffix(".").rstrip()
+        port = _NL_PORT_LABEL.fullmatch(decl) or _NL_PORT.fullmatch(decl)
+        if port and not port.groupdict().get("tail"):
+            direction, name, width = port.group(1, 2, 3)
+            if not _nl_port_is_prose(name, "", bool(width)):
+                owner = ((module_scope, tuple(headings), run), "port", name)
+                claims.setdefault((*owner, "direction"), {}).setdefault(direction.lower(), bullet)
+                if width and width.isdecimal():
+                    claims.setdefault((*owner, "width"), {}).setdefault(width.lstrip("0") or "0", bullet)
+                continue
         sentences = re.split(r'(?<=\.)[ \t]+', line)
         parsed = []
         for sentence in sentences:
@@ -2258,9 +2276,18 @@ def _explicit_signal_claims(text: str) -> dict:
 
 
 def _signal_conflicts(claims: dict) -> List[dict]:
-    return [{'module': scope[0], 'role': role, 'signal': name, 'field': field,
-             'readings': [{'value': value, 'excerpt': quote} for value, quote in alternatives.items()]}
-            for (scope, role, name, field), alternatives in claims.items() if len(alternatives) == 2]
+    # Clarification consumes two readings per question. More than two
+    # explicit widths must not make the conflict disappear.
+    rows = []
+    for (scope, role, name, field), alternatives in claims.items():
+        if len(alternatives) < 2:
+            continue
+        first, *rest = alternatives.items()
+        for other in rest:
+            rows.append({'module': scope[0], 'role': role, 'signal': name, 'field': field,
+                         'readings': [{'value': value, 'excerpt': quote}
+                                      for value, quote in (first, other)]})
+    return rows
 
 
 def explicit_signal_conflicts(text: str) -> List[dict]:
