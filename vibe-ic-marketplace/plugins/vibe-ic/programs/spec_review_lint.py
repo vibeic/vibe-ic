@@ -185,11 +185,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 try:
-    from _specrtl_common import (Port, extract_spec_contract, strip_comments,
+    from _specrtl_common import (Port, extract_spec_contract, strip_comments, explicit_signal_conflicts,
                                  _NL_PORT)
 except ImportError:  # allow running from another cwd
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from _specrtl_common import (Port, extract_spec_contract, strip_comments,
+    from _specrtl_common import (Port, extract_spec_contract, strip_comments, explicit_signal_conflicts,
                                  _NL_PORT)
 
 
@@ -910,6 +910,9 @@ def lint_spec(text: str, is_json: bool = False,
     if not is_json:
         clean = strip_comments(text)
         findings.extend(_check_timing_ref_edges(clean))
+        for row in explicit_signal_conflicts(text):
+            findings.append(Finding("explicit-signal-conflict", "WARN",
+                                    f"{row['role']} {row['signal']} has conflicting {row['field']} declarations; source clarification required."))
         findings.extend(_check_modes(clean))
         if corner_cases:
             findings.extend(_check_corner_cases(clean))
@@ -919,6 +922,38 @@ def lint_spec(text: str, is_json: bool = False,
 def _read_spec(path: Path) -> Tuple[str, bool]:
     text = path.read_text(errors="replace")
     return text, path.suffix.lower() == ".json"
+
+
+def _source_text_index(sources: Dict[str, str]) -> dict:
+    return {hashlib.sha256(text.encode()).hexdigest(): text
+               for text in sources.values()}
+
+
+def explicit_conflict_review(sources: Dict[str, str]) -> Optional[dict]:
+    """Build the existing source clarification record, never a verdict/answer.
+
+    Each conflict is proven only within a single source document section.
+    The original sources and existing review validator retain authority.
+    """
+    by_hash = _source_text_index(sources)
+    requests = []
+    for source, text in by_hash.items():
+        for row in explicit_signal_conflicts(text):
+            subject = f"{row['role']} {row['signal']}"
+            field = row['field']
+            readings = []
+            for reading in row['readings']:
+                value = reading['value']
+                if field == 'latency_registered':
+                    value = 'registered' if value else 'combinational'
+                readings.append({'source_sha256': source, 'excerpt': reading['excerpt'],
+                                 'supports': f"{subject} has declared {field}: {value}"})
+            requests.append({'source_sha256': source, 'excerpt': readings[0]['excerpt'],
+                             'missing_information': f"Conflicting explicit {field} statements for the same {subject} require clarification.",
+                             'question': f"Which explicit {field} requirement governs {subject}?",
+                             'readings': readings})
+    return ({'schema': 'vibeic.spec_clarification.v1', 'source_sha256': list(by_hash),
+             'requests': requests} if requests else None)
 
 
 def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict:
@@ -940,8 +975,7 @@ def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict
                 "errors": ["spec clarification must be an object"]}
     if review.get("schema") != "vibeic.spec_clarification.v1":
         errors.append("spec clarification schema must be vibeic.spec_clarification.v1")
-    by_hash = {hashlib.sha256(text.encode()).hexdigest(): text
-               for text in sources.values()}
+    by_hash = _source_text_index(sources)
     hashes = review.get("source_sha256")
     if (not by_hash or not isinstance(hashes, list)
             or not all(isinstance(h, str) for h in hashes)
@@ -1097,13 +1131,19 @@ def main() -> int:
             "spec": "(corpus)"})
 
     review_path = Path(a.clarification_review or "reports/spec_clarification_review.json")
-    clarification = validate_spec_clarification(None, raw_sources)
+    automatic = explicit_conflict_review(raw_sources)
+    clarification = validate_spec_clarification(automatic, raw_sources)
     if a.clarification_review or review_path.exists():
         try:
             declaration = json.loads(review_path.read_text())
             # A present null file is malformed, not an absent review.
             clarification = validate_spec_clarification(
                 declaration if declaration is not None else {}, raw_sources)
+            if automatic and clarification["status"] == "SPEC_CLARIFICATION_REQUIRED":
+                combined = dict(automatic)
+                combined["requests"] = list(automatic["requests"])
+                combined["requests"].extend(row for row in clarification["requests"] if row not in combined["requests"])
+                clarification = validate_spec_clarification(combined, raw_sources)
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             clarification = {"status": "INVALID", "requests": [],
                              "errors": [f"clarification review unreadable: {exc}"]}

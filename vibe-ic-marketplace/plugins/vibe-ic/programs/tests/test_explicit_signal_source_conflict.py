@@ -1,0 +1,118 @@
+"""Neutral explicit same-scope contract conflicts, not historical evaluator cases."""
+import pytest
+
+from _specrtl_common import extract_spec_contract, explicit_signal_conflicts
+from spec_review_lint import explicit_conflict_review, validate_spec_clarification, lint_spec
+from design_one_shot_runner import step_rtl_gen
+
+
+@pytest.mark.parametrize('source,field,values', [
+    ('Reset signal r is synchronous.\nReset signal r is asynchronous.', 'reset_mode', {'synchronous','asynchronous'}),
+    ('Reset r is active-high and synchronous.\nReset r is active-low and synchronous.', 'reset_polarity', {'active-high','active-low'}),
+    ('Output q shall be registered. Output q must be combinational.', 'latency_registered', {True,False}),
+    ('Reset r is synchronous and asynchronous.', 'reset_mode', {'synchronous','asynchronous'}),
+    ('The `r_n` reset is synchronous.\nReset signal `r_n`: asynchronous.', 'reset_mode', {'synchronous','asynchronous'}),
+    ('The q output is unregistered.\nOutput q: registered.', 'latency_registered', {True,False}),
+])
+def test_same_named_scope_conflict_is_not_a_scalar_preference(source, field, values):
+    rows = explicit_signal_conflicts(source)
+    assert len(rows) == 1 and rows[0]['field'] == field
+    assert {r['value'] for r in rows[0]['readings']} == values
+    assert all(r['excerpt'] in source for r in rows[0]['readings'])
+    contract = extract_spec_contract(source, confirm=False)
+    assert getattr(contract, field) is None
+    assert any('source clarification' in n for n in contract.notes)
+    findings = lint_spec(source)
+    assert [f.severity for f in findings if f.code == 'explicit-signal-conflict'] == ['WARN']
+
+
+@pytest.mark.parametrize('source', [
+    'Reset r is synchronous.\nReset s is asynchronous.',
+    'Output q is registered.\nOutput z is combinational.',
+    'Reset r is synchronous.\nIf debug mode is active, reset r is asynchronous.',
+    'Reset r is synchronous.\nReset r is not asynchronous.',
+    'Reset r is synchronous.\nReset r is asynchronous during assertion.',
+    'Reset r is asynchronous.\nReset r is synchronous on release.',
+    'Reset r is synchronous.\nFor example: reset r is asynchronous.',
+    'Reset r is synchronous.\nFor example:\nReset r is asynchronous.',
+    'Reset r is synchronous.\n> Reset r is asynchronous.',
+    'Reset r is synchronous.\n```text\nReset r is asynchronous.\n```',
+    'Reset r is synchronous.\n<!--\nReset r is asynchronous.\n-->',
+    '# Mode A\nReset r is synchronous.\n# Mode B\nReset r is asynchronous.',
+    '# module alpha\nReset r is synchronous.\n# module beta\nReset r is asynchronous.',
+    'Module named alpha.\nReset r is synchronous.\nModule named beta.\nReset r is asynchronous.',
+    'Reset r is synchronous.\nDuring diagnostic mode.\nReset r is asynchronous.',
+    'Reset r is synchronous.\nDuring diagnostic mode:\n\nReset r is asynchronous.',
+    '# Reset\nReset r is synchronous.\n# Other\n# Reset\nReset r is asynchronous.',
+    'Reset r is synchronous.\nReset R is asynchronous.',
+    'Output q is registered.\nInternal logic is combinational.',
+    'Output q is combinational.\nOutput q is unregistered.',
+    'Reset r is synchronous.\nReset r is synchronous.',
+])
+def test_distinct_scope_or_nonaffirmative_context_does_not_create_conflict(source):
+    assert explicit_signal_conflicts(source) == []
+    assert explicit_conflict_review({'doc':source}) is None
+    assert not any(f.code=='explicit-signal-conflict' for f in lint_spec(source))
+
+
+def test_existing_clarification_schema_bound_to_original_sources():
+    src = 'Output q is registered.\nOutput q is combinational.\n'
+    originals = {'input/docs/a.md':src, 'input/docs/b.md':'Module auxiliary.\n'}
+    review = explicit_conflict_review(originals)
+    validated = validate_spec_clarification(review, originals)
+    assert validated['status'] == 'SPEC_CLARIFICATION_REQUIRED'
+    assert len(validated['requests']) == 1
+    assert validate_spec_clarification(review, {**originals,'input/docs/b.md':'changed'})['status'] == 'INVALID'
+    # A distinct source document can describe another module with the same pin.
+    assert explicit_conflict_review({'a':'Output q is registered.', 'b':'Output q is combinational.'}) is None
+
+
+def test_runner_routes_conflict_before_rtl_authoring(tmp_path):
+    project=tmp_path/'unit'
+    src=project/'phase1/input_prompt/request.txt'
+    src.parent.mkdir(parents=True)
+    src.write_text('Module named unit.\nInput d.\nOutput q is registered.\nOutput q is combinational.\n')
+    result=step_rtl_gen(project,'digital')
+    assert result.status=='PASS_WITH_WAIVERS',result
+    review=result.extras['spec_clarification']
+    assert validate_spec_clarification(review,{str(src.relative_to(project)):src.read_text()})['status']=='SPEC_CLARIFICATION_REQUIRED'
+    assert not any(p.suffix in ('.sv','.v') for p in project.rglob('*') if p.is_file())
+    assert not result.output_files
+
+
+def test_existing_lint_cli_and_invalid_review_authority(tmp_path, monkeypatch):
+    import json
+    import sys
+    from spec_review_lint import main
+    monkeypatch.chdir(tmp_path)
+    source=tmp_path/'spec.md'
+    source.write_text('Module named unit.\nReset r is synchronous.\nReset r is asynchronous.\n')
+    out=tmp_path/'lint.json'
+    args=['spec_review_lint',str(source),'--json',str(out)]
+    monkeypatch.setattr(sys,'argv',args)
+    assert main()==0  # D1 remains advisory even when a source question exists
+    got=json.loads(out.read_text())
+    assert got['spec_clarification']['status']=='SPEC_CLARIFICATION_REQUIRED'
+    assert any(row['code']=='explicit-signal-conflict' for row in got['findings'])
+    monkeypatch.setattr(sys,'argv',args+['--strict'])
+    assert main()==1
+    report=tmp_path/'invalid.json'
+    report.write_text('{}')
+    monkeypatch.setattr(sys,'argv',args+['--clarification-review',str(report)])
+    assert main()==1
+    assert json.loads(out.read_text())['spec_clarification']['status']=='INVALID'
+
+
+def test_unresolved_scalar_not_submitted_to_semantic_confirmation(monkeypatch):
+    import llm_semantic_confirm as confirm
+    def observe(contract, text, **kwargs):
+        assert contract.reset_mode is None
+        assert contract.reset_polarity is None
+        assert contract.latency_registered is None
+        return []
+    monkeypatch.setattr(confirm,'confirm_contract',observe)
+    source=('Reset r is synchronous and active-high.\nReset r is asynchronous and active-low.\n'
+            'Output q is registered.\nOutput q is combinational.')
+    result=extract_spec_contract(source,confirm=True)
+    assert result.semantic_confirmations==[]
+    assert len([n for n in result.notes if 'source clarification' in n])==3

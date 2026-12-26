@@ -2098,6 +2098,120 @@ def _clause_bound_reset_kw(text: str, kw_re: re.Pattern) -> Optional[str]:
     return found[0] if len(set(found)) == 1 else None
 
 
+# Only complete, explicit same-scope named signal declarations qualify here.
+# The legacy inference remains useful for ordinary prose, but it cannot choose
+# between two incompatible authoritative statements. Conditional, historical,
+# illustrative, negated, quoted or unscoped claims are not a proven conflict.
+_SIGNAL_DECL_RE = re.compile(
+    r"(?:the\s+)?(?P<role>reset|output)(?:\s+signal)?\s+"
+    r"(?P<tick>`?)(?P<name>[A-Za-z_][A-Za-z0-9_$]*)(?P=tick)"
+    r"(?:\s+(?:is|shall\s+be|must\s+be)\s+|\s*:\s*)"
+    r"(?P<values>[^.]+)\.?", re.I)
+_SIGNAL_NAME_FIRST_RE = re.compile(
+    r"(?:the\s+)?(?P<tick>`?)(?P<name>[A-Za-z_][A-Za-z0-9_$]*)(?P=tick)\s+"
+    r"(?P<role>reset|output)(?:\s+signal)?"
+    r"(?:\s+(?:is|shall\s+be|must\s+be)\s+|\s*:\s*)"
+    r"(?P<values>[^.]+)\.?", re.I)
+_SIGNAL_VALUES = {
+    'reset': {'synchronous': ('reset_mode', 'synchronous'),
+              'asynchronous': ('reset_mode', 'asynchronous'),
+              'active-high': ('reset_polarity', 'active-high'),
+              'active-low': ('reset_polarity', 'active-low')},
+    'output': {'registered': ('latency_registered', True),
+               'combinational': ('latency_registered', False),
+               'unregistered': ('latency_registered', False),
+               'non-registered': ('latency_registered', False)},
+}
+_NON_GOVERNING_SECTION = re.compile(
+    r"\b(?:examples?|illustrations?|alternatives?|options?|variants?|modes?|"
+    r"conditional|legacy|historical|history|discussion|comparison|scenario|"
+    r"tests?|reference|proposal|draft|if|when)\b", re.I)
+
+
+def explicit_signal_conflicts(text: str) -> List[dict]:
+    """Find opposing explicit named declarations in one document section.
+
+    This bounded grammar deliberately does not infer contradictions across
+    documents, sections, distinct signals or unqualified prose. It does not
+    resolve a contract, infer a reset mode from a name, or reinterpret a
+    conditional assertion. Each finding preserves the exact source excerpts.
+    """
+    claims = {}
+    headings = []
+    module_scope = None
+    fence = None
+    comment = False
+    conditional_block = False
+    for line_number, raw in enumerate(text.splitlines()):
+        line = raw.strip()
+        if comment:
+            if '-->' in line or '*/' in line:
+                comment = False
+            continue
+        if '<!--' in line or '/*' in line:
+            comment = ('<!--' in line and '-->' not in line or
+                       '/*' in line and '*/' not in line)
+            continue
+        marker = re.match(r'^\s*(`{3,}|~{3,})', raw)
+        if marker:
+            token = marker.group(1)
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence):
+                fence = None
+            continue
+        if fence is not None or line.startswith(('>', '//', '"', "'")):
+            continue
+        heading = re.fullmatch(r'(#{1,6})\s+(.+)', line)
+        if heading:
+            level, title = len(heading[1]), heading[2]
+            headings = [(n, h, i) for n, h, i in headings if n < level]
+            headings.append((level, title, line_number))
+            conditional_block = False
+            continue
+        # A declaration of a different module changes the owner even without
+        # markdown headings. Never merge repeated local port names across it.
+        module = re.fullmatch(r'(?:module(?:\s+named)?\s+|module\s+name:\s*)`?([A-Za-z_]\w*)`?\.?', line, re.I)
+        if module and not conditional_block and not any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings):
+            module_scope = module[1]
+            continue
+        # An unlabeled conditional paragraph/indented example cannot turn an
+        # otherwise explicit declaration into a global authority statement.
+        if not line:
+            # Blank lines inside a conditional or illustrative block are not
+            # evidence that its context ended; require a section boundary.
+            continue
+        if (line.endswith(':') or _NON_GOVERNING_SECTION.match(line)
+                or re.match(r'^(?:for|in|during|under|while)\b', line, re.I)):
+            conditional_block = True
+            continue
+        if (conditional_block or any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings)
+                or raw.startswith((' ', '\t'))):
+            continue
+        line = re.sub(r'^(?:[-*+]\s+|\d+\.\s+)', '', line)
+        # Multiple complete independent sentences on a single line are okay;
+        # reject a line containing *any* outside text (e.g. a condition or quote).
+        sentences = re.split(r'(?<=\.)[ \t]+', line)
+        parsed = []
+        for sentence in sentences:
+            match = _SIGNAL_DECL_RE.fullmatch(sentence) or _SIGNAL_NAME_FIRST_RE.fullmatch(sentence)
+            if match is None:
+                break
+            role, name = match['role'].lower(), match['name']
+            literals = re.split(r'\s*(?:,\s*(?:and\s+)?|\s+and\s+)\s*', match['values'].lower())
+            literals = [re.sub(r'[\s_]+', '-', value.strip()) for value in literals]
+            if not literals or any(value not in _SIGNAL_VALUES[role] for value in literals):
+                break
+            parsed.extend((role, name, *_SIGNAL_VALUES[role][value], sentence) for value in literals)
+        else:
+            for role, name, field, value, quote in parsed:
+                key = ((module_scope, tuple(headings)), role, name, field)
+                claims.setdefault(key, {}).setdefault(value, quote)
+    return [{'role': role, 'signal': name, 'field': field,
+             'readings': [{'value': value, 'excerpt': quote} for value, quote in alternatives.items()]}
+            for (_, role, name, field), alternatives in claims.items() if len(alternatives) == 2]
+
+
 def _detect_reset(text: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """Return (mode, polarity, signal) the spec declares for reset, if any."""
     low = text.lower()
@@ -2413,9 +2527,22 @@ def extract_spec_contract(text: str, is_json: bool = False,
         if mm:
             mod = mm.group(1)
     mode, polarity, signal = _detect_reset(text)
+    latency = _detect_latency(text)
+    conflicts = explicit_signal_conflicts(text)
+    fields = {row['field'] for row in conflicts}
+    # A scalar legacy field cannot represent an unresolved conflicting
+    # declaration, and must not become an LLM-confirmable candidate.
+    if 'reset_mode' in fields:
+        mode = None
+    if 'reset_polarity' in fields:
+        polarity = None
+    if 'latency_registered' in fields:
+        latency = None
+    table_notes.extend(f"Conflicting explicit {row['field']} for {row['role']} {row['signal']}; requires source clarification."
+                       for row in conflicts)
     contract = SpecContract(module=mod, ports=ports, reset_mode=mode,
                             reset_polarity=polarity, reset_signal=signal,
-                            latency_registered=_detect_latency(text),
+                            latency_registered=latency,
                             fsm_output_style=_detect_fsm_output_style(text), source=source,
                             notes=table_notes,
                             logic_obligations=_detect_logic_obligations(text, top or mod))
