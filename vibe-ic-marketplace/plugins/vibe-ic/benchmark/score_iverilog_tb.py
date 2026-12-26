@@ -27,7 +27,8 @@ LAYOUTS supported (BENCHMARK_REGISTRY.layout):
     <run>/samples/<Prob>_sample01.sv              (candidate RTL)
 
 Pass detection:
-  - PASS iff `pass_regex` matches the vvp stdout/stderr AND (no `fail_regex` match if fail_regex given).
+  - PASS requires a clean native result with its configured pass marker and no fail marker
+    (separately qualified harness-timeout exceptions are labeled explicitly).
   - Compile-error / sim-timeout / no_sample report explicit FAIL reasons.
 
 Usage examples:
@@ -68,7 +69,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _container_exec as _ce  # noqa: E402 — the ONE guarded docker-exec argv
 import _eda_pin as _pin  # noqa: E402 — the ONE place the pin is stated
-from _score_native import run as _run, capture_trials, evidence_directory
+from _score_native import run as _run, capture_trials, capture_processes, evidence_directory
 from _verilogeval_analyzer import analyze_result as _upstream_analyze
 
 
@@ -835,7 +836,7 @@ def _compile_with_tb_dialect(sources, tb: Path, binp: str,
                            timeout=120), "g2005")
 
 
-def _build_zero_stub(sample_text: str) -> Optional[str]:
+def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[str]:
     """Build a constant-zero negative control from a supported ANSI header.
 
     Preserve the parameter block verbatim (including defaults and expressions)
@@ -873,13 +874,18 @@ def _build_zero_stub(sample_text: str) -> Optional[str]:
                     return j
         return None
 
-    try:
-        i = values.index("module") + 1
-    except ValueError:
+    # Removing helper instances can change the set of elaborated roots.
+    # Until the control can preserve that hierarchy, only a single module
+    # matching the declared DUT identity is a supported negative control.
+    modules = [i for i, v in enumerate(values) if v == "module"]
+    if len(modules) != 1:
         return None
+    i = modules[0] + 1
     if i >= len(values) or not name_re.fullmatch(values[i]):
         return None
     name = values[i]
+    if top is not None and name != top:
+        return None
     i += 1
     params = ""
     if i < len(values) and values[i] == "#":
@@ -896,6 +902,11 @@ def _build_zero_stub(sample_text: str) -> Optional[str]:
         return None
     end = closing(i)
     if end is None or end + 1 >= len(values) or values[end + 1] != ";":
+        return None
+
+    # A body parameter can be overridden by the testbench and is part
+    # of the interface even when it is not used in a port width.
+    if "parameter" in values[end + 2:]:
         return None
 
     # Split only at top-level commas. The direction/type of a bare following
@@ -972,7 +983,12 @@ def _control_marker_result(output: str, returncode: int, pass_re, fail_re,
         return None
     positive = bool(pass_re.search(output))
     negative = bool(fail_re and fail_re.search(output))
+    fatal_lines = [line for line in output.splitlines()
+                   if line.startswith("FATAL: ") or
+                   re.match(r"^\[[^\]]+\] %Fatal: ", line)]
     if returncode == 0:
+        if fatal_lines:
+            return False if negative and all(fail_re.search(line) for line in fatal_lines) else None
         if negative:
             return False
         if positive:
@@ -981,9 +997,6 @@ def _control_marker_result(output: str, returncode: int, pass_re, fail_re,
     ordinary_exit = ((simulator == "iverilog" and 1 <= returncode <= 123)
                      or (simulator == "verilator" and returncode == 1))
     if ordinary_exit and negative and not positive:
-        fatal_lines = [line for line in output.splitlines()
-                       if line.startswith("FATAL: ") or
-                       re.match(r"^\[[^\]]+\] %Fatal: ", line)]
         if fatal_lines:
             return False if all(fail_re.search(line) for line in fatal_lines) else None
         if simulator == "iverilog":
@@ -1047,26 +1060,34 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
 
 
 def _tb_is_non_discriminating(sample_text: str, tb: Path, design_dir: Path,
-                              pass_re, fail_re=None, dialect="g2012") -> Optional[bool]:
+                              pass_re, fail_re=None, dialect="g2012",
+                              top=None, simulator="iverilog", cwd=None) -> Optional[bool]:
     """Honesty audit: a benchmark TB is non-discriminating if a deliberately-WRONG
     design (all outputs tied to constant 0) ALSO prints the pass marker — meaning
     the TB's check is unconditional or one-sided and cannot actually verify
     correctness (e.g. a commented-out $finish, or `error` only set on a one-sided
     condition). Such a PASS is not a meaningful functional result. Returns True if
     non-discriminating, False if the stub is correctly rejected (TB discriminates),
-    or None if the stub can't be built/run (inconclusive — left counted).
+    or None if the stub can't be built/run (inconclusive — not a measured discrimination).
     NOT chip-specific: keys on the constant-0 stub passing, never on a design name."""
-    stub = _build_zero_stub(sample_text)
+    stub = _build_zero_stub(sample_text, top)
     if stub is None:
         return None
-    # Prefer host iverilog (fast). If the TB is an iverilog tool-gap, use Verilator.
+    if simulator == "verilator":
+        if cwd is not None and Path(cwd) != design_dir:
+            return None
+        built, result = _verilator_run_text(
+            stub, design_dir.name, tb, design_dir, pass_re, fail_re, "zstub")
+        return result if built else None
+    if simulator != "iverilog":
+        return None
     with tempfile.TemporaryDirectory() as td:
         sp = Path(td) / "zstub.v"
         sp.write_text(stub)
         binp = os.path.join(td, "zb")
         try:
             c = _run(["iverilog", f"-{dialect}", "-o", binp, str(sp), str(tb)],
-                     capture_output=True, text=True, timeout=60)
+                     capture_output=True, text=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired):
             # #1437 — an ABSENT iverilog raised before returning, so this probe
             # crashed the scorer instead of reaching the "inconclusive" outcome
@@ -1076,13 +1097,11 @@ def _tb_is_non_discriminating(sample_text: str, tb: Path, design_dir: Path,
             return None
         clow = (c.stdout + c.stderr).lower()
         if "sorry:" in clow or "internal error" in clow or "i don't know how to elaborate" in clow:
-            built, stub_pass = _verilator_run_text(
-                stub, design_dir.name, tb, design_dir, pass_re, fail_re, "zstub")
-            return stub_pass if built else None
+            return None
         if c.returncode != 0 or not os.path.exists(binp):
             return None
         try:
-            r = _bounded_vvp(binp, timeout=30, cwd=str(design_dir))
+            r = _bounded_vvp(binp, timeout=120, cwd=str(cwd if cwd is not None else design_dir))
         except (OSError, subprocess.TimeoutExpired):
             return None  # stub hangs the TB ⇒ TB depends on outputs ⇒ inconclusive→leave counted
         return _control_marker_result(r.stdout + r.stderr, r.returncode, pass_re, fail_re, "iverilog")
@@ -1136,17 +1155,21 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
                     "reason": "tool_gap_sv2012 (iverilog + verilator)"}
         run_out = out.split("__VBUILT__", 1)[1]
         if r.returncode in (124, 137) or "TIMEOUT" in run_out:
-            return {"verdict": "FAIL", "reason": "sim_timeout", "_timeout_output": run_out}
-        if pass_re.search(run_out) and fail_re and fail_re.search(run_out):
-            return {"verdict": "FAIL",
-                    "reason": "functional_mismatch (verilator)"}
-        if _control_marker_result(run_out, r.returncode, pass_re, fail_re, "verilator") is True:
+            clean_timeout = r.returncode == 0 and not re.search(
+                r"(?m)^\[[^\]]+\] %Fatal: ", run_out)
+            return {"verdict": "FAIL", "reason": "sim_timeout",
+                    "_timeout_output": run_out if clean_timeout else ""}
+        marker = _control_marker_result(run_out, r.returncode, pass_re, fail_re, "verilator")
+        if marker is None:
+            return {"verdict": "FAIL", "reason": "runtime_inconclusive",
+                    "measurement_status": "NOT_MEASURED", "tool": "verilator"}
+        if marker is True:
             # PASS per the benchmark's own marker. The discriminating-TB audit
             # (centralized in main(), gated by scorer_args.verify_discriminating)
             # then flags it non_discriminating_tb if a constant-0 stub also passes.
-            return {"verdict": "PASS", "reason": "recovered_via_verilator"}
+            return {"verdict": "PASS", "reason": "recovered_via_verilator", "tool": "verilator"}
         return {"verdict": "FAIL",
-                "reason": "functional_mismatch (verilator, no pass marker)"}
+                "reason": "functional_mismatch (verilator, no valid pass marker)"}
     except Exception:
         return None
     finally:
@@ -1392,7 +1415,11 @@ def _golden_ref_fails_own_tb_runtime(design: str, dataset: Path,
         srcs = aliased_srcs + [str(tb)]
         try:
             c, _dialect = _compile_with_tb_dialect(srcs, tb, binp)
-        except subprocess.TimeoutExpired:
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        clow = (c.stdout + c.stderr).lower()
+        if ("sorry:" in clow or "internal error" in clow or
+                "i don't know how to elaborate" in clow):
             return None
         if c.returncode != 0 or not os.path.exists(binp):
             # Golden fails to COMPILE — that is the existing compile-audit's
@@ -1407,9 +1434,8 @@ def _golden_ref_fails_own_tb_runtime(design: str, dataset: Path,
             # timeout we can't attribute.
             return None
         out = r.stdout + r.stderr
-        golden_passes = bool(pass_re.search(out)) and not (
-            fail_re and fail_re.search(out))
-        return (not golden_passes)
+        golden_passes = _control_marker_result(out, r.returncode, pass_re, fail_re, "iverilog")
+        return None if golden_passes is None else not golden_passes
 
 
 def _canonical_dut_name_shape_b(design: str, dataset: Path, layout: dict):
@@ -1573,6 +1599,8 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
     tb = design_dir / tb_name
     if not tb.is_file():
         return None
+    if not args.get("cwd_design_dir", True):
+        return None
     refs = sorted(design_dir.glob(ref_glob))
     # _verilator_run_text stages ONE text; a multi-file golden cannot be replayed
     # through it, so we make no determination rather than a partial one.
@@ -1585,8 +1613,8 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
         if aliased_srcs is None:
             return None
         try:
-            golden_text = Path(aliased_srcs[0]).read_text(errors="ignore")
-        except OSError:
+            golden_text = Path(aliased_srcs[0]).read_text()
+        except (OSError, UnicodeError):
             return None
     built, golden_passes = _verilator_run_text(
         golden_text, design, tb, design_dir, pass_re, fail_re, "qualify_golden")
@@ -1600,19 +1628,27 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
     # A result parser must reject a deliberately wrong implementation.
     # Use a specific success token and a real failure veto, rather than a generic
     # substring that can occur in a message reporting failure or zero errors.
-    stub = _build_zero_stub(Path(sample).read_text(errors="replace"))
+    top = _canonical_dut_name_shape_b(design, dataset, layout)
+    stub = _build_zero_stub(golden_text, top) if top else None
     if stub is None:
         return None
     stub_built, stub_passes = _verilator_run_text(
         stub, design, tb, design_dir, pass_re, fail_re, "qualify_stub")
     if not stub_built or stub_passes is not False:
         return None
-    v = _verilator_compile_run(design, str(sample), tb, design_dir,
-                               pass_re, fail_re)
-    if not isinstance(v, dict) or v.get("verdict") not in {"PASS", "FAIL"}:
+    try:
+        candidate_text = Path(sample).read_text()
+    except (OSError, UnicodeError):
         return None
-    output = v.pop("_timeout_output", "")
-    v = _shape_b_timeout_rule(v, output, design, dataset, layout, args, None, "verilator")
+    candidate_built, candidate_passes = _verilator_run_text(
+        candidate_text, design, tb, design_dir,
+        pass_re, fail_re, "qualify_candidate")
+    if not candidate_built or candidate_passes is None:
+        return None
+    v = {"verdict": "PASS" if candidate_passes else "FAIL",
+         "reason": "recovered_via_verilator" if candidate_passes else
+                   "functional_mismatch (verilator)", "tool": "verilator",
+         "discrimination_audit_status": "DISCRIMINATING"}
     note = ("primary simulator could not pass this problem's own reference; "
             "re-decided on the qualified escalation rung (verilator)")
     out = {**v, "design": design, "verdict": v["verdict"],
@@ -1848,7 +1884,7 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                     "measurement_status": "NOT_MEASURED", "log": str(e)}
         out = r.stdout + r.stderr
         if "TIMEOUT" in out:
-            if fixed:
+            if fixed or r.returncode != 0 or re.search(r"(?m)^FATAL: ", out):
                 return {"design": design, "tool": f"iverilog-{dialect}",
                         "verdict": "FAIL", "reason": "sim_timeout"}
             return {"design": design, "tool": f"iverilog-{dialect}",
@@ -1857,14 +1893,18 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                         design, dataset, layout, args, [f"-{dialect}"], "iverilog-host")}
         pass_re = re.compile(args["pass_regex"])
         fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
-        if pass_re.search(out) and "TIMEOUT" not in out:
+        marker = _control_marker_result(out, r.returncode, pass_re, fail_re, "iverilog")
+        if marker is True:
+            return {"design": design, "verdict": "PASS", "tool": f"iverilog-{dialect}"}
+        if marker is None:
+            return {"design": design, "verdict": "FAIL", "reason": "runtime_inconclusive",
+                    "measurement_status": "NOT_MEASURED", "tool": f"iverilog-{dialect}"}
+        if pass_re.search(out):
             if fail_re and fail_re.search(out):
                 m = re.search(r"(\d+)\s*/\s*\d+\s*failures", out)
                 return {"design": design, "verdict": "FAIL",
                         "reason": f"functional_mismatch ({m.group(0) if m else 'test failed'})",
                         "tool": f"iverilog-{dialect}"}
-            return {"design": design, "verdict": "PASS",
-                    "tool": f"iverilog-{dialect}"}
         return {"design": design, "verdict": "FAIL",
                 "reason": "no_pass_marker" + (" (some Test failed)" if fail_re and fail_re.search(out) else ""),
                 "tool": f"iverilog-{dialect}",
@@ -2207,6 +2247,15 @@ def no_sample_disclosure(results, total, npass, ident="design"):
             bool(n_ns))
 
 
+def _discrimination_counts(results):
+    """Counts of raw PASS observations by actually established control status."""
+    passed = [r for r in results if r["verdict"] == "PASS"]
+    non_discriminating = sum(bool(r.get("non_discriminating_tb")) for r in passed)
+    discriminating = sum(r.get("discrimination_audit_status") == "DISCRIMINATING"
+                         and not r.get("non_discriminating_tb") for r in passed)
+    return discriminating, non_discriminating, len(passed) - discriminating - non_discriminating
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--bench", required=True, help="benchmark name (key in BENCHMARK_REGISTRY.json)")
@@ -2298,31 +2347,48 @@ def main():
     # report a rigorous "discriminating-only" pass rate that excludes them. Never
     # silently inflate. Only Shape B here; Shape-C VerilogEval TBs are auto-generated
     # from RefModules and are gating by construction, so the audit is opt-in.
-    if args.get("verify_discriminating") and shape == "B" and not fixed:
+    audit_enabled = bool(args.get("verify_discriminating") and shape == "B" and not fixed)
+    if audit_enabled:
         for r in results:
             if r["verdict"] != "PASS":
                 continue
+            if r.get("discrimination_audit_status") == "DISCRIMINATING":
+                continue  # already qualified by matched reference/zero/candidate trials
+            r["discrimination_audit_status"] = "NOT_MEASURED"
             sample = _resolve_sample_b(r[ident], samples, dataset, layout)
             if sample is None:
                 continue
             design_dir = dataset / r[ident]
             tb = design_dir / layout["tb_filename"]
-            nd = _tb_is_non_discriminating(sample.read_text(errors="ignore"),
-                                           tb, design_dir, re.compile(args["pass_regex"]),
-                                           re.compile(args["fail_regex"]) if args.get("fail_regex") else None,
-                                           "g2005" if r.get("tool") == "iverilog-g2005" else "g2012")
+            cwd = design_dir if args.get("cwd_design_dir", True) else Path(_VVP_SCRATCH_CWD)
+            top = _canonical_dut_name_shape_b(r[ident], dataset, layout)
+            if not top:
+                continue
+            simulator = "verilator" if r.get("tool") == "verilator" else "iverilog"
+            if r.get("harness_timeout"):
+                continue  # a timed-out candidate cannot qualify a marker control
+            with capture_processes(Path(samples).parent / "score_evidence",
+                                   prefix="discrimination-") as records:
+                nd = _tb_is_non_discriminating(
+                    sample.read_text(errors="ignore"), tb, design_dir,
+                    re.compile(args["pass_regex"]),
+                    re.compile(args["fail_regex"]) if args.get("fail_regex") else None,
+                    "g2005" if r.get("tool") == "iverilog-g2005" else "g2012",
+                    top=top, simulator=simulator, cwd=cwd)
+                r["discrimination_native_trials"] = records
+            if nd is not None:
+                r["discrimination_audit_status"] = (
+                    "NON_DISCRIMINATING" if nd else "DISCRIMINATING")
             if nd is True:
                 r["non_discriminating_tb"] = True
 
     npass = sum(1 for r in results if r["verdict"] == "PASS")
     nskip = sum(1 for r in results if r["verdict"] == "SKIP")
-    nd_pass = sum(1 for r in results
-                  if r["verdict"] == "PASS" and r.get("non_discriminating_tb"))
+    npass_disc, nd_pass, unmeasured_pass = _discrimination_counts(results)
     n = len(results)
-    n_eff = n - nskip  # denominator excludes scorer-gap skips
-    # Rigorous denominator/numerator also exclude non-discriminating-TB passes:
-    # a TB a constant-0 stub passes cannot verify correctness either way.
-    npass_disc = npass - nd_pass
+    n_eff = n - nskip
+    # Unknown controls are never silently claimed to discriminate. Retain the
+    # original raw pass rate and withhold the rigorous rate if any are unknown.
     n_eff_disc = n_eff - nd_pass
     # Irreducible benchmark defects: problems where even the golden reference
     # fails its own hidden TB — Shape C: it cannot COMPILE against its own TB
@@ -2409,13 +2475,15 @@ def main():
         "total": n, "passed": npass, "skipped_scorer_gap": nskip,
         "pass_at_1_pct": round(100.0 * npass / n_eff, 2) if n_eff else 0.0,
         "pass_at_1_pct_no_skip_excluded": round(100.0 * npass / n, 2) if n else 0.0,
-        "non_discriminating_tb_passes": None if fixed else nd_pass,
-        "non_discriminating_tb_designs": None if fixed else [
+        "non_discriminating_tb_passes": nd_pass if audit_enabled else None,
+        "discrimination_unmeasured_passes": unmeasured_pass if audit_enabled else None,
+        "non_discriminating_tb_designs": None if not audit_enabled else [
             r[ident].split('/')[-1] for r in results if r.get("non_discriminating_tb")],
-        "passed_discriminating": None if fixed else npass_disc,
-        "pass_at_1_discriminating_pct": (None if fixed else
+        "passed_discriminating": npass_disc if audit_enabled else None,
+        "pass_at_1_discriminating_pct": (None if not audit_enabled or unmeasured_pass else
             (round(100.0 * npass_disc / n_eff_disc, 2) if n_eff_disc else 0.0)),
-        **({"discrimination_audit_status": "NOT_MEASURED"} if fixed else {}),
+        "discrimination_audit_status": ("NOT_MEASURED" if not audit_enabled else
+            "INCOMPLETE" if unmeasured_pass else "MEASURED"),
         "dataset_defect_count": n_ddef,
         "dataset_defect_problems": [r[ident].split('/')[-1] for r in ddef],
         "pass_at_1_excluding_dataset_defects_pct": round(100.0 * npass / n_eff_satisfiable, 2) if n_eff_satisfiable else 0.0,
@@ -2516,8 +2584,13 @@ def main():
         print(f"  ⚠ discriminating-TB audit: {nd_pass} PASS have a NON-DISCRIMINATING TB "
               f"(a constant-0 stub also passes — benchmark TB defect, counted under the "
               f"upstream marker metric but flagged): {summary['non_discriminating_tb_designs']}")
-        print(f"  rigorous pass@1 (discriminating TBs only) = {npass_disc}/{n_eff_disc} = "
-              f"{summary['pass_at_1_discriminating_pct']}%")
+    if audit_enabled:
+        if unmeasured_pass:
+            print(f"  Discrimination audit incomplete: {unmeasured_pass} PASS not measured; "
+                  "rigorous pass@1 unavailable")
+        else:
+            print(f"  rigorous pass@1 (discriminating TBs only) = {npass_disc}/{n_eff_disc} = "
+                  f"{summary['pass_at_1_discriminating_pct']}%")
     if n_ddef:
         print(f"  ⓘ {n_ddef} irreducible benchmark defect(s) — golden ref fails its OWN TB "
               f"(unsatisfiable by anyone): {summary['dataset_defect_problems']}")

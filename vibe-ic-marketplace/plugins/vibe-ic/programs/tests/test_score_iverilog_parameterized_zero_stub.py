@@ -206,3 +206,201 @@ def test_inactive_interface_would_falsely_qualify_testbench(tmp_path):
                              text=True, timeout=15)
         assert run.returncode == 0
         assert marker(run.stdout + run.stderr, run.returncode, PASS, FAIL, "iverilog") is expected
+
+
+def test_selected_dut_identity_and_body_parameter_fail_closed():
+    assert stub("module helper(output z); endmodule", "unit") is None
+    assert stub("module helper(output z); endmodule\n"
+                "module unit(input a, output z); assign z=a; endmodule", "unit") is None
+    assert stub("module unit(input a, output z); parameter P=1; assign z=P; endmodule",
+                "unit") is None
+    assert stub("module unit #(parameter P=1)(input a, output z); assign z=P; endmodule",
+                "unit") is not None
+
+
+def _native_functions(tmp_path):
+    import os
+    import tempfile
+    import json
+    def native_vvp(binp, **kw):
+        try:
+            run = subprocess.run(["vvp", str(binp)], capture_output=True, text=True, **kw)
+            record = {"returncode": run.returncode, "stdout": run.stdout, "stderr": run.stderr}
+        except subprocess.TimeoutExpired as e:
+            record = {"returncode": None, "timed_out": True,
+                      "stdout": (e.stdout or b"").decode(),
+                      "stderr": (e.stderr or b"").decode()}
+            with (tmp_path / "native-trials.jsonl").open("a") as f:
+                f.write(json.dumps(record) + "\n")
+            raise
+        with (tmp_path / "native-trials.jsonl").open("a") as f:
+            f.write(json.dumps(record) + "\n")
+        return run
+    tree = ast.parse(SOURCE.read_text())
+    names = {"_score_shape_b_impl", "_golden_ref_fails_own_tb_runtime",
+             "_compile_with_tb_dialect", "_tb_side_verilog_dialect_error",
+             "_control_marker_result", "_build_zero_stub", "_tb_is_non_discriminating",
+             "_primary_tool_disqualified_escalation",
+             "_canonical_dut_name_shape_b"}
+    nodes = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in names:
+            node.decorator_list = []
+            nodes.append(node)
+    env = {"Path": Path, "Optional": Optional, "re": re, "os": os,
+           "tempfile": tempfile, "subprocess": subprocess,
+           "_run": subprocess.run,
+           "_bounded_vvp": native_vvp,
+           "_VVP_SCRATCH_CWD": str(tmp_path),
+           "_resolve_sample_b": lambda name, samples, *_: samples / (name + ".v"),
+           "harness_verdict_forgery": lambda *_: None,
+           # The neutral reference already uses the declared DUT name.
+           "_aliased_golden_srcs": lambda _d, _ds, _l, refs, _td: (list(map(str, refs)), set()),
+           "_verilator_compile_run": lambda *_: pytest.fail("unexpected alternate runner"),
+           "_shape_b_timeout_rule": lambda result, *_: result}
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), env)
+    return env
+
+
+@pytest.mark.skipif(not shutil.which("iverilog") or not shutil.which("vvp"),
+                    reason="native Icarus unavailable")
+@pytest.mark.parametrize("initial", [0, 1])
+@pytest.mark.parametrize("ending,verdict,ref_bad,control", [
+    ('$display("GOOD"); $finish;', "PASS", False, True),
+    ('$display("BAD"); $finish;', "FAIL", True, False),
+    ('$display("GOOD"); $display("BAD"); $finish;', "FAIL", True, False),
+    ('$display("GOOD"); $fatal(1, "native fatal");', "FAIL", None, None),
+    ('$display("GOOD"); $fatal(1, "BAD");', "FAIL", None, None),
+    ('$display("GOOD"); $finish_and_return(7);', "FAIL", None, None),
+    ('$display("TIMEOUT GOOD"); $finish;', "FAIL", None, None),
+])
+def test_primary_candidate_reference_and_control_native(tmp_path, initial, ending,
+                                                         verdict, ref_bad, control):
+    # Actual source entry points; only the unrelated dataset resolution and
+    # reference aliasing are replaced with neutral local paths.
+    env = _native_functions(tmp_path)
+    design = tmp_path / "unit"
+    design.mkdir()
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    rtl = "module unit(input a, output z); assign z=a; endmodule"
+    (samples / "unit.v").write_text(rtl)
+    (design / "reference.v").write_text(rtl)
+    tb = design / "test.v"
+    tb.write_text("module test_unit; reg a; wire z; unit dut(a,z); "
+                  f"initial begin a={initial}; #1; {ending} end endmodule")
+    layout = {"tb_filename": "test.v", "ref_glob": "reference.v"}
+    args = {"pass_regex": PASS.pattern, "fail_regex": FAIL.pattern}
+    result = env["_score_shape_b_impl"]("unit", samples, tmp_path, layout, args)
+    assert result["verdict"] == verdict
+    assert env["_golden_ref_fails_own_tb_runtime"]("unit", tmp_path, layout, args) is ref_bad
+    # The negative arm uses precisely the same marker parser and native exit.
+    assert env["_tb_is_non_discriminating"](
+        rtl, tb, design, PASS, FAIL, top="unit") is control
+
+
+@pytest.mark.skipif(not shutil.which("iverilog") or not shutil.which("vvp"),
+                    reason="native Icarus unavailable")
+@pytest.mark.parametrize("initial", [0, 1])
+def test_actual_discrimination_with_both_initial_values(tmp_path, initial):
+    env = _native_functions(tmp_path)
+    design = tmp_path / "unit"
+    design.mkdir()
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    rtl = "module unit(input a, output z); assign z=~a; endmodule"
+    (samples / "unit.v").write_text(rtl)
+    (design / "reference.v").write_text(rtl)
+    tb = design / "test.v"
+    tb.write_text("module test_unit; reg a; wire z; unit dut(a,z); "
+                  f'initial begin a={initial}; #1; a=0; #1; '
+                  'if (z===1) $display("GOOD"); else $display("BAD"); '
+                  '$finish; end endmodule')
+    layout = {"tb_filename": "test.v", "ref_glob": "reference.v"}
+    args = {"pass_regex": PASS.pattern, "fail_regex": FAIL.pattern}
+    assert env["_score_shape_b_impl"]("unit", samples, tmp_path, layout, args)["verdict"] == "PASS"
+    assert env["_golden_ref_fails_own_tb_runtime"]("unit", tmp_path, layout, args) is False
+    assert env["_tb_is_non_discriminating"](rtl, tb, design, PASS, FAIL, top="unit") is False
+
+
+@pytest.mark.parametrize("outcomes,recovered", [
+    ([(True, True), (True, False), (True, True)], "PASS"),
+    ([(True, True), (True, False), (True, False)], "FAIL"),
+    ([(True, True), (True, False), (True, None)], None),
+    ([(True, False)], None),
+    ([(True, True), (True, True)], None),
+    ([(True, True), (False, None)], None),
+    ([(True, True), (True, None)], None),
+])
+def test_same_runner_qualification_requires_all_three_arms(tmp_path, outcomes, recovered):
+    env = _native_functions(tmp_path)
+    design = tmp_path / "unit"
+    design.mkdir()
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    rtl = "module unit #(parameter W=1)(input [W-1:0] a, output [W-1:0] z); assign z=a; endmodule"
+    (samples / "unit.v").write_text(rtl)
+    (design / "reference.v").write_text(rtl)
+    (design / "test.v").write_text("module test_unit; endmodule")
+    layout = {"tb_filename": "test.v", "ref_glob": "reference.v"}
+    args = {"pass_regex": PASS.pattern, "fail_regex": FAIL.pattern}
+    calls = []
+    def run(text, ident, tb, cwd, positive, negative, tag):
+        calls.append((ident, tb, cwd, positive.pattern, negative.pattern, tag, text))
+        return outcomes[len(calls)-1]
+    env["_verilator_run_text"] = run
+    result = env["_primary_tool_disqualified_escalation"]("unit", samples, tmp_path, layout, args)
+    assert (result["verdict"] if result else None) == recovered
+    assert len(calls) == len(outcomes)
+    assert all(call[:5] == calls[0][:5] for call in calls)
+    if len(calls) >= 2:
+        assert "assign z = 0;" in calls[1][-1]
+    if len(calls) == 3:
+        assert calls[0][-1] == calls[2][-1]
+
+
+def test_fatal_even_with_successful_wrapper_exit_is_inconclusive():
+    assert marker("GOOD\nFATAL: fatal diagnostic", 0, PASS, FAIL, "iverilog") is None
+    assert marker("GOOD\n[9] %Fatal: fatal diagnostic", 0, PASS, FAIL, "verilator") is None
+
+
+@pytest.mark.skipif(not shutil.which("iverilog") or not shutil.which("vvp"),
+                    reason="native Icarus unavailable")
+@pytest.mark.parametrize("initial", [0, 1])
+def test_actual_wall_timeout_is_not_a_pass(tmp_path, initial):
+    env = _native_functions(tmp_path)
+    native_vvp = env["_bounded_vvp"]
+    # Shorten only the test's process budget; still execute the real simulator.
+    env["_bounded_vvp"] = lambda binp, **kw: native_vvp(binp, **{**kw, "timeout": 0.25})
+    design = tmp_path / "unit"
+    design.mkdir()
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    rtl = "module unit(input a, output z); assign z=a; endmodule"
+    (samples / "unit.v").write_text(rtl)
+    (design / "reference.v").write_text(rtl)
+    tb = design / "test.v"
+    tb.write_text("module test_unit; reg a; wire z; unit dut(a,z); "
+                  f'initial begin a={initial}; $display("GOOD"); forever #1 a=~a; '
+                  'end endmodule')
+    layout = {"tb_filename": "test.v", "ref_glob": "reference.v"}
+    args = {"pass_regex": PASS.pattern, "fail_regex": FAIL.pattern}
+    assert env["_score_shape_b_impl"]("unit", samples, tmp_path, layout, args)["verdict"] == "FAIL"
+    assert env["_golden_ref_fails_own_tb_runtime"]("unit", tmp_path, layout, args) is None
+    assert env["_tb_is_non_discriminating"](rtl, tb, design, PASS, FAIL, top="unit") is None
+
+
+def test_discrimination_summary_counts_only_measured_controls(tmp_path):
+    source = ast.parse(SOURCE.read_text())
+    node = next(n for n in source.body if isinstance(n, ast.FunctionDef)
+                and n.name == "_discrimination_counts")
+    env = {}
+    exec(compile(ast.Module([node], []), str(SOURCE), "exec"), env)
+    rows = [
+        {"verdict": "PASS", "discrimination_audit_status": "DISCRIMINATING"},
+        {"verdict": "PASS", "non_discriminating_tb": True},
+        {"verdict": "PASS", "discrimination_audit_status": "NOT_MEASURED"},
+        {"verdict": "PASS"},
+        {"verdict": "FAIL", "discrimination_audit_status": "DISCRIMINATING"},
+    ]
+    assert env["_discrimination_counts"](rows) == (1, 1, 2)
