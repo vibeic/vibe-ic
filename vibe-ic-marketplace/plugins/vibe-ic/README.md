@@ -46,34 +46,28 @@ Other public options include `--pdk`, `--ic-name`, `--top-name`, `--container`,
 `--skip-phase3`, `--skip-analog`, `--skip-hardware`, and `--no-dashboard`.
 Use `python3 programs/vibe_ic_one_shot_runner.py --help` for the full parser.
 
-### Keep and publish a physical release
-
-Keep the entire project for publication. The release result lists each original
-path, size, SHA-256 and gzip file under `reports/release/`. To recover a view
-from a reports backup, use its entry in `reports/flow_engine.json`, decompress
-the named archive with `gzip -dc` and compare the raw SHA-256.
-
-Start the run with `VIBEIC_EDA_IMAGE` set to the runtime's exact
-`repository@sha256:…` reference. For an unpacked plugin, pass its full
-`VIBEIC_PLUGIN_COMMIT`. The record builder checks each distinct commit
-anonymously on GitHub. Missing, dirty or inaccessible commits and missing
-image digests stop publication. They do not change the native verdicts.
-
-Use the [file authoring command](agents/ic-expert-agent.md#file-authorship-for-physical-releases)
-for each model-authored source. The record lists original source hashes and
-the model name and version captured at write time. Unattributed files remain
-`not recorded`. The generated `rerun.sh` uses the published sources and
-pinned tools in selection order. It cannot reconstruct manual edits or
-external simulation shards. Include those details in the author notes.
+### Keep a physical release on this machine
 
 Run `python3 programs/release_record.py PROJECT` after the physical flow passes.
-Complete the generated sibling `PROJECT-notes.md` with limitations, run windows
-and any changes the tool could not infer, then repeat the command. Use
-`--previous RECORD` to compare test benches. The command checks all selected
-rows and release bytes, then builds `PROJECT-record/` locally. Older projects
-need the original report hashes for all delivered files. Review the public
-text, inputs, layout and any separately stored runtime or simulation evidence
-before sharing. The command does not upload files.
+The sibling `PROJECT-record/` holds a copy of the project (symlinks preserved),
+native rows and limits, hashes, recorded versions, and local rerun commands.
+Keep external link targets separately. No account, checkout or connection is needed.
+Copy `PROJECT/reports/release/` to keep just the compressed release views.
+To recover a view, decompress the archive with `gzip -dc` and check the raw
+SHA-256 in the release row.
+
+Use the [file authoring command](agents/ic-expert-agent.md#file-authorship-for-physical-releases)
+at each edit. Missing authorship stays unrecorded. The manifest identifies
+the recording plugin separately from the producers in each row. Rerunning
+requires the original local plugin and image. Manual edits and external
+simulation shards may need separate reproduction instructions.
+
+Place an empty file at `PROJECT/input/confidential` to forbid even an explicitly
+requested shareable export. Its absence grants no permission. Only an explicit
+`--public` invocation prepares a separate sanitized folder, requires author
+notes, checks each commit anonymously on GitHub and requires pinned images.
+Use a distinct `--output` for that folder and inspect all files before sharing.
+Neither mode uploads anything.
 
 ### Execution and review
 

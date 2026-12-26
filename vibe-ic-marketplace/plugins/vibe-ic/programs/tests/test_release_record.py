@@ -54,7 +54,7 @@ def test_public_text(project, monkeypatch):
         engine.write_json(path, row)
     assert len(list((project / "reports/release").glob("*.gz"))) == 1
     output = project.parent / (project.name + "-record")
-    record.build(project, output, "Measured on the supplied design.")
+    record.build(project, output, "Measured on the supplied design.", public=True)
     row = json.loads((output / "steps/first/result.json").read_text())
     assert "private_user" not in row["detail"] and "worker.local" not in row["detail"]
     assert row["status"] == "PASS"
@@ -75,7 +75,7 @@ def test_announce_and_author(project, capsys):
     line = capsys.readouterr().out
     assert "Chip passed" in line and "reports/release" in line and "release_record.py" in line
     with pytest.raises(ValueError, match="author"):
-        record.build(project, project.parent / "record", "TODO")
+        record.build(project, project.parent / "record", "TODO", public=True)
     (project / "kit/top.gds").unlink()
     record.announce(project, report)
     assert not capsys.readouterr().out
@@ -166,7 +166,7 @@ def test_authored_bytes(project):
 
 def test_public_pins(project, monkeypatch):
     with pytest.raises(ValueError, match="commit"):
-        record.build(project, project.parent / "missing", "Limitations reviewed.")
+        record.build(project, project.parent / "missing", "Limitations reviewed.", public=True)
     monkeypatch.setattr(record, "public_commit", lambda head: False)
     for path in project.glob("steps/*/result.json"):
         row = engine.read_json(path)
@@ -174,10 +174,10 @@ def test_public_pins(project, monkeypatch):
                               "image": {"reference": "registry/image@sha256:" + "b" * 64}}
         engine.write_json(path, row)
     with pytest.raises(ValueError, match="public"):
-        record.build(project, project.parent / "private", "Limitations reviewed.")
+        record.build(project, project.parent / "private", "Limitations reviewed.", public=True)
     monkeypatch.setattr(record, "public_commit", lambda head: True)
     output = project.parent / "pinned"
-    record.build(project, output, "Limitations reviewed.")
+    record.build(project, output, "Limitations reviewed.", public=True)
     text = (output / "RESULT.md").read_text()
     assert "v1.2.3" in text and "a" * 40 in text and "sha256:" + "b" * 64 in text
     commands = (output / "rerun.sh").read_text()
@@ -201,10 +201,10 @@ def test_mixed_sources_fail_closed(project, monkeypatch):
     rows = {"a": dict(name="a", produced_by=producer),
             "b": dict(name="b", produced_by=dict(producer, plugin_commit="b" * 40))}
     with pytest.raises(ValueError, match="public"):
-        record.replay(project, rows, {"route": {}}, "ip", "process")
+        record.replay(project, rows, {"route": {}}, "ip", "process", public=True)
     rows["b"]["produced_by"] = dict(producer, image={"reference": "registry/image:latest"})
     with pytest.raises(ValueError, match="digest"):
-        record.replay(project, rows, {"route": {}}, "ip", "process")
+        record.replay(project, rows, {"route": {}}, "ip", "process", public=True)
 
 
 def test_public_commit_lookup(monkeypatch):
@@ -222,3 +222,33 @@ def test_public_commit_lookup(monkeypatch):
     assert record.public_commit(sha)
     assert not record.public_commit(sha + "-dirty")
     assert not record.public_commit(None)
+
+
+def test_offline_release(project, monkeypatch, capsys):
+    def blocked(*args, **kwargs):
+        pytest.fail("unexpected network access")
+    monkeypatch.setattr(record.socket, "socket", blocked)
+    monkeypatch.setattr(record.socket, "getaddrinfo", blocked)
+    monkeypatch.setattr(record, "public_commit", blocked)
+    (project / "input").mkdir()
+    (project / "input/confidential").touch()
+    for path in project.glob("steps/*/result.json"):
+        row = engine.read_json(path)
+        row["produced_by"] = {"plugin_commit": "a" * 40 + "-dirty", "image": {}}
+        engine.write_json(path, row)
+    record.announce(project, {"steps": [{"name": "first"}, {"name": "design_release"}],
+                              "pass": 2, "selected": 2})
+    line = capsys.readouterr().out.lower()
+    assert all(word in line for word in ("chip passed", "this machine", "cp -r"))
+    assert not any(word in line for word in ("benchmark-data", "publish", "public", "github"))
+    monkeypatch.setattr(sys, "argv", ["release_record.py", str(project)])
+    record.main()
+    output = project.with_name(project.name + "-record")
+    for path in project.rglob("*"):
+        if path.is_file():
+            assert (output / "project" / path.relative_to(project)).read_bytes() == path.read_bytes()
+    assert "-dirty" in (output / "RESULT.md").read_text()
+    assert "plugin_sha256" in json.loads((output / "MANIFEST.json").read_text())
+    assert "git " not in (output / "rerun.sh").read_text()
+    with pytest.raises(ValueError, match="confidential"):
+        record.build(project, output, "Reviewed.", public=True)

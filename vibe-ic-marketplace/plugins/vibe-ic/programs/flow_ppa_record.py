@@ -17,6 +17,7 @@ Nothing is recomputed: every value is a tool's own number or a name.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -85,9 +86,22 @@ def image_record():
     return image
 
 
+@functools.lru_cache(maxsize=1)
+def plugin_sha256():
+    """Identify local executable sources even when there is no checkout."""
+    digest = hashlib.sha256()
+    for tree in ("programs", "flow", ".claude-plugin"):
+        for path in sorted((PLUGIN / tree).rglob("*")):
+            if path.is_file() and path.suffix in {".py", ".sh", ".tcl", ".json", ".yaml"} and "tests" not in path.parts:
+                digest.update(path.relative_to(PLUGIN).as_posix().encode() + b"\0")
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def row_record():
     """What produced one flow row; an unknown value is None."""
-    return {"plugin_version": plugin_version(), "plugin_commit": plugin_commit(), "image": image_record()}
+    return {"plugin_version": plugin_version(), "plugin_commit": plugin_commit(),
+            "plugin_sha256": plugin_sha256(), "image": image_record()}
 
 
 def run_record():

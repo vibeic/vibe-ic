@@ -1,7 +1,7 @@
-"""Keep the exported views with the reports and build a public record.
+"""Keep the exported views with the reports and build a local record.
 
 LibreLane exports a snapshot but does not archive the release or assemble
-publication files across resumed flow windows. Never infer PASS from a window.
+release files across resumed flow windows. Never infer PASS from a window.
 """
 import argparse
 import functools
@@ -139,8 +139,11 @@ def announce(project, summary):
         check(project)
     except (KeyError, ValueError, OSError, EOFError, TypeError):
         return
-    print(f"Chip passed. Release files in {project}/reports/release. Build the public record with "
-          f"python3 programs/release_record.py {shlex.quote(str(project))}", flush=True)
+    folder = shlex.quote(str(project / "reports/release"))
+    print(f"Chip passed. Release files in {folder} stay on this machine. "
+          f"Copy them with cp -R -- {folder} /your/chosen/folder "
+          f"or save the complete project with python3 programs/release_record.py {shlex.quote(str(project))}",
+          flush=True)
 
 
 def private(match):
@@ -230,10 +233,10 @@ def public_commit(head):
         raise
 
 
-def replay(project, rows, summary, route, pdk):
+def replay(project, rows, summary, route, pdk, *, public=False):
     files = authors(project)
     lines = ["## Run it again", "Run `bash rerun.sh` from this record in a fresh directory with Git and Docker.",
-             "This reuses the published inputs and authored sources. It does not call an LLM to recreate them.",
+             "This reuses the saved inputs and authored sources. It does not call an LLM to recreate them.",
              "The commands follow selected rows in order. Review any manual interventions in the author disclosures.",
              "", "### File authors"]
     seeds = set(files)
@@ -249,10 +252,17 @@ def replay(project, rows, summary, route, pdk):
         lines.append("LLM name and version not recorded.")
     commands = ["#!/bin/bash", "set -eu", "mkdir replay", "mkdir replay/project replay/tmp",
                 "cp -R input replay/project/", "git init -q replay/plugin"]
+    if not public:
+        commands = ["#!/bin/bash", "set -eu", 'plugin=${VIBEIC_PLUGIN_ROOT:?Set the local plugin directory}',
+                    "mkdir replay", "mkdir replay/project replay/tmp", "cp -R project/input replay/project/"]
+        lines[1] = ("Set VIBEIC_PLUGIN_ROOT to the original local plugin directory and run `bash rerun.sh` "
+                    "with the original Docker image available locally. Set VIBEIC_EDA_IMAGE for missing references.")
     for key in sorted(seeds):
-        if clean(key) != key:
+        if public and clean(key) != key:
             raise ValueError("Private replay filename")
-        commands.append("cp --parents -- " + shlex.quote(key) + " replay/project/")
+        prefix = "" if public else "(cd project && "
+        dest = " replay/project/" if public else " ../replay/project/)"
+        commands.append(prefix + "cp --parents -- " + shlex.quote(key) + dest)
     lines.extend(["", "### Pinned runs"])
     verified = set()
     for producer, group in itertools.groupby(rows.values(), lambda row: row.get("produced_by") or {}):
@@ -260,17 +270,22 @@ def replay(project, rows, summary, route, pdk):
         version = producer.get("plugin_version")
         image = producer.get("image") or {}
         digest = reference_digest(image.get("reference"))
-        if head not in verified:
-            if not public_commit(head):
-                raise ValueError("A public plugin commit is required for every selected row")
-            verified.add(head)
-        if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version or ""):
-            raise ValueError("Missing plugin tag")
-        if not digest or image.get("digest", digest) != digest:
-            raise ValueError("Missing or inconsistent runtime image digest")
         names = [row["name"] for row in group]
-        pinned = IMAGE_REPO_DEFAULT + "@" + digest
-        lines.append(f"- {names[0]} through {names[-1]}: plugin v{version} at `{head}`, image `{pinned}`.")
+        if public:
+            if head not in verified:
+                if not public_commit(head):
+                    raise ValueError("A public plugin commit is required for every selected row")
+                verified.add(head)
+            if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version or ""):
+                raise ValueError("Missing plugin tag")
+            if not digest or image.get("digest", digest) != digest:
+                raise ValueError("Missing or inconsistent runtime image digest")
+            pinned = IMAGE_REPO_DEFAULT + "@" + digest
+            lines.append(f"- {names[0]} through {names[-1]}: plugin v{version} at `{head}`, image `{pinned}`.")
+        else:
+            lines.append(f"- {names[0]} through {names[-1]}: {version or 'unknown'} at {head or 'local'}, "
+                         f"source SHA-256 {producer.get('plugin_sha256') or 'not recorded'}, "
+                         f"image {image.get('reference') or 'not recorded'}.")
         args = ["--route", route, "--pdk", pdk, "--ppa-level", "0",
                 "--from", names[0], "--to", names[-1]]
         for key in ("top_name", "ic_name", "delivery_target"):
@@ -278,6 +293,15 @@ def replay(project, rows, summary, route, pdk):
                 args.extend(["--" + key.replace("_", "-"), summary["route"][key]])
         if summary["route"].get("input_contract") == "original":
             args.extend(["--rtl-input", "original"])
+        if not public:
+            ref = image.get("reference")
+            commands += ["image=" + (shlex.quote(ref) if ref else '"${VIBEIC_EDA_IMAGE:?Set the local image}"'),
+                         'docker run --pull=never --network=none --rm --user "$(id -u):$(id -g)" '
+                         '-v "$PWD/replay:/replay" -v "$plugin:/plugin:ro" -w /plugin '
+                         '-e VIBEIC_TMP=/replay/tmp -e PYTHONDONTWRITEBYTECODE=1 -e VIBEIC_EDA_IMAGE="$image" '
+                         '--entrypoint python3 "$image" programs/vibeic_temp.py exec -- '
+                         'python3 programs/vibe_ic_one_shot_runner.py /replay/project ' + shlex.join(args)]
+            continue
         if any(clean(arg) != arg for arg in args):
             raise ValueError("Private rerun argument")
         commands += [
@@ -314,16 +338,31 @@ def benches(root):
             if p.is_file() and p.suffix in (".sv", ".v", ".vhd", ".py")}
 
 
-def build(project, output, notes, previous=None):
+def local_record(project, output, rows, lines, commands):
+    from flow_ppa_record import plugin_sha256
+    target = output / "project"
+    shutil.copytree(project, target, symlinks=True)
+    (output / "RESULT.md").write_text("\n".join(lines) + "\n")
+    (output / "rerun.sh").write_text(commands)
+    hashes = {rel(output, p): sha256_file(p) for p in sorted(output.rglob("*"))
+              if not p.is_symlink() and p.is_file()}
+    manifest = {"plugin_sha256": plugin_sha256(), "sha256": hashes,
+                "rows": {name: row.get("produced_by") for name, row in rows.items()}}
+    (output / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def build(project, output, notes="", previous=None, *, public=False):
+    if public and os.path.lexists(project / "input/confidential"):
+        raise ValueError("Design is confidential")
     summary, rows, layout = check(project)
-    if not notes.strip() or re.search(r"(?i)\b(?:TODO|TBD)\b|{{", notes):
+    if public and (not notes.strip() or re.search(r"(?i)\b(?:TODO|TBD)\b|{{", notes)):
         raise ValueError("Fill the author notes before building")
     if output.resolve().is_relative_to(project.resolve()):
         raise ValueError("Choose an output outside the project")
     table = engine.read_json(engine.TABLE)["steps"]
     route = "ic" if "design_release" in rows else "ip"
     pdk = summary["route"].get("pdk", "UNKNOWN")
-    files, recipe, commands = replay(project, rows, summary, route, pdk)
+    files, recipe, commands = replay(project, rows, summary, route, pdk, public=public)
     labels = {s["name"]: f"{i} {s['name']}" for i, s in enumerate(table, 1)}
     groups = {}
     for name, row in rows.items():
@@ -332,11 +371,13 @@ def build(project, output, notes, previous=None):
              "The flow report describes the last invocation. Step results cover the full selection.", "",
              *recipe, "", "## Versions"]
     for producer, names in groups.items():
-        lines.append(f"- {versions(json.loads(producer))}. Rows {', '.join(names)}")
+        lines.append(f"- {versions(json.loads(producer)) if public else producer}. Rows {', '.join(names)}")
     lines += ["", "## Outside the selected route", ", ".join(labels[n] for n in labels if n not in rows),
               "", "## Test benches"]
     current = benches(project)
     if previous:
+        if (previous / "project").is_dir():
+            previous = previous / "project"
         if not (previous / "phase2/stage1").is_dir():
             raise ValueError("Missing previous bench tree")
         old = benches(previous)
@@ -347,7 +388,9 @@ def build(project, output, notes, previous=None):
     else:
         lines.append("Changes UNKNOWN without --previous. Present benches: " + ", ".join(sorted(current)))
     lines += ["", "## Author disclosures", notes, "", "## Native results and limits"]
-    lines.extend(f"- [{labels.get(n, n)}](steps/{n}/result.json) PASS" for n in rows)
+    lines.extend(f"- [{labels.get(n, n)}]({'' if public else 'project/'}steps/{n}/result.json) PASS" for n in rows)
+    if not public:
+        return local_record(project, output, rows, lines, commands)
     sources = {f"steps/{n}/result.json": f"steps/{n}/result.json" for n in rows}
     sources.update({key: key for key in files})
     sources["reports/flow_engine.json"] = "flow_engine.json"
@@ -452,14 +495,15 @@ def output_path(output, name):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--public", action="store_true", help="Prepare a shareable folder and verify remote commits")
     parser.add_argument("project", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--write-authored", metavar="RELATIVE_PATH", help="Write one authored source from stdin")
     parser.add_argument("--model")
     parser.add_argument("--model-version")
     parser.add_argument("--notes", type=Path)
-    parser.add_argument("--previous", type=Path, help="Previous public record for bench comparison")
+    parser.add_argument("--previous", type=Path, help="Previous record for bench comparison")
     args = parser.parse_args()
     project = args.project.resolve()
     output = args.output or project.with_name(project.name + "-record")
@@ -468,14 +512,19 @@ def main():
         if args.write_authored:
             write_authored(project, args.write_authored, sys.stdin.buffer.read(), args.model, args.model_version)
             return
-        if not notes.exists():
+        if args.public and os.path.lexists(project / "input/confidential"):
+            raise ValueError("Design is confidential")
+        if args.public and not notes.exists():
             check(project)
             with notes.open("x") as stream:
                 stream.write("TODO Describe run windows, source changes, coverage gaps and limitations.\n")
             parser.error(f"Complete {notes} and repeat this command")
+        if output.resolve().is_relative_to(project):
+            raise ValueError("Choose an output outside the project")
         with tempfile.TemporaryDirectory(dir=output.parent) as temp:
             stage = Path(temp) / "record"
-            build(project, stage, notes.read_text(), args.previous)
+            build(project, stage, notes.read_text() if args.public or args.notes else "", args.previous,
+                  public=args.public)
             if output.exists():
                 raise ValueError("Output already exists")
             stage.rename(output)

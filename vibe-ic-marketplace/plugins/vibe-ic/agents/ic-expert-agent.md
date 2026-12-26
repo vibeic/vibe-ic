@@ -18,7 +18,7 @@ python3 programs/release_record.py "$project" --write-authored "$relative_path" 
 
 The command records each source in the existing AI author file. Preserve
 `authored_files` when adding other author details. Do not backfill older files
-from the identity of the person or model running publication. When the session
+from the identity of the person or model saving the record. When the session
 does not expose a model or version, use `not recorded` for the missing field.
 
 ## Register value convention
