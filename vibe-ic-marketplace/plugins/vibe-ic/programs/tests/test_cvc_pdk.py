@@ -137,6 +137,58 @@ def test_regulator_output_takes_the_voltage_the_design_states(tmp_path):
         power_setup("", config)
 
 
+def rails_fixture(tmp_path):
+    core = tmp_path / "core.lib"
+    core.write_text('library(core) {\nnom_voltage : 1.8;\nvoltage_map(VPWR, 1.8);\nvoltage_map(VGND, 0);\n}\n')
+    return {"LIB": [str(core)], "DESIGN_NAME": "shell", "VDD_NETS": ["CORE", "CORE2", "ANA"],
+            "GND_NETS": ["RET", "RET2"]}
+
+
+def test_a_supply_no_device_uses_needs_no_voltage(tmp_path):
+    # A frame can fix supply pins the design leaves alone; the extracted top connects them to nothing.
+    result = power_setup("CORE power 1.8\nRET power 0.0\nCORE2 input std_input\nA input std_input\n",
+                         rails_fixture(tmp_path),
+                         ".subckt cell p n\n.ends\n.subckt shell A CORE CORE2 ANA RET RET2\n"
+                         "* CORE2 and ANA stay open\nXu0 CORE RET cell\n.ends\n")
+    assert "CORE power 1.8\n" in result and "RET power 0.0\n" in result and "RET2 power 0.0\n" in result
+    assert "CORE2" not in result and "ANA" not in result
+    assert "A input std_input\n" in result
+
+
+@pytest.mark.parametrize("body", ["Xu0 CORE RET cell\nXu1 ANA RET cell\n", "Xu0 CORE RET cell\nR1 ana RET short\n"])
+def test_a_supply_the_layout_uses_still_needs_its_voltage(tmp_path, body):
+    with pytest.raises(ValueError, match="No PDK Liberty voltage or CVC power declaration for ANA"):
+        power_setup("CORE power 1.8\nRET power 0.0\n", rails_fixture(tmp_path),
+                    ".subckt cell p n\n.ends\n.subckt shell A CORE CORE2 ANA RET RET2\n" + body + ".ends\n")
+
+
+@pytest.mark.parametrize("bias", ["$SUB=ana", "$SUB =ANA", "\n  + $SUB=ana"])
+def test_bias_only_supply_still_needs_its_voltage(tmp_path, bias):
+    config = {"DESIGN_NAME": "shell", "VDD_NETS": ["CORE", "ANA"], "GND_NETS": ["RET"]}
+    text = f".subckt shell CORE ANA RET\nR0 CORE RET poly $W=8e-7 $L=3.57e-5 {bias}\n.ends\n"
+    netlist, _ = normalize_cdl(text, tmp_path, "R poly R=1")
+    with pytest.raises(ValueError, match="No PDK Liberty voltage or CVC power declaration for ANA"):
+        power_setup("CORE power 1.8\nRET power 0.0\n", config, netlist)
+
+
+def test_global_supply_used_in_child_still_needs_its_voltage(tmp_path):
+    config = {"DESIGN_NAME": "shell", "VDD_NETS": ["CORE", "ANA"], "GND_NETS": ["RET"]}
+    text = (".subckt cell p n\nR1 ANA n poly\n.ends\n"
+            ".subckt shell CORE ANA RET\nX0 CORE RET cell\n.ends\n")
+    power = "CORE power 1.8\nRET power 0.0\n"
+    local, _ = normalize_cdl(text, tmp_path, "R poly R=1")
+    assert "ANA" not in power_setup(power, config, local)
+    netlist, _ = normalize_cdl(".GLOBAL RET ana\n" + text, tmp_path, "R poly R=1")
+    with pytest.raises(ValueError, match="No PDK Liberty voltage or CVC power declaration for ANA"):
+        power_setup(power, config, netlist)
+
+
+def test_a_supply_absent_from_the_extracted_top_is_not_called_unused(tmp_path):
+    with pytest.raises(ValueError, match="No PDK Liberty voltage or CVC power declaration for CORE2"):
+        power_setup("CORE power 1.8\nRET power 0.0\n", rails_fixture(tmp_path),
+                    ".subckt cell p n\n.ends\n.subckt shell A CORE RET RET2\nXu0 CORE RET cell\n.ends\n")
+
+
 def pad_domain_fixture(tmp_path, *, supply_voltage=3.3):
     liberty = tmp_path / "pad.lib"
     liberty.write_text(f'''library(pads) {{

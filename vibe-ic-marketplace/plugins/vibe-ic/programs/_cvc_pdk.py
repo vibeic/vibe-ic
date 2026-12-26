@@ -447,6 +447,25 @@ def stated_rail_voltage(config, rail):
                  if str(row["rail"]).casefold() == rail.casefold()), None)
 
 
+def unconnected_ports(netlist, top):
+    """Top ports with neither a local connection nor an explicit global declaration."""
+    lines = logical_lines(netlist or "")
+    block = re.search(r"(?ims)^[ \t]*\.subckt[ \t]+" + re.escape(top) + r"[ \t]+([^\n]*)\n(.*?)^[ \t]*\.ends\b",
+                      "\n".join(lines) + "\n")
+    if block is None:
+        return set()
+    used = {name.casefold() for line in lines
+            if (words := line.split()) and words[0].casefold() == ".global"
+            for name in words[1:]}
+    for line in block[2].splitlines():
+        if not line or line.startswith(("*", ";")):
+            continue
+        used.update(line.casefold().split())
+        if not line.startswith(".") and (bias := assignments(line).get("sub")):
+            used.add(bias.casefold())
+    return {port for port in block[1].split() if port.casefold() not in used}
+
+
 def power_setup(text, config, netlist=None):
     views = []
     for key in ("LIB", "PAD_LIBS", "EXTRA_LIBS"):
@@ -488,10 +507,13 @@ def power_setup(text, config, netlist=None):
     rails = set(supplies + grounds) | domains.keys()
     result = [line for line in lines if not re.match(r"^\S+\s+power\s", line)
               and not (len(words := line.split()) > 1 and words[0] in rails and words[1] == "input")]
+    unused = unconnected_ports(netlist, config["DESIGN_NAME"]) if netlist else set()
     for name in supplies:
         value = voltages.get(name, nominal if name == supplies[0] else None)
         if value is None:
             value = original.get(name)
+        if value is None and name in unused:
+            continue  # CVC has no device to judge on this rail, so no voltage is invented for it.
         if value is None:
             # No library characterizes an on-chip regulator's output; the design states it.
             value = stated_rail_voltage(config, name)

@@ -726,3 +726,136 @@ def test_sby_reentry_cover_status(tmp_path, rc, fresh, expected):
 
     _, verdict = _run_sby(SimpleNamespace(run=run), cover, tmp_path / "cover.sby")
     assert verdict == expected
+BUS = """module gate(input clk, en, output gclk);
+  reg latched;
+  always @* if (!clk) latched = en;
+  assign gclk = clk & latched;
+endmodule
+module dut(input clk, rst_n, start, gnt, rvalid, input [3:0] d, output req, output [3:0] addr, output reg [3:0] q);
+  reg busy, granted;
+  reg [3:0] tag;
+  wire c;
+  CLOCK
+  always @(posedge c or negedge rst_n)
+    if (!rst_n) begin busy <= 0; granted <= 0; q <= 0; end
+    else begin
+      if (busy ? gnt : start) busy <= !busy;
+      granted <= busy & gnt;
+      if (rvalid) q <= CAPTURE;
+    end
+  always @(posedge c) if (LOAD) tag <= d;
+  assign req = busy;
+  assign addr = ADDRESS;
+endmodule
+"""
+BUS_DECLARATION = {
+    "memory": {"bus_request": "req", "bus_request_active": "high", "bus_address": "addr"},
+    "delayed_response_channels": [{"request": "req", "grant": "gnt", "response": "rvalid", "reset": "rst_n",
+                                   "source": "bus.md: one reply per accepted request"}]}
+BUS_HELPERS = {
+    "signals": {"asking": "busy", "owed": {"outstanding_replies": "rvalid"}},
+    "known_when": [{"signal": "tag", "when": "asking || owed != 0"}],
+    "invariants": [{"holds": "owed <= 7"}]}
+
+
+def _bus(tmp_path, *, gated=False, late_tag=False, helpers=None):
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text(BUS.replace("CLOCK", "gate g(clk, 1'b1, c);" if gated else "assign c = clk;")
+                   .replace("LOAD", "granted" if late_tag else "start && !busy")
+                   .replace("ADDRESS", "4'd0" if late_tag else "tag")
+                   .replace("CAPTURE", "granted ? d : tag" if late_tag else "tag"))
+    (tmp_path / "plugin_output").mkdir()
+    (tmp_path / "plugin_output/declaration.json").write_text(json.dumps(BUS_DECLARATION))
+    if helpers is not None:
+        (tmp_path / "phase2/stage1/formal").mkdir(parents=True)
+        (tmp_path / "phase2/stage1/formal/x_after_reset_helpers.json").write_text(json.dumps(helpers))
+    return rtl
+
+
+def _prove(tmp_path, rtl):
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    work = tmp_path / "native"
+    work.mkdir()
+    return prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
+
+
+def test_native_reply_owed_across_a_reset_is_not_assumed_away(tmp_path):
+    """`tag` is loaded one cycle after the grant, with a bypass for the earliest reply.
+    A reset in that cycle keeps it X while the bus still owes the reply, and the
+    reply then shows it at q. Without a reset in flight, no legal reply shows X."""
+    _native()
+    result = _prove(tmp_path, _bus(tmp_path, late_tag=True))
+    assert result["row"]["status"] == "FAIL", result
+    assert result["row"]["unknown_after_reset"] == ["q"], result
+
+
+@pytest.mark.parametrize("gated", [False, True])
+def test_native_declared_replies_are_disclosed_and_covered(tmp_path, gated):
+    _native()
+    result = _prove(tmp_path, _bus(tmp_path, gated=gated, helpers=BUS_HELPERS))
+    row = result["row"]
+    assert row["status"] == "PASS", result
+    assert row["flop_lemma_proof"]["status"] == "PASS" and row["flop_lemma_proof"]["helper_assertions"] > 0, row
+    assert row["checked_signals"] == 3, row
+    assert row["delayed_response_cover"]["status"] == "PASS", row
+    assert any(item.startswith("delayed_response_channels: rvalid") and "bus.md" in item
+               for item in row["assumptions"]), row
+    assert "asserted, none assumed" in result["detail"]
+
+
+def test_native_wrong_helper_is_refuted_and_never_believed(tmp_path):
+    _native()
+    wrong = {**BUS_HELPERS, "invariants": [{"holds": "!asking"}]}
+    row = _prove(tmp_path, _bus(tmp_path, late_tag=True, helpers=wrong))["row"]
+    assert row["flop_lemma_proof"]["status"] != "PASS", row
+    assert row["status"] == "FAIL" and row["unknown_after_reset"] == ["q"], row
+
+
+@pytest.mark.parametrize("text", [
+    "1); assume (0", "asking) || (1", "$anyconst", "other", "known(owed)", "known(1)", "`define", "", "asking; 1"])
+def test_helper_expression_stays_one_assertion_condition(text):
+    from formal_x_after_reset import helper_expression
+
+    names = {"asking": ("d", "x"), "owed": ("vibeic_pending_0", None)}
+    with pytest.raises(ValueError):
+        helper_expression(text, names)
+    assert helper_expression("!known(asking) || owed[0] == 1'b1", names) == "! (x == 0) || vibeic_pending_0 [ 0 ] == 1'b1"
+
+
+def test_reply_after_drained_reset_is_not_cross_reset(tmp_path):
+    """A reply in reset drains the first grant. The next reply is fresh."""
+    import subprocess
+    from formal_x_after_reset import wrapper
+
+    if not shutil.which("iverilog") or not shutil.which("vvp"):
+        pytest.skip("requires Icarus Verilog")
+    text, _ = wrapper("dut", [("rst", 1), ("clk", 1), ("gnt", 1), ("reply", 1)],
+                      [("req", 1)], {"rst": 1}, 1, ("clk", "posedge"),
+                      channels=[("req", "gnt", "reply", "rst")])
+    monitor = text[text.index("  reg [2:0] vibeic_pending_0"):].split("    response_has_grant_0:")[0]
+    condition = text.split("reply_owed_across_reset_0: cover (")[1].split(");")[0]
+    bench = """
+module tb;
+  reg clk=0, vibeic_xr_reset_0=0, gnt=0, reply=0;
+  wire vibeic_xr_released=1, vibeic_xr_x_0=0, vibeic_xr_d_0=1;
+""" + monitor + """
+  end
+  wire hit = """ + condition + """;
+  task tick(input [2:0] signals);
+    begin {vibeic_xr_reset_0,gnt,reply}=signals; #1 clk=1; #1 clk=0; end
+  endtask
+  initial begin
+    tick(3'b010); tick(3'b101); tick(3'b010);
+    reply=1; gnt=0; #1;
+    if (hit !== 0) $fatal(1, "fresh response counted as owed");
+    tick(3'b001); tick(3'b010); tick(3'b100);
+    vibeic_xr_reset_0=0; reply=1; #1;
+    if (hit !== 1) $fatal(1, "surviving response missed");
+  end
+endmodule
+"""
+    (tmp_path / "tb.sv").write_text(bench)
+    subprocess.run(["iverilog", "-g2012", "tb.sv"], cwd=tmp_path, check=True)
+    subprocess.run(["vvp", "a.out"], cwd=tmp_path, check=True)
