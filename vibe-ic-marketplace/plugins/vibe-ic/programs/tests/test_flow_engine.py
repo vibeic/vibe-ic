@@ -1750,6 +1750,11 @@ def test_routed_activity_requires_adopted_route_state(tmp_path, control):
         (producer / "result.json").write_text("{" if control == "truncated" else json.dumps(result))
     tool = {"steps": ["Vibeic.PostRouteSizing", "OpenROAD.STAPostPNR"]}
     assert engine.routed_activity_input(tmp_path, digest, tool) == (control in {"success", "limit_fail"})
+    (producer / "native").mkdir()
+    old = tmp_path / "gone"
+    (producer / "native/config.json").write_text(json.dumps({"DESIGN_DIR": str(old)}))
+    (producer / "state_out.json").write_text(json.dumps({"nl": str(old / "input.v")}))
+    assert engine.routed_activity_input(tmp_path, digest, tool) == (control in {"success", "limit_fail"})
 
 
 @pytest.mark.parametrize("prefix", ["preparation", "unconfigured", "failed", "plan_step", "after_start"])
@@ -2035,3 +2040,27 @@ def test_resume_uses_latest_applicable_physical_state(tmp_path, monkeypatch, tar
              "delivery_target": target, "input_contract": "structured"}
     engine.run(tmp_path, table=table, route=route, from_name=consumer, to_name=consumer)
     assert restored == [expected]
+
+
+def test_restore_moved_state_uses_local_views_even_if_original_exists(tmp_path):
+    import shutil
+
+    source = tmp_path / "old"
+    row = source / "steps" / "synthesis"
+    native = row / "synth"
+    native.mkdir(parents=True)
+    (native / "config.json").write_text(json.dumps({"DESIGN_DIR": str(source)}))
+    netlist = native / "top.v"
+    netlist.touch()
+    external = tmp_path / "library.lib"
+    external.touch()
+    (row / "state_out.json").write_text(json.dumps({
+        "nl": str(netlist), "lib": {"corner": str(external)}, "metrics": {"source": str(netlist)}}))
+    project = tmp_path / "copy"
+    shutil.copytree(source, project)
+    chain = object.__new__(engine.NativeChain)
+    chain.project = project
+    chain.restore(project / "steps/synthesis")
+    assert str(chain.state["nl"]) == str(project / "steps/synthesis/synth/top.v")
+    assert str(chain.state["lib"]["corner"]) == str(external)
+    assert chain.state.metrics["source"] == str(netlist)

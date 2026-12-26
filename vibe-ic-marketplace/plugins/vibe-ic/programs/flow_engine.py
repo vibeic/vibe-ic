@@ -460,6 +460,28 @@ def power_netlist_sha256(project: Path, state) -> str | None:
         return None
 
 
+def project_state(project, directory):
+    data = read_json(directory / "state_out.json")
+    if not isinstance(data, dict):
+        return data
+    # LibreLane publishes absolute view paths. Only rebase paths under
+    # this producer's original design directory, never metrics or PDKs.
+    roots = {root for config in directory.glob("*/config.json")
+             if (root := read_json(config).get("DESIGN_DIR"))}
+    if len(roots) == 1 and (old := Path(roots.pop())) != project and old.is_absolute() and old.parts[1:]:
+        def local(value):
+            if isinstance(value, dict):
+                return {k: local(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [local(v) for v in value]
+            if isinstance(value, str) and Path(value).is_relative_to(old):
+                return str(project / Path(value).relative_to(old))
+            return value
+
+        data = {key: value if key == "metrics" else local(value) for key, value in data.items()}
+    return data
+
+
 def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict) -> bool:
     """A repair row can write fallback State; match the native plan and STA input."""
     if not netlist_digest:
@@ -467,7 +489,7 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
     producer = project / "steps" / "post_route_timing_repair"
     try:
         result = read_json(producer / "result.json")
-        state = read_json(producer / "state_out.json")
+        state = project_state(project, producer)
     except (OSError, ValueError):
         return False
     if not isinstance(result, dict) or not isinstance(state, dict):
@@ -713,7 +735,7 @@ class NativeChain:
         from librelane.state import State
         path = directory / "state_out.json"
         if path.is_file():
-            restored = State.load(read_json(path))
+            restored = State.load(project_state(self.project, directory))
             self.state = restored
             geometry = {key: [float(value) for value in bounds.split()] if isinstance(bounds, str) else bounds
                 for metric, key in (("design__die__bbox", "DIE_AREA"), ("design__core__bbox", "CORE_AREA"))
