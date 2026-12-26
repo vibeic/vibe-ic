@@ -1879,10 +1879,18 @@ def test_floorplan_uses_the_chip_ring_unless_the_parent_fixes_the_top_pins(
 _CLASSIC = {"meta": {"version": 2, "flow": "Classic"}, "DESIGN_NAME": "top"}
 
 
+def _declared_core_top(project):
+    engine.write_json(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {"top_module": "top"})
+    rtl = project / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "top.v").write_text("module top(); endmodule\n")
+
+
 @pytest.mark.parametrize("source", ["input/librelane.json", "work/flow/native_overrides.json"])
 def test_explicit_pad_views_keep_the_chip_ring(tmp_path, source):
     engine.write_json(tmp_path / "input/librelane.json", _CLASSIC)
     engine.write_json(tmp_path / source, {**engine.read_json(tmp_path / source), "PAD_LIBS": {"*": ["pads.lib"]}})
+    _declared_core_top(tmp_path)
     route = {"delivery_target": "shippable_gds", "top_name": "top", "pdk": "nangate45"}
     table = engine.read_json(engine.TABLE)
     features = engine.design_features(tmp_path, route, table, pdk=route["pdk"])
@@ -1898,6 +1906,7 @@ def test_explicit_pad_views_follow_native_platform(tmp_path, cli, override):
                       {"fields": {"pdk_target": "nangate45"}})
     if override:
         engine.write_json(tmp_path / "work/flow/native_overrides.json", {"PDK": override})
+    _declared_core_top(tmp_path)
     route = {"delivery_target": "shippable_gds", "top_name": "top"}
     features = engine.design_features(tmp_path, route, engine.read_json(engine.TABLE),
                                       **({"pdk": cli} if cli else {}))
@@ -1909,6 +1918,7 @@ def test_explicit_pad_views_ignore_archived_constraints(tmp_path):
     docs = tmp_path / "phase1/generated_docs"
     engine.write_json(docs / "L19_ARCHIVE.json", {"fields": {"pdk_target": "nangate45"}})
     engine.write_json(docs / "L19_CONSTRAINTS_PDK.json", {"fields": {"pdk_target": "sky130A"}})
+    _declared_core_top(tmp_path)
     route = {"delivery_target": "shippable_gds", "top_name": "top"}
     assert not engine.design_features(tmp_path, route, engine.read_json(engine.TABLE))["core_only_die"]
 
@@ -1918,6 +1928,9 @@ def test_explicit_pad_views_ignore_archived_child(tmp_path):
     docs = tmp_path / "phase1/generated_docs"
     engine.write_json(docs / "L9_ARCHIVE.json", {"top_module": "child"})
     engine.write_json(docs / "L9_INTEGRATION_SPEC.json", {"top_module": "top"})
+    route = {"delivery_target": "shippable_gds"}
+    table = engine.read_json(engine.TABLE)
+    assert not engine.design_features(tmp_path, route, table, pdk="nangate45")["core_only_die"]
     rtl = tmp_path / "phase2/stage1/rtl"
     rtl.mkdir(parents=True)
     (rtl / "top.v").write_text("module child(); endmodule\nmodule top(); child u(); endmodule\n")
@@ -1951,6 +1964,7 @@ def test_only_a_platform_without_io_cells_builds_a_classic_die(tmp_path, monkeyp
         declaration.parent.mkdir(parents=True, exist_ok=True)
         declaration.write_text("Self tapeout\n")
     table = engine.read_json(engine.TABLE)
+    _declared_core_top(tmp_path)
     route = {"delivery_target": "shippable_gds", "top_name": "top"}
     sources = {}
     features = engine.design_features(tmp_path, route, table, sources=sources)
