@@ -57,3 +57,22 @@ def test_bank_requires_cap_support_and_unambiguous_geometry(tmp_path):
     with pytest.raises(a2.SizingInputsInvalid):
         emit(tmp_path, {"capacitor_banks": [BANK],
                         "device_parameters": {"storage00": {"w": 6}}})
+
+
+def test_bank_must_not_alias_a_split_unit(tmp_path):
+    import copy
+
+    lib = copy.deepcopy(a2.LIBRARY["ldo"])
+    next(d for d in lib["devices"] if d["name"] == "cc")["l"] = 3030
+    def build():
+        return a2.build_ir("reg", "ldo", {}, lib, {}, None, tmp_path,
+                           None, {}, role_minima=MINIMA,
+                           role_maxima={"cap": {"max_width_um": 30, "max_length_um": 30}},
+                           measured_params={"cap_area_ff_per_um2": 1.5, "cap_perim_ff_per_um": 0.0})
+
+    assert "cc_u100" in {d["name"] for d in build()["devices"]}
+    path = tmp_path / "phase3/analog/reg/sizing_inputs.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"capacitor_banks": [dict(BANK, prefix="CC_u1", count=1)]}))
+    with pytest.raises(a2.SizingInputsInvalid, match="duplicate"):
+        build()
