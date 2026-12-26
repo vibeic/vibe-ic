@@ -1913,6 +1913,20 @@ def test_explicit_pad_views_ignore_archived_constraints(tmp_path):
     assert not engine.design_features(tmp_path, route, engine.read_json(engine.TABLE))["core_only_die"]
 
 
+def test_explicit_pad_views_ignore_archived_child(tmp_path):
+    engine.write_json(tmp_path / "input/librelane.json", {**_CLASSIC, "DESIGN_NAME": "child"})
+    docs = tmp_path / "phase1/generated_docs"
+    engine.write_json(docs / "L9_ARCHIVE.json", {"top_module": "child"})
+    engine.write_json(docs / "L9_INTEGRATION_SPEC.json", {"top_module": "top"})
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "top.v").write_text("module child(); endmodule\nmodule top(); child u(); endmodule\n")
+    route = {"delivery_target": "shippable_gds"}
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, route, table, pdk="nangate45")
+    assert not features["core_only_die"]
+
+
 @pytest.mark.parametrize("config,pdk,own_ring,core_only", [
     (_CLASSIC, "nangate45", False, True),
     (_CLASSIC, "nangate45", True, False),

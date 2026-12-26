@@ -1014,9 +1014,20 @@ def native_core_flow(project: Path, top: str, pdk: Optional[str]) -> Optional[st
     pdk = overrides.get("PDK", declared_platform(project, pdk, l19, {}))
     if not pdk or any(view.get(key) for view in (config, overrides) for key in ("PAD_LIBS", "PAD_LEFS")):
         return None
+    if overrides.get("DESIGN_NAME", top) != top:
+        return None
     registry = json.loads(Path(__file__).with_name("pdk_registry.json").read_text())["pdks"]
     if not any(row.get("name") == _pdk_name(pdk) and row.get("io_library", "") is None for row in registry):
         return None
+    if (project / "phase2/stage1/rtl").is_dir():
+        from flow_config import _select_rtl_inputs
+
+        try:
+            _, native_top = _select_rtl_inputs(project, {})
+        except FileNotFoundError:
+            return None
+        if native_top != top:
+            return None
     return f"input/librelane.json#/meta/flow=Classic; {_pdk_name(pdk)} ships no IO cells (pdk_registry.json#/io_library)"
 
 
