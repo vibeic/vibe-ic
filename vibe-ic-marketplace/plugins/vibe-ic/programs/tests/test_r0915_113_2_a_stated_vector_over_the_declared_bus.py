@@ -501,3 +501,92 @@ def test_no_two_tests_in_this_file_share_a_name():
              if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")]
     assert len(names) == len(set(names)), \
         sorted({n for n in names if names.count(n) > 1})
+
+
+@pytest.mark.skipif(shutil.which("iverilog") is None, reason="needs Icarus")
+@pytest.mark.parametrize("mutation", ["none", "late_launch", "late_release", "wrong_answer"])
+def test_timing_replay_keeps_declared_input_arrival_and_single_read(tmp_path, mutation):
+    from sdf_gate_sim import (
+        bench_input_delays, bind_bench_output_samples, bridge_bench_inputs,
+    )
+
+    ports = [(direction, "[7:0]" if width == "[31:0]" else width, name)
+             for direction, width, name in PORTS]
+    regmap = {"registers": [
+        _reg("CTRL", 0, "R/W", [_fld("INIT", 0), _fld("NEXT", 1)]),
+        _reg("STATUS", 1, "R", [_fld("READY", 0), _fld("VALID", 1)]),
+        *[_reg(f"BLOCK{i}", 16 + i, "W") for i in range(4)],
+        _reg("DIGEST0", 32, "R"),
+    ]}
+    case = {"name": "declared_unit", "inputs": {"payload": "55"},
+            "expected_outputs": {"answer": "aa"}}
+    text, why = G.emit_case_stated_vector_bus(case, regmap, "register_unit", ports)
+    assert text, why
+
+    clocks = {"clocks_s": {"clk": 10e-9}, "unit_s": 1e-9}
+    sdc = """set_input_delay 0.1 [get_ports {reset_n cs we address write_data}]
+set_output_delay 0.5 [get_ports {read_data}]
+"""
+    dut = """`timescale 1ns/1ps
+module register_unit(input clk, reset_n, cs, we, input [7:0] address, write_data,
+                     output reg [7:0] read_data, output error);
+  reg [7:0] payload, answer;
+  reg valid;
+  integer before_init;
+  realtime edge_time;
+  always @(posedge cs)
+    if (($realtime - edge_time < 0.099) || ($realtime - edge_time > 0.101))
+      $fatal(1, "launch did not use declared input arrival");
+  always @(posedge clk) begin
+    edge_time = $realtime;
+    if (!reset_n) begin
+      before_init <= 0; payload <= 0; answer <= 0; valid <= 0;
+    end else if (cs && !we && address == 1 && !valid)
+      before_init <= before_init + 1;
+    else if (cs && we) begin
+      if (address == 16) payload <= write_data;
+      if (address == 0 && write_data[0]) begin
+        answer <= ~payload; valid <= 1;
+        if (before_init != 1) $fatal(1, "duplicated or missed status read");
+      end
+    end
+  end
+  always @* begin
+    case (address)
+      1: read_data = {6'b0, valid, 1'b1};
+      32: read_data = answer;
+      default: read_data = 0;
+    endcase
+  end
+  assign error = 0;
+endmodule
+"""
+    if mutation == "late_launch":
+        text = text.replace("? 0.0 : 1.0", "? 1.0 : 1.0")
+    elif mutation == "late_release":
+        text = text.replace("cs <= 1'b0;", "cs <= #1 1'b0;")
+    elif mutation == "wrong_answer":
+        dut = dut.replace("answer <= ~payload", "answer <= payload")
+
+    text, observation = bind_bench_output_samples(text, "dut", clocks, sdc)
+    assert observation["read_data"]["sample_offset"] == "9.5"
+    delays = bench_input_delays(text, clocks, sdc)
+    text, _ = bridge_bench_inputs(text, "register_unit", "dut",
+        {"reset_n": 1, "cs": 1, "we": 1, "address": 8, "write_data": 8},
+        dut, delays)
+    bench, design = tmp_path / "tb.v", tmp_path / "dut.v"
+    bench.write_text(text)
+    design.write_text(dut)
+    binary = tmp_path / "t.vvp"
+    subprocess.run(["iverilog", "-g2012", "-o", binary, bench, design], check=True)
+    # Native SDF annotation itself is covered by the separate GLS replay;
+    # this test isolates the consumer's input and output boundary schedules.
+    result = subprocess.run(["vvp", "-n", binary, "+FLOW_SDF=fixture.sdf"],
+                            capture_output=True, text=True)
+    if mutation == "none":
+        assert result.returncode == 0 and "PASS" in result.stdout, result.stdout
+    else:
+        expected = {"late_launch": "launch did not use declared input arrival",
+                    "late_release": "duplicated or missed status read",
+                    "wrong_answer": "mismatch(es)"}[mutation]
+        assert result.returncode != 0 and expected in result.stdout, result.stdout

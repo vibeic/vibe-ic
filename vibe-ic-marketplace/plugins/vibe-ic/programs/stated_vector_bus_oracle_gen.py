@@ -722,20 +722,23 @@ def emit_stated_vector_bus_tb(plan: dict, dut_module: str,
     A(f"  {dut_module} dut ({', '.join(conns)});")
     A(f"  always #5 {bus['clk']} = ~{bus['clk']};")
     A("")
-    # Inputs move one unit after the edge, so a flop behind a deep clock branch of a
-    # post-CTS netlist samples the same value as one near the root.
+    # In the functional replay, avoid racing the sampling edge (including a
+    # small propagated clock skew). Native SDF replay already supplies the
+    # external input arrival from SDC; adding an extra nanosecond there changes
+    # the declared launch timing.
+    A('  realtime drive_delay = $test$plusargs("FLOW_SDF=") ? 0.0 : 1.0;')
     A("  task bus_write(input [AW-1:0] a, input [DW-1:0] d);")
     A(f"    begin @(posedge {bus['clk']});")
-    A(f"      {bus['cs']} <= #1 1'b1; {bus['we']} <= #1 1'b1;")
-    A(f"      {bus['address']} <= #1 a; {bus['write_data']} <= #1 d;")
+    A(f"      {bus['cs']} <= #(drive_delay) 1'b1; {bus['we']} <= #(drive_delay) 1'b1;")
+    A(f"      {bus['address']} <= #(drive_delay) a; {bus['write_data']} <= #(drive_delay) d;")
     A(f"      @(posedge {bus['clk']});")
-    A(f"      {bus['cs']} <= #1 1'b0; {bus['we']} <= #1 1'b0;")
+    A(f"      {bus['cs']} <= #(drive_delay) 1'b0; {bus['we']} <= #(drive_delay) 1'b0;")
     A("    end")
     A("  endtask")
     A("")
     A("  task bus_read(input [AW-1:0] a);")
     A(f"    begin @(posedge {bus['clk']});")
-    A(f"      {bus['cs']} <= #1 1'b1; {bus['we']} <= #1 1'b0; {bus['address']} <= #1 a;")
+    A(f"      {bus['cs']} <= #(drive_delay) 1'b1; {bus['we']} <= #(drive_delay) 1'b0; {bus['address']} <= #(drive_delay) a;")
     A(f"      @(posedge {bus['clk']}); #1 rdw = {bus['read_data']};")
     if bus["error"]:
         A(f"      if ({bus['error']} !== 1'b0) begin")
@@ -743,7 +746,9 @@ def emit_stated_vector_bus_tb(plan: dict, dut_module: str,
         A(f'        $display("[TB {name}] FAIL: {bus["error"]} raised on a '
           f'documented address %0h", a);')
         A("      end")
-    A(f"      {bus['cs']} <= #1 1'b0;")
+    # The read capture already waits after the sampling edge. SDF may move
+    # that capture to the output deadline; do not append another launch delay.
+    A(f"      {bus['cs']} <= 1'b0;")
     A("    end")
     A("  endtask")
     A("")
@@ -781,7 +786,7 @@ def emit_stated_vector_bus_tb(plan: dict, dut_module: str,
       f'{bus["cs"]}/{bus["we"]}/{bus["address"]}");')
     A(f"    {bus['rst']} = {rst_ast};")
     A(f"    repeat (4) @(posedge {bus['clk']});")
-    A(f"    #1 {bus['rst']} = {rst_rel};")
+    A(f"    {bus['rst']} <= #(drive_delay) {rst_rel};")
     A(f"    repeat (2) @(posedge {bus['clk']});")
     if cmd["ready_bit"] is not None:
         A(f"    wait_bit({aw}'h{cmd['status_addr']:x}, {cmd['ready_bit']});")
