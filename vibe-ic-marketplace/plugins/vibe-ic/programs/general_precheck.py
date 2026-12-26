@@ -899,9 +899,10 @@ def _step_size(ev: StepEvidence, geom: Optional[Dict[str, Any]],
         _origin_key, _area_key = "die_origin_um", "die_area_um"
     declared_origin, declared_area = origin, die_area
     origin_authority = area_authority = 'declared'
-    if finished_frame is not None and deliverable == _decl.DELIVERABLE_DIE:
+    if (finished_frame is not None and deliverable == _decl.DELIVERABLE_DIE
+            and origin != _decl.NOT_DETERMINED and die_area != _decl.NOT_DETERMINED):
         origin, die_area = finished_frame[:2], finished_frame
-        origin_authority = area_authority = 'measured outside seal frame'
+        origin_authority = area_authority = 'finished-frame'
     if deliverable == _decl.DELIVERABLE_DIE:
         if origin == _decl.NOT_DETERMINED and chosen_origin is not None:
             origin, origin_authority = chosen_origin, 'producer-chosen'
@@ -945,6 +946,12 @@ def _step_size(ev: StepEvidence, geom: Optional[Dict[str, Any]],
 
     problems: List[str] = []
     checked: List[str] = []
+
+    if origin_authority == 'finished-frame':
+        # The harness ring changes the expected extent, not the die coordinates.
+        if not all(_close(declared_origin[i], declared_area[i], dbu) for i in (0, 1)):
+            problems.append(f"die_origin_um {declared_origin} disagrees with the "
+                            f"die_area_um lower-left {declared_area[:2]}")
 
     extent, corner = "layout", "lower-left"
     if seal_frame is not None and deliverable == _decl.DELIVERABLE_DIE:

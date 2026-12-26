@@ -7,7 +7,9 @@ on; its exit code is the verdict. ChipFoundry: cf-precheck on the final
 stream; its exit code is the verdict. cf-precheck takes the submission type
 from the wrapper file name under gds/, so a stream whose top cell is one of
 those wrappers is staged under that name; any other stream is staged under
-DESIGN_NAME and cf-precheck's own intake refuses it.
+DESIGN_NAME and cf-precheck's own intake refuses it. The other files it reads
+are staged beside the stream: the project's own user_defines.v, LVS and
+OpenLane configuration, and the final netlists. It reports a missing one itself.
 The handoff lint then compares the stream with the provider's published
 handoff values (handoff_lint.py).
 """
@@ -27,7 +29,7 @@ def _status(process) -> str:
     return "PASS" if process.returncode == 0 else "FAIL"
 
 
-def _ihp(gds, top, config, out, commands):
+def _ihp(gds, top, config, out, commands, project=None, state=None):
     pdk, root = str(config.get("PDK") or ""), config.get("PDK_ROOT")
     script = Path(root or "/nonexistent") / pdk / "libs.tech/klayout/tech/drc/run_drc.py"
     if not pdk.startswith("ihp-") or not script.is_file():
@@ -43,27 +45,76 @@ def _ihp(gds, top, config, out, commands):
             "command": argv, "exit_code": process.returncode if process else None}
 
 
-def _chipfoundry(gds, top, config, out, commands):
+def _golden_caravel():
     command = shutil.which("cf-precheck")
     golden = os.environ.get("GOLDEN_CARAVEL")
     if golden is None and command is not None:
         golden = str(Path(command).resolve().parent.parent / "share/cf-precheck/caravel")
+    return command, golden
+
+
+def wrapper_frame(provider, top, die):
+    """The extent and source of the shuttle's golden wrapper drawn on this die, or None.
+
+    The harness's power ring lies outside the wrapper's die, and cf-precheck's
+    XOR holds every submission to the ring of this golden stream.
+    """
+    golden = _golden_caravel()[1]
+    if handoff_lint.provider_key(provider) != "chipfoundry" or not golden or top not in CHIPFOUNDRY_WRAPPERS:
+        return None
+    try:
+        import klayout.db as kdb
+        layout = kdb.Layout()
+        source = Path(golden) / f"gds/{top}_empty.gds"
+        layout.read(str(source))
+        cell = layout.top_cell()
+        boundary = layout.find_layer(235, 4)  # prBoundary
+        if cell is None or boundary is None or cell.dbbox_per_layer(boundary) != kdb.DBox(*map(float, die)):
+            return None
+        box = cell.dbbox()
+    except (ImportError, OSError, RuntimeError):
+        return None
+    return [box.left, box.bottom, box.right, box.top], str(source)
+
+
+def _inputs(top, config, project, state):
+    """What cf-precheck reads beside the stream: {staged name: source}.
+
+    The powered netlist is the verilog/gl view LibreLane saves for a Caravel
+    user project (librelane/flows/flow.py, _save_snapshot_ef).
+    """
+    from flow_chip_inputs import _paths
+    source = Path(project or "/nonexistent") / "input/design_src"
+    found = {name: [source / name] for name in (
+        "verilog/rtl/user_defines.v", f"lvs/{top}", f"openlane/{top}/config.json")}
+    for name, macro in (config.get("MACROS") or {}).items():
+        views = macro if isinstance(macro, dict) else vars(macro)
+        found[f"verilog/gl/{name}.v"] = _paths(views.get("pnl")) or _paths(views.get("nl"))
+    found[f"verilog/gl/{top}.v"] = _paths((state or {}).get("pnl"))
+    return {name: Path(files[0]).resolve() for name, files in found.items()
+            if len(files) == 1 and Path(files[0]).exists()}
+
+
+def _chipfoundry(gds, top, config, out, commands, project=None, state=None):
+    command, golden = _golden_caravel()
     pdk = Path(config.get("PDK_ROOT") or "/nonexistent") / str(config.get("PDK") or "")
     if command is None or not golden or not Path(golden).is_dir() or not pdk.is_dir():
         return {"status": "NOT_MEASURED", "name": "cf-precheck",
                 "detail": f"cf-precheck, its golden Caravel root or the PDK is unavailable "
                           f"(command={command}, caravel={golden}, pdk={pdk})."}
-    project = out / "project"
-    (project / "gds").mkdir(parents=True, exist_ok=True)
-    staged = project / "gds" / f"{top or Path(gds).stem}.gds"
-    staged.unlink(missing_ok=True)
-    staged.symlink_to(Path(gds).resolve())
-    argv = [command, "-i", str(project), "-p", str(pdk), "-c", str(golden),
+    top = top or Path(gds).stem
+    submission = out / "project"
+    shutil.rmtree(submission, ignore_errors=True)
+    for name, source in {f"gds/{top}.gds": Path(gds).resolve(),
+                         **_inputs(top, config, project, state)}.items():
+        (submission / name).parent.mkdir(parents=True, exist_ok=True)
+        (submission / name).symlink_to(source)
+    argv = [command, "-i", str(submission), "-p", str(pdk), "-c", str(golden),
             "-o", str(out / "results")]
     process = commands.run(argv)
     return {"status": _status(process), "name": "cf-precheck", "command": argv,
             "exit_code": process.returncode if process else None,
-            "results": str(project / ".cf/project.json")}
+            "results": str(submission / ".cf/project.json")}
 
 
 RUNNERS = {"ihp": _ihp, "chipfoundry": _chipfoundry}
@@ -90,7 +141,7 @@ def applies(provider) -> bool:
     return handoff_lint.provider_key(provider) in RUNNERS
 
 
-def run(provider, gds, config, directory) -> dict:
+def run(provider, gds, config, directory, project=None, state=None) -> dict:
     from flow_native_adapters import Commands, container_cpus
     key = handoff_lint.provider_key(provider)
     out = Path(directory) / f"provider_{key}"
@@ -99,7 +150,7 @@ def run(provider, gds, config, directory) -> dict:
     top = config.get("DESIGN_NAME")
     if key == "chipfoundry":
         top = _chipfoundry_top(gds, top)
-    precheck = RUNNERS[key](Path(gds), top, config, out / "precheck", commands)
+    precheck = RUNNERS[key](Path(gds), top, config, out / "precheck", commands, project, state)
     lint_argv = [sys.executable, str(Path(handoff_lint.__file__).resolve()), "--gds", str(gds),
                  "--provider", key, "--pdk-root", str(config.get("PDK_ROOT") or ""),
                  "--pdk", str(config.get("PDK") or ""), "--out", str(out / "handoff_lint"),

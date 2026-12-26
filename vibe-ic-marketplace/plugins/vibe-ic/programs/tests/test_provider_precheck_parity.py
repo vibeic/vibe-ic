@@ -111,7 +111,9 @@ def cf_tool(tmp_path, monkeypatch):
     record, lint_record = tmp_path / "cf.json", tmp_path / "lint.json"
     tool.write_text(f"#!{sys.executable}\nimport json, sys, os\nfrom pathlib import Path\n"
                     "args = sys.argv[1:]\nproject = Path(args[args.index('-i') + 1])\n"
-                    f"Path({str(record)!r}).write_text(json.dumps({{'argv': args, 'gds': sorted(p.name for p in (project / 'gds').iterdir())}}))\n"
+                    f"Path({str(record)!r}).write_text(json.dumps({{'argv': args, 'gds': sorted(p.name for p in (project / 'gds').iterdir()), "
+                    f"'text': {{os.path.relpath(os.path.join(d, f), project): Path(d, f).read_text() "
+                    f"for d, _, names in os.walk(project, followlinks=True) for f in names if not f.endswith('.gds')}}}}))\n"
                     "raise SystemExit(int(os.environ.get('CF_RC', '254')))\n")
     tool.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
@@ -190,3 +192,111 @@ def test_declared_chipfoundry_never_passes_a_stream_it_refuses(cf_tool, tmp_path
     assert lint_record.exists() and provider["handoff_lint"]["status"] == "PASS"
     assert provider["ran"] and provider["status"] == "FAIL"
     assert engine.evaluate(engine.ToolResult(**raw), []) == "FAIL"
+
+
+def _execute_wrapper(tmp_path, monkeypatch, measured, state=None, config=None):
+    project = tmp_path / "project"
+    profile = project / "input/submission_template/provider_target.json"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text(json.dumps({"provider": "ChipFoundry", "technical_target": {}}))
+    gds = tmp_path / "final.gds"
+    _layout(gds, "user_project_wrapper")
+    box = measured
+    monkeypatch.setattr(declaration, "measure_final", lambda *args, **kwargs: {
+        "verdict": "PASS", "exit_code": 0, "gds": str(gds), "measurement": {
+            "top_cell": "user_project_wrapper", "database_unit_um": 0.001, "bbox_um": box,
+            "width_um": box[2] - box[0], "height_um": box[3] - box[1],
+            "polygon_count": 1, "zero_area_polygon_count": 0}})
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "tapeout_precheck")
+    return adapters.execute(project, tmp_path / "row", row["tool"], {}, state={"gds": str(gds), **(state or {})},
+                            config={"DESIGN_NAME": "user_project_wrapper", "PDK": "sky130A",
+                                    "PDK_ROOT": str(tmp_path / "pdks"), "DIE_AREA": [0, 0, 100, 200], **(config or {})})
+
+
+def test_chipfoundry_project_carries_what_cf_precheck_reads(cf_tool, tmp_path, monkeypatch):
+    record, _, _ = cf_tool
+    monkeypatch.setenv("CF_RC", "0")
+    source = tmp_path / "project/input/design_src"
+    for name in ("verilog/rtl/user_defines.v", "lvs/user_project_wrapper/lvs_config.json",
+                 "openlane/user_project_wrapper/config.json", "verilog/gl/block_a.v"):
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_text(f"input {name}")
+    for name in ("top.nl.v", "top.pnl.v", "a.nl.v", "a.pnl.v", "b.nl.v"):
+        (tmp_path / name).write_text(name)
+    raw = _execute_wrapper(tmp_path, monkeypatch, [0, 0, 100, 200],
+        state={"nl": str(tmp_path / "top.nl.v"), "pnl": str(tmp_path / "top.pnl.v")},
+        config={"MACROS": {"block_a": {"nl": [str(tmp_path / "a.nl.v")], "pnl": [str(tmp_path / "a.pnl.v")]},
+                           "block_b": {"nl": str(tmp_path / "b.nl.v")}}})
+    assert json.loads(record.read_text())["text"] == {
+        "verilog/rtl/user_defines.v": "input verilog/rtl/user_defines.v",
+        "lvs/user_project_wrapper/lvs_config.json": "input lvs/user_project_wrapper/lvs_config.json",
+        "openlane/user_project_wrapper/config.json": "input openlane/user_project_wrapper/config.json",
+        "verilog/gl/user_project_wrapper.v": "top.pnl.v",
+        "verilog/gl/block_a.v": "a.pnl.v", "verilog/gl/block_b.v": "b.nl.v"}
+    assert engine.evaluate(engine.ToolResult(**raw), []) == "PASS"
+
+
+def test_chipfoundry_leaves_a_missing_input_to_cf_precheck(cf_tool, tmp_path, monkeypatch):
+    record, _, _ = cf_tool
+    raw = _execute_wrapper(tmp_path, monkeypatch, [0, 0, 100, 200])
+    seen = json.loads(record.read_text())
+    assert seen["gds"] == ["user_project_wrapper.gds"] and seen["text"] == {}
+    assert engine.evaluate(engine.ToolResult(**raw), []) == "FAIL"
+
+
+@pytest.mark.parametrize("die, measured, expected", [
+    ([0, 0, 100, 200], [-10, -20, 110, 220], "PASS"),   # the shuttle's own ring, outside its die
+    ([0, 0, 100, 200], [-11, -20, 110, 220], "FAIL"),   # past that ring
+    ([0, 0, 100, 200], [0, 0, 100, 200], "FAIL"),       # that ring is missing
+    ([0, 0, 100, 201], [-10, -20, 110, 220], "FAIL"),   # a die the shuttle does not offer
+])
+def test_wrapper_extent_is_the_golden_wrapper_of_its_shuttle(cf_tool, tmp_path, monkeypatch, die, measured, expected):
+    import klayout.db as kdb
+    monkeypatch.setenv("CF_RC", "0")
+    golden = kdb.Layout()
+    cell = golden.create_cell("user_project_wrapper")
+    cell.shapes(golden.layer(235, 4)).insert(kdb.DBox(0, 0, 100, 200))
+    cell.shapes(golden.layer(72, 20)).insert(kdb.DBox(-10, -20, 110, 220))
+    (tmp_path / "caravel/gds").mkdir()
+    golden.write(str(tmp_path / "caravel/gds/user_project_wrapper_empty.gds"))
+    raw = _execute_wrapper(tmp_path, monkeypatch, measured, config={"DIE_AREA": die})
+    size = next(check for check in raw["native_steps"][0]["checks"] if check["check"] == "die_origin_and_size")
+    assert size["status"] == expected, size["detail"]["evidence"]
+    assert engine.evaluate(engine.ToolResult(**raw), []) == expected
+
+
+@pytest.mark.parametrize("origin, expected", [
+    ([0, 0], "PASS"), ([55, 0], "FAIL"), ([0, 66], "FAIL"),
+])
+def test_wrapper_ring_preserves_die_origin(origin, expected):
+    import general_precheck as precheck
+
+    ring = [-10, -20, 110, 220]
+    geom = dict(bbox_um=ring, dbu_um=0.001, bbox_complete=True, width_um=120, height_um=240)
+    ev = precheck.StepEvidence("size", "size", 0, "KLayout", "NOT_DETERMINED", "original contract")
+    precheck._step_size(ev, geom, precheck._decl.DELIVERABLE_DIE, origin,
+                        [0, 0, 100, 200], finished_frame=ring)
+    assert ev.verdict == expected, ev.evidence
+
+
+@pytest.mark.parametrize("boundary", [None, (0, 0, 100, 201), (0, 0, 100, 200)])
+def test_wrapper_frame_requires_die_boundary(monkeypatch, tmp_path, boundary):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    die = (0, 0, 100, 200)
+    layout = Mock()
+    cell = layout.top_cell.return_value
+    cell.dbbox.return_value = SimpleNamespace(left=-10, bottom=-20, right=110, top=220)
+    layers = {(72, 20): die}  # A metal extent coincides with the declared die.
+    if boundary:
+        layers[235, 4] = boundary
+    layout.layer_indexes.return_value = list(layers)
+    layout.find_layer.side_effect = lambda *key: key if key in layers else None
+    cell.dbbox_per_layer.side_effect = layers.__getitem__
+    db = SimpleNamespace(Layout=lambda: layout, DBox=lambda *coords: coords)
+    monkeypatch.setitem(sys.modules, "klayout", SimpleNamespace(db=db))
+    monkeypatch.setitem(sys.modules, "klayout.db", db)
+    monkeypatch.setenv("GOLDEN_CARAVEL", str(tmp_path))
+    frame = native.wrapper_frame("chipfoundry", "user_project_wrapper", die)
+    assert (frame is not None) == (boundary == die)

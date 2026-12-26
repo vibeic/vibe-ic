@@ -1137,7 +1137,19 @@ def _seal_frame(project: Path, gds, geometry: dict, deliverable) -> dict:
     return {"seal_frame": frame} if frame else {}
 
 
-def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dict:
+def _wrapper_frame(project: Path, top, area) -> dict:
+    """The size check's frame for a shuttle wrapper, whose harness ring is outside its die."""
+    import provider_native_precheck
+    from die_finishing_gen import provider_declaration
+    try:
+        declared = provider_declaration(project) or {}
+    except (OSError, ValueError):
+        return {}
+    frame = provider_native_precheck.wrapper_frame(declared.get("provider"), top, area)
+    return dict(zip(("finished_frame", "expected_source"), frame)) if frame else {}
+
+
+def _provider_precheck(project: Path, gds, config: dict, directory: Path, state=None) -> dict:
     import shutil
     import vibeic_temp as tempfile
     from die_finishing_gen import provider_declaration, provider_target
@@ -1156,7 +1168,8 @@ def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dic
             final = project / final
         if final is None or not final.is_file():
             return {**result, "detail": "The final native GDS is unavailable."}
-        return provider_native_precheck.run(declared["provider"], final, config, directory)
+        return provider_native_precheck.run(declared["provider"], final, config, directory,
+                                            project, state)
     try:
         profile = provider_target(project)
     except (OSError, ValueError) as exc:
@@ -1209,7 +1222,7 @@ def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dic
 
 def execute(project: Path, context: Optional[dict] = None, *,
             gds: Optional[Path] = None, config: Optional[dict] = None,
-            directory: Optional[Path] = None) -> dict:
+            directory: Optional[Path] = None, state: Optional[dict] = None) -> dict:
     """Read the final stream and compare it with its original geometry limits."""
     import tapeout_declaration_gen as declaration_gen
     project = Path(project).resolve()
@@ -1253,8 +1266,9 @@ def execute(project: Path, context: Optional[dict] = None, *,
                                  origin if origin is not None else missing, area,
                                  answers.get("macro_origin_um", missing),
                                  answers.get("macro_area_um", missing),
-                                 **_seal_frame(project, measured.get("gds") or gds,
-                                               geometry, deliverable))
+                                 **(_wrapper_frame(project, geometry["top_cell"], area)
+                                    or _seal_frame(project, measured.get("gds") or gds,
+                                                   geometry, deliverable)))
             checks.append({"check": name,
                            "status": "NOT_MEASURED" if evidence.verdict == NOT_DETERMINED else evidence.verdict,
                            "detail": evidence.as_dict()})
@@ -1267,7 +1281,8 @@ def execute(project: Path, context: Optional[dict] = None, *,
     provider = project / "input/submission_template/provider_target.json"
     if provider.is_file() or template_was_fetched(project):
         native = _provider_precheck(project, gds or measured.get("gds"), config,
-                                   Path(directory) if directory is not None else project / "reports/phase3/provider_precheck")
+                                   Path(directory) if directory is not None else project / "reports/phase3/provider_precheck",
+                                   state)
         checks.append(native)
         native_steps.append(native)
     statuses = [row["status"] for row in checks]
