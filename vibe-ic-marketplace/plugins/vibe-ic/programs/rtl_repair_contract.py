@@ -22,6 +22,8 @@ import json
 import math
 import re
 import shutil
+import shlex
+import secrets
 import subprocess
 import _progress_run as _pr  # no clock on tool work (vibe-ic#2051)
 import vibeic_temp as tempfile
@@ -759,6 +761,105 @@ def _container_compiler(candidate_path: Path, location: Path, timeout: int
         return None, image, str(exc)
 
 
+
+def _selected_container(location: Path) -> Optional[str]:
+    """Resolve the operator's container selection without guessing a default."""
+    container = os.environ.get("VIBEIC_EDA_CONTAINER", "").strip()
+    if container:
+        return container
+    location = Path(location).resolve()
+    for parent in (location, *location.parents):
+        config_path = parent / ".bench_config.json"
+        if config_path.is_file():
+            config = json.loads(config_path.read_text())
+            if not isinstance(config, Mapping):
+                raise ValueError("native runtime configuration is not an object")
+            return str(config.get("tool_container") or "").strip() or None
+    return None
+
+
+def _existing_matrix_runtime(container: str, candidate: Path, output_dir: Path,
+                             timeout: int) -> Tuple[str, str]:
+    """Bind one running container ID, its pinned image, and invariant host paths.
+
+    Refuse an ambiguous/overlaid path, rather than assuming that the matching
+    name inside a container refers to the candidate/output seen by the host.
+    The most-specific destination mount is Docker's effective mount.
+    """
+    import _eda_pin as pin
+    if os.environ.get("VIBEIC_A4_FRESH_PROBES") == "1":
+        raise ValueError("selected existing runtime cannot use fresh-probe mode")
+    docker = shutil.which("docker")
+    if not docker or container.startswith("-"):
+        raise ValueError("selected native runtime is unavailable")
+    def inspect(kind: Sequence[str], target: str) -> Mapping:
+        cp = subprocess.run([docker, *kind, target], capture_output=True, text=True,
+                            timeout=min(max(timeout, 1), 30), check=True)
+        rows = json.loads(cp.stdout)
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], Mapping):
+            raise ValueError("native runtime identity inspection is ambiguous")
+        return rows[0]
+    item = inspect(["container", "inspect"], container)
+    cid = item.get("Id", "")
+    if not isinstance(cid, str) or re.fullmatch(r"[0-9a-f]{64}", cid) is None:
+        raise ValueError("selected container identity is unavailable")
+    state = item.get("State", {})
+    if not state.get("Running") or state.get("Paused") or state.get("Restarting"):
+        raise ValueError("selected native runtime is not running")
+    image = pin.image_reference()
+    expected = inspect(["image", "inspect"], image).get("Id")
+    if not expected or item.get("Image") != expected:
+        raise ValueError("selected native runtime does not match the pinned image")
+    mounts = item.get("Mounts", [])
+    for path, writable in ((candidate, False), (output_dir, True)):
+        path = path.resolve()
+        matching = []
+        for mount in mounts:
+            dest = Path(mount["Destination"])
+            if path.is_relative_to(dest):
+                matching.append((len(dest.parts), dest, mount))
+        if not matching:
+            raise ValueError(f"selected native runtime does not expose {path}")
+        matching.sort(key=lambda row: row[0], reverse=True)
+        _, dest, mount = matching[0]
+        if len(matching) > 1 and matching[1][0] == matching[0][0]:
+            raise ValueError(f"ambiguous native runtime mount for {path}")
+        if (mount.get("Type") != "bind"
+                or (writable and not mount.get("RW"))
+                or (Path(mount["Source"]) / path.relative_to(dest)).resolve() != path):
+            raise ValueError(f"selected native runtime mount is not invariant for {path}")
+    return cid, image
+
+
+def _existing_matrix_command(container_id: str, native: Sequence[str],
+                             candidate: Path, candidate_hash: str,
+                             output_dir: Path, timeout: int) -> Tuple[List[str], str]:
+    """Guarded exec of the exact compiler argv; distinguish transport from exit.
+
+    Docker exec can return 1 without starting the tool. A per-invocation
+    acknowledgement emitted *after* the native command returns distinguishes
+    that from a measured native failure. The deadline lives inside the
+    container, so killing the client cannot leave a compiler running forever.
+    """
+    import _container_exec as ce
+    receipt = "VIBEIC_ELABORATION_END_" + secrets.token_hex(16) + "="
+    q = shlex.quote
+    script = (
+        "ulimit -v 2097152 || exit 125; "
+        "command -v iverilog >/dev/null || exit 127; "
+        f"actual=$(sha256sum -- {q(str(candidate))}) || exit 125; "
+        f'[ "${{actual%% *}}" = {q(candidate_hash)} ] || exit 125; '
+        f"test -w {q(str(output_dir))} || exit 125; "
+        + shlex.join(native) + '; rc=$?; '
+        f'printf "\n%s%s\n" {q(receipt)} "$rc"; exit "$rc"')
+    if os.environ.get("VIBEIC_A4_FRESH_PROBES") == "1":
+        raise ValueError("selected existing runtime cannot use fresh-probe mode")
+    command = ce.docker_exec_argv(
+        container_id, "timeout", "-k", str(ce.DEFAULT_KILL_GRACE_S),
+        str(max(1, int(timeout))), "bash", "-lc", script,
+        opts=("--workdir", str(output_dir), "--user", f"{os.getuid()}:{os.getgid()}"))
+    return command, receipt
+
 def run_elaboration_matrix(
     candidate_path: Path,
     top: str,
@@ -794,9 +895,19 @@ def run_elaboration_matrix(
         report["findings"].append({"code": "COMPILER_IDENTITY_UNTRUSTED", "message": str(exc)})
         return report
 
+    def unavailable(reason: str) -> Dict[str, Any]:
+        report["verdict"] = "NOT_MEASURED"
+        report["findings"].append({"code": "TOOL_UNAVAILABLE", "message": reason})
+        return report
+
+    location = run_root or runtime_root or candidate_path
+    try:
+        selected = _selected_container(location)
+    except (OSError, ValueError, AttributeError) as exc:
+        return unavailable(str(exc))
     compiler_sha256 = None
     try:
-        compiler = _matrix_compiler(candidate_path.parent, runtime_root, run_root)
+        compiler = None if selected else _matrix_compiler(candidate_path.parent, runtime_root, run_root)
         if compiler is not None:
             compiler_sha256 = hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
     except (OSError, RuntimeError, ValueError) as exc:
@@ -806,8 +917,17 @@ def run_elaboration_matrix(
     parameter_bindings = declaration.get("parameter_bindings", {})
     aggregate = "PASS"
     with tempfile.TemporaryDirectory(prefix="rtl_matrix_") as td:
-        launcher, image = [compiler], None
-        if compiler is None:  # no compiler on this host: use the EDA image
+        launcher, image, container_id = [compiler], None, None
+        if selected:
+            try:
+                container_id, image = _existing_matrix_runtime(
+                    selected, candidate_path, Path(td).resolve(), timeout)
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError,
+                    subprocess.SubprocessError) as exc:
+                return unavailable(str(exc))
+            compiler = "iverilog"
+            launcher = [compiler]
+        elif compiler is None:  # no compiler on this host: use the EDA image
             launcher, image, reason = _container_compiler(
                 candidate_path, run_root or runtime_root or candidate_path, timeout)
             if launcher is None:
@@ -823,36 +943,83 @@ def run_elaboration_matrix(
             command.extend(_macro_flags(row, macro_bindings))
             for param, value in params.items():
                 command.extend([f"-P{top}.{parameter_bindings.get(param, param)}={value}"])
-            output = Path(td) / f"{len(report['configurations'])}.vvp"
+            output_dir = Path(td).resolve() if container_id else Path(td)
+            output = output_dir / f"{len(report['configurations'])}.vvp"
             command.extend(["-s", top, "-o", str(output), str(candidate_path)])
+            receipt = None
+            native_command = command
             try:
-                completed = _pr.run(command, capture_output=True, text=True,
-                                    hard_ceiling_s=float(timeout))
+                if container_id:
+                    command, receipt = _existing_matrix_command(
+                        container_id, native_command, candidate_path,
+                        sha256_text(candidate_source), Path(td).resolve(), timeout)
+                    import _container_exec as ce
+                    completed = subprocess.run(
+                        command, capture_output=True, text=True,
+                        timeout=max(1, timeout) + ce.DEFAULT_KILL_GRACE_S + ce.CLIENT_GRACE_S)
+                else:
+                    completed = _pr.run(command, capture_output=True, text=True,
+                                        hard_ceiling_s=float(timeout))
                 rc = completed.returncode
-                stdout, stderr = completed.stdout, completed.stderr
+                stdout, stderr = completed.stdout or "", completed.stderr or ""
             except (subprocess.TimeoutExpired, _pr.Stalled) as exc:
                 if aggregate == "PASS":
                     aggregate = "NOT_MEASURED"
                 report["findings"].append({"code": "TIMEOUT", "message": f"configuration {name!r} timed out"})
-                report["configurations"].append({"name": name, "command": command,
-                                                 "returncode": 124, "stdout": (exc.stdout or ""),
-                                                 "stderr": (exc.stderr or ""), "verdict": "NOT_MEASURED",
-                                                 "candidate_sha256": sha256_text(candidate_source)})
+                # TimeoutExpired carries bytes even with text=True. Preserve
+                # partial diagnostics without making the report non-JSON.
+                def timeout_text(value):
+                    if value is None:
+                        return ""
+                    if isinstance(value, bytes):
+                        return value.decode("utf-8", errors="replace")
+                    return str(value)
+                timeout_row = {"name": name, "command": command, "returncode": 124,
+                               "stdout": timeout_text(exc.stdout),
+                               "stderr": timeout_text(exc.stderr),
+                               "verdict": "NOT_MEASURED",
+                               "candidate_sha256": sha256_text(candidate_source)}
+                if image:
+                    timeout_row["image"] = image
+                if container_id:
+                    timeout_row.update(container_id=container_id, native_command=native_command)
+                report["configurations"].append(timeout_row)
                 continue
-            except OSError as exc:
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                if container_id:
+                    return unavailable(str(exc))
                 return refuse_compiler(exc)
             if hashlib.sha256(candidate_path.read_bytes()).hexdigest() != sha256_text(candidate_source):
                 report["verdict"] = "REFUSED"
                 report["findings"].append({"code": "CANDIDATE_CHANGED_DURING_EXECUTION", "configuration": name})
                 continue
-            if image and rc in (125, 126, 127, 137):  # the container, not iverilog
+            # In the selected runtime only a matching end acknowledgement
+            # proves the compiler returned. A successful output must be visible
+            # to the host through the validated output bind.
+            acknowledged = (receipt is not None
+                            and stdout.splitlines().count(receipt + str(rc)) == 1)
+            if receipt and acknowledged:
+                stdout = "\n".join(line for line in stdout.splitlines()
+                                   if line != receipt + str(rc))
+            if image and (rc in (124, 125, 126, 127, 137) or
+                          (container_id and (not acknowledged or
+                                             (rc == 0 and not output.is_file())))):
                 if aggregate == "PASS":
                     aggregate = "NOT_MEASURED"
-                report["findings"].append({"code": "TOOL_UNAVAILABLE", "configuration": name,
-                                           "message": (stderr or stdout).strip()[-800:]})
-                report["configurations"].append({"name": name, "command": command, "image": image,
-                                                 "returncode": rc, "stdout": stdout, "stderr": stderr,
-                                                 "verdict": "NOT_MEASURED"})
+                detail = (stderr or stdout).strip()[-800:]
+                if container_id:
+                    if not acknowledged:
+                        detail = "native compiler completion not acknowledged: " + detail
+                    elif rc == 0 and not output.is_file():
+                        detail = "native compiler output is not visible on the host"
+                report["findings"].append({"code": "TIMEOUT" if rc == 124 else "TOOL_UNAVAILABLE",
+                                           "configuration": name, "message": detail})
+                unmeasured = {"name": name, "command": command, "image": image,
+                              "returncode": rc, "stdout": stdout, "stderr": stderr,
+                              "verdict": "NOT_MEASURED"}
+                if container_id:
+                    unmeasured.update(container_id=container_id, native_command=native_command)
+                report["configurations"].append(unmeasured)
                 continue
             row_report = {"name": name, "command": command, "compiler": compiler,
                           "compiler_sha256": compiler_sha256, "name": name, "returncode": rc,
@@ -861,13 +1028,17 @@ def run_elaboration_matrix(
                           "verdict": "PASS" if rc == 0 else "FAIL"}
             if image:
                 row_report["image"] = image
+            if container_id:
+                row_report["container_id"] = container_id
+                row_report["native_command"] = native_command
             report["configurations"].append(row_report)
             if rc != 0:
                 aggregate = "FAIL"
                 report["findings"].append({"code": "CANDIDATE_ELABORATION_FAILED",
                                            "configuration": name,
                                            "message": (stderr or stdout or "iverilog failed").strip()[-800:]})
-    if aggregate == "FAIL" or (aggregate == "NOT_MEASURED" and report["verdict"] != "FAIL"):
+    if report["verdict"] != "REFUSED" and (
+            aggregate == "FAIL" or (aggregate == "NOT_MEASURED" and report["verdict"] != "FAIL")):
         report["verdict"] = aggregate
     return report
 
@@ -877,19 +1048,10 @@ def _structural_image(location: Path, timeout: int) -> Tuple[Optional[str], Opti
     docker = shutil.which("docker")
     if docker is None:
         return None, "docker is unavailable"
-    container = os.environ.get("VIBEIC_EDA_CONTAINER", "").strip()
-    if not container:
-        location = Path(location).resolve()
-        for parent in (location, *location.parents):
-            config_path = parent / ".bench_config.json"
-            if not config_path.is_file():
-                continue
-            try:
-                config = json.loads(config_path.read_text())
-                container = str(config.get("tool_container") or "").strip()
-            except (OSError, ValueError, AttributeError) as exc:
-                return None, f"native runtime configuration is unreadable: {exc}"
-            break
+    try:
+        container = _selected_container(location)
+    except (OSError, ValueError, AttributeError) as exc:
+        return None, f"native runtime configuration is unreadable: {exc}"
     if container:
         try:
             completed = subprocess.run(
