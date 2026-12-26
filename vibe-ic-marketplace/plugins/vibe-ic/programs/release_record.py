@@ -253,7 +253,7 @@ def replay(project, rows, summary, route, pdk, *, public=False):
     commands = ["#!/bin/bash", "set -eu", "mkdir replay", "mkdir replay/project replay/tmp",
                 "cp -R input replay/project/", "git init -q replay/plugin"]
     if not public:
-        commands = ["#!/bin/bash", "set -eu", 'plugin=${VIBEIC_PLUGIN_ROOT:?Set the local plugin directory}',
+        commands = ["#!/bin/bash", "set -eu",
                     "mkdir replay", "mkdir replay/project replay/tmp", "cp -R project/input replay/project/"]
         lines[1] = ("Set VIBEIC_PLUGIN_ROOT to the original local plugin directory and run `bash rerun.sh` "
                     "with the original Docker image available locally. Set VIBEIC_EDA_IMAGE for missing references.")
@@ -265,6 +265,7 @@ def replay(project, rows, summary, route, pdk, *, public=False):
         commands.append(prefix + "cp --parents -- " + shlex.quote(key) + dest)
     lines.extend(["", "### Pinned runs"])
     verified = set()
+    roots = {}
     for producer, group in itertools.groupby(rows.values(), lambda row: row.get("produced_by") or {}):
         head = producer.get("plugin_commit")
         version = producer.get("plugin_version")
@@ -295,6 +296,10 @@ def replay(project, rows, summary, route, pdk, *, public=False):
             args.extend(["--rtl-input", "original"])
         if not public:
             ref = image.get("reference")
+            identity = (head, version, producer.get("plugin_sha256"))
+            variable = roots.setdefault(identity, "VIBEIC_PLUGIN_ROOT" + (f"_{len(roots)+1}" if roots else ""))
+            lines.append(f"  Set `{variable}` to this local source directory.")
+            commands.append("plugin=${" + variable + ":?Set the local plugin directory}")
             commands += ["image=" + (shlex.quote(ref) if ref else '"${VIBEIC_EDA_IMAGE:?Set the local image}"'),
                          'docker run --pull=never --network=none --rm --user "$(id -u):$(id -g)" '
                          '-v "$PWD/replay:/replay" -v "$plugin:/plugin:ro" -w /plugin '
@@ -351,9 +356,17 @@ def local_record(project, output, rows, lines, commands):
     (output / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def build(project, output, notes="", previous=None, *, public=False):
-    if public and os.path.lexists(project / "input/confidential"):
+def check_disclosure(project, previous):
+    roots = [project]
+    if previous:
+        roots.extend([previous, previous / "project"])
+    if any(os.path.lexists(root / "input/confidential") for root in roots):
         raise ValueError("Design is confidential")
+
+
+def build(project, output, notes="", previous=None, *, public=False):
+    if public:
+        check_disclosure(project, previous)
     summary, rows, layout = check(project)
     if public and (not notes.strip() or re.search(r"(?i)\b(?:TODO|TBD)\b|{{", notes)):
         raise ValueError("Fill the author notes before building")
@@ -512,8 +525,8 @@ def main():
         if args.write_authored:
             write_authored(project, args.write_authored, sys.stdin.buffer.read(), args.model, args.model_version)
             return
-        if args.public and os.path.lexists(project / "input/confidential"):
-            raise ValueError("Design is confidential")
+        if args.public:
+            check_disclosure(project, args.previous)
         if args.public and not notes.exists():
             check(project)
             with notes.open("x") as stream:

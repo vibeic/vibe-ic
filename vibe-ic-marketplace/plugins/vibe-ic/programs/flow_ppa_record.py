@@ -92,7 +92,8 @@ def plugin_sha256():
     digest = hashlib.sha256()
     for tree in ("programs", "flow", ".claude-plugin"):
         for path in sorted((PLUGIN / tree).rglob("*")):
-            if path.is_file() and path.suffix in {".py", ".sh", ".tcl", ".json", ".yaml"} and "tests" not in path.parts:
+            if (path.is_file() and not path.is_symlink()
+                    and not {"tests", "__pycache__", ".pytest_cache"}.intersection(path.relative_to(PLUGIN).parts)):
                 digest.update(path.relative_to(PLUGIN).as_posix().encode() + b"\0")
                 digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()

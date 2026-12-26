@@ -224,14 +224,16 @@ def test_public_commit_lookup(monkeypatch):
     assert not record.public_commit(None)
 
 
-def test_offline_release(project, monkeypatch, capsys):
+@pytest.mark.parametrize("confidential", [False, True])
+def test_offline_release(project, monkeypatch, capsys, confidential):
     def blocked(*args, **kwargs):
         pytest.fail("unexpected network access")
     monkeypatch.setattr(record.socket, "socket", blocked)
     monkeypatch.setattr(record.socket, "getaddrinfo", blocked)
     monkeypatch.setattr(record, "public_commit", blocked)
     (project / "input").mkdir()
-    (project / "input/confidential").touch()
+    if confidential:
+        (project / "input/confidential").touch()
     for path in project.glob("steps/*/result.json"):
         row = engine.read_json(path)
         row["produced_by"] = {"plugin_commit": "a" * 40 + "-dirty", "image": {}}
@@ -250,5 +252,42 @@ def test_offline_release(project, monkeypatch, capsys):
     assert "-dirty" in (output / "RESULT.md").read_text()
     assert "plugin_sha256" in json.loads((output / "MANIFEST.json").read_text())
     assert "git " not in (output / "rerun.sh").read_text()
+    if confidential:
+        with pytest.raises(ValueError, match="confidential"):
+            record.build(project, output, "Reviewed.", public=True)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_confidential_comparison_before_lookup(project, monkeypatch, nested):
+    previous = project.parent / (project.name + "-old")
+    root = previous / "project" if nested else previous
+    (root / "input").mkdir(parents=True)
+    (root / "input/confidential").touch()
+    monkeypatch.setattr(record, "public_commit", lambda _: pytest.fail("remote lookup"))
     with pytest.raises(ValueError, match="confidential"):
-        record.build(project, output, "Reviewed.", public=True)
+        record.build(project, project.parent / "out", "Checked.", previous, public=True)
+
+
+def test_local_source_hash_includes_tool_scripts(tmp_path, monkeypatch):
+    import flow_ppa_record as producer
+    monkeypatch.setattr(producer, "PLUGIN", tmp_path)
+    script = tmp_path / "programs/tool.ys"
+    script.parent.mkdir()
+    try:
+        producer.plugin_sha256.cache_clear()
+        script.write_text("read_verilog a.v")
+        first = producer.plugin_sha256()
+        script.write_text("read_verilog b.v")
+        producer.plugin_sha256.cache_clear()
+        assert producer.plugin_sha256() != first
+    finally:
+        producer.plugin_sha256.cache_clear()
+
+
+def test_local_replay_separates_producers(project):
+    rows = {key: dict(name=key, produced_by={"plugin_sha256": key * 64}) for key in ("a", "b")}
+    _, _, script = record.replay(project, rows, {"route": {}}, "ip", "process")
+    assert "VIBEIC_PLUGIN_ROOT:?" in script and "VIBEIC_PLUGIN_ROOT_2:?" in script
+    assert script.count("--pull=never --network=none") == 2
+    import subprocess
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
