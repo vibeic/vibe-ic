@@ -114,25 +114,36 @@ def _mkdataset(tmp_path: Path, *, golden: str = _GOLDEN, extra_ref: bool = False
 
 def _rungs(monkeypatch, *, golden_built=True, golden_pass=True,
            stub_built=True, stub_pass=False, candidate=None):
-    """Substitute the two escalation-rung helpers. Records the tags it was asked for
-    so a test can assert the GOLDEN is qualified before the candidate is judged."""
+    """Observe all three native qualification arms through one runner."""
     seen: list[str] = []
+    contexts = []
 
-    def fake_run_text(text, design, tb, design_dir, pass_re, fail_re, tag):
+    def fake_run_text(text, design, tb, design_dir, pass_re, fail_re, tag, snapshot):
         assert fail_re.pattern == ARGS["fail_regex"]
+        context = (design, tb, design_dir, pass_re.pattern, fail_re.pattern, id(snapshot))
+        if contexts:
+            assert context == contexts[0], "qualification arms must share the same runner context"
+        contexts.append(context)
         seen.append(tag)
         if tag == "qualify_golden":
+            assert b"module widget" in text
             return (golden_built, golden_pass)
         if tag == "qualify_stub":
+            assert b"assign q = 0;" in text
             return (stub_built, stub_pass)
+        if tag == "qualify_candidate":
+            assert text == _SAMPLE.encode(), "judge the submitted source bytes without repairing it"
+            if candidate is None:
+                return (True, None)
+            return (candidate.get("built", True),
+                    {"PASS": True, "FAIL": False}.get(candidate.get("verdict")))
         raise AssertionError(f"unexpected rung tag {tag!r}")
 
-    def fake_compile_run(design, sample_c, tb, design_dir, pass_re, fail_re):
-        seen.append("candidate")
-        return candidate
+    def no_legacy_runner(*args, **kwargs):
+        raise AssertionError("candidate cannot bypass the common qualification runner")
 
     monkeypatch.setattr(S, "_verilator_run_text", fake_run_text)
-    monkeypatch.setattr(S, "_verilator_compile_run", fake_compile_run)
+    monkeypatch.setattr(S, "_verilator_compile_run", no_legacy_runner)
     return seen
 
 
@@ -153,7 +164,7 @@ def test_escalates_when_higher_rung_accepts_reference_and_rejects_garbage(
     assert out["tool_escalation"] == "verilator"
     assert out["tool_escalation_trigger"] == "golden_ref_fails_own_tb_runtime"
     # The GOLDEN is qualified BEFORE the candidate is ever judged.
-    assert seen.index("qualify_golden") < seen.index("candidate")
+    assert seen == ["qualify_golden", "qualify_stub", "qualify_candidate"]
 
 
 def test_no_escalation_when_higher_rung_cannot_reject_a_wrong_design(
@@ -176,7 +187,7 @@ def test_no_escalation_when_higher_rung_cannot_reject_a_wrong_design(
     assert out is None, (
         "a rung that passes a constant-0 stub is not a valid oracle; escalating "
         "onto it manufactures a meaningless PASS")
-    assert "candidate" not in seen, (
+    assert "qualify_candidate" not in seen, (
         "the candidate must not even be judged on a non-discriminating rung")
 
 
@@ -188,7 +199,7 @@ def test_no_escalation_when_higher_rung_also_fails_the_reference(
                   candidate={"verdict": "PASS", "reason": "should never be reached"})
     assert S._primary_tool_disqualified_escalation(
         DESIGN, samples, dataset, LAYOUT, ARGS) is None
-    assert "candidate" not in seen
+    assert "qualify_candidate" not in seen
 
 
 def test_no_escalation_when_higher_rung_is_unavailable(tmp_path, monkeypatch):
@@ -209,6 +220,15 @@ def test_escalation_does_not_launder_a_wrong_candidate(tmp_path, monkeypatch):
     out = S._primary_tool_disqualified_escalation(
         DESIGN, samples, dataset, LAYOUT, ARGS)
     assert out is not None and out["verdict"] == "FAIL"
+
+
+@pytest.mark.parametrize("candidate", [None, {"built": False, "verdict": "PASS"}])
+def test_candidate_unmeasured_or_unbuilt_cannot_qualify(tmp_path, monkeypatch, candidate):
+    dataset, samples = _mkdataset(tmp_path)
+    seen = _rungs(monkeypatch, candidate=candidate)
+    assert S._primary_tool_disqualified_escalation(
+        DESIGN, samples, dataset, LAYOUT, ARGS) is None
+    assert seen == ["qualify_golden", "qualify_stub", "qualify_candidate"]
 
 
 def test_multi_file_golden_makes_no_determination(tmp_path, monkeypatch):
