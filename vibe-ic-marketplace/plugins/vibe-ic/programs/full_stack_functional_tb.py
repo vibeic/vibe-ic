@@ -469,9 +469,14 @@ def drive_inout_inputs(text: str, top: str, top_text: str,
                                  + r"\s*\)", "", match[3], count=1)
         if re.search(token, remaining_conns):
             return False
+        # A procedural assignment may contain a simple intra-assignment delay
+        # (numeric delay or a parenthesized numeric/identifier expression).
+        # It still drives the declared variable; preserve the exact timing text.
+        # Nested expressions/event controls remain ambiguous and are not rewritten.
+        delay = r"(?:#\s*(?:\d+(?:\.\d+)?|\(\s*(?:[A-Za-z_][\w$]*|\d+(?:\.\d+)?)\s*\))\s*)?"
         drive = re.compile(r"(?:\b(?:initial|always|always_ff|always_comb|always_latch|begin)\b|(?<=;))"
                            r"\s*(?:#\s*\d+\s*)?" + token
-                           + r"\s*(?:<=|=(?!=))\s*[^;()]*;")
+                           + r"\s*(?:<=|=(?!=))\s*" + delay + r"[^;()]*;")
         other, count = drive.subn(";", other)
         other = re.sub(r"@\s*\(\s*(?:posedge|negedge)\s+" + token + r"\s*\)", "", other)
         other = re.sub(r"(?<![\w$.])" + re.escape(instance) + r"\s*\.\s*" + token, "", other)

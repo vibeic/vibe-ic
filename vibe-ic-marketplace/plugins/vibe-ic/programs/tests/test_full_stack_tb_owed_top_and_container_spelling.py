@@ -262,3 +262,89 @@ def test_bridge_refuses_ambiguous_variable_drivers():
                    "other u(.out(d));", "initial force d=1'b1;"):
         bench = f"module tb; reg d=0; {driver}\n chip dut(.d(d)); endmodule"
         assert full_stack.drive_inout_inputs(bench, "chip", top, ports) == bench
+
+
+def _neutral_stated_bus_pad_bench():
+    """Current real stated-vector emitter on a wholly neutral bus fixture."""
+    import stated_vector_bus_oracle_gen as emitter
+    bus = {"clk": "clk", "rst": "reset_n", "cs": "cs", "we": "we",
+           "address": "address", "write_data": "write_data", "read_data": "read_data",
+           "error": None, "address_bits": 8, "rst_active_low": True}
+    cmd = {"mode_bit": None, "init_bit": 0, "next_bit": None, "ctrl_name": "CTRL",
+           "init_field": "start", "next_field": None, "mode_field": None,
+           "status_name": "STATUS", "valid_field": "valid", "ready_field": None,
+           "ctrl_addr": 0, "status_addr": 4, "ready_bit": None, "valid_bit": 0}
+    # Neutral contract: empty source payload frames as 0x80,0x00; the device's
+    # independently specified answer is their XOR plus XOR mask 0x25 = 0xA5.
+    plan = {"bus": bus, "cmd": cmd, "case": "neutral_bus", "word_bits": 8,
+            "in_window": {"addresses": [16, 17], "base": "IN"},
+            "out_window": {"addresses": [32], "base": "OUT"}, "answer_words": 1,
+            "mode_value": None, "mode_evidence": None, "blocks": 1,
+            "message": {"kind": "literal", "hex": "", "bytes": 0},
+            "message_source": "neutral fixture declaration", "answer_bits": 8,
+            "answer_source": "neutral fixture declaration", "block_bits": 16,
+            "len_field_bits": 8, "message_bits": 0, "poll_budget": 16,
+            "answer_hex": "a5"}
+    text, why = emitter.emit_stated_vector_bus_tb(plan, "chip")
+    assert text and not why and "<= #(drive_delay)" in text
+    ports = [(direction, "[7:0]" if port in ("address", "write_data", "read_data") else "", port)
+             for direction, port in (("input", "clk"), ("input", "reset_n"),
+             ("input", "cs"), ("input", "we"), ("input", "address"),
+             ("input", "write_data"), ("output", "read_data"))]
+    top = """module chip(inout wire clk,reset_n,cs,we,
+      inout wire [7:0] address,write_data, output wire [7:0] read_data);
+      reg [7:0] byte_a=0,byte_b=0,result=0; reg valid=0;
+      always @(posedge clk) begin
+        if (!reset_n) begin byte_a<=0; byte_b<=0; result<=0; valid<=0; end
+        else if (cs && we) case(address)
+          8'h10: byte_a<=write_data;
+          8'h11: byte_b<=write_data;
+          8'h00: if (write_data[0]) begin
+            result<=byte_a ^ byte_b ^ 8'h25; valid<=1; end
+        endcase
+      end
+      assign read_data=address==8'h04 ? {7'b0,valid} :
+                       address==8'h20 ? result : 8'b0;
+    endmodule"""
+    return text, top, ports
+
+
+def test_current_stated_bus_delay_preserves_procedural_pad_bridge():
+    import full_stack_functional_tb as runner
+    import re
+    text, top, ports = _neutral_stated_bus_pad_bench()
+    transformed = runner.drive_inout_inputs(text, "chip", top, ports)
+    for direction, _, name in ports:
+        direct = re.search(r"\." + name + r"\s*\(\s*" + name + r"\s*\)", transformed)
+        assert bool(direct) is (direction == "output"), name
+    assert transformed.count("<= #(drive_delay)") == text.count("<= #(drive_delay)")
+    # A read of the resolved pad variable or a complex/unrecognized delay cannot
+    # authorize a unilateral bridge; all other unchanged owners stay independent.
+    observed = text.replace("endmodule", 'initial $display("%b",cs);\nendmodule')
+    complex_delay = text.replace("cs <= #(drive_delay)", "cs <= #(drive_delay+1)")
+    for source in (observed, complex_delay):
+        actual = runner.drive_inout_inputs(source, "chip", top, ports)
+        assert re.search(r"\.cs\s*\(\s*cs\s*\)", actual)
+
+
+def test_current_stated_bus_delay_native_pad_bridge(tmp_path):
+    import full_stack_functional_tb as runner
+    import shutil
+    import subprocess
+    import pytest
+    if not (shutil.which("iverilog") and shutil.which("vvp")):
+        pytest.skip("native Icarus unavailable")
+    text, top, ports = _neutral_stated_bus_pad_bench()
+    driven = runner.drive_inout_inputs(text, "chip", top, ports)
+    for name, bench, rtl, should_compile, should_pass in (
+            ("unadapted", text, top, False, False),
+            ("adapted", driven, top, True, True),
+            ("wrong_result", driven, top.replace("8'h25", "8'h24"), True, False)):
+        bench_path, rtl_path, binary = (tmp_path / f"{name}.tb.v", tmp_path / f"{name}.rtl.v", tmp_path / name)
+        bench_path.write_text(bench); rtl_path.write_text(rtl)
+        built = subprocess.run(["iverilog", "-g2012", "-s", "neutral_bus", "-o", binary, rtl_path, bench_path],
+                               capture_output=True, text=True)
+        assert (built.returncode == 0) is should_compile, built.stderr
+        if should_compile:
+            result = subprocess.run(["vvp", "-n", binary], capture_output=True, text=True)
+            assert (result.returncode == 0 and "PASS:" in result.stdout) is should_pass, result.stdout
