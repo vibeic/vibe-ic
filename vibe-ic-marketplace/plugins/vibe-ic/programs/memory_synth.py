@@ -143,24 +143,16 @@ def _section_ports(prompt: str, header_words, params) -> List[Port]:
     return ports
 
 
-def _dedup(ports: List[Port]) -> List[Port]:
-    seen = set()
-    out: List[Port] = []
-    for n, w in ports:
-        if n in seen:
-            continue
-        seen.add(n)
-        out.append((n, w))
-    return out
-
-
 def _interface(prompt: str) -> Optional[Tuple[List[Port], List[Port], Dict[str, int]]]:
     params = _param_defaults(prompt)
-    ins = _dedup(_section_ports(
-        prompt, ("inputs", "input ports", "input port", "input"), params))
-    outs = _dedup(_section_ports(
-        prompt, ("outputs", "output ports", "output port", "output"), params))
-    if ins and outs:
+    ins = _section_ports(
+        prompt, ("inputs", "input ports", "input port", "input"), params)
+    outs = _section_ports(
+        prompt, ("outputs", "output ports", "output port", "output"), params)
+    # Identical declarations may repeat, but two widths or two directions
+    # for the same name require clarification, independent of source order.
+    ins, outs = list(dict.fromkeys(ins)), list(dict.fromkeys(outs))
+    if ins and outs and len({n for n, _ in ins + outs}) == len(ins) + len(outs):
         return ins, outs, params
     return None
 
@@ -413,6 +405,19 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
         r"asynchronous\s+read|combinational\s+read|read\s+is\s+(?:asynchronous|"
         r"combinational)|read\s+data\s+is\s+available\s+(?:immediately|"
         r"combinational)", low))
+    # Only a continuously visible word updated by the write edge is
+    # implemented. Do not silently turn hold/read-first into write-through.
+    # Match the complete supported clause so a negation or condition cannot
+    # accidentally authorize it. Leave other policies for the author.
+    for clause in re.split(r"[.?!;\n]", low):
+        if re.fullmatch(r"\s*on (?:a )?same[- ]address collision,? (?:the )?read "
+                        r"returns (?:the )?new (?:word|data|value) after the write edge\s*", clause):
+            continue
+        if re.search(r"\b(?:read[- ]first|no[- ]change|read[- ]during[- ]write|"
+                     r"collisions?|(?:previous|old)[- ](?:word|data|value)|same[- ]address(?:es)?|"
+                     r"matching addresses|simultaneous read/write|(?:holds?|retains?) (?:its |the )?"
+                     r"(?:output|value|data))\b", clause):
+            return None
     if sync_read or not async_read:
         # Registered-read latency is not parsed by this emitter.
         return None

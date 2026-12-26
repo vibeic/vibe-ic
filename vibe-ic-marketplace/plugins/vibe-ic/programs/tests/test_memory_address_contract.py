@@ -111,7 +111,8 @@ def test_native_ram_transaction_contract(tmp_path, kind):
     if not (iverilog and vvp and yosys):
         pytest.skip("native Icarus/Yosys unavailable")
     if kind == "dual":
-        rtl=emitted(read_address=4)
+        rtl=emitted(read_address=4, extra="On a same-address collision, the read returns new data after the write edge.")
+        assert rtl
         tb="""module tb;
 reg clk=0,we=0; reg [3:0] wr_addr=0,rd_addr=0; reg [7:0] data_in=0; wire [7:0] data_out;
 neutral_store dut(.*);
@@ -121,7 +122,10 @@ initial begin
   write(3,8'h35);write(9,8'hc9);
   rd_addr=3;wr_addr=9;#1;if(data_out!==8'h35)$fatal(1,"separate read");
   rd_addr=9;wr_addr=3;#1;if(data_out!==8'hc9)$fatal(1,"separate read");
-  rd_addr=3;write(3,8'h4b);#1;if(data_out!==8'h4b)$fatal(1,"async read after same-address write");
+  rd_addr=3;wr_addr=3;we=1;data_in=8'h4b;#1;
+  if(data_out!==8'h35)$fatal(1,"write leaked before the edge");
+  clk=1;#1;if(data_out!==8'h4b)$fatal(1,"async read after same-address write");
+  clk=0;we=0;rd_addr=9;#1;if(data_out!==8'hc9)$fatal(1,"alias after collision");
   $display("NEUTRAL_PASS");$finish;
 end endmodule"""
     elif kind == "oversized":
@@ -178,3 +182,27 @@ $display("NEUTRAL_PASS");$finish;end endmodule"""
     synth=subprocess.run([yosys,"-p",f"read_verilog {design}; hierarchy -check -top neutral_store; proc; memory_collect; check -assert"],capture_output=True,text=True)
     (tmp_path/"yosys.log").write_text(synth.stdout+synth.stderr)
     assert synth.returncode==0,synth.stderr
+
+
+@pytest.mark.parametrize("extra", [
+    "Read-first on a same-address collision.",
+    "The read output holds its value during a write to the same address.",
+    "Return old data on read-during-write.",
+    "When rd_addr equals wr_addr the output holds its previous value.",
+    "On a same-address collision, the read returns new data after the write edge. Otherwise return old data.",
+    "Do not assume that a same-address collision returns new data.",
+    "Simultaneous read/write to matching addresses gives no change.",
+])
+def test_no_unstated_write_through(extra):
+    assert emitted(read_address=4, extra=extra) is None
+
+
+def test_conflicting_port_width_or_role_declines_in_either_order():
+    for decl in ["- wr_addr (6 bits): write address.", "- data_out (8 bits): shared wire."]:
+        for before in [True, False]:
+            r = record(read_address=4)
+            separator = "- wr_addr (4 bits): write address."
+            r["input"]["prompt"] = r["input"]["prompt"].replace(
+                separator, "\n".join([decl, separator] if before else [separator, decl]))
+            assert memory_synth.solve(r) is None
+            assert memory_synth.family_of(r) is None
