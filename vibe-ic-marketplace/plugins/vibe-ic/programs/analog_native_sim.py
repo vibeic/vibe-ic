@@ -759,21 +759,21 @@ def _calibrate_bench(project, name, step, netlist, template, bindings_path, opti
 
 def _incremental_method_mismatch(spec, study):
     """Check the validated TRAN decoder's output unit before nominal scoring."""
-    from flow_native_analog import _source_unit_value
-
+    native = (study.get("native_inputs") or {}).get("spec") or {}
     if (study["status"] != "PASS" or "enob" not in study.get("definitions", [])
-            or ".tran" not in study.get("analyses", [])):
+            or ".tran" not in study.get("analyses", [])
+            or native.get("path") != str(spec.resolve())):
         return None
     sources = [row for row in (_read(spec) or {}).get("specs", [])
-               if isinstance(row, dict) and _measurement_key(row.get("name")) == "enob"]
+               if isinstance(row, dict) and not ams_analysis_select.declared_applied_condition(row)
+               and _measurement_key(row.get("name")) == "enob"]
     if len(sources) != 1:
         return None
     unit = sources[0].get("unit")
     if not isinstance(unit, str) or not unit.strip():
         return None
-    # Convert one bit to check compatibility only. No ENOB value is observed here.
-    _, reason = _source_unit_value(1.0, "enob", sources[0], "bit")
-    return bool(reason)
+    # The incremental decoder reports effective bits, never a ratio or an event count.
+    return unit.strip().casefold() not in {"bit", "bits"}
 
 
 def _bound_studies(project, name, config, options, run, step):

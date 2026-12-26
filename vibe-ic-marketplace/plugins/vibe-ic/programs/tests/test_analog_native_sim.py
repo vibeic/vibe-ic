@@ -1971,6 +1971,9 @@ def test_reused_a05_op_bench_needs_its_own_calibration_before_the_count_is_publi
 @pytest.mark.parametrize("unit,status,definitions,analyses,expected", [
     ("bit", "PASS", ["enob"], [".tran"], 0),
     ("bits", "PASS", ["enob"], [".tran"], 0),
+    ("ratio", "PASS", ["enob"], [".tran"], 1),
+    ("count", "PASS", ["enob"], [".tran"], 1),
+    ("1", "PASS", ["enob"], [".tran"], 1),
     ("V", "PASS", ["enob"], [".tran"], 1),
     (None, "PASS", ["enob"], [".tran"], None),
     (" ", "PASS", ["enob"], [".tran"], None),
@@ -1987,6 +1990,7 @@ def test_a06_incremental_method_units_without_nominal_value(
         source["unit"] = unit
     (project / "phase3/analog/stage/spec.json").write_text(json.dumps({"specs": [source]}))
     monkeypatch.setattr(incremental, "consume_study", lambda *args: {
+        "native_inputs": {"spec": {"path": str(project / "phase3/analog/stage/spec.json")}},
         "status": status, "definitions": definitions, "analyses": analyses, "measurements": {},
         "calibration": {"status": "PASS", "value": 0}})
     config = {"blocks": {"stage": {"measurement_studies": [{"kind": "incremental_capture"}]}}}
@@ -1997,3 +2001,20 @@ def test_a06_incremental_method_units_without_nominal_value(
         assert "unit_mismatches" not in metrics
     else:
         assert metrics["unit_mismatches"] == expected
+
+
+@pytest.mark.parametrize("source,roles,expected", [
+    (None, ["measurement"], None),
+    ("other.json", ["measurement"], None),
+    ("spec.json", ["applied_condition"], None),
+    ("spec.json", ["measurement", "applied_condition"], False),
+    ("spec.json", ["measurement", "measurement"], None),
+])
+def test_incremental_method_binds_native_source_and_role(tmp_path, source, roles, expected):
+    spec = tmp_path / "spec.json"
+    rows = [{"name": "enob", "unit": "bit", "role": role} for role in roles]
+    spec.write_text(json.dumps({"specs": rows}))
+    study = {"status": "PASS", "definitions": ["enob"], "analyses": [".tran"]}
+    if source:
+        study["native_inputs"] = {"spec": {"path": str(tmp_path / source)}}
+    assert sim._incremental_method_mismatch(spec, study) is expected
