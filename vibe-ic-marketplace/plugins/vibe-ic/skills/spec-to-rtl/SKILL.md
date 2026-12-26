@@ -391,6 +391,22 @@ and input sequence. Read the source to decide which implementation is wrong,
 then add that input-derived case to the regression and rerun. Agreement on a
 bounded test set does not establish complete correctness.
 
+For full-capacity dual-clock FIFOs with rising-edge transfers on request
+and !full / !empty, registered read data and a joint active-low reset, use
+`dual_clock_fifo_tb.sv` alongside the DUT. Connect its public pins in a test
+top, set DEPTH and WIDTH from the input, and exercise both clock-rate orders
+with positive integer WRITE_HALF and READ_HALF (ns). Compile the top, DUT
+and probe together with Icarus (`-g2012`) and run vvp. The probe checks
+accepted transfers, blocked writes, reset with outstanding data and ordered
+drain after wraparound. An incomplete run supplies no verdict. Use a separate
+test for show-ahead reads, other reset policies or specified flag latency.
+This functional exercise does not check CDC structure.
+
+For RAMs, check a same-address read before and after the write edge and
+verify that a different word survives. Use the declared read latency and
+collision policy. If the input leaves collision data undefined, do not
+score that datum.
+
 ## Latency/timing conformance — the PROGRAM measures, not your self-TB (#705)
 
 When the spec states an **EXACT** latency — "output asserts **N cycles** after

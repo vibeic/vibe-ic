@@ -208,3 +208,90 @@ def test_legal_depth_compiles_and_preserves_queue_behavior(tmp_path, route, dept
         (tmp_path / f"{phase}.log").write_text(result.stdout)
         assert result.returncode == 0, f"{phase} rc={result.returncode}\n{result.stdout}"
     assert f"PASS queue depth={depth}" in result.stdout
+
+
+# Independent transaction-level exercise: two active domains and an in-flight
+# flush. Only ports are visible to the probe. Keep the archived RTL unchanged.
+@pytest.mark.skipif(not (shutil.which("iverilog") and shutil.which("vvp")),
+                    reason="native Icarus unavailable")
+@pytest.mark.parametrize("depth,wh,rh", [(2, 3, 5), (8, 7, 3), (16, 4, 4)])
+@pytest.mark.parametrize("defect,diagnostic", [
+    ("none", "FIFO_PASS"),
+    ("stale", "FIFO_ORDER"),
+    ("wrong_address", "FIFO_ORDER"),
+    ("no_full", "FIFO_OVERFLOW"),
+    ("no_empty", "FIFO_UNDERFLOW"),
+    ("short", "FIFO_CAPACITY"),
+    ("lost_reset", "FIFO_RESET"),
+    ("discard_when_busy", "FIFO_ORDER"),
+])
+def test_black_box_concurrent_traffic(tmp_path, depth, wh, rh, defect, diagnostic):
+    here = Path(__file__).parent
+    fixture = (here / "fixtures/canonical_metadata_rtl/async_gray_fifo.sv").read_text()
+    changes = {
+        "stale": ("rdata <= RAM_MEM[raddr]", "rdata <= 0"),
+        "wrong_address": ("rdata <= RAM_MEM[raddr]", "rdata <= RAM_MEM[raddr ^ 1]"),
+        "no_full": ("assign wfull  =", "assign wfull = 1'b0 &&"),
+        "no_empty": ("assign rempty =", "assign rempty = !rinc &&"),
+        "lost_reset": ("if (!wrstn) begin", "if (!wrstn && waddr_bin !== 1) begin"),
+        "discard_when_busy": (".wenc  (wen)", ".wenc  (wen && !rinc)"),
+    }
+    if defect in changes:
+        old, new = changes[defect]
+        assert old in fixture
+        fixture = fixture.replace(old, new, 1)
+    size = depth // 2 if defect == "short" and depth >= 4 else depth
+    if defect == "short" and depth == 2:
+        fixture = fixture.replace("assign wfull  =", "assign wfull = (waddr_bin == 1) ||")
+    wrapper = f"""module exercise;
+    wire wc, rc, clear_n, put, get, full, empty;
+    wire [8:0] item, head;
+    asyn_fifo #(.DEPTH({size}), .WIDTH(9)) device
+        (wc, rc, clear_n, clear_n, put, get, item, full, empty, head);
+    dual_clock_fifo_tb #(.DEPTH({depth}), .WIDTH(9), .WRITE_HALF({wh}), .READ_HALF({rh}))
+        probe(wc, rc, clear_n, put, get, item, full, empty, head);
+    endmodule"""
+    _exercise_fifo(tmp_path, fixture + "\n" + wrapper, diagnostic)
+
+
+def _exercise_fifo(tmp_path, design, diagnostic):
+    here = Path(__file__).parent
+    monitor = here.parents[1] / "skills/spec-to-rtl/dual_clock_fifo_tb.sv"
+    source = tmp_path / "packet_queue.sv"
+    source.write_text(design)
+    sim = tmp_path / "probe"
+    subprocess.run(["iverilog", "-g2012", "-s", "exercise", "-o", str(sim),
+                    str(source), str(monitor)], check=True)
+    result = subprocess.run(["vvp", str(sim)], capture_output=True, text=True)
+    assert (result.returncode == 0) == (diagnostic == "FIFO_PASS"), result.stdout
+    assert diagnostic in result.stdout, result.stdout
+
+
+@pytest.mark.skipif(not (shutil.which("iverilog") and shutil.which("vvp")),
+                    reason="native Icarus unavailable")
+def test_three_slot_mailbox_with_independent_pin_names(tmp_path):
+    # A separate behavioral contract with no Gray pointers. This checks the
+    # probe against a non-power-of-two capacity, not a CDC implementation.
+    _exercise_fifo(tmp_path, """module exercise;
+    wire enqueue_clock, dequeue_clock, clear_n, offer, pop;
+    wire [4:0] message;
+    reg [4:0] buffer_slots [0:2];
+    reg [4:0] answer;
+    integer pushes, pops;
+    wire busy = (pushes - pops == 3);
+    wire vacant = (pushes == pops);
+    always @(posedge enqueue_clock or negedge clear_n)
+      if (!clear_n) pushes <= 0;
+      else if (offer && !busy) begin
+        buffer_slots[pushes % 3] <= message;
+        pushes <= pushes + 1;
+      end
+    always @(posedge dequeue_clock or negedge clear_n)
+      if (!clear_n) pops <= 0;
+      else if (pop && !vacant) begin
+        answer <= buffer_slots[pops % 3];
+        pops <= pops + 1;
+      end
+    dual_clock_fifo_tb #(.DEPTH(3), .WIDTH(5), .WRITE_HALF(5), .READ_HALF(7))
+        probe(enqueue_clock, dequeue_clock, clear_n, offer, pop, message, busy, vacant, answer);
+    endmodule""", "FIFO_PASS")
