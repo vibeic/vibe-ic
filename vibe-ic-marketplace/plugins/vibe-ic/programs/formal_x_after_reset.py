@@ -12,6 +12,16 @@ inactive (flow/rtl_conventions.json interface_payload_qualification, a
 convention named in the detail). A payload without a declared strobe and
 polarity is asserted like every other output.
 
+A declared delayed-response channel (declaration.json delayed_response_channels,
+with its document source) constrains only the environment: a reply is sampled
+only for an accepted request that still has none. A reset of the design does not
+cancel a reply already owed, so replies may arrive after a later reset. Covers
+show that constrained traffic, with and without such a reset, is reachable.
+
+The design's own formal collateral may name helper invariants
+(phase2/stage1/formal/x_after_reset_helpers.json). Every helper is asserted in
+the same proof as the outputs and never assumed.
+
 Internal flip-flops are not asserted: a register the design leaves out of its
 reset (a documented minimal-reset strategy, a datapath loaded before use) is
 not a blocking requirement (flow/rtl_conventions.json
@@ -131,8 +141,100 @@ def response_channels(project, inputs, qualified, levels):
             continue
         if (request in strobes and (grant, 1) in inputs and (response, 1) in inputs
                 and len({grant, response}) == 2 and reset in levels):
-            channels.append((request, grant, response, reset))
+            channels.append((request, grant, response, reset, str(binding["source"])))
     return channels
+
+
+HELPERS = "phase2/stage1/formal/x_after_reset_helpers.json"
+_HELPER_TOKEN = re.compile(r"\s*(?:(\d+'[bdh][0-9a-fA-F_]+|\d+)|([A-Za-z_]\w*)|(\|\||&&|==|!=|<=|>=|[!~&|^<>+\-?:,()\[\]{}]))")
+
+
+def helper_expression(text, names):
+    """A helper expression over the declared aliases, or ValueError.
+
+    Only literals, aliases, known(alias) and operators pass, inside balanced
+    brackets. A helper therefore always stays the condition of one assertion."""
+    out, open_brackets, position, text = [], [], 0, text.strip()
+    while position < len(text):
+        token = _HELPER_TOKEN.match(text, position)
+        if token is None:
+            raise ValueError(f"helper expression {text!r}: unsupported text at {text[position:][:20]!r}")
+        position = token.end()
+        literal, name, symbol = token.groups()
+        if name == "known":
+            call = re.compile(r"\s*\(\s*([A-Za-z_]\w*)\s*\)").match(text, position)
+            if call is None or call[1] not in names or names[call[1]][1] is None:
+                raise ValueError(f"helper expression {text!r}: known() takes one design signal alias")
+            out.append(f"({names[call[1]][1]} == 0)")
+            position = call.end()
+        elif name:
+            if name not in names:
+                raise ValueError(f"helper expression {text!r}: {name} is no declared alias")
+            out.append(names[name][0])
+        else:
+            if symbol in ("(", "[", "{"):
+                open_brackets.append(symbol)
+            elif symbol in (")", "]", "}") and (
+                    not open_brackets or open_brackets.pop() != {")": "(", "]": "[", "}": "{"}[symbol]):
+                raise ValueError(f"helper expression {text!r}: unbalanced brackets")
+            out.append(literal or symbol)
+    if open_brackets or not out:
+        raise ValueError(f"helper expression {text!r}: " + ("unbalanced brackets" if open_brackets else "empty"))
+    return " ".join(out)
+
+
+def helper_invariants(project):
+    """The design's helper invariants for this proof, or None when it ships none."""
+    path = Path(project) / HELPERS
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+def _helper_assertions(helpers, unknown, outputs, channels):
+    """(wires, port connections, assertions) of the helper invariants.
+
+    Every flip-flop outside `known_when` is asserted known unconditionally."""
+    index_of, widths = {name: index for index, (name, _) in enumerate(unknown)}, dict(unknown)
+    names, wires, connections = {}, [], []
+    replies = {channel[2]: f"vibeic_pending_{number}" for number, channel in enumerate(channels)}
+    for alias, signal in (helpers.get("signals") or {}).items():
+        if not re.fullmatch(r"[A-Za-z_]\w*", alias) or alias == "known":
+            raise ValueError(f"helper alias {alias!r} is not an identifier")
+        if isinstance(signal, dict):
+            if signal.get("outstanding_replies") not in replies:
+                raise ValueError(f"helper alias {alias}: no declared delayed response {signal.get('outstanding_replies')}")
+            names[alias] = (replies[signal["outstanding_replies"]], None)
+        elif signal not in index_of or signal in outputs:
+            raise ValueError(f"helper alias {alias}: {signal} is no flip-flop of the proof top")
+        else:
+            index = index_of[signal]
+            names[alias] = (f"vibeic_xr_h_{index}", f"vibeic_xr_x_{index}")
+            wire = f"  wire [{widths[signal] - 1}:0] vibeic_xr_h_{index};"
+            if wire not in wires:
+                wires.append(wire)
+                connections.append(f".{_id(signal + '_d')}(vibeic_xr_h_{index})")
+    assertions, conditional = [], {}
+    for row in helpers.get("known_when") or []:
+        signal, bits = row["signal"], row.get("bits")
+        if signal not in index_of or signal in outputs:
+            raise ValueError(f"helper known_when: {signal} is no flip-flop of the proof top")
+        width = widths[signal]
+        high, low = (width - 1, 0) if bits is None else (int(bit) for bit in str(bits).split(":")) \
+            if ":" in str(bits) else (int(bits), int(bits))
+        if not width > high >= low >= 0:
+            raise ValueError(f"helper known_when: {signal}[{bits}] is out of range")
+        conditional.setdefault(signal, set()).update(range(low, high + 1))
+        assertions.append(f"vibeic_xr_x_{index_of[signal]}[{high}:{low}] == 0 || "
+                          f"!({helper_expression(row['when'], names)})")
+    for name, index in index_of.items():
+        if name in outputs:
+            continue
+        rest = set(range(widths[name])) - conditional.get(name, set())
+        if name not in conditional:
+            assertions.append(f"vibeic_xr_x_{index} == 0")
+        elif rest:
+            assertions += [f"vibeic_xr_x_{index}[{bit}] == 0" for bit in sorted(rest)]
+    assertions += [helper_expression(row["holds"], names) for row in helpers.get("invariants") or []]
+    return wires, connections, assertions
 
 
 FETCH_CONVENTION = "processor_instruction_stream_in_declared_isa"
@@ -232,11 +334,13 @@ def _id(name):
 
 
 def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fetch=None, exposed=(), channels=(), *,
-            lemmas=(), outputs=()):
+            lemmas=(), helpers=None, outputs=()):
     """The reset sequence and one assertion per output X mask.
 
     `qualified` maps a payload output to (strobe output, active level): its X
-    is accepted only while the strobe is known and inactive."""
+    is accepted only while the strobe is known and inactive. With `helpers`, only
+    `outputs` are asserted as outputs; the flip-flops carry the helper assertions,
+    which hold from power-on, not only after release."""
     qualified = {name: value for name, value in (qualified or {}).items()
                  if name in dict(unknown) and value[0] in dict(unknown)}
     reset_steps = 2 * cycles if clock else cycles
@@ -311,6 +415,11 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
                 lines.append(f"  wire [{width_ - 1}:0] vibeic_xr_d_{index};")
                 connections.append(f".{_id(name + '_d')}(vibeic_xr_d_{index})")
         labels[f"known_{index}"] = name
+    helper_assertions = []
+    if helpers is not None:
+        wires, more, helper_assertions = _helper_assertions(helpers, unknown, outputs, channels)
+        lines += wires
+        connections += more
     lines.append(f"  {_id(top)}vibeic_xr_dut (" + ", ".join(connections) + ");")
     if fetch and exposed:
         legal = " || ".join(f"((vibeic_xr_fetch_data_d & 32'h{int(row['mask'], 16):08x}) == 32'h{int(row['match'], 16):08x})"
@@ -335,35 +444,38 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
                 lines.append(f"  always @* if (vibeic_xr_released) {_label(row['name'])}_reaches_{_label(strobe)}: "
                              f"cover ({seen} && vibeic_xr_x_{s} == 0 && vibeic_xr_d_{s} == {level});")
 
-    for channel, (request, grant, response, reset) in enumerate(channels):
+    for channel, (request, grant, response, reset, *_) in enumerate(channels):
         index = index_of[request]
         state = f"vibeic_pending_{channel}"
         accepted = f"vibeic_accepted_{channel}"
+        owed = f"vibeic_owed_{channel}"
         reset_index = next(i for i, (name, _) in enumerate(inputs) if name == reset)
         reset_wire = f"vibeic_xr_reset_{reset_index}"
         reset_active = f"{reset_wire} == 1'b{levels[reset]}"
         sample = f"{clock[1]} {_id(clock[0])}" if clock else "$global_clock"
-        event = sample
-        if clock:
-            edge = "posedge" if levels[reset] else "negedge"
-            event += f"or {edge} {reset_wire}"
         lines += [
+            # Zero at power-on: no request was accepted yet. A later reset of the design
+            # does not cancel a reply the other side still owes, so the count is kept.
             f"  reg [2:0] {state} = 0;",
             f"  wire {accepted} = vibeic_xr_x_{index} == 0 && vibeic_xr_d_{index} && {_id(grant)};",
-            f"  always @({event}) begin",
-            f"    if ({reset_active}) {state} <= 0;",
+            f"  reg {owed} = 0;",
+            f"  always @({sample}) if (vibeic_xr_released && {reset_active} && {state} != 0) {owed} <= 1;",
+            f"  always @({sample})",
             # Saturation only loosens the environment after the tracked history fills.
             # Legal traffic never needs to satisfy a monitor-capacity assertion.
-            f"    else if ({state} != 7 && {accepted} != {_id(response)})",
-            f"      {state} <= {accepted} ? {state} + 1'b1 : {state} - 1'b1;",
-            "  end",
+            f"    if ({state} != 7 && {accepted} != {_id(response)})",
+            f"      {state} <= {accepted} ? {state} + 1'b1 : {state} - ({state} != 0);",
             f"  always @({sample}) if (!({reset_active})) begin",
             f"    response_has_grant_{channel}: assume (!{_id(response)} || {state} != 0);",
+            f"    if (vibeic_xr_released) reply_{channel}: cover ({_id(response)} && {state} != 0);",
+            f"    if (vibeic_xr_released) reply_owed_across_reset_{channel}: cover ({_id(response)} && {owed} && {state} != 0);",
             "  end",
         ]
     lines.append("  always @* if (vibeic_xr_released) begin")
     for index, (name, _) in enumerate(unknown):
-        if name in guards:
+        if helpers is not None and name not in outputs:
+            del labels[f"known_{index}"]
+        elif name in guards:
             skip = " || ".join(f"({term})" for term in guards[name])
             lines.append(f"    known_{index}: assert (vibeic_xr_x_{index} == 0 || {skip});")
         elif name in qualified:
@@ -373,7 +485,18 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
                          f"(vibeic_xr_x_{s} == 0 && vibeic_xr_d_{s} == {1 - level}));")
         else:
             lines.append(f"    known_{index}: assert (vibeic_xr_x_{index} == 0);")
-    lines += invariants + ["  end", "endmodule", ""]
+    lines += invariants + ["  end"]
+    if helpers is not None:
+        # The proof harness' own counters are part of the same induction.
+        monitor = [f"vibeic_xr_cycles <= {reset_steps}",
+                   *(f"vibeic_xr_released || vibeic_pending_{channel} == 0" for channel in range(len(channels)))]
+        if clock:
+            phase = "" if clock[1] == "posedge" else "!"
+            monitor.append(f"vibeic_xr_released || vibeic_xr_clock == {phase}vibeic_xr_cycles[0]")
+        lines += ["  always @* begin",
+                  *(f"    helper_{number}: assert ({text});" for number, text in enumerate(monitor + helper_assertions)),
+                  "  end"]
+    lines += ["endmodule", ""]
     return "\n".join(lines), labels
 
 
@@ -415,7 +538,8 @@ def _run_sby(commands, work, deck):
     return completed, status
 
 
-def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered, hints=None):
+def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered, hints=None, *,
+                      channels=(), helpers=None):
     """Prove the output assertions and optional guarded flop invariants together.
 
     The flop assertions only strengthen the property: a PASS proves every
@@ -423,7 +547,12 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
     strengthened property is inductive, while the outputs-only one may need
     PDR to rediscover one invariant per flop). Any other status gives no
     verdict and the outputs-only proof decides, so a flop left out of the
-    reset is still never a requirement. Returns the SBY status and paths."""
+    reset is still never a requirement. Returns the SBY status and paths.
+
+    With the design's `helpers`, a flop left out of the reset is asserted known
+    only under its declared condition, and the helper invariants are asserted too.
+    That proof frees every multiplier product (`cutpoint t:$mul`): the model then
+    has more behaviours than the design, so only its PASS is used."""
     work = output / "flop_lemmas"
     work.mkdir(parents=True, exist_ok=True)
     model, script, primary = work / "design_xprop.il", work / "xprop.ys", work / "design_before_expose.json"
@@ -440,8 +569,8 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
     if module is None or not outputs or not outputs <= {name for name, _ in unknown}:
         return {"status": "NOT_MEASURED", "reports": [script]}
     lemmas = json.loads(hints.read_text()) if hints and hints.is_file() else ()
-    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified,
-                           lemmas=lemmas, outputs=outputs)
+    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified, channels=channels,
+                           lemmas=lemmas, helpers=helpers, outputs=outputs)
     (work / "wrapper.sv").write_text(text)
     (work / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
     # When every flop is reset, the strengthened property holds from release on
@@ -451,14 +580,19 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
     depth = (2 * cycles if clock else cycles) + (2 if clock else 1)
     deck = work / "x_after_reset_flop_lemmas.sby"
     solver = "bitwuzla" if lemmas else "yices"
-    deck.write_text(f"[options]\nmode prove\ndepth {depth}\n\n[engines]\nsmtbmc {solver}\n\n[script]\n"
-                    f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
-                    "chformal -cover -remove\n\n"
+    multiclock = "multiclock on\n" if clock and channels else ""
+    # Two solvers on the same obligation: SBY takes the first one that settles it.
+    cut, engines, simplify = (("cutpoint t:$mul\n", "smtbmc yices\nsmtbmc bitwuzla", "opt -full\n")
+                              if helpers is not None else ("", f"smtbmc {solver}", ""))
+    deck.write_text(f"[options]\nmode prove\n{multiclock}depth {depth}\n\n[engines]\n{engines}\n\n[script]\n"
+                    f"read_rtlil design_xprop.il\n{cut}read_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
+                    f"chformal -cover -remove\n{simplify}\n"
                     f"[files]\n{model}\n{work / 'wrapper.sv'}\n")
     proof = work / "proof"
     completed, status = _run_sby(commands, proof, deck)
     return {"status": status, "deck": deck, "proof": proof,
-            "flops": len(labels) - len(outputs), "depth": depth, "completed": completed, "guarded": bool(lemmas),
+            "flops": len(unknown) - len(outputs), "helpers": text.count(": assert (") - len(labels)
+            if helpers is not None else 0, "depth": depth, "completed": completed, "guarded": bool(lemmas),
             "reports": [script, model.with_suffix(".json"), work / "wrapper.sv", work / "known_signals.json", deck,
                         *sorted(proof.glob("*.txt"))]}
 
@@ -591,7 +725,7 @@ def prove(project, directory, commands, rtl_inputs):
     channels = response_channels(project, inputs, qualified, levels)
     text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified,
                            fetch if "data" in fetch else None, exposed, channels)
-    row["delayed_response_channels"] = [dict(zip(("request", "grant", "response", "reset"), channel))
+    row["delayed_response_channels"] = [dict(zip(("request", "grant", "response", "reset", "source"), channel))
                                         for channel in channels]
     row["payload_qualified_by_strobe"] = {name: value[0] for name, value in sorted(qualified.items())}
     row["instruction_stream_convention"] = (
@@ -600,15 +734,23 @@ def prove(project, directory, commands, rtl_inputs):
     (output / "wrapper.sv").write_text(text)
     (output / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
     lemma = None
-    if "data" not in fetch and not channels:
+    helpers = None
+    if "data" not in fetch:
         try:
-            lemma = _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered,
-                                      Path(project) / "phase2/stage1/formal/x_after_reset_lemmas.json")
+            helpers = helper_invariants(project)
+            if helpers is not None or not channels:
+                lemma = _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified,
+                                          clock_lowered, Path(project) / "phase2/stage1/formal/x_after_reset_lemmas.json",
+                                          channels=channels, helpers=helpers)
         except Exception as exc:  # noqa: BLE001 -- the lemma gives no verdict; the outputs-only proof decides
             lemma = {"status": "NOT_MEASURED", "reports": [], "error": repr(exc)}
     if lemma:
+        if helpers is not None:
+            (output / Path(HELPERS).name).write_text(json.dumps(helpers, indent=2) + "\n")
+            reports.append(output / Path(HELPERS).name)
         reports += lemma["reports"]
         row["flop_lemma_proof"] = {"status": lemma["status"], "flops": lemma.get("flops"), "depth": lemma.get("depth"),
+                                   **({"helper_assertions": lemma["helpers"]} if lemma.get("helpers") else {}),
                                    **({"error": lemma["error"]} if "error" in lemma else {})}
     deck = output / "x_after_reset.sby"
     multiclock = "multiclock on\n" if clock and channels else ""
@@ -637,7 +779,7 @@ def prove(project, directory, commands, rtl_inputs):
         if witness:
             reports += [path for path in (output / REPORT, output / TESTBENCH) if path.is_file()]
     cover_status = None
-    if "data" in fetch:
+    if "data" in fetch or channels:
         cover_deck = output / "x_after_reset_cover.sby"
         cover_deck.write_text(f"[options]\nmode cover\ndepth {COVER_DEPTH}\n{multiclock}\n[engines]\nsmtbmc yices\n\n[script]\n"
                               f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
@@ -645,11 +787,14 @@ def prove(project, directory, commands, rtl_inputs):
                               f"[files]\n{model}\n{output / 'wrapper.sv'}\n")
         cover = output / "cover"
         _, cover_status = _run_sby(commands, cover, cover_deck)
-        if not fetch["strobes"]:
-            cover_status = "NOT_MEASURED"
-        row["instruction_stream_convention"].update(vacuity_cover=cover_status, cover_status_file=str(cover / "status"),
-            assumptions=["fetched word (known, when fetch valid) is a valid encoding of the declared ISA",
-                         *fetch["alignment"].get("expressed", [])])
+        if "data" in fetch:
+            if not fetch["strobes"]:
+                cover_status = "NOT_MEASURED"
+            row["instruction_stream_convention"].update(vacuity_cover=cover_status, cover_status_file=str(cover / "status"),
+                assumptions=["fetched word (known, when fetch valid) is a valid encoding of the declared ISA",
+                             *fetch["alignment"].get("expressed", [])])
+        if channels:
+            row["delayed_response_cover"] = {"status": cover_status, "status_file": str(cover / "status")}
         reports += [cover_deck, *sorted(cover.glob("*.txt")), *sorted(cover.rglob("trace*.vcd"))]
         if status == "PASS" and cover_status != "PASS":
             status = "NOT_MEASURED"
@@ -666,6 +811,10 @@ def prove(project, directory, commands, rtl_inputs):
         f"for {cycles} cycle(s); every flop starts X; afterwards every primary input is free but defined",
         *(f"interface_payload_qualification: {name} may be X only while {value[0]} is known and inactive "
           f"(declared active {'high' if value[1] else 'low'})" for name, value in sorted(qualified.items())),
+        *(f"delayed_response_channels: {response} is sampled only for a request accepted by {request} && {grant} on an "
+          f"earlier clock edge that has no reply yet ({source}); a reset at {reset} cancels no reply already owed; "
+          "the count starts at zero at power-on and stops constraining once 7 replies are owed"
+          for request, grant, response, reset, source in channels),
         *([f"{FETCH_CONVENTION}: fetched word at {fetch['data']} (known, when {fetch['valid']}) is a valid "
            f"{fetch['base'].upper()} {'+'.join(fetch['extensions'])} encoding",
            *(f"{FETCH_CONVENTION} EEI exclusion: {item}" for item in fetch["alignment"].get("expressed", []))]
@@ -681,6 +830,11 @@ def prove(project, directory, commands, rtl_inputs):
                  + ", ".join(f"{name} by {value[0]} (declared active {'high' if value[1] else 'low'})"
                              for name, value in sorted(qualified.items()))
                  if qualified else "")
+              + ("; declared delayed replies arrive only for accepted requests, also after a later reset: "
+                 + ", ".join(f"{response} for {request} && {grant} ({source})"
+                             for request, grant, response, _, source in channels)
+                 + f"; covers (each reply, each reply owed across a reset, within {COVER_DEPTH} steps): {cover_status}"
+                 if channels else "")
               + (f"; under disclosed convention {FETCH_CONVENTION}: every fetched word at {fetch['data']} "
                  f"(when {fetch['valid']}) is a valid {fetch['base'].upper()} {'+'.join(fetch['extensions'])} encoding "
                  f"(documents {', '.join(fetch['document_lines'])})"
@@ -691,7 +845,11 @@ def prove(project, directory, commands, rtl_inputs):
                  + f"; vacuity covers (each store encoding fetched, then the write strobe active, within {COVER_DEPTH} steps): "
                  f"{cover_status}"
                  if "data" in fetch else "") + ".")
-    if lemma and lemma["status"] == "PASS":
+    if lemma and lemma["status"] == "PASS" and helpers is not None:
+        detail += (f" Proven together with {lemma['helpers']} helper assertions over {lemma['flops']} flop signals "
+                   f"({HELPERS}; asserted, none assumed) by SBY smtbmc k-induction at depth {lemma['depth']}, "
+                   "with every multiplier product left free.")
+    elif lemma and lemma["status"] == "PASS":
         detail += ((" Proven together with project-specified flop invariants," if lemma.get("guarded") else
                     f" Proven together with every internal flip-flop known ({lemma['flops']} flop signals), a stronger property,"
                     if lemma["flops"] else " Proven with no internal flip-flop beyond the outputs,")
