@@ -589,3 +589,20 @@ def test_retained_definition_matches_reachable_selected_view(tmp_path, mode, por
         result = assemble_cdl(die, config, tmp_path, "", source)
         assert result.count(f".subckt {name} ") == 1
         assert leaf.format("P G") in result
+
+
+@pytest.mark.parametrize("order,keep", [("P G", True), ("G P", False), ("G P", True)])
+def test_shared_bridge_checked_after_extracted_pin_remap(tmp_path, order, keep):
+    from _cvc_pdk import assemble_cdl
+    source, view, part = [tmp_path / n for n in ("die.sp", "macro.sp", "part.sp")]
+    bridge = ".subckt bridge P G\nXl P G link\n.ends\n"
+    view.write_text(".subckt block P G\nXb P G bridge\n.ends\n" + bridge)
+    part.write_text(".subckt link P G\nD1 P G diode\n.ends\n")
+    cfg = {"CELL_CDLS": [part], "MACROS": {"block": {"spice": [view, part]}}}
+    text = (bridge if keep else "") + ".subckt die P G\nXu P G block\nXret P G bridge\n.ends\n"
+    source.write_text(f".subckt block P G\n.ends\n.subckt link {order}\n.ends\n" + text)
+    if keep and order == "G P":
+        with pytest.raises(ValueError, match="Conflicting definitions of bridge"):
+            assemble_cdl(text, cfg, tmp_path, "", source)
+    else:
+        assert "Xl P G link" in assemble_cdl(text, cfg, tmp_path, "", source)

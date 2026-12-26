@@ -136,6 +136,7 @@ def assemble_cdl(text, config, pdk, models, source):
     defined.update(model_definitions(models))
     views = []
     checked = set()
+    comparisons = []
     # Selected masters still need validation when extraction supplied the body.
     defined.difference_update(retained.keys() & selected.keys())
     pending = references(text) - defined
@@ -170,8 +171,7 @@ def assemble_cdl(text, config, pdk, models, source):
             chosen, origin = resolved
             for view in library:
                 for local in local_blocks.get((view, child), ()):
-                    if logical_lines(local) != logical_lines(chosen):
-                        raise ValueError(f"Conflicting definitions of {child} in {view} and {origin}")
+                    comparisons.append((child, local, view, chosen, origin))
             todo.update(references(chosen))
         pending.update(children - defined)
     output = []
@@ -197,6 +197,13 @@ def assemble_cdl(text, config, pdk, models, source):
                     # CVC can detect a count mismatch, but not a silent permutation.
                     raise ValueError(f"Cannot bind {master} terminals {original} to {target}")
         output.append(line)
+    # A retained wrapper can change when its extracted calls are rebound.
+    # Compare the actual output body with each reachable library definition.
+    emitted = {block[1].casefold(): block[0]
+               for block in re.finditer(block_pattern, "\n".join(output))}
+    for child, local, view, chosen, origin in comparisons:
+        if logical_lines(local) != logical_lines(emitted.get(child, chosen)):
+            raise ValueError(f"Conflicting definitions of {child} in {view} and {origin}")
     # Only extracted calls use Magic pin order. Library calls already use their view order.
     output.extend(views)
     return "\n".join(output) + "\n"
