@@ -181,3 +181,16 @@ def test_declaration_scan_ignores_outside_symlink_before_reading(tmp_path, suffi
     monkeypatch.setattr(Path, 'read_text', read_inside_only)
     modules = scan_rtl_directory(rtl, source_root=root)
     assert set(modules) == {'packet_unit'}
+
+
+def test_package_port_described_as_scalar(tmp_path):
+    stage(tmp_path)
+    doc = DOC.replace('typo_pkg::payload_t', 'logic').split('The payload consumer')[0]
+    (tmp_path / 'input/docs/interface.md').write_text(doc)
+    docs = {'interface.md': doc}
+    l1 = json.loads(producer.gen_l1_datasheet(tmp_path, docs).path.read_text())
+    pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
+    assert pin['width'] == 33, pin
+    l9 = json.loads(producer.gen_l9_integration_spec(tmp_path, docs, {}).path.read_text())
+    port = next(p for p in l9['top_ports'] if p['name'] == 'payload_i')
+    assert port['width'] == 33, port
