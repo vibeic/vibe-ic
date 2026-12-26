@@ -850,3 +850,31 @@ def test_hardmacro_without_pad_views_skips_die_spacing(tmp_path):
     assert not (tmp_path / top.PAD_RECORD).exists()
     assert not (tmp_path / "phase3/stage3/pnr/pad_assignment.json").exists()
     assert "PAD_SPACING_MULTIPLE" not in json.loads(Path(record["config"]).read_text())
+
+
+def test_hardmacro_cannot_hide_constrained_terminal_in_all_rosters(tmp_path):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["ports"] = [p for p in l9["ports"] if p["name"] != "sample"]
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    put(tmp_path, "requirements/analog_top_route/analog_sensitive_route_constraints.json",
+        {"limits": {"core__sample": {"max": 500}}, "units": {"core__sample": "um"}})
+    with pytest.raises(top.Refusal, match="sample"):
+        top.generate(tmp_path)
+
+
+def test_hardmacro_cannot_collapse_two_driven_outputs(tmp_path):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["ties"] = {"serial": "result"}
+    l9["instances"][0]["connections"]["Y"] = "serial"
+    l9["instances"][1]["connections"]["A"] = "sample"
+    for master in ("stage_alpha", "stage_beta"):
+        lef = tmp_path / l9["macros"][master]["lef"]
+        lef.write_text(lef.read_text().replace("PIN Y\n  DIRECTION INOUT", "PIN Y\n  DIRECTION OUTPUT"))
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(top.Refusal, match="serial"):
+        top.generate(tmp_path)
