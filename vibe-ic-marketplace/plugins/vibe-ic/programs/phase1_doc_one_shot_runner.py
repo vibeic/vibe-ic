@@ -5601,14 +5601,7 @@ def _v0_3_2_emit_pins_from_gfm_tables(text: str):
 # chip-class / SKU literal participates.
 # ===========================================================================
 
-# Comportable intro sentence: `the module `<name>` has the following hardware
-# interface(s)`. The name token (bold-or-plain backticked) is captured so the
-# narrative line-scan can deny promoting it as a phantom port.
-_RE_V638_COMPORTABLE_INTRO = re.compile(
-    r"the\s+module\s+\*{0,2}`(?P<name>[A-Za-z_][A-Za-z0-9_]{0,40})`\*{0,2}"
-    r"\s+has\s+the\s+following\s+hardware\s+interface",
-    re.IGNORECASE,
-)
+_RE_V638_COMPORTABLE_INTRO = _ppx.COMPORTABLE_INTRO
 
 # One bullet line of the comportable interface block. The label classifies
 # the role (clock vs bus vs other); the value region carries one or more
@@ -22654,6 +22647,86 @@ def _v1_6_582_clean_feature_list(features) -> List[str]:
     return cleaned
 
 
+def _rtl_input_top(project: Path) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve a unique structural RTL root before scoping L1 or L9 port sources."""
+    from _reference_flow_boundary import design_input_denial
+    from _design_module_set import module_names_in_text, module_bodies_in_text, instantiation_roots
+    from step_input_scope import oracle_reason
+
+    try:
+        project = project.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None, None
+
+    def source_files(directories):
+        paths = {}
+        for root, strategy in directories:
+            # Do not follow a redirected root (including a parent of it).
+            if root.resolve() != root or not root.is_dir():
+                continue
+            for path in sorted(root.rglob("*")):
+                if path.suffix.lower() not in (".v", ".sv", ".vh", ".svh") or not path.is_file():
+                    continue
+                # The legacy project/rtl root is supported, but its files
+                # do not inherit permission to read gold/test inputs or
+                # acquire authority through a symlink with a neutral name.
+                if (path.resolve() != path or not path.is_relative_to(root)
+                        or design_input_denial(project, path)
+                        or oracle_reason(path.relative_to(project).as_posix())):
+                    continue
+                paths.setdefault(path.resolve(), (path, strategy))
+        return list(paths.values())
+
+    # A file named top.sv is a storage convention, not a top-module contract.
+    # Read the declared input trees first; use the legacy RTL location only
+    # when no eligible supplied RTL is present. Never choose a filename's
+    # first declaration when the hierarchy has multiple possible roots.
+    try:
+        files = source_files(((project / "input" / "rtl", "rtl_filesystem_scan"),
+                              (project / "input" / "design_src", "staged_rtl_structural_top")))
+        if not files:
+            files = source_files(((project / "rtl", "rtl_filesystem_scan"),))
+        declared, bodies, provenance = set(), {}, {}
+        for path, strategy in files:
+            text = path.read_text(errors="ignore")
+            names = module_names_in_text(text)
+            declared.update(names)
+            for name, body in module_bodies_in_text(text).items():
+                if name in bodies and bodies[name] != body:
+                    return None, None
+                bodies[name] = body
+                provenance.setdefault(name, strategy)
+        if not declared or declared != set(bodies):
+            return None, None  # Missing body or incomplete source is not RTL authority.
+        _roots = instantiation_roots(bodies)
+    except (OSError, RuntimeError, ValueError):
+        return None, None
+    if len(_roots) == 1:
+        root = next(iter(_roots))
+        return root, provenance[root]
+    # The documentary cascade can still use an explicitly declared top.
+    return None, None
+
+
+def _top_pin_sources(extracted: Dict[str, str], top: Optional[str]) -> Tuple[Dict[str, str], set]:
+    """Mask enclosed interfaces only if this exact top owns a port table."""
+    documents = extracted or {}
+    enclosed = _doc_comportable_module_subjects(documents) - {top}
+    if not top or not enclosed:
+        return documents, set()
+
+    filtered = {name: _ppx.top_interface_text(text, top) if isinstance(text, str) else text
+                for name, text in documents.items()}
+    for name, text in filtered.items():
+        if not isinstance(text, str) or not _is_port_source_allowed(name):
+            continue
+        for section in re.split(r"(?m)(?=^ {0,3}#{1,6}[ \t]+)", text):
+            if (top in section and next(_v0_3_2_emit_pins_from_gfm_tables(section), None)
+                    and _extract_top_module_from_docs({name: section}, explicit_only=True) == top):
+                return filtered, enclosed
+    return documents, set()
+
+
 def gen_l1_datasheet(project: Path,
                      extracted: Dict[str, str]) -> LDocResult:
     """L1: pin table + electrical specs + package."""
@@ -22682,6 +22755,12 @@ def gen_l1_datasheet(project: Path,
     _v1_6_337_has_io_token = _v1_6_337_doc_has_io_standard_token(
         _v1_6_337_concat)
 
+    pin_documents = extracted
+    if _doc_comportable_module_subjects(extracted):
+        rtl_top, _ = _rtl_input_top(project)
+        top = rtl_top or _extract_top_module_from_docs(extracted)
+        pin_documents, _ = _top_pin_sources(extracted, top)
+
     # #638 — collect the backticked module-name token(s) from any
     # Comportable intro sentence ("the module `<name>` has the following
     # hardware interface..."). The narrative line-scan must NOT promote
@@ -22689,7 +22768,7 @@ def gen_l1_datasheet(project: Path,
     # Chip-AGNOSTIC: the token is whatever the doc's convention sentence
     # names — no chip-class literal is hard-coded.
     _v638_module_name_deny: Set[str] = set()
-    for _v638_text in extracted.values():
+    for _v638_text in pin_documents.values():
         _v638_mn = _v638_comportable_module_name(_v638_text)
         if _v638_mn:
             _v638_module_name_deny.add(_v638_mn.lower())
@@ -22887,7 +22966,7 @@ def gen_l1_datasheet(project: Path,
         if winner is entry:
             pins[existing_idx] = entry
 
-    for fname, text in extracted.items():
+    for fname, text in pin_documents.items():
         # v1.6.248 — for #110. Filename / suffix deny-list:
         # Doxyfile / Makefile / conf.py / *.yml etc. never
         # contribute to L1.pin_table.
@@ -23703,7 +23782,7 @@ def gen_l1_datasheet(project: Path,
     # should NOT synthesise a default). Dedup against pin_index so
     # an entry already discovered by an earlier walker is not
     # double-counted.
-    _v1_6_344_routed_l1 = _v1_6_344_route_adoc_kv_rows(extracted)
+    _v1_6_344_routed_l1 = _v1_6_344_route_adoc_kv_rows(pin_documents)
     for _row in _v1_6_344_routed_l1.get("top_entity_ports") or []:
         _port_name = (_row.get("name") or "").strip()
         if not _port_name:
@@ -23983,7 +24062,7 @@ def gen_l1_datasheet(project: Path,
     # role; no chip, PDK or vendor literal.
     _v2060_seen_pins = {str(p.get("name") or "").strip().lower()
                         for p in pins if isinstance(p, dict)}
-    for _fname, _text in (extracted or {}).items():
+    for _fname, _text in pin_documents.items():
         if not isinstance(_text, str) or not _text:
             continue
         try:
@@ -24020,10 +24099,10 @@ def gen_l1_datasheet(project: Path,
     # so L1 can NAME them (see the emit below the content dict).
     _v2090_register_exclusions: List[Dict[str, Any]] = []
     pins = _v455_sanitize_and_merge_pins(
-        pins, extracted, ic_name,
+        pins, pin_documents, ic_name,
         register_exclusions_out=_v2090_register_exclusions)
 
-    pad_conflicts = _carry_explicit_pads(pins, extracted)
+    pad_conflicts = _carry_explicit_pads(pins, pin_documents)
     if any(pin.get("declared_pad") for pin in pins):
         no_pin_table_in_input = False
         if package_info is not None:
@@ -49780,7 +49859,8 @@ def _top_module_status_for(strategy: Optional[str]) -> str:
     return TOP_MODULE_STATUS_DERIVED
 
 
-def _doc_module_name_label_or_inline(extracted: Dict[str, str]) -> Optional[str]:
+def _doc_module_name_label_or_inline(extracted: Dict[str, str], *,
+        explicit_only: bool = False) -> Optional[str]:
     """Return a module identifier stated by an explicit prose convention.
 
     Recognizes, in descending strength:
@@ -49851,7 +49931,7 @@ def _doc_module_name_label_or_inline(extracted: Dict[str, str]) -> Optional[str]
     subjects = _doc_comportable_module_subjects(extracted)
     if subjects:
         return next(iter(subjects)) if len(subjects) == 1 else None
-    if inline_counts:
+    if inline_counts and not explicit_only:
         return sorted(inline_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
     return None
 
@@ -50292,19 +50372,13 @@ def _normalize_top_module_case(candidate: str,
 
 def _doc_comportable_module_subjects(extracted: Dict[str, str]) -> set:
     """Exact quoted interface subjects; a helper mention is not a subject."""
-    subjects = set()
-    for text in (extracted or {}).values():
-        if not isinstance(text, str):
-            continue
-        # URLs are prose, not // HDL comments. Keep actual comment delimiters
-        # (including a closing */ after a URL) visible to the normal stripper.
-        text = re.sub(r"https?://[^\s<>)*]+", lambda m: " " * len(m.group()), text)
-        subjects.update(hit.group("name") for hit in
-                        _RE_V638_COMPORTABLE_INTRO.finditer(_strip_hdl_comments(text)))
-    return subjects
+    return {hit["name"] for text in (extracted or {}).values()
+            if isinstance(text, str) and "`" in text
+            for hit in _RE_V638_COMPORTABLE_INTRO.finditer(_ppx.interface_prose(text))}
 
 
-def _extract_top_module_from_docs(extracted: Dict[str, str]) -> Optional[str]:
+def _extract_top_module_from_docs(extracted: Dict[str, str], *,
+        explicit_only: bool = False) -> Optional[str]:
     """Walk the extracted-doc text and return the highest-priority top-
     module identifier. v1.6.273 — for #135 ORGANIC; v1.6.274 — for #139
     tightened with English stop-list + structural identifier filter via
@@ -50346,11 +50420,6 @@ def _extract_top_module_from_docs(extracted: Dict[str, str]) -> Optional[str]:
     # historical, negative, hypothetical and example prose cannot qualify.
     # Repeated agreement is valid; multiple explicit names remain unknown.
     subject_top_names = set()
-    subject_top = re.compile(
-        r"^\s*`(?P<name>[A-Za-z_][A-Za-z0-9_$]*)`\s*"
-        r"(?:為|是|is\s+(?:the\s+)?)\s*(?:\*\*)?"
-        r"(?:單一\s+|single\s+)top\s+module(?:\*\*)?"
-        r"(?=\s*(?:[,，.。;；]|$))", re.I)
     for text in extracted.values():
         # vibe-ic#731, the same reason as the two sibling scans in this file:
         # this convention reads a SENTENCE, so it must not read a commented-out
@@ -50366,7 +50435,7 @@ def _extract_top_module_from_docs(extracted: Dict[str, str]) -> Optional[str]:
         # `_doc_design_request_module_name` already strip the same values;
         # this makes the property hold per-scan rather than per-caller.
         for line in _strip_hdl_comments(text or "").splitlines():
-            hit = subject_top.match(line)
+            hit = _ppx.SUBJECT_TOP.match(line)
             # The affirmative, quoted subject is explicit identifier authority.
             # Loose-prose vocabulary filters (e.g. algorithm/tool words) must
             # not discard a name the input actually declares as its top.
@@ -50381,13 +50450,14 @@ def _extract_top_module_from_docs(extracted: Dict[str, str]) -> Optional[str]:
     # signal (author states the exact RTL identifier to implement). This wins
     # over the low-confidence heading / intro-phrase heuristics below, which
     # otherwise left prompt-only specs on the `chip_top` sentinel.
-    _named = _doc_module_name_label_or_inline(extracted)
+    _named = _doc_module_name_label_or_inline(extracted, explicit_only=explicit_only)
     _comportable = _doc_comportable_module_subjects(extracted)
     if _named:
         return (_named if _named in _comportable
                 else _normalize_top_module_case(_named, extracted))
-    if _comportable:
-        return None  # Conflicting subjects cannot fall back to a heading.
+    if _comportable or explicit_only:
+        # A loose heading or prose mention cannot establish table ownership.
+        return None
 
     def _walk(pattern: "re.Pattern[str]") -> Optional[str]:
         counts: Dict[str, int] = {}
@@ -55589,116 +55659,7 @@ def gen_l9_integration_spec(project: Path,
     no_internal_wires_in_input = _flag_no_X_in_input(
         internal_wires, evidence, "internal_wires")
 
-    # v1.6.79 — closes issue #12. top_module previously hardcoded
-    # "chip_top" on every project. Now: scan RTL for the top-most
-    # module declaration, OR fall back to None + flag.
-    top_module: Optional[str] = None
-    top_module_extraction_strategy: Optional[str] = None
-    for rtl_dir in (project / "input" / "rtl",
-                    project / "rtl"):
-        if not rtl_dir.is_dir():
-            continue
-        # Common convention — file named chip_top.sv / top.sv / dut.sv
-        for cand_name in ("chip_top.sv", "top.sv", "dut.sv",
-                          "chip_top.v", "top.v", "dut.v"):
-            f = rtl_dir / cand_name
-            if f.is_file():
-                try:
-                    m = re.search(
-                        r"^\s*module\s+([A-Za-z_][A-Za-z0-9_]{0,40})",
-                        f.read_text(errors="ignore"), re.MULTILINE)
-                except Exception:
-                    m = None
-                if m:
-                    top_module = m.group(1)
-                    top_module_extraction_strategy = "rtl_filesystem_scan"
-                    break
-        if top_module:
-            break
-    # === THE STAGED RTL TREE WAS INVISIBLE TO PHASE 1 ===
-    #
-    # The scan above needs BOTH a directory named `input/rtl/` or `rtl/` AND a
-    # file named chip_top/top/dut. A Path-A run stages its sources under
-    # `input/design_src/`, which matches neither. `grep -n design_src` over this
-    # file returns NOTHING: the staged RTL tree is read only by Phase 2
-    # (`design_one_shot_runner`, `reused_ip_rtl_consume`, `floorplan_contract`),
-    # so Phase 1 infers the top module from prose while the `module`
-    # declaration sits unread in the run's own input tree.
-    #
-    # MEASURED (caravel_user_project x sky130A, v1.9.71):
-    #     input/design_src/verilog/rtl/user_project_wrapper.v:32
-    #         module user_project_wrapper #(
-    #     L9_INTEGRATION_SPEC.json
-    #         "top_module": "caravel_user_project",
-    #         "top_module_extraction_strategy": "l1_ic_name_fallback",
-    #         "no_top_module_in_input": false
-    # The weak last-resort fallback hashed the PRODUCT name into a module that
-    # exists nowhere, while recording that the input DID name a top. The run
-    # only synthesized the right cell because `--top-name` was passed on the
-    # command line; without it that name goes into Phase 2.
-    #
-    # WHY A STRUCTURAL RULE AND NOT MORE FILENAMES. `top.v` is a convention, and
-    # a convention that has already failed once here. The top of an RTL tree has
-    # a definition that needs no convention: it is DECLARED and no other module
-    # in the same tree INSTANTIATES it. That is what is computed below.
-    #
-    # FAIL-OPEN BY CONSTRUCTION. The answer is taken ONLY when exactly one
-    # declared module is uninstantiated. Zero (every module instantiated —
-    # a cyclic or partial tree) or several (testbenches, sibling tops, an
-    # unpruned staging set) falls through to the existing cascade unchanged, so
-    # this can add a top module where there was none but can never replace a
-    # confidently-extracted one with a guess. chip-AGNOSTIC: Verilog tokens only.
-    if top_module is None:
-        _src_root = project / "input" / "design_src"
-        if _src_root.is_dir():
-            _decl: Dict[str, int] = {}
-            _inst: set = set()
-            _mod_re = re.compile(
-                r"^\s*module\s+([A-Za-z_][A-Za-z0-9_]{0,63})", re.MULTILINE)
-            # `<master> <instance> (` / `<master> #(...) <instance> (` — the two
-            # Verilog instantiation forms. Anchored at line start so a bare
-            # identifier inside an expression cannot look like an instance.
-            _inst_re = re.compile(
-                r"^\s*([A-Za-z_][A-Za-z0-9_]{0,63})\s*"
-                r"(?:#\s*\([^;]*?\)\s*)?"
-                r"([A-Za-z_][A-Za-z0-9_]{0,63})\s*\(",
-                re.MULTILINE | re.DOTALL)
-            _KEYWORDS = {
-                "module", "endmodule", "input", "output", "inout", "wire",
-                "reg", "logic", "assign", "always", "always_ff", "always_comb",
-                "always_latch", "initial", "generate", "endgenerate", "if",
-                "else", "case", "casex", "casez", "endcase", "for", "while",
-                "function", "endfunction", "task", "endtask", "begin", "end",
-                "parameter", "localparam", "define", "include", "timescale",
-                "ifdef", "ifndef", "endif", "default", "posedge", "negedge",
-                "return", "typedef", "struct", "package", "endpackage",
-            }
-            try:
-                _files = [p for p in sorted(_src_root.rglob("*"))
-                          if p.is_file() and p.suffix.lower() in (".v", ".sv")]
-            except OSError:
-                _files = []
-            for _f in _files:
-                try:
-                    _txt = _f.read_text(errors="ignore")
-                except OSError:
-                    continue
-                # Strip comments before either scan — a commented-out
-                # instantiation must not make a real top look instantiated.
-                _txt = re.sub(r"//[^\n]*", " ", _txt)
-                _txt = re.sub(r"/\*.*?\*/", " ", _txt, flags=re.DOTALL)
-                for _m in _mod_re.finditer(_txt):
-                    _decl.setdefault(_m.group(1), 0)
-                for _m in _inst_re.finditer(_txt):
-                    _master, _inst_name = _m.group(1), _m.group(2)
-                    if (_master in _KEYWORDS or _inst_name in _KEYWORDS
-                            or _master.startswith("`")):
-                        continue
-                    _inst.add(_master)
-            _roots = sorted(n for n in _decl if n not in _inst)
-            if len(_roots) == 1:
-                top_module = _roots[0]
-                top_module_extraction_strategy = "staged_rtl_structural_top"
+    top_module, top_module_extraction_strategy = _rtl_input_top(project)
     # v1.6.273 — for #135 ORGANIC. Doc-side top-module fallback chain.
     # Pre-v1.6.273 the only extractor scanned `input/rtl/` for module
     # declarations; doc-only Phase 1 (doc-extraction) inputs always emitted the sentinel
@@ -55986,12 +55947,13 @@ def gen_l9_integration_spec(project: Path,
     # well-populated pin_table is never diluted by Markdown bullets.
     # Chip-AGNOSTIC: pure Markdown bullet shape + direction-keyword
     # vocabulary.
+    pin_documents, _core_modules = _top_pin_sources(extracted, top_module)
     if len(top_module_pins) <= 2:
         _existing_md_names = {
             (p.get("name") or "").strip().lower()
             for p in top_module_pins if isinstance(p, dict)
         }
-        for _fname_v1_6_381, _doc_v1_6_381 in (extracted or {}).items():
+        for _fname_v1_6_381, _doc_v1_6_381 in pin_documents.items():
             if not _fname_v1_6_381 or not _doc_v1_6_381:
                 continue
             # Only Markdown docs.
@@ -56014,7 +55976,7 @@ def gen_l9_integration_spec(project: Path,
 
     package_pin_names: Set[str] = set()
     declared_width_names: Set[str] = set()
-    for text in extracted.values():
+    for text in pin_documents.values():
         for row in _v0_3_2_emit_pins_from_gfm_tables(text):
             name, bracket = _strip_name_bracket(row["name"])
             package_pin = row["_package_pin"]
@@ -56122,6 +56084,7 @@ def gen_l9_integration_spec(project: Path,
                      if isinstance(p, dict)])
             except Exception:  # noqa: BLE001 — a harvest failure adds nothing
                 _stg_ports = []
+            _stg_ports = [row for row in _stg_ports if row.get("module") not in _core_modules]
             _stg_by_name = {}
             for _p in top_module_pins:
                 if isinstance(_p, dict) and _p.get("name"):
@@ -56409,7 +56372,7 @@ def gen_l9_integration_spec(project: Path,
     # BEFORE the prose channel: that channel anchors on the design's OWN
     # declared port names, so a list filled here is anchorable, and a list
     # left empty would send it down the un-anchored branch.
-    _czl9_prose_port_fallback(content, extracted)
+    _czl9_prose_port_fallback(content, pin_documents)
     _czl9_emit_interface_prose(content, extracted)
 
     # Phase 1 runs before L19 and the selected synthesis producer. Bind only
