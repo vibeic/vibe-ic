@@ -27,7 +27,8 @@ LAYOUTS supported (BENCHMARK_REGISTRY.layout):
     <run>/samples/<Prob>_sample01.sv              (candidate RTL)
 
 Pass detection:
-  - PASS iff `pass_regex` matches the vvp stdout/stderr AND (no `fail_regex` match if fail_regex given).
+  - PASS requires a clean native result with its configured pass marker and no fail marker
+    (separately qualified harness-timeout exceptions are labeled explicitly).
   - Compile-error / sim-timeout / no_sample report explicit FAIL reasons.
 
 Usage examples:
@@ -68,7 +69,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _container_exec as _ce  # noqa: E402 — the ONE guarded docker-exec argv
 import _eda_pin as _pin  # noqa: E402 — the ONE place the pin is stated
-from _score_native import run as _run, capture_trials, evidence_directory
+from _score_native import run as _run, capture_trials, capture_processes, evidence_directory
 from _verilogeval_analyzer import analyze_result as _upstream_analyze
 
 
@@ -835,23 +836,358 @@ def _compile_with_tb_dialect(sources, tb: Path, binp: str,
                            timeout=120), "g2005")
 
 
-def _build_zero_stub(sample_text: str) -> Optional[str]:
-    """From an ANSI-header module, synthesize a trivially-WRONG stub with the same
-    name + ports but every output driven to constant 0 (reg stripped so `assign`
-    is legal). Used to detect non-discriminating testbenches — if this garbage
-    stub passes the same TB, the TB can't verify anything. Returns stub source, or
-    None if the header isn't a parseable ANSI module (then skip the guard)."""
-    m = re.search(r"\bmodule\s+(\w+)\s*\((.*?)\)\s*;", sample_text, re.S)
-    if not m:
+def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[str]:
+    """Build a constant-zero negative control from a supported ANSI header.
+
+    Preserve the parameter block verbatim (including defaults and expressions)
+    and every port declaration. Unsupported syntax is inconclusive, not a
+    partially driven negative control. Native compilation still validates the
+    generated header and elaboration.
+    """
+    # Tokenize comments and strings before inspecting punctuation: parentheses
+    # and commas in a quoted default or a comment do not delimit a header.
+    lex = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\$[A-Za-z_][A-Za-z0-9_$]*|[A-Za-z_][A-Za-z0-9_$]*|[^\s]')
+    source = lex.sub(lambda m: " " * len(m.group()) if m.group().startswith(
+        ("//", "/*")) else m.group(), sample_text)
+    tokens = list(lex.finditer(source))
+    values = [t.group() for t in tokens]
+    # Source text alone cannot determine the active declaration when macros or
+    # compiler directives participate. Even a directive after the header can
+    # affect preprocessing of the companion testbench. Do not turn an inactive
+    # or unexpanded interface into an apparently discriminating zero control.
+    # The lexer leaves quoted backticks atomic and removes comments first.
+    if "`" in values:
         return None
-    name, ports = m.group(1), m.group(2)
-    # output port names (ANSI: `output [reg|wire] [width] name`, possibly listed)
-    outs = re.findall(r"\boutput\b[^,;]*?(\w+)\s*(?=,|$)", ports, re.S)
+    # Only value-query/conversion system functions on local expressions are
+    # supported. Termination, logging, file IO, random state and VPI services
+    # are not output-port behavior. Removing any such operation can turn an
+    # unconditional TB into an apparently discriminating one.
+    pure_system_functions = {
+        "$bits", "$clog2", "$signed", "$unsigned", "$size", "$dimensions",
+        "$unpacked_dimensions", "$left", "$right", "$low", "$high",
+        "$increment", "$countbits", "$countones", "$onehot", "$onehot0",
+        "$isunknown"
+    }
+    if (any(v.startswith("$") and v not in pure_system_functions for v in values)
+            or any((a, b) == (":", ":") for a, b in zip(values, values[1:]))):
+        return None
+    name_re = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+    pairs = {"(": ")", "[": "]", "{": "}"}
+
+    def closing(i):
+        stack = []
+        for j in range(i, len(values)):
+            v = values[j]
+            if v in pairs:
+                stack.append(pairs[v])
+            elif v in pairs.values():
+                if not stack or stack.pop() != v:
+                    return None
+                if not stack:
+                    return j
+        return None
+
+    # Removing helper instances can change the set of elaborated roots.
+    # Until the control can preserve that hierarchy, only a single module
+    # matching the declared DUT identity is a supported negative control.
+    # The complete compilation unit must be exactly one ordinary module,
+    # not merely contain one occurrence of the keyword "module". For example
+    # a macromodule, program or package beside it would otherwise be silently
+    # discarded, potentially changing auto-elaborated roots or TB context.
+    # Leading/trailing comments and whitespace were already tokenized away.
+    if (not values or values[0] != "module" or values.count("module") != 1
+            or values.count("endmodule") != 1 or "\\" in values):
+        return None
+    module_end = values.index("endmodule")
+    i = 1
+    if i >= len(values) or not name_re.fullmatch(values[i]):
+        return None
+    name = values[i]
+    if values[module_end + 1:] not in ([], [":", name]):
+        return None
+    if top is not None and name != top:
+        return None
+    i += 1
+    params = ""
+    if i < len(values) and values[i] == "#":
+        start = i
+        i += 1
+        if i >= len(values) or values[i] != "(":
+            return None
+        end = closing(i)
+        if end is None:
+            return None
+        params = " " + source[tokens[start].start():tokens[end].end()]
+        i = end + 1
+    if i >= len(values) or values[i] != "(":
+        return None
+    end = closing(i)
+    if end is None or end + 1 >= len(values) or values[end + 1] != ";":
+        return None
+
+    # A body parameter can be overridden by the testbench and is part
+    # of the interface even when it is not used in a port width.
+    body = values[end + 2:module_end]
+    if end >= module_end or any(v in body for v in (
+            "parameter", "bind", "defparam", "macromodule", "interface",
+            "program", "package", "checker", "primitive", "config", ".",
+            # Simulator effects, external scope access, and constructs whose
+            # semantics this small supported subset cannot establish.
+            "import", "export", "extern", "context", "event", "assert",
+            "assume", "cover", "restrict", "expect", "force", "release",
+            "alias", "final", "clocking", "global", "randcase", "randsequence",
+            "fork", "join", "join_any", "join_none", "disable", "wait_order",
+            "specify", "endspecify", "function", "task", "#")):
+        return None
+    if any((a, b) in {(":", ":"), ("-", ">")}
+           or ((a, b) == ("(", "*") and (j == 0 or body[j-1] != "@"))
+           for j, (a, b) in enumerate(zip(body, body[1:]))):
+        return None
+    # An instance of a definition supplied by the companion compilation unit
+    # can change native auto-top selection even when this source contains only
+    # one module. Parameterized instances and possible unqualified instances
+    # (including arrays) are inconclusive. Known declaration/control words
+    # may occur before a parenthesis or packed declaration without being a
+    # module instance.
+    declaration_or_control = {
+        "wire", "reg", "logic", "bit", "tri", "integer", "int", "byte",
+        "shortint", "longint", "time", "signed", "unsigned", "localparam",
+        "function", "task", "automatic", "static", "input", "output", "inout",
+        "else", "if", "for", "while", "repeat", "case", "casex", "casez",
+        "always", "always_comb", "always_ff", "always_latch", "initial",
+        "begin", "end", "assign", "return", "generate", "endgenerate"
+    }
+    # A bare call can resolve upward (including a task declared in the
+    # companion TB), even without hierarchical punctuation. No arbitrary
+    # callable body is supported; pure system queries above remain eligible.
+    for j, (a, b) in enumerate(zip(body, body[1:])):
+        if name_re.fullmatch(a) and b == "(" and a not in declaration_or_control:
+            return None
+        if (name_re.fullmatch(a) and b == ";" and j > 0
+                and body[j-1] in {";", "begin", "end", "else", ")", ":",
+                                  "forever", "initial", "always", "always_comb",
+                                  "always_ff", "always_latch", "generate"}):
+            return None
+    for j in range(len(body)-2):
+        a, b, c = body[j:j+3]
+        if a == "#" and b == "(":
+            return None
+        if (name_re.fullmatch(a) and name_re.fullmatch(b)
+                and c in ("(", "[") and a not in declaration_or_control
+                and b not in declaration_or_control):
+            return None
+
+    # Split only at top-level commas. The direction/type of a bare following
+    # identifier is inherited from the preceding ANSI declaration.
+    declarations = []
+    start = j = i + 1
+    while j <= end:
+        if j == end or values[j] == ",":
+            if start == j:
+                return None
+            declarations.append((start, j))
+            start = j + 1
+        elif values[j] in pairs:
+            k = closing(j)
+            if k is None or k >= end:
+                return None
+            j = k
+        j += 1
+
+    direction = None
+    outs, ports, seen, inputs = [], [], set(), set()
+    port_types = {"wire", "reg", "logic", "bit", "tri", "integer", "int",
+                  "byte", "shortint", "longint", "time", "signed", "unsigned"}
+    for start, stop in declarations:
+        part = values[start:stop]
+        if part[0] in {"input", "output", "inout"}:
+            direction = part[0]
+            k = start + 1
+            # Recognize ordinary packed ANSI declarations. Reject e.g. an
+            # interface, default-driven port or unpacked array instead of
+            # guessing a name or accidentally leaving an output undriven.
+            while k < stop - 1:
+                if values[k] in port_types:
+                    k += 1
+                elif values[k] == "[":
+                    e = closing(k)
+                    if e is None or e >= stop - 1:
+                        return None
+                    k = e + 1
+                else:
+                    return None
+        else:
+            k = start
+        if (direction is None or direction == "inout" or k != stop - 1
+                or not name_re.fullmatch(values[k])):
+            return None
+        port = values[k]
+        if port in port_types or port in {"input", "output", "inout"} or port in seen:
+            return None
+        seen.add(port)
+        raw = source[tokens[start].start():tokens[stop - 1].end()]
+        if direction == "input":
+            inputs.add(port)
+        if direction == "output":
+            outs.append(port)
+            raw = re.sub(r"^output\s+reg\b", "output", raw)
+        ports.append(raw)
     if not outs:
         return None
-    header_ports = re.sub(r"\boutput\s+reg\b", "output", ports)
-    drives = "\n".join(f"    assign {o} = 0;" for o in dict.fromkeys(outs))
-    return f"module {name} ({header_ports});\n{drives}\nendmodule\n"
+    # An input driven by the DUT can be coerced to an inout by native
+    # elaboration. Establish the roots of all write targets, rather than
+    # searching for input names followed by a particular assignment spelling.
+    # This is intentionally a conservative subset, not a Verilog parser:
+    # unknown declarations, scope and lvalue forms cannot qualify a control.
+    brackets = {}
+    stack = []
+    for j, token in enumerate(body):
+        if token in pairs:
+            stack.append(j)
+        elif token in pairs.values():
+            if not stack or pairs[body[stack[-1]]] != token:
+                return None
+            opening = stack.pop()
+            brackets[opening] = j
+            brackets[j] = opening
+    if stack:
+        return None
+
+    local_types = port_types | {"genvar"}
+    unsupported_declarations = {
+        "supply0", "supply1", "tri0", "tri1", "trireg", "triand", "trior",
+        "wand", "wor", "uwire", "interconnect", "input", "output", "inout",
+        "ref", "deassign", "typedef", "nettype", "struct", "union", "enum"
+    }
+    if any(token in unsupported_declarations for token in body):
+        return None
+
+    # Admit only explicit, unambiguous module-scope local declarations.
+    # An identifier declared only within a block cannot justify a write
+    # elsewhere: it might resolve into a different elaborated scope.
+    writable = set(outs)
+    initializer_operators = set()
+    scope_depth = 0
+    j = 0
+    while j < len(body):
+        token = body[j]
+        if token in {"begin", "generate", "case", "casex", "casez", "fork"}:
+            scope_depth += 1
+        elif token in {"end", "endgenerate", "endcase", "join"}:
+            scope_depth -= 1
+        if token in pairs:
+            j = brackets[j] + 1
+            continue
+        if (scope_depth == 0 and token in (local_types | {"localparam"})
+                and (j == 0 or body[j-1] in {";", "end", "endgenerate"})):
+            constant = token == "localparam"
+            k = j + int(constant)
+            while k < len(body) and (body[k] in local_types or body[k] == "["):
+                k = brackets[k] + 1 if body[k] == "[" else k + 1
+            while k < len(body):
+                local_name = body[k]
+                if not name_re.fullmatch(local_name) or local_name in seen:
+                    return None
+                if not constant:
+                    writable.add(local_name)
+                k += 1
+                while k < len(body) and body[k] == "[":
+                    k = brackets[k] + 1
+                if k < len(body) and body[k] == "=":
+                    initializer_operators.add(k)
+                    k += 1
+                    while k < len(body) and body[k] not in {",", ";"}:
+                        k = brackets[k] + 1 if body[k] in pairs else k + 1
+                if k >= len(body) or body[k] not in {",", ";"}:
+                    return None
+                if body[k] == ";":
+                    break
+                k += 1
+            if k >= len(body):
+                return None
+        j += 1
+
+    def target_back(stop):
+        """Parse a complete select/concatenation lvalue right-to-left."""
+        if stop <= 0:
+            return None
+        k = stop - 1
+        if body[k] == "}":
+            opening = brackets[k]
+            cursor = k
+            while True:
+                cursor = target_back(cursor)
+                if cursor is None or cursor <= opening:
+                    return None
+                if cursor == opening + 1:
+                    return opening
+                if body[cursor - 1] != ",":
+                    return None
+                cursor -= 1
+        while k >= 0 and body[k] == "]":
+            k = brackets[k] - 1
+        if k >= 0 and body[k] in writable and body[k] not in inputs:
+            return k
+        return None
+
+    def target_forward(start):
+        if start >= len(body) or body[start] not in writable or body[start] in inputs:
+            return None
+        k = start + 1
+        while k < len(body) and body[k] == "[":
+            k = brackets[k] + 1
+        return k
+
+    # '=' identifies assignment or a declaration initializer, except
+    # equality/comparison operators. For '<=' inside parenthesized expressions
+    # (not a for header) or an already established RHS, it is relational.
+    # Assignment expressions and increment/decrement within expressions are
+    # still checked independently. Uncertain writes always abstain.
+    parens = []
+    rhs = False
+    for j, token in enumerate(body):
+        if token == "(":
+            parens.append(j)
+        elif token == ")":
+            if parens:
+                opening = parens.pop()
+                if opening and body[opening-1] in {"if", "for", "while", "repeat", "case", "casex", "casez", "@"}:
+                    rhs = False
+        elif token in {";", "begin", "end", "else"}:
+            rhs = False
+        if token == "=":
+            if j in initializer_operators:
+                rhs = True
+                continue
+            prev = body[j-1] if j else ""
+            following = body[j+1] if j+1 < len(body) else ""
+            if prev in {"=", "!", ">"} or following == "=":
+                # A right-shift compound assignment is not a comparison.
+                if not (prev == ">" and j >= 2 and body[j-2] == ">"):
+                    continue
+            if prev == "<" and not (j >= 2 and body[j-2] == "<"):
+                if rhs or any(p == 0 or body[p-1] != "for" for p in parens):
+                    continue
+            stop = j
+            if prev in {"<", ">", "+", "-", "*", "/", "%", "&", "|", "^"}:
+                stop -= 1
+                if prev in {"<", ">"}:
+                    while stop and body[stop-1] == prev:
+                        stop -= 1
+            if target_back(stop) is None:
+                return None
+            rhs = True
+        if token in {"+", "-"} and j+1 < len(body) and body[j+1] == token:
+            # A prefix follows a delimiter/operator; a postfix follows its
+            # target. Never accept an unknown target on either side.
+            previous = body[j-1] if j else ""
+            if previous in writable or previous in inputs or previous in {"]", "}"}:
+                if target_back(j) is None:
+                    return None
+            elif target_forward(j+2) is None:
+                return None
+    drives = "\n".join(f"    assign {o} = 0;" for o in outs)
+    return f"module {name}{params} ({', '.join(ports)});\n{drives}\nendmodule\n"
 
 
 def _control_marker_result(output: str, returncode: int, pass_re, fail_re,
@@ -870,7 +1206,12 @@ def _control_marker_result(output: str, returncode: int, pass_re, fail_re,
         return None
     positive = bool(pass_re.search(output))
     negative = bool(fail_re and fail_re.search(output))
+    fatal_lines = [line for line in output.splitlines()
+                   if line.startswith("FATAL: ") or
+                   re.match(r"^\[[^\]]+\] %Fatal: ", line)]
     if returncode == 0:
+        if fatal_lines:
+            return False if negative and all(fail_re.search(line) for line in fatal_lines) else None
         if negative:
             return False
         if positive:
@@ -879,9 +1220,6 @@ def _control_marker_result(output: str, returncode: int, pass_re, fail_re,
     ordinary_exit = ((simulator == "iverilog" and 1 <= returncode <= 123)
                      or (simulator == "verilator" and returncode == 1))
     if ordinary_exit and negative and not positive:
-        fatal_lines = [line for line in output.splitlines()
-                       if line.startswith("FATAL: ") or
-                       re.match(r"^\[[^\]]+\] %Fatal: ", line)]
         if fatal_lines:
             return False if all(fail_re.search(line) for line in fatal_lines) else None
         if simulator == "iverilog":
@@ -922,8 +1260,8 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
         mdir = f"{container_stage}/obj"
         cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cd)} && "
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
-               f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
-               f"timeout 90 {shlex.quote(mdir)}/V* 2>&1")
+               f"-Mdir {shlex.quote(mdir)} -o native_sim {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
+               f"timeout 90 {shlex.quote(mdir + '/native_sim')} 2>&1")
         r = _run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
                            capture_output=True, text=True, timeout=300)
         out = r.stdout + r.stderr
@@ -945,26 +1283,34 @@ def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
 
 
 def _tb_is_non_discriminating(sample_text: str, tb: Path, design_dir: Path,
-                              pass_re, fail_re=None, dialect="g2012") -> Optional[bool]:
+                              pass_re, fail_re=None, dialect="g2012",
+                              top=None, simulator="iverilog", cwd=None) -> Optional[bool]:
     """Honesty audit: a benchmark TB is non-discriminating if a deliberately-WRONG
     design (all outputs tied to constant 0) ALSO prints the pass marker — meaning
     the TB's check is unconditional or one-sided and cannot actually verify
     correctness (e.g. a commented-out $finish, or `error` only set on a one-sided
     condition). Such a PASS is not a meaningful functional result. Returns True if
     non-discriminating, False if the stub is correctly rejected (TB discriminates),
-    or None if the stub can't be built/run (inconclusive — left counted).
+    or None if the stub can't be built/run (inconclusive — not a measured discrimination).
     NOT chip-specific: keys on the constant-0 stub passing, never on a design name."""
-    stub = _build_zero_stub(sample_text)
+    stub = _build_zero_stub(sample_text, top)
     if stub is None:
         return None
-    # Prefer host iverilog (fast). If the TB is an iverilog tool-gap, use Verilator.
+    if simulator == "verilator":
+        if cwd is not None and Path(cwd) != design_dir:
+            return None
+        built, result = _verilator_run_text(
+            stub, design_dir.name, tb, design_dir, pass_re, fail_re, "zstub")
+        return result if built else None
+    if simulator != "iverilog":
+        return None
     with tempfile.TemporaryDirectory() as td:
         sp = Path(td) / "zstub.v"
         sp.write_text(stub)
         binp = os.path.join(td, "zb")
         try:
             c = _run(["iverilog", f"-{dialect}", "-o", binp, str(sp), str(tb)],
-                     capture_output=True, text=True, timeout=60)
+                     capture_output=True, text=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired):
             # #1437 — an ABSENT iverilog raised before returning, so this probe
             # crashed the scorer instead of reaching the "inconclusive" outcome
@@ -974,13 +1320,11 @@ def _tb_is_non_discriminating(sample_text: str, tb: Path, design_dir: Path,
             return None
         clow = (c.stdout + c.stderr).lower()
         if "sorry:" in clow or "internal error" in clow or "i don't know how to elaborate" in clow:
-            built, stub_pass = _verilator_run_text(
-                stub, design_dir.name, tb, design_dir, pass_re, fail_re, "zstub")
-            return stub_pass if built else None
+            return None
         if c.returncode != 0 or not os.path.exists(binp):
             return None
         try:
-            r = _bounded_vvp(binp, timeout=30, cwd=str(design_dir))
+            r = _bounded_vvp(binp, timeout=120, cwd=str(cwd if cwd is not None else design_dir))
         except (OSError, subprocess.TimeoutExpired):
             return None  # stub hangs the TB ⇒ TB depends on outputs ⇒ inconclusive→leave counted
         return _control_marker_result(r.stdout + r.stderr, r.returncode, pass_re, fail_re, "iverilog")
@@ -1023,8 +1367,8 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
         mdir = f"{container_stage}/obj"
         cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cd)} && "
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
-               f"-Mdir {shlex.quote(mdir)} {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
-               f"timeout 90 {shlex.quote(mdir)}/V* 2>&1")
+               f"-Mdir {shlex.quote(mdir)} -o native_sim {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
+               f"timeout 90 {shlex.quote(mdir + '/native_sim')} 2>&1")
         r = _run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
                            capture_output=True, text=True, timeout=300)
         out = r.stdout + r.stderr
@@ -1034,17 +1378,21 @@ def _verilator_compile_run(design: str, sample_c: str, tb: Path, design_dir: Pat
                     "reason": "tool_gap_sv2012 (iverilog + verilator)"}
         run_out = out.split("__VBUILT__", 1)[1]
         if r.returncode in (124, 137) or "TIMEOUT" in run_out:
-            return {"verdict": "FAIL", "reason": "sim_timeout", "_timeout_output": run_out}
-        if pass_re.search(run_out) and "TIMEOUT" not in run_out:
-            if fail_re and fail_re.search(run_out):
-                return {"verdict": "FAIL",
-                        "reason": "functional_mismatch (verilator)"}
+            clean_timeout = r.returncode == 0 and not re.search(
+                r"(?m)^\[[^\]]+\] %Fatal: ", run_out)
+            return {"verdict": "FAIL", "reason": "sim_timeout",
+                    "_timeout_output": run_out if clean_timeout else ""}
+        marker = _control_marker_result(run_out, r.returncode, pass_re, fail_re, "verilator")
+        if marker is None:
+            return {"verdict": "FAIL", "reason": "runtime_inconclusive",
+                    "measurement_status": "NOT_MEASURED", "tool": "verilator"}
+        if marker is True:
             # PASS per the benchmark's own marker. The discriminating-TB audit
             # (centralized in main(), gated by scorer_args.verify_discriminating)
             # then flags it non_discriminating_tb if a constant-0 stub also passes.
-            return {"verdict": "PASS", "reason": "recovered_via_verilator"}
+            return {"verdict": "PASS", "reason": "recovered_via_verilator", "tool": "verilator"}
         return {"verdict": "FAIL",
-                "reason": "functional_mismatch (verilator, no pass marker)"}
+                "reason": "functional_mismatch (verilator, no valid pass marker)"}
     except Exception:
         return None
     finally:
@@ -1290,7 +1638,11 @@ def _golden_ref_fails_own_tb_runtime(design: str, dataset: Path,
         srcs = aliased_srcs + [str(tb)]
         try:
             c, _dialect = _compile_with_tb_dialect(srcs, tb, binp)
-        except subprocess.TimeoutExpired:
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        clow = (c.stdout + c.stderr).lower()
+        if ("sorry:" in clow or "internal error" in clow or
+                "i don't know how to elaborate" in clow):
             return None
         if c.returncode != 0 or not os.path.exists(binp):
             # Golden fails to COMPILE — that is the existing compile-audit's
@@ -1305,9 +1657,8 @@ def _golden_ref_fails_own_tb_runtime(design: str, dataset: Path,
             # timeout we can't attribute.
             return None
         out = r.stdout + r.stderr
-        golden_passes = bool(pass_re.search(out)) and not (
-            fail_re and fail_re.search(out))
-        return (not golden_passes)
+        golden_passes = _control_marker_result(out, r.returncode, pass_re, fail_re, "iverilog")
+        return None if golden_passes is None else not golden_passes
 
 
 def _canonical_dut_name_shape_b(design: str, dataset: Path, layout: dict):
@@ -1444,19 +1795,17 @@ def _unsatisfiable_tb_compile_audit_shape_b(design: str, dataset: Path,
 
 
 def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: Path,
-                                          layout: dict, args: dict):
-    """The primary simulator could not pass this problem's OWN reference, so it is
-    not a qualified judge FOR THIS PROBLEM. Re-decide on the escalation rung the
-    scorer already owns -- the GOLDEN first (does the higher rung actually qualify?),
-    and only then the candidate.
+                                          layout: dict, args: dict,
+                                          trigger="golden_ref_fails_own_tb_runtime"):
+    """Qualify the alternate simulator after either a measured reference runtime
+    failure or an explicit native compile-tool-gap diagnostic. A candidate
+    functional failure alone does not authorize escalation.
 
-    Why this cannot launder a wrong candidate:
-      * the trigger is the GOLDEN failing under the primary tool, NEVER the
-        candidate failing;
-      * after escalating, the candidate must still print the benchmark's own
-        pass marker on its own, judged by the same official TB;
-      * if the higher rung ALSO cannot pass the golden, we escalate nothing and the
-        caller keeps its existing suspected-defect disclosure and the FAIL.
+    The benchmark-owned positive reference and the interface-preserving negative
+    control must pass and fail respectively under the same alternate runner.
+    Only then may the candidate be re-decided by that runner and the unchanged
+    testbench protocol. An unavailable or inconclusive arm does not establish
+    qualification; the caller retains its original failure or unmeasured result.
 
     Returns a replacement result dict, or None for "no determination".
 
@@ -1471,6 +1820,8 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
     tb = design_dir / tb_name
     if not tb.is_file():
         return None
+    if not args.get("cwd_design_dir", True):
+        return None
     refs = sorted(design_dir.glob(ref_glob))
     # _verilator_run_text stages ONE text; a multi-file golden cannot be replayed
     # through it, so we make no determination rather than a partial one.
@@ -1483,8 +1834,8 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
         if aliased_srcs is None:
             return None
         try:
-            golden_text = Path(aliased_srcs[0]).read_text(errors="ignore")
-        except OSError:
+            golden_text = Path(aliased_srcs[0]).read_text()
+        except (OSError, UnicodeError):
             return None
     built, golden_passes = _verilator_run_text(
         golden_text, design, tb, design_dir, pass_re, fail_re, "qualify_golden")
@@ -1498,25 +1849,34 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
     # A result parser must reject a deliberately wrong implementation.
     # Use a specific success token and a real failure veto, rather than a generic
     # substring that can occur in a message reporting failure or zero errors.
-    stub = _build_zero_stub(Path(sample).read_text(errors="replace"))
+    top = _canonical_dut_name_shape_b(design, dataset, layout)
+    stub = _build_zero_stub(golden_text, top) if top else None
     if stub is None:
         return None
     stub_built, stub_passes = _verilator_run_text(
         stub, design, tb, design_dir, pass_re, fail_re, "qualify_stub")
     if not stub_built or stub_passes is not False:
         return None
-    v = _verilator_compile_run(design, str(sample), tb, design_dir,
-                               pass_re, fail_re)
-    if not isinstance(v, dict) or v.get("verdict") not in {"PASS", "FAIL"}:
+    try:
+        candidate_text = Path(sample).read_text()
+    except (OSError, UnicodeError):
         return None
-    output = v.pop("_timeout_output", "")
-    v = _shape_b_timeout_rule(v, output, design, dataset, layout, args, None, "verilator")
-    note = ("primary simulator could not pass this problem's own reference; "
-            "re-decided on the qualified escalation rung (verilator)")
+    candidate_built, candidate_passes = _verilator_run_text(
+        candidate_text, design, tb, design_dir,
+        pass_re, fail_re, "qualify_candidate")
+    if not candidate_built or candidate_passes is None:
+        return None
+    v = {"verdict": "PASS" if candidate_passes else "FAIL",
+         "reason": "recovered_via_verilator" if candidate_passes else
+                   "functional_mismatch (verilator)", "tool": "verilator",
+         "discrimination_audit_status": "DISCRIMINATING"}
+    note = ("primary simulator tool gap; " if trigger == "primary_candidate_compile_tool_gap"
+            else "primary simulator could not pass this problem's own reference; ")
+    note += "re-decided on the qualified escalation rung (verilator)"
     out = {**v, "design": design, "verdict": v["verdict"],
            "reason": f"{v.get('reason', '')} [{note}]".strip(),
            "tool_escalation": "verilator",
-           "tool_escalation_trigger": "golden_ref_fails_own_tb_runtime"}
+           "tool_escalation_trigger": trigger}
     return out
 
 
@@ -1626,7 +1986,7 @@ def _score_shape_b(design: str, samples: Path, dataset: Path,
     # there is no failure here for the dataset to be blamed for. Skip the
     # golden-audit entirely — running it would only invite a dataset_defect
     # annotation onto a verdict about the submitter.
-    if res.get("reason") == "harness_verdict_forgery":
+    if res.get("reason") in {"harness_verdict_forgery", "unqualified_tool_gap"}:
         return res
     if res.get("reason") == "compile_error":
         defect, reason = _unsatisfiable_tb_compile_audit_shape_b(
@@ -1720,16 +2080,19 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                     "measurement_status": "NOT_MEASURED", "tool": f"iverilog-{dialect}",
                     "log": (c.stdout + c.stderr)[-400:]}
         if tool_gap:
-            v = _verilator_compile_run(
-                design, sample_c, tb,
-                (dataset / design) if args.get("cwd_design_dir", True) else Path(os.getcwd()),
-                pass_re, fail_re)
+            # Candidate-only execution on an alternate simulator is not a
+            # qualified recovery. Reuse the existing three-arm qualification
+            # with the same alternate runner, or leave the result unmeasured.
+            v = _primary_tool_disqualified_escalation(
+                design, samples, dataset, layout, args,
+                trigger="primary_candidate_compile_tool_gap")
             if v is not None:
-                output = v.pop("_timeout_output", "")
-                v = _shape_b_timeout_rule(v, output, design, dataset, layout, args,
-                                          None, "verilator")
-                v["design"] = design
                 return v
+            return {"design": design, "verdict": "FAIL",
+                    "reason": "unqualified_tool_gap",
+                    "measurement_status": "NOT_MEASURED",
+                    "tool": f"iverilog-{dialect}",
+                    "log": (c.stdout + c.stderr)[-400:]}
         if c.returncode != 0:
             compile_log = c.stdout + c.stderr
             return {"design": design, "verdict": "FAIL", "reason": "compile_error",
@@ -1746,7 +2109,7 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                     "measurement_status": "NOT_MEASURED", "log": str(e)}
         out = r.stdout + r.stderr
         if "TIMEOUT" in out:
-            if fixed:
+            if fixed or r.returncode != 0 or re.search(r"(?m)^FATAL: ", out):
                 return {"design": design, "tool": f"iverilog-{dialect}",
                         "verdict": "FAIL", "reason": "sim_timeout"}
             return {"design": design, "tool": f"iverilog-{dialect}",
@@ -1755,14 +2118,18 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                         design, dataset, layout, args, [f"-{dialect}"], "iverilog-host")}
         pass_re = re.compile(args["pass_regex"])
         fail_re = re.compile(args["fail_regex"]) if args.get("fail_regex") else None
-        if pass_re.search(out) and "TIMEOUT" not in out:
+        marker = _control_marker_result(out, r.returncode, pass_re, fail_re, "iverilog")
+        if marker is True:
+            return {"design": design, "verdict": "PASS", "tool": f"iverilog-{dialect}"}
+        if marker is None:
+            return {"design": design, "verdict": "FAIL", "reason": "runtime_inconclusive",
+                    "measurement_status": "NOT_MEASURED", "tool": f"iverilog-{dialect}"}
+        if pass_re.search(out):
             if fail_re and fail_re.search(out):
                 m = re.search(r"(\d+)\s*/\s*\d+\s*failures", out)
                 return {"design": design, "verdict": "FAIL",
                         "reason": f"functional_mismatch ({m.group(0) if m else 'test failed'})",
                         "tool": f"iverilog-{dialect}"}
-            return {"design": design, "verdict": "PASS",
-                    "tool": f"iverilog-{dialect}"}
         return {"design": design, "verdict": "FAIL",
                 "reason": "no_pass_marker" + (" (some Test failed)" if fail_re and fail_re.search(out) else ""),
                 "tool": f"iverilog-{dialect}",
@@ -2105,6 +2472,15 @@ def no_sample_disclosure(results, total, npass, ident="design"):
             bool(n_ns))
 
 
+def _discrimination_counts(results):
+    """Counts of raw PASS observations by actually established control status."""
+    passed = [r for r in results if r["verdict"] == "PASS"]
+    non_discriminating = sum(bool(r.get("non_discriminating_tb")) for r in passed)
+    discriminating = sum(r.get("discrimination_audit_status") == "DISCRIMINATING"
+                         and not r.get("non_discriminating_tb") for r in passed)
+    return discriminating, non_discriminating, len(passed) - discriminating - non_discriminating
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--bench", required=True, help="benchmark name (key in BENCHMARK_REGISTRY.json)")
@@ -2196,31 +2572,48 @@ def main():
     # report a rigorous "discriminating-only" pass rate that excludes them. Never
     # silently inflate. Only Shape B here; Shape-C VerilogEval TBs are auto-generated
     # from RefModules and are gating by construction, so the audit is opt-in.
-    if args.get("verify_discriminating") and shape == "B" and not fixed:
+    audit_enabled = bool(args.get("verify_discriminating") and shape == "B" and not fixed)
+    if audit_enabled:
         for r in results:
             if r["verdict"] != "PASS":
                 continue
+            if r.get("discrimination_audit_status") == "DISCRIMINATING":
+                continue  # already qualified by matched reference/zero/candidate trials
+            r["discrimination_audit_status"] = "NOT_MEASURED"
             sample = _resolve_sample_b(r[ident], samples, dataset, layout)
             if sample is None:
                 continue
             design_dir = dataset / r[ident]
             tb = design_dir / layout["tb_filename"]
-            nd = _tb_is_non_discriminating(sample.read_text(errors="ignore"),
-                                           tb, design_dir, re.compile(args["pass_regex"]),
-                                           re.compile(args["fail_regex"]) if args.get("fail_regex") else None,
-                                           "g2005" if r.get("tool") == "iverilog-g2005" else "g2012")
+            cwd = design_dir if args.get("cwd_design_dir", True) else Path(_VVP_SCRATCH_CWD)
+            top = _canonical_dut_name_shape_b(r[ident], dataset, layout)
+            if not top:
+                continue
+            simulator = "verilator" if r.get("tool") == "verilator" else "iverilog"
+            if r.get("harness_timeout"):
+                continue  # a timed-out candidate cannot qualify a marker control
+            with capture_processes(Path(samples).parent / "score_evidence",
+                                   prefix="discrimination-") as records:
+                nd = _tb_is_non_discriminating(
+                    sample.read_text(errors="ignore"), tb, design_dir,
+                    re.compile(args["pass_regex"]),
+                    re.compile(args["fail_regex"]) if args.get("fail_regex") else None,
+                    "g2005" if r.get("tool") == "iverilog-g2005" else "g2012",
+                    top=top, simulator=simulator, cwd=cwd)
+                r["discrimination_native_trials"] = records
+            if nd is not None:
+                r["discrimination_audit_status"] = (
+                    "NON_DISCRIMINATING" if nd else "DISCRIMINATING")
             if nd is True:
                 r["non_discriminating_tb"] = True
 
     npass = sum(1 for r in results if r["verdict"] == "PASS")
     nskip = sum(1 for r in results if r["verdict"] == "SKIP")
-    nd_pass = sum(1 for r in results
-                  if r["verdict"] == "PASS" and r.get("non_discriminating_tb"))
+    npass_disc, nd_pass, unmeasured_pass = _discrimination_counts(results)
     n = len(results)
-    n_eff = n - nskip  # denominator excludes scorer-gap skips
-    # Rigorous denominator/numerator also exclude non-discriminating-TB passes:
-    # a TB a constant-0 stub passes cannot verify correctness either way.
-    npass_disc = npass - nd_pass
+    n_eff = n - nskip
+    # Unknown controls are never silently claimed to discriminate. Retain the
+    # original raw pass rate and withhold the rigorous rate if any are unknown.
     n_eff_disc = n_eff - nd_pass
     # Irreducible benchmark defects: problems where even the golden reference
     # fails its own hidden TB — Shape C: it cannot COMPILE against its own TB
@@ -2307,13 +2700,15 @@ def main():
         "total": n, "passed": npass, "skipped_scorer_gap": nskip,
         "pass_at_1_pct": round(100.0 * npass / n_eff, 2) if n_eff else 0.0,
         "pass_at_1_pct_no_skip_excluded": round(100.0 * npass / n, 2) if n else 0.0,
-        "non_discriminating_tb_passes": None if fixed else nd_pass,
-        "non_discriminating_tb_designs": None if fixed else [
+        "non_discriminating_tb_passes": nd_pass if audit_enabled else None,
+        "discrimination_unmeasured_passes": unmeasured_pass if audit_enabled else None,
+        "non_discriminating_tb_designs": None if not audit_enabled else [
             r[ident].split('/')[-1] for r in results if r.get("non_discriminating_tb")],
-        "passed_discriminating": None if fixed else npass_disc,
-        "pass_at_1_discriminating_pct": (None if fixed else
+        "passed_discriminating": npass_disc if audit_enabled else None,
+        "pass_at_1_discriminating_pct": (None if not audit_enabled or unmeasured_pass else
             (round(100.0 * npass_disc / n_eff_disc, 2) if n_eff_disc else 0.0)),
-        **({"discrimination_audit_status": "NOT_MEASURED"} if fixed else {}),
+        "discrimination_audit_status": ("NOT_MEASURED" if not audit_enabled else
+            "INCOMPLETE" if unmeasured_pass else "MEASURED"),
         "dataset_defect_count": n_ddef,
         "dataset_defect_problems": [r[ident].split('/')[-1] for r in ddef],
         "pass_at_1_excluding_dataset_defects_pct": round(100.0 * npass / n_eff_satisfiable, 2) if n_eff_satisfiable else 0.0,
@@ -2414,8 +2809,13 @@ def main():
         print(f"  ⚠ discriminating-TB audit: {nd_pass} PASS have a NON-DISCRIMINATING TB "
               f"(a constant-0 stub also passes — benchmark TB defect, counted under the "
               f"upstream marker metric but flagged): {summary['non_discriminating_tb_designs']}")
-        print(f"  rigorous pass@1 (discriminating TBs only) = {npass_disc}/{n_eff_disc} = "
-              f"{summary['pass_at_1_discriminating_pct']}%")
+    if audit_enabled:
+        if unmeasured_pass:
+            print(f"  Discrimination audit incomplete: {unmeasured_pass} PASS not measured; "
+                  "rigorous pass@1 unavailable")
+        else:
+            print(f"  rigorous pass@1 (discriminating TBs only) = {npass_disc}/{n_eff_disc} = "
+                  f"{summary['pass_at_1_discriminating_pct']}%")
     if n_ddef:
         print(f"  ⓘ {n_ddef} irreducible benchmark defect(s) — golden ref fails its OWN TB "
               f"(unsatisfiable by anyone): {summary['dataset_defect_problems']}")
