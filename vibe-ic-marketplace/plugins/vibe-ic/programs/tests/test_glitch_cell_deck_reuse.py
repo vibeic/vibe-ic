@@ -385,3 +385,40 @@ def test_the_step_prepares_with_the_store_and_measures_everything_after_a_differ
     assert ("cell_decks" in report) == (where == "named") and seen[0] == seen[1]
     if where == "named":
         assert report["cell_decks"]["self_audit"]["identical"] == 2
+
+
+def test_nested_model_edit_with_preserved_mtime_invalidates_cell_decks(tmp_path):
+    model = tmp_path / "device.sp"
+    models = f".include {model}\n"
+    model.write_text(".model n nmos vto=0.4\n")
+    os.utime(model, ns=(1, 1))
+    layout(tmp_path, "one", Ngspice(), models=models)
+    model.write_text(".model n nmos vto=0.5\n")
+    os.utime(model, ns=(1, 1))
+    ng = Ngspice()
+    _, read = layout(tmp_path, "two", ng, models=models)
+    assert len(ng.decks) == 6 and not read.hits
+
+
+def test_local_cap_json_cannot_bypass_named_deck_checks(tmp_path):
+    first, _ = layout(tmp_path, "one", Ngspice())
+    root = tmp_path / "one"
+    record, = (root / "cap" / "receiver_cap").glob("*.json")
+    record.write_text("{}")
+    cache = cache_mod.named(root)
+    cache.audit_first = False
+    run = cache.runner(Ngspice(), cache_mod.CELL_DECKS)
+    caps = glitch.receiver_capacitance(libraries(), root / "cells.sp", root / "models.sp",
+                                      glitch.cell_devices(CELLS, "VDD", "VSS"), {("inv", "A")},
+                                      "VDD", "VSS", root / "cap", run)
+    assert caps == first[0] and len(cache.hits) == 4
+
+
+def test_simultaneous_cell_deck_writers(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one, two = pool.map(lambda name: layout(tmp_path, name, Ngspice())[0], ("one", "two"))
+    ng = Ngspice()
+    third, read = layout(tmp_path, "three", ng)
+    assert one == two == third and not ng.decks and len(read.hits) == 6

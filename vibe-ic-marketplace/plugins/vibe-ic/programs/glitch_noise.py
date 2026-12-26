@@ -3827,7 +3827,9 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                                         repr(others), repr(vectors), simulator or "", models_text,
                                         _subckt_closure(cells_text, cell_name)]).encode()).hexdigest()
         cached = directory / "receiver_cap" / f"{key}.json"
-        if simulator is not None:
+        # A local summary predates deck checks (nested models, startup, numerics).
+        # With a shared folder, always derive it from the checked native outputs.
+        if simulator is not None and not os.environ.get(glitch_deck_cache.CELL_DECKS_ENV):
             try:
                 return json.loads(cached.read_text())
             except (OSError, ValueError):

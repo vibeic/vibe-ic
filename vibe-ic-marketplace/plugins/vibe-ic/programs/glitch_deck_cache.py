@@ -75,11 +75,11 @@ _INCLUDE_SHA = {}
 
 
 def _include_sha(path, depth):
-    """The sha256 of an included file's expansion; a file without includes of its own is read once per state."""
-    stat = path.stat()
-    state = (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    """Memoize leaf parsing by content. A model edit can preserve both size and mtime."""
+    data = path.read_bytes()
+    state = _sha(data)
     if state not in _INCLUDE_SHA:
-        text = expanded(path, depth)
+        text = expanded(path, depth, data=data)
         digest = _sha(text.encode())
         if re.search(r"(?im)^\s*\.(?:inc|include|lib)\b", text):
             return digest
@@ -87,12 +87,13 @@ def _include_sha(path, depth):
     return _INCLUDE_SHA[state]
 
 
-def expanded(path, depth=0):
+def expanded(path, depth=0, *, data=None):
     """Deck text with every include replaced by the sha256 of its own expansion, and the wrdata
     output path neutralised. Raises OSError/ValueError when an include cannot be read."""
     out = []
     path = Path(path)
-    for line in path.read_text(errors="strict").splitlines():
+    text = path.read_text() if data is None else data.decode()
+    for line in text.splitlines():
         words = line.split()
         head = words[0].lower() if words else ""
         if head in (".include", ".inc") or head == ".lib" and len(words) == 3:
