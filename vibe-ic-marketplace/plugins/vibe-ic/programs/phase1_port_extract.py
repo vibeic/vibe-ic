@@ -269,6 +269,65 @@ _TIMING_CELL = re.compile(r'\s*(?:(asynchronous|clock|reset|unused)|'
 TIMING_CLASS_INPUT = "plugin_input/port-timing-classes.json"
 
 
+# Comportable intro sentence: `the module `<name>` has the following hardware
+# interface(s)`. The name token (bold-or-plain backticked) is captured so the
+# narrative line-scan can deny promoting it as a phantom port.
+COMPORTABLE_INTRO = re.compile(
+    r"the\s+module\s+\*{0,2}`(?P<name>[A-Za-z_][A-Za-z0-9_]{0,40})`\*{0,2}"
+    r"\s+has\s+the\s+following\s+hardware\s+interface",
+    re.IGNORECASE,
+)
+
+SUBJECT_TOP = re.compile(
+    r"^\s*`(?P<name>[A-Za-z_][A-Za-z0-9_$]*)`\s*"
+    r"(?:為|是|is\s+(?:the\s+)?)\s*(?:\*\*)?"
+    r"(?:單一\s+|single\s+)top\s+module(?:\*\*)?"
+    r"(?=\s*(?:[,，.。;；]|$))", re.I)
+
+
+def interface_prose(text: str) -> str:
+    """Preserve declaration offsets while ignoring HDL comments."""
+    # A URL is prose, not the start of a // comment.
+    text = re.sub(r"https?://[^\s<>)*]+", lambda m: " " * len(m.group()), text)
+    return strip_comments(text)
+
+
+def top_interface_text(text: str, top: str) -> str:
+    """Blank foreign interface sections before deduplicating ports by name.
+
+    Subheadings inherit their interface's owner. Keep original line and column
+    offsets so the surviving evidence still points into the unmodified input.
+    """
+    if not top or "`" not in text or "module" not in text.lower():
+        return text
+    prose = interface_prose(text)
+    subjects = {m.start(): m["name"] for m in COMPORTABLE_INTRO.finditer(prose)}
+    for line in re.finditer(r"(?m)^[ \t]*`.*$", prose):
+        hit = SUBJECT_TOP.match(line[0])
+        if hit:
+            subjects[line.start()] = hit["name"]
+    if not subjects or set(subjects.values()) == {top}:
+        return text
+    headings = {m.start(): len(m[1]) for m in re.finditer(r"(?m)^ {0,3}(#{1,6})[ \t]+", prose)}
+    parts = []
+    depth = start = 0
+    foreign_depth = None
+    for pos in sorted(headings.keys() | subjects.keys() | {len(text)}):
+        part = text[start:pos]
+        parts.append(part if foreign_depth is None else re.sub(r"[^\r\n]", " ", part))
+        if pos in headings:
+            depth = headings[pos]
+            if foreign_depth is not None and depth <= foreign_depth:
+                foreign_depth = None
+        if pos in subjects:
+            if subjects[pos] == top:
+                foreign_depth = None
+            elif foreign_depth is None:
+                foreign_depth = depth
+        start = pos
+    return "".join(parts)
+
+
 def _signal_table_rows(text: str) -> Dict[str, Dict[str, Any]]:
     """Row CONTEXT for every port a markdown signal table states, by name:
     the row line itself, the raw width cell and the description cell.
@@ -1511,7 +1570,15 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
     def add(name, kind, sources):
         declarations.setdefault(name, []).append((kind, sources))
 
+    scoped_sources = {}
     for source, text in documents.items():
+        # Both publication and carrythrough read the original input files.
+        # Scope them before _signal_table_rows keeps the first row per name.
+        if Path(source).suffix.lower() != ".sdc" and content.get("top_module"):
+            scoped = top_interface_text(text, content["top_module"])
+            if scoped != text:
+                scoped_sources[source] = scoped.splitlines()
+                text = scoped
         owner_pattern = (r"(?m)^[ \t]*current_design[ \t]+\{?([A-Za-z_]\w*)"
                          if Path(source).suffix.lower() == ".sdc" else
                          r"\bmodule\s+([A-Za-z_]\w*)\s*(?:#\s*\(|\()")
@@ -1608,7 +1675,7 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
                                        {"file": source, "line": text.count("\n", 0, assignments[0].start()) + 1},
                                        {"file": source, "line": text.count("\n", 0, start + command.start()) + 1}]
                             add(port[1], "asynchronous", sources)
-    expert, refused = _expert_timing_classes(project)
+    expert, refused = _expert_timing_classes(project, scoped_sources)
     changed, undeclared = 0, []
     for port in content.get("top_ports") or content.get("ports") or []:
         # The expert answers only where the program found no statement at all.
@@ -1638,7 +1705,7 @@ def annotate_timing_ports(project: Path, content: Dict, extracted=None) -> int:
     return changed
 
 
-def _expert_timing_classes(project: Path):
+def _expert_timing_classes(project: Path, scoped_sources):
     """The IC Expert's per-port timing classes from `TIMING_CLASS_INPUT`.
 
     Each record is `{"name", "timing_class", "basis": [{"file", "line",
@@ -1664,6 +1731,10 @@ def _expert_timing_classes(project: Path):
         refusal = ("needs a port name and a timing_class of the column vocabulary"
                    if not (cell and isinstance(row.get("name"), str))
                    else qb.basis_refusal(Path(project), row.get("basis"), port=row["name"]))
+        if not refusal and any(b["file"] in scoped_sources
+                               and b["quote"].strip() not in scoped_sources[b["file"]][b["line"] - 1]
+                               for b in row["basis"]):
+            refusal = "basis quotes another module's interface"
         if refusal:
             refused.append({"port": row.get("name"), "refusal": refusal})
             continue

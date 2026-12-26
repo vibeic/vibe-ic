@@ -77,7 +77,8 @@ JSON_HEADER_PASSES = (
 # A fresh native read is intentional: the active Slang design does not fold
 # every constant expression in-place. Preserve unknowns and native clock edges;
 # in particular do not use opt_dff, -full or -undriven here.
-CONSTANT_NORMALIZATION_PASSES = ("opt_expr -keepdc -noclkinv", "opt_clean -purge")
+#: opt_expr drops a pair of inverters in series (a buffer) only one bit wide.
+CONSTANT_NORMALIZATION_PASSES = ("simplemap t:$not; opt_expr -keepdc -noclkinv", "opt_clean -purge")
 
 FLOP_TYPES = {"$dff", "$adff", "$dffe", "$adffe", "$sdff", "$sdffe",
               "$sdffce", "$dffsr", "$dffsre", "$aldff", "$aldffe"}
