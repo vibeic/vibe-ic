@@ -133,6 +133,7 @@ def assemble_cdl(text, config, pdk, models, source):
     defined = {name.casefold() for name in re.findall(r"(?im)^\s*\.subckt\s+(\S+)", text)}
     defined.update(model_definitions(models))
     views = []
+    checked = set()
     pending = references(text) - defined
     while pending:
         name = min(pending)
@@ -149,18 +150,21 @@ def assemble_cdl(text, config, pdk, models, source):
             target = re.split(r"(?i)\s+params:|\s+\w+\s*=", header, maxsplit=1)[0].split()[2:]
             bindings[name] = ([pin.casefold() for pin in headers[name]],
                               [pin.casefold() for pin in target])
-        # Library calls are positional. A different helper can silently swap
-        # pins even when both views have the same arity. Check each call edge,
-        # including helpers already emitted for another caller.
+        # Identical wrappers can call different local helpers. Follow each
+        # reachable definition in its calling view, even after output deduplication.
         children = references(block)
-        for child in children:
-            if child not in circuits:
-                continue
-            chosen, origin = circuits[child]
-            for view in selected.get(name, (path,)):
+        for view in selected.get(name, (path,)):
+            todo = children.copy()
+            while todo:
+                child = todo.pop()
+                if child not in circuits or (view, child) in checked:
+                    continue
+                checked.add((view, child))
+                chosen, origin = circuits[child]
                 for local in local_blocks.get((view, child), ()):
                     if logical_lines(local) != logical_lines(chosen):
                         raise ValueError(f"Conflicting definitions of {child} in {view} and {origin}")
+                    todo.update(references(local))
         pending.update(children - defined)
     output = []
     for line in logical_lines(text):

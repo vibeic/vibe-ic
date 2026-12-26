@@ -536,13 +536,16 @@ def test_selected_pad_views_bind_by_master(tmp_path, definition):
 
 
 @pytest.mark.parametrize("ports", ["G P", "P G"])
-def test_nested_helper_must_match_the_calling_view(tmp_path, ports):
+@pytest.mark.parametrize("shared_bridge", [False, True])
+def test_nested_helper_must_match_the_calling_view(tmp_path, ports, shared_bridge):
     from _cvc_pdk import assemble_cdl
     source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
     die = ".subckt die P G\nXu P G block\n.ends\n"
     source.write_text(".subckt block P G\n.ends\n" + die)
-    cells.write_text(".subckt link P G\nD1 P G diode\n.ends\n")
-    view.write_text(".subckt block P G\nXl G P link\n.ends\n"
+    bridge = ".subckt bridge P G\nXl G P link\n.ends\n" if shared_bridge else ""
+    call = "Xb P G bridge" if shared_bridge else "Xl G P link"
+    cells.write_text(bridge + ".subckt link P G\nD1 P G diode\n.ends\n")
+    view.write_text(f".subckt block P G\n{call}\n.ends\n{bridge}"
                     f".subckt link {ports}\nD1 P G diode\n.ends\n")
     config = {"CELL_CDLS": [cells], "MACROS": {"block": {"spice": [view]}}}
     if ports == "G P":
