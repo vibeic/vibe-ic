@@ -422,3 +422,20 @@ def test_simultaneous_cell_deck_writers(tmp_path):
     ng = Ngspice()
     third, read = layout(tmp_path, "three", ng)
     assert one == two == third and not ng.decks and len(read.hits) == 6
+
+
+@pytest.mark.parametrize("outer", [False, True])
+def test_nested_include_shadowed_in_working_or_outer_directory(tmp_path, outer):
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "part.sp").write_text("R1 1 0 1000\n")
+    (models / "top.sp").write_text(".include part.sp\n")
+    deck = tmp_path / "dc.sp"
+    deck.write_text("test\n.include models/top.sp\nV1 1 0 1\n.control\nop\nprint i(v1)\nquit\n.endc\n.end\n")
+    cwd = tmp_path / "work" if outer else tmp_path
+    cwd.mkdir(exist_ok=True)
+    cache_mod.deck_key(deck, "ngspice", cwd)
+    for resistance in (2000, 4000):
+        (tmp_path / "part.sp").write_text(f"R1 1 0 {resistance}\n")
+        with pytest.raises(ValueError, match="ambiguous include"):
+            cache_mod.deck_key(deck, "ngspice", cwd)
