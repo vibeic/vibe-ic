@@ -461,6 +461,68 @@ def power_netlist_sha256(project: Path, state) -> str | None:
         return None
 
 
+def _local_native_design_view(project: Path, value) -> Path | None:
+    """Resolve a generated view in this project, not the worker's CWD."""
+    if not isinstance(value, (str, os.PathLike)) or not value:
+        return None
+    try:
+        resolved = (project / value).resolve()
+        return resolved if resolved.is_relative_to(project.resolve()) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def project_state(project: Path, directory: Path):
+    data = read_json(directory / "state_out.json")
+    if not isinstance(data, dict):
+        return data
+    # Falling back to an ambiguous absolute path can read the original
+    # project's netlist even when the copy has changed.
+    old = None
+    for path in directory.glob("*/config.json"):
+        config = read_json(path)
+        if not isinstance(config, dict):
+            raise ValueError(f"Expected an object in {path}")
+        if "DESIGN_DIR" not in config:
+            continue
+        value = config["DESIGN_DIR"]
+        root = Path(os.path.normpath(value)) if isinstance(value, str) and "\x00" not in value else None
+        if root is None or not root.is_absolute() or not root.name:
+            raise ValueError(f"Invalid DESIGN_DIR in {path}")
+        if old is not None and old != root:
+            raise ValueError(f"Conflicting DESIGN_DIR values in {directory}")
+        old = root
+    if old is not None and old != project:
+        def local(value):
+            if isinstance(value, dict):
+                return {k: local(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [local(v) for v in value]
+            if isinstance(value, str):
+                # is_relative_to alone accepts e.g. design/../pdk.
+                view = Path(os.path.normpath(value))
+                if view.is_relative_to(old):
+                    return str(project / view.relative_to(old))
+            return value
+
+        data = {key: value if key == "metrics" else local(value) for key, value in data.items()}
+    # Native synthesis/physical checkpoint views are project-produced.
+    # Lack of a root or an already-current root cannot authorize stale
+    # external generated views. A copied symlink back into the old project
+    # likewise cannot establish the new project's State. PDK/library views
+    # and metrics may legitimately remain external and are untouched.
+    for key in ("nl", "pnl", "odb"):
+        if data.get(key) is None:
+            continue
+        view = _local_native_design_view(project, data[key])
+        if view is None:
+            raise ValueError(f"Native {key} view is outside the current design in {directory}")
+        # LibreLane State.load validates/retains relative paths against its
+        # worker CWD. Publish the actual local absolute path we just checked.
+        data[key] = str(view)
+    return data
+
+
 def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict) -> bool:
     """A repair row can write fallback State; match the native plan and STA input."""
     if not netlist_digest:
@@ -468,12 +530,13 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
     producer = project / "steps" / "post_route_timing_repair"
     try:
         result = read_json(producer / "result.json")
-        state = read_json(producer / "state_out.json")
+        state = project_state(project, producer)
     except (OSError, ValueError):
         return False
     if not isinstance(result, dict) or not isinstance(state, dict):
         return False
     if (type(result.get("tool_exit_code")) is not int or result["tool_exit_code"] != 0
+            or not _local_native_design_view(project, state.get("nl"))
             or result.get("power_netlist_sha256") != netlist_digest
             or power_netlist_sha256(project, state) != netlist_digest):
         return False
@@ -834,7 +897,7 @@ class NativeChain:
         from librelane.state import State
         path = directory / "state_out.json"
         if path.is_file():
-            restored = State.load(read_json(path))
+            restored = State.load(project_state(self.project, directory))
             self.state = restored
             geometry = {key: [float(value) for value in bounds.split()] if isinstance(bounds, str) else bounds
                 for metric, key in (("design__die__bbox", "DIE_AREA"), ("design__core__bbox", "CORE_AREA"))
