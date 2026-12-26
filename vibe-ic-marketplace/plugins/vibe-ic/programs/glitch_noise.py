@@ -4757,12 +4757,14 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
         name = "screen" if size >= copies else f"screen_{first}"
         wave, deck_path = folder / f"{name}.txt", folder / f"{name}.sp"
         wave.unlink(missing_ok=True)
+        vectors = [f"v({c})" for _, _, c in columns]
+        # ngspice rejects oversized save commands and then retains the entire network.
+        # Successive saves accumulate. Only wrdata needs repeated columns.
+        unique = list(dict.fromkeys(vectors))
+        saves = "".join("save " + " ".join(unique[i:i + 128]) + "\n" for i in range(0, len(unique), 128))
         deck_path.write_text("\n".join(lines) + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=8\n"
-                             # Only the columns read back are kept: ngspice otherwise holds every node of the N-copy
-                             # network for the whole transient (gigabytes on a large net), with no effect on the values.
-                             "save " + " ".join(dict.fromkeys(f"v({c})" for _, _, c in columns)) + "\n"
-                             f"tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
-                             f"wrdata {wave} " + " ".join(f"v({c})" for _, _, c in columns) + "\n.endc\n.end\n")
+                             f"{saves}tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
+                             f"wrdata {wave} " + " ".join(vectors) + "\n.endc\n.end\n")
         if timing is not None:
             timing["deck_generation"] += time.monotonic() - began
         began = time.monotonic()
