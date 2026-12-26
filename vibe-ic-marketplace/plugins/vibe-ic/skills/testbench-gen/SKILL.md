@@ -10,6 +10,14 @@ testbench from the Phase-1 layers — never a hand-waved skeleton. The load-bear
 work is a PROGRAM: `programs/professional_tb_gen.py` (exposed as MCP tool
 `eda_professional_tb`). This skill is the judgment layer around it.
 
+## Processor instruction checks
+
+Run the same program and initial memory through an independent interpreter of
+the declared ISA. Compare architectural effects against its expected values,
+never values recorded from the RTL. Observe intermediate results before later
+writes can hide errors. Try wrong branch targets, sign extension and store
+widths. Each applicable mutant must fail the bench while the original passes.
+
 ## What the program does (program-first)
 
 `professional_tb_gen.py <project>` reads the project's `phase1/generated_docs/L*.json`
