@@ -1328,6 +1328,9 @@ class _Phase1PlainSpecGather:
     #: content DID contribute (via the copy that survived), so provenance must
     #: name them or an auditor sees an unexplained gap vs the input tree.
     deduped_sources: Tuple[str, ...] = ()
+    # Text already captured from each corresponding original source. Consumers
+    # that need per-document scope must not re-read mutable paths.
+    source_texts: Tuple[str, ...] = ()
 
 
 def _gather_phase1_plain_spec_text(project: Path) -> _Phase1PlainSpecGather:
@@ -1367,7 +1370,7 @@ def _gather_phase1_plain_spec_text(project: Path) -> _Phase1PlainSpecGather:
             "reason": "SOURCE_TEXT_PARSE_FAILED" if parse_error else "SOURCE_READ_FAILED",
             "path": str(getattr(exc, "filename", None) or path), "error": str(exc),
         })
-    return _Phase1PlainSpecGather("\n\n".join(chunks), tuple(sources))
+    return _Phase1PlainSpecGather("\n\n".join(chunks), tuple(sources), source_texts=tuple(chunks))
 
 
 _RCVAR_STRING_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
@@ -2770,25 +2773,38 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                                   "write_performed": False})
     declaration = None
     report = project.resolve() / "reports" / "spec_clarification_review.json"
-    if not supplied and (report.exists() or report.is_symlink()):
-        from spec_review_lint import validate_spec_clarification
+    if not supplied:
+        from spec_review_lint import explicit_conflict_review, validate_spec_clarification
         try:
-            if report.is_symlink() or any(path.is_symlink() for path in report.parents):
-                raise ValueError("linked source-finding report")
-            declaration = json.loads(report.read_text())
-            sources = {name: (project / name).read_text() for name in gathered.sources}
-            finding = validate_spec_clarification(declaration if declaration is not None else {}, sources)
-            if finding["status"] != "SPEC_CLARIFICATION_REQUIRED":
-                raise ValueError("; ".join(finding["errors"]))
+            if len(gathered.sources) != len(gathered.source_texts):
+                raise ValueError("captured source scope is incomplete")
+            sources = dict(zip(gathered.sources, gathered.source_texts))
+            declaration = explicit_conflict_review(sources)
+            if report.exists() or report.is_symlink():
+                if report.is_symlink() or any(path.is_symlink() for path in report.parents):
+                    raise ValueError("linked source-finding report")
+                manual = json.loads(report.read_text())
+                finding = validate_spec_clarification(manual if manual is not None else {}, sources)
+                if finding["status"] != "SPEC_CLARIFICATION_REQUIRED":
+                    raise ValueError("; ".join(finding["errors"]))
+                if declaration is None:
+                    declaration = manual
+                else:
+                    declaration["requests"].extend(row for row in finding["requests"] if row not in declaration["requests"])
+            if declaration is not None:
+                finding = validate_spec_clarification(declaration, sources)
+                if finding["status"] != "SPEC_CLARIFICATION_REQUIRED":
+                    raise ValueError("; ".join(finding["errors"]))
         except (OSError, ValueError, TypeError) as exc:
             return StepResult("rtl_gen", "FAIL", time.monotonic() - started,
-                              f"Invalid source ambiguity finding: {exc}", [str(report)])
-        skill = "spec-to-rtl"
-        hint, extras = _stage_fallback_skill(project, skill)
-        return StepResult("rtl_gen", "PASS_WITH_WAIVERS", time.monotonic() - started,
-                          "Source ambiguity requires an AI author to choose a reading." + hint,
-                          extras={"fallback_skill": skill, "program_first": True,
-                                  "spec_clarification": declaration, **extras})
+                              f"Invalid source ambiguity finding: {exc}", [str(report)] if report.exists() else [])
+        if declaration is not None:
+            skill = "spec-to-rtl"
+            hint, extras = _stage_fallback_skill(project, skill)
+            return StepResult("rtl_gen", "PASS_WITH_WAIVERS", time.monotonic() - started,
+                              "Source ambiguity requires an AI author to choose a reading." + hint,
+                              extras={"fallback_skill": skill, "program_first": True,
+                                      "spec_clarification": declaration, **extras})
     declined = _source_process_generation_refusals(project, gathered.text) if not supplied else []
     process_declined = bool(declined)
     if not supplied and not process_declined and _pl.rtl_input(project) == "structured":
