@@ -22,6 +22,7 @@ import importlib.util
 import json
 import math
 import re
+import shlex
 import sys
 import uuid
 from collections import Counter, defaultdict
@@ -214,11 +215,16 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
             names = identity.registry_names()
             aliases = [name for name in names if name.partition("-")[2] == selected]
             if selected not in names and len(aliases) == 1:
-                import analog_pdk_availability as availability
-                root = str(cfg.get("pdk_root") or availability.DEFAULT_PDKS_ROOT)
-                installed = availability.resolve_pdk(
-                    selected, container=container or None, pdks_root=root).get("installed", [])
-                if selected not in installed and aliases[0] in installed:
+                from analog_hardmacro_gds_emit import Stage
+
+                # Match the emitter's runtime and use its environment only for an omitted root.
+                root = cfg.get("pdk_root")
+                source = shlex.quote(str(root)) if root else '"${PDK_ROOT:-}"'
+                rc, _, _ = Stage(container, work).sh(
+                    f'root={source}; test -n "$root" && '
+                    f'test ! -d "$root"/{shlex.quote(selected)} && '
+                    f'test -d "$root"/{shlex.quote(aliases[0])}', timeout=120)
+                if rc == 0:
                     selected = aliases[0]
         argv = [str(project), "--block", name, "--container", container,
                 "--family", selected, "--json", str(report)]

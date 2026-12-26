@@ -248,6 +248,40 @@ def test_layout_forwards_native_pdk_root_without_overriding_the_declared_root(pr
     assert argv.count("--pdk-root") == 1
 
 
+@pytest.mark.parametrize("configured, expected", [
+    (True, "process123"),
+    (False, "vendor-process123"),
+])
+def test_layout_alias_uses_emitter_root(project, monkeypatch, configured, expected):
+    import analog_pdk_availability as availability
+    import pdk_family_identity as identity
+
+    monkeypatch.setattr(identity, "registry_names", lambda: ["vendor-process123"])
+    default = project / "default"
+    env = project / "environment"
+    (default / "process123").mkdir(parents=True)
+    (env / "vendor-process123").mkdir(parents=True)
+    monkeypatch.setattr(availability, "DEFAULT_PDKS_ROOT", str(default))
+    monkeypatch.setenv("PDK_ROOT", str(env))
+    options = {"pdk": "process123"}
+    if configured:
+        options["native_config"] = {"PDK_ROOT": str(default)}
+
+    calls = []
+
+    def run(program, argv, **kwargs):
+        calls.append(argv)
+        return {"returncode": 69}
+
+    physical.run_step("A11", project, {"name": "unit"}, options, run)
+    argv, = calls
+    assert argv[argv.index("--family") + 1] == expected
+    if configured:
+        assert argv[argv.index("--pdk-root") + 1] == str(default)
+    else:
+        assert "--pdk-root" not in argv
+
+
 @pytest.mark.parametrize("selector, installed, explicit, expected", [
     ("process456", ["vendor-process456"], None, "process456"),
     ("process123", ["vendor-process123"], "custom", "custom"),
