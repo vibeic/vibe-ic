@@ -290,14 +290,28 @@ def serial_function_role_refusal(function: dict, parallel: str, serial_in: str,
     return None
 
 
-def _declared_encoding(project: Path) -> Optional[bool]:
-    """Is the declared integer_encoding signed? None when undeclared or unknown."""
-    for name in ('plugin_output/declaration.json', 'declaration.json'):
-        encoding = (_read_json(project / name) or {}).get('integer_encoding')
-        if isinstance(encoding, str):
-            encoding = encoding.strip().lower()
-            return {'unsigned': False, 'signed': True, 'signed_2c': True}.get(encoding)
-    return None
+def _declared_encoding(project: Path) -> Tuple[Optional[bool], str]:
+    """Resolve the existing integer representation declarations.
+
+    Input intent outranks a generated convention. A missing field remains
+    absent (legacy port signedness / legitimate generated choice may resolve
+    it); an explicit unrecognised format is not missing. The closed-form
+    oracle represents only unsigned and two's-complement modular integers.
+    """
+    encodings = {}
+    for name in ('declaration.json', 'plugin_output/declaration.json'):
+        doc = _read_json(project / name) or {}
+        if 'integer_encoding' not in doc:
+            continue
+        value = doc['integer_encoding']
+        representation = ({'unsigned': False, 'signed': True, 'signed_2c': True}
+                          .get(value.strip().lower()) if isinstance(value, str) else None)
+        if representation is None:
+            return None, f'unsupported explicit integer encoding in {name} — defer to testbench-gen'
+        encodings[name] = representation
+    if len(set(encodings.values())) > 1:
+        return None, 'input and generated integer encoding conflict — defer to testbench-gen'
+    return next(iter(encodings.values()), None), ''
 
 
 def _resolve_width(project: Path, ports: List[dict]) -> int:
@@ -481,7 +495,9 @@ def extract_arith_spec(project: Path,
     lhs_name, rhs_name = function['operands']
 
     width = _resolve_width(project, ports)
-    encoding = _declared_encoding(project)
+    encoding, encoding_refusal = _declared_encoding(project)
+    if encoding_refusal:
+        return None, encoding_refusal
     signed = bool(encoding)
 
     # §4.05 (adversarial-review): the emitted TB drives operands into UNSIGNED
@@ -813,6 +829,9 @@ def read_declared_conventions(project: Path,
     Returns {bit_order:'LSB'|'MSB', latency:int, signed:bool,
     reset_active_low:bool} or None when bit_order/latency cannot be resolved
     (→ the caller DEFERS, fail-closed)."""
+    encoding, encoding_refusal = _declared_encoding(project)
+    if encoding_refusal:
+        return None
     keys = ("bit_order", "latency_cycles", "integer_encoding", "reset_polarity",
             "latency_cycles_origin", "transaction_rearm", "rearm_reset_cycles",
             "parallel_hold")
@@ -858,7 +877,7 @@ def read_declared_conventions(project: Path,
     if settled is None:
         return None
     enc = str(conv.get("integer_encoding", "")).strip().lower()
-    signed = ("signed" in enc and "unsigned" not in enc)
+    signed = encoding if encoding is not None else ("signed" in enc and "unsigned" not in enc)
     rp = str(conv.get("reset_polarity", "")).strip().lower()
     reset_active_low = ("active_low" in rp) or ("low" in rp and "high" not in rp)
     return {"bit_order": bit_order, "latency": latency, "signed": signed,
@@ -886,7 +905,9 @@ def extract_serial_arith_spec(
     if not function:
         return None, why
     operator = function['operator']
-    encoding = _declared_encoding(project)
+    encoding, encoding_refusal = _declared_encoding(project)
+    if encoding_refusal:
+        return None, encoding_refusal
     if encoding is None:
         return None, 'operand signedness is undeclared — defer to testbench-gen'
 
@@ -1909,9 +1930,8 @@ def arithmetic_scenario_plan(project: Path, ic_class: Optional[str], case: dict,
         defer(why if spec is None else 'unmodeled input roles')
         return None
     declared = _read_json(project / 'plugin_output/declaration.json') or {}
-    if declared.get('integer_encoding') not in ('unsigned', 'signed', 'signed_2c'):
-        defer('explicit integer encoding is required')
-        return None
+    # extract_serial_arith_spec already requires an admitted explicit
+    # representation, whether documented in input or generated as a free choice.
     conv = read_declared_conventions(project, spec['ports'])
     choices = conv or declared
     if choices.get('transaction_rearm') not in ('clocked_reset', 'continuous'):
