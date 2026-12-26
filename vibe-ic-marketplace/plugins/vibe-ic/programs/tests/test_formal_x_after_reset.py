@@ -598,11 +598,68 @@ def test_guarded_flop_masks_leave_outputs_unconditional():
     rules = [{"unless": {"valid": 0}, "flops": ["data"]}]
     text, _ = wrapper(*args, lemmas=rules, outputs={"out"})
     assert "known_0: assert (vibeic_xr_x_0 == 0);" in text
-    assert "known_2: assert (vibeic_xr_x_2 == 0 || (vibeic_xr_d_1 == 0));" in text
+    assert "known_2: assert (vibeic_xr_x_2 == 0 || ((vibeic_xr_x_1 == 0 && vibeic_xr_d_1 == 0)));" in text
     assert "assume" not in text
     rules[0]["flops"] = ["out"]
     with pytest.raises(ValueError):
         wrapper(*args, lemmas=rules, outputs={"out"})
+
+
+def test_conditional_flop_invariant_needs_known_values():
+    from formal_x_after_reset import wrapper
+
+    args = ("dut", [("rst_n", 1)], [("out", 1), ("a", 1), ("b", 2), ("c", 1), ("d", 2)], {"rst_n": 0}, 1)
+    rules = [{"unless": {"a": 0, "b": 2}, "flops": ["c"]},
+             {"when": {"a": 1, "b": 2}, "then": {"c": 0, "d": 3}}]
+    text, _ = wrapper(*args, lemmas=rules, outputs={"out"})
+    assert "known_0: assert (vibeic_xr_x_0 == 0);" in text
+    assert ("known_3: assert (vibeic_xr_x_3 == 0 || "
+            "((vibeic_xr_x_1 == 0 && vibeic_xr_d_1 == 0) && "
+            "(vibeic_xr_x_2 == 0 && vibeic_xr_d_2 == 2)));" in text)
+    assert ("assert (((vibeic_xr_x_1 == 0 && vibeic_xr_d_1 != 1) || "
+            "(vibeic_xr_x_2 == 0 && vibeic_xr_d_2 != 2)) || "
+            "((vibeic_xr_x_3 == 0 && vibeic_xr_d_3 == 0) && "
+            "(vibeic_xr_x_4 == 0 && vibeic_xr_d_4 == 3)));" in text)
+    assert "assume" not in text
+
+
+@pytest.mark.parametrize("case", ["unknown_guard", "unknown_consequent", "unknown_antecedent"])
+def test_native_conditional_flop_invariant_rejects_unknown_values(tmp_path, case):
+    """Output is independently safe, but X-valued internal hints cannot be proved."""
+    _native()
+    if not shutil.which("bitwuzla"):
+        pytest.skip("Bitwuzla required")
+    from flow_native_adapters import Commands
+    from formal_x_after_reset import prove
+
+    rtl = _project(tmp_path, defect=False)
+    rtl.write_text("""module dut(input clk, rst_n, d, v, output q);
+  reg load, ready, data, valid;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin load <= 0; ready <= 0; end
+    else begin load <= 1; ready <= load; end
+  always @(posedge clk) if (load) begin data <= d; valid <= v; end
+  assign q = ready & (data ^ valid);
+endmodule
+""")
+    hints = [{"unless": {"ready": 0}, "flops": ["valid"]}]
+    if case == "unknown_guard":
+        hints += [{"unless": {"valid": 0}, "flops": ["data"]}]
+    else:
+        hints += [{"unless": {"ready": 0}, "flops": ["data"]}]
+        if case == "unknown_consequent":
+            hints += [{"when": {"ready": 0}, "then": {"data": 0}}]
+        else:
+            hints += [{"when": {"valid": 1}, "then": {"ready": 1}}]
+    formal = tmp_path / "phase2/stage1/formal"
+    formal.mkdir(parents=True)
+    (formal / "x_after_reset_lemmas.json").write_text(json.dumps(hints))
+    work = tmp_path / "native"
+    work.mkdir()
+    row = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))["row"]
+    assert row["flop_lemma_proof"]["status"] == "FAIL", row
+    assert row["status"] == row["native_status"] == "PASS", row
+    assert row["unknown_after_reset"] == [] and row["checked_signals"] == 1, row
 
 
 @pytest.mark.parametrize("stale, fallback, rc, expected", [

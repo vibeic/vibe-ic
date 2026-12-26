@@ -262,7 +262,12 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
     strobes = {strobe for strobe, _ in qualified.values()}
     guards, invariants = {}, []
 
-    def flop_values(values):
+    def flop_values(values, *, negate=False):
+        """Match known values, or refute a conjunction by a known mismatch.
+
+        The data rail is not meaningful when its X mask is set. In particular,
+        an unknown antecedent cannot make an implication vacuously true.
+        """
         if not values:
             raise ValueError("empty flop condition")
         terms = []
@@ -270,8 +275,10 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
             if type(value) is not int or not 0 <= value < 1 << dict(unknown)[name]:
                 raise ValueError("invalid flop value")
             strobes.add(name)
-            terms.append(f"vibeic_xr_d_{index_of[name]} == {value}")
-        return " && ".join(terms)
+            index = index_of[name]
+            op = "!=" if negate else "=="
+            terms.append(f"(vibeic_xr_x_{index} == 0 && vibeic_xr_d_{index} {op} {value})")
+        return (" || " if negate else " && ").join(terms)
 
     # Project hints can only change auxiliary assertions. No HDL or assumptions.
     for rule in lemmas:
@@ -282,7 +289,7 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
                     raise ValueError("only exposed flops can be guarded")
                 guards.setdefault(name, []).append(guard)
         else:
-            invariants.append(f"    assert (!({flop_values(rule['when'])}) || ({flop_values(rule['then'])}));")
+            invariants.append(f"    assert (({flop_values(rule['when'], negate=True)}) || ({flop_values(rule['then'])}));")
     tags = {name: tag for tag, name in (fetch or {}).get("signals", {}).items()}
     for name, width_ in exposed:
         tag = tags[name]
