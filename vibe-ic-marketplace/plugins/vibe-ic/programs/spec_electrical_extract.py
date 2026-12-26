@@ -124,6 +124,44 @@ _CLOCK_TEST_HEADING = re.compile(
     r"(?:setup|conditions|case\s+details)\s*:\s*", re.I)
 
 
+_SOURCE_CLOCK_LABEL = re.compile(
+    r"(?P<indent> {0,3})[-+] (?:\*\*Source Clock Frequency:\*\*|Source Clock Frequency:)\s*$",
+    re.I)
+_SOURCE_CLOCK_CHILD = re.compile(
+    r"(?P<indent> *)[-+] Clock\s*\((?P<tick>`?)(?P<port>[A-Za-z_]\w*)(?P=tick)\)\s*:\s*"
+    r"(?P<rate>" + _NUM + r"\s*(?:GHz|MHz|kHz|KHz|Hz))\s*$", re.I)
+
+
+def _source_clock_field_scope(text, offset):
+    """Own only a complete standalone three-line test-clock declaration.
+
+    Any other preceding or following content can qualify the requirement;
+    block instead of inferring its semantic scope from Markdown structure.
+    Existing native binding and fatal-backed period checks still own proof.
+    """
+    lines = [line for line in re.finditer(r"[^\n]+", text)
+             if line.group().strip()]
+    if len(lines) != 3:
+        return None
+    heading, parent_row, child_row = lines
+    if (text[heading.end():parent_row.start()] != "\n"
+            or text[parent_row.end():child_row.start()] != "\n"
+            or not re.fullmatch(r" {0,3}(?:#{1,6} +)?[^ #].*", heading.group())
+            or not _CLOCK_TEST_HEADING.fullmatch(heading.group())):
+        return None
+    parent = _SOURCE_CLOCK_LABEL.fullmatch(parent_row.group())
+    child = _SOURCE_CLOCK_CHILD.fullmatch(child_row.group())
+    if (not parent or not child
+            or len(child["indent"]) != len(parent["indent"]) + 2
+            or child_row.start() + child.start("rate") != offset):
+        return None
+    return {"role": "test_condition", "heading": heading.group().strip(),
+            "source_start": heading.start(), "source_clock_field": {
+                "label": parent_row.group(), "source_start": parent_row.start(),
+                "child": child_row.group(), "child_start": child_row.start(),
+                "port": child["port"]}}
+
+
 def _clock_test_scope(text: str, offset: int):
     """Recognize only bounded, explicit test/measurement source sections.
 
@@ -464,6 +502,9 @@ def extract(prompt_text: str) -> List[dict]:
             # not make numbers in an unrelated technology reference mandatory.
             context, occurrence = _clock_clause(text, m)
             source_scope, scope_preceding = _clock_test_scope(text, m.start())
+            field_scope = _source_clock_field_scope(text, m.start())
+            if field_scope is not None:
+                source_scope, scope_preceding = field_scope, []
             if _clock_reference_only(context):
                 continue
             val = _to_float(m.group(1))
