@@ -537,7 +537,8 @@ def test_selected_pad_views_bind_by_master(tmp_path, definition):
 
 @pytest.mark.parametrize("ports", ["G P", "P G"])
 @pytest.mark.parametrize("shared_bridge", [False, True])
-def test_nested_helper_must_match_the_calling_view(tmp_path, ports, shared_bridge):
+@pytest.mark.parametrize("split", [False, True])
+def test_nested_helper_must_match_the_calling_view(tmp_path, ports, shared_bridge, split):
     from _cvc_pdk import assemble_cdl
     source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
     die = ".subckt die P G\nXu P G block\n.ends\n"
@@ -545,9 +546,14 @@ def test_nested_helper_must_match_the_calling_view(tmp_path, ports, shared_bridg
     bridge = ".subckt bridge P G\nXl G P link\n.ends\n" if shared_bridge else ""
     call = "Xb P G bridge" if shared_bridge else "Xl G P link"
     cells.write_text(bridge + ".subckt link P G\nD1 P G diode\n.ends\n")
-    view.write_text(f".subckt block P G\n{call}\n.ends\n{bridge}"
-                    f".subckt link {ports}\nD1 P G diode\n.ends\n")
-    config = {"CELL_CDLS": [cells], "MACROS": {"block": {"spice": [view]}}}
+    leaf = f".subckt link {ports}\nD1 P G diode\n.ends\n"
+    view.write_text(f".subckt block P G\n{call}\n.ends\n{bridge}" + ("" if split else leaf))
+    views = [view]
+    if split:
+        part = tmp_path / "part.sp"
+        part.write_text(leaf)
+        views.append(part)
+    config = {"CELL_CDLS": [cells], "MACROS": {"block": {"spice": views}}}
     if ports == "G P":
         with pytest.raises(ValueError, match="link"):
             assemble_cdl(die, config, tmp_path, "", source)

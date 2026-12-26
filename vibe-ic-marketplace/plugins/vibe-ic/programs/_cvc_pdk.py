@@ -153,18 +153,19 @@ def assemble_cdl(text, config, pdk, models, source):
         # Identical wrappers can call different local helpers. Follow each
         # reachable definition in its calling view, even after output deduplication.
         children = references(block)
-        for view in selected.get(name, (path,)):
-            todo = children.copy()
-            while todo:
-                child = todo.pop()
-                if child not in circuits or (view, child) in checked:
-                    continue
-                checked.add((view, child))
-                chosen, origin = circuits[child]
+        library = frozenset(selected.get(name, (path,)))
+        todo = children.copy()
+        while todo:
+            child = todo.pop()
+            if child not in circuits or (library, child) in checked:
+                continue
+            checked.add((library, child))
+            chosen, origin = circuits[child]
+            for view in library:
                 for local in local_blocks.get((view, child), ()):
                     if logical_lines(local) != logical_lines(chosen):
                         raise ValueError(f"Conflicting definitions of {child} in {view} and {origin}")
-                    todo.update(references(local))
+            todo.update(references(chosen))
         pending.update(children - defined)
     output = []
     for line in logical_lines(text):
