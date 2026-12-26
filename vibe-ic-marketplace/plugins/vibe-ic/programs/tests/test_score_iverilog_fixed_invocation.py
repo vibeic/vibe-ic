@@ -86,7 +86,10 @@ def test_native_explicit_invocation_and_historical_default(tmp_path, monkeypatch
         assert rows["legacy"]["verdict"] == "PASS"
         assert rows["legacy"]["tool"] == "iverilog-g2005"
         assert "fixed_invocation" not in report
-        assert report["passed_discriminating"] == report["passed"]
+        assert report["passed"] == 2
+        assert report["passed_discriminating"] is None
+        assert report["pass_at_1_discriminating_pct"] is None
+        assert report["discrimination_audit_status"] == "NOT_MEASURED"
         return
     assert report["fixed_not_measured"] == 1
     assert report["fixed_invocation"]["default_timescale"] == "1ns/1ns"
