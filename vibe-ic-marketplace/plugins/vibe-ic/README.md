@@ -53,6 +53,19 @@ path, size, SHA-256 and gzip file under `reports/release/`. To recover a view
 from a reports backup, use its entry in `reports/flow_engine.json`, decompress
 the named archive with `gzip -dc` and compare the raw SHA-256.
 
+Start the run with `VIBEIC_EDA_IMAGE` set to the runtime's exact
+`repository@sha256:…` reference. For an unpacked plugin, pass its full
+`VIBEIC_PLUGIN_COMMIT`. The record builder checks each distinct commit
+anonymously on GitHub. Missing, dirty or inaccessible commits and missing
+image digests stop publication. They do not change the native verdicts.
+
+Use the [file authoring command](agents/ic-expert-agent.md#file-authorship-for-physical-releases)
+for each model-authored source. The record lists original source hashes and
+the model name and version captured at write time. Unattributed files remain
+`not recorded`. The generated `rerun.sh` uses the published sources and
+pinned tools in selection order. It cannot reconstruct manual edits or
+external simulation shards. Include those details in the author notes.
+
 Run `python3 programs/release_record.py PROJECT` after the physical flow passes.
 Complete the generated sibling `PROJECT-notes.md` with limitations, run windows
 and any changes the tool could not infer, then repeat the command. Use

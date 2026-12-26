@@ -45,7 +45,13 @@ def test_refuse(project, damage):
         record.check(project)
 
 
-def test_public_text(project):
+def test_public_text(project, monkeypatch):
+    monkeypatch.setattr(record, "public_commit", lambda head: True)
+    for path in project.glob("steps/*/result.json"):
+        row = engine.read_json(path)
+        row["produced_by"] = {"plugin_version": "1.2.3", "plugin_commit": "a" * 40,
+                              "image": {"reference": "registry/image@sha256:" + "b" * 64}}
+        engine.write_json(path, row)
     assert len(list((project / "reports/release").glob("*.gz"))) == 1
     output = project.parent / (project.name + "-record")
     record.build(project, output, "Measured on the supplied design.")
@@ -144,3 +150,75 @@ def test_announce_adopted_project(project, monkeypatch, capsys):
 
 def test_preserve_path_separator():
     assert record.clean('DIVIDERCHAR "/" ;') == 'DIVIDERCHAR "/" ;'
+
+
+def test_authored_bytes(project):
+    key = "phase2/stage1/formal/property.sv"
+    record.write_authored(project, key, b"first", "model-a", "1.2")
+    record.write_authored(project, "phase2/stage1/rtl/top.v", b"second", "model-b", "2.0")
+    authors = record.authors(project)
+    assert authors[key]["version"] == "1.2"
+    assert authors["phase2/stage1/rtl/top.v"]["model"] == "model-b"
+    (project / key).write_bytes(b"edited")
+    with pytest.raises(ValueError, match="changed"):
+        record.authors(project)
+
+
+def test_public_pins(project, monkeypatch):
+    with pytest.raises(ValueError, match="commit"):
+        record.build(project, project.parent / "missing", "Limitations reviewed.")
+    monkeypatch.setattr(record, "public_commit", lambda head: False)
+    for path in project.glob("steps/*/result.json"):
+        row = engine.read_json(path)
+        row["produced_by"] = {"plugin_version": "1.2.3", "plugin_commit": "a" * 40,
+                              "image": {"reference": "registry/image@sha256:" + "b" * 64}}
+        engine.write_json(path, row)
+    with pytest.raises(ValueError, match="public"):
+        record.build(project, project.parent / "private", "Limitations reviewed.")
+    monkeypatch.setattr(record, "public_commit", lambda head: True)
+    output = project.parent / "pinned"
+    record.build(project, output, "Limitations reviewed.")
+    text = (output / "RESULT.md").read_text()
+    assert "v1.2.3" in text and "a" * 40 in text and "sha256:" + "b" * 64 in text
+    commands = (output / "rerun.sh").read_text()
+    assert "vibe_ic_one_shot_runner.py" in commands and "docker run" in commands
+    assert "sha256:" + "b" * 64 in commands and "a" * 40 in commands
+    import subprocess
+    subprocess.run(["bash", "-n", str(output / "rerun.sh")], check=True)
+
+
+def test_capture_digest(monkeypatch):
+    import flow_ppa_record
+    monkeypatch.setenv("VIBEIC_EDA_IMAGE", "registry/image@sha256:" + "b" * 64)
+    assert flow_ppa_record.row_record()["image"]["digest"] == "sha256:" + "b" * 64
+
+
+def test_mixed_sources_fail_closed(project, monkeypatch):
+    public = "a" * 40
+    monkeypatch.setattr(record, "public_commit", lambda head: head == public)
+    producer = dict(plugin_commit=public, plugin_version="1.2.3",
+                    image={"reference": "registry/image@sha256:" + "c" * 64})
+    rows = {"a": dict(name="a", produced_by=producer),
+            "b": dict(name="b", produced_by=dict(producer, plugin_commit="b" * 40))}
+    with pytest.raises(ValueError, match="public"):
+        record.replay(project, rows, {"route": {}}, "ip", "process")
+    rows["b"]["produced_by"] = dict(producer, image={"reference": "registry/image:latest"})
+    with pytest.raises(ValueError, match="digest"):
+        record.replay(project, rows, {"route": {}}, "ip", "process")
+
+
+def test_public_commit_lookup(monkeypatch):
+    import io
+    import urllib.request
+    sha = "d" * 40
+
+    def lookup(url):
+        assert url == "https://api.github.com/repos/vibeic/vibe-ic/commits/" + sha
+        stream = io.BytesIO(json.dumps(dict(sha=sha)).encode())
+        stream.status = 200
+        return stream
+
+    monkeypatch.setattr(urllib.request, "urlopen", lookup)
+    assert record.public_commit(sha)
+    assert not record.public_commit(sha + "-dirty")
+    assert not record.public_commit(None)

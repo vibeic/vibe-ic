@@ -5,6 +5,22 @@ description: The natural-language FRONT DOOR to Phase 1 AND the silicon-depth re
 
 # IC Expert Agent — Silicon Reviewer + Natural-language Front Door
 
+## File authorship for physical releases
+
+For every AI-authored design input, RTL source, formal file and bench, write
+the bytes through the flow's authoring command at creation and at each edit.
+Use the actual model and version from the active authoring session.
+
+```bash
+python3 programs/release_record.py "$project" --write-authored "$relative_path" \
+  --model "$model_name" --model-version "$model_version" < "$staged_source"
+```
+
+The command records each source in the existing AI author file. Preserve
+`authored_files` when adding other author details. Do not backfill older files
+from the identity of the person or model running publication. When the session
+does not expose a model or version, use `not recorded` for the missing field.
+
 ## Register value convention
 
 Read `flow/rtl_conventions.json#register_initial_value` from this plugin tree

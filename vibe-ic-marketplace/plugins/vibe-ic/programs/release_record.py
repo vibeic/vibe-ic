@@ -7,6 +7,7 @@ import argparse
 import functools
 import gzip
 import hashlib
+import itertools
 import json
 import lzma
 import os
@@ -15,9 +16,14 @@ import re
 import shlex
 import shutil
 import socket
-import zlib
 import subprocess
+import sys
 import tempfile
+import urllib.error
+import urllib.request
+import zlib
+
+from _eda_pin import IMAGE_REPO_DEFAULT, reference_digest
 
 import flow_engine as engine
 from _ic_release_artefacts import rel
@@ -149,7 +155,7 @@ def identities():
 
 def clean(text):
     text = re.sub(r'(?<=")/(?=[\w.~-])[^"\\\n]+', private, text)
-    text = re.sub(r"(?<![\w.+-])[\w.+-]+@[\w.-]+", "[email removed]", text)
+    text = re.sub(r"(?<![\w.+-])[\w.+-]+@(?!sha256:[a-f0-9]{64})[\w.-]+", "[email removed]", text)
     text = re.sub(r"(?<=reports/native/)[^/\s\"]+", private, text)
     text = re.sub(r"/(?:home|root|mnt|Users|scratch|tmp|work)/[\w./@+-]+", private, text)
     text = re.sub(r"(?<![\w./:])/(?:[\w.+@:-]+/)+[\w.+@:-]*", private, text)
@@ -162,6 +168,128 @@ def clean(text):
         if value and len(value) > 2:
             text = re.sub(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])", "<private>", text, flags=re.I)
     return text
+
+
+AUTHOR = "phase2/stage1/ai_backup_author.json"
+
+
+def authored_path(project, key):
+    path = project / key
+    if (Path(key).as_posix() != key or Path(key).is_absolute() or ".." in Path(key).parts or key == AUTHOR
+            or Path(key).parts[:1] not in (("input",), ("phase1",), ("phase2",))
+            or path.resolve() != project.resolve() / key):
+        raise ValueError("Expected a project-relative authored source")
+    return path
+
+
+def write_authored(project, key, data, model, version):
+    """Write the supplied bytes and record their actual author at the same handoff."""
+    if not all(value and value.strip() for value in (model, version)):
+        raise ValueError("Supply the model and version at authoring time")
+    path = authored_path(project, key)
+    backup = project / AUTHOR
+    if backup.resolve() != project.resolve() / AUTHOR:
+        raise ValueError("Linked author record")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    import fcntl
+    with backup.open("a+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        record = json.loads(backup.read_bytes() or b"{}")
+        record.setdefault("author", {"kind": "AI_BACKUP"})
+        record.setdefault("authored_files", {})[key] = dict(
+            model=model, version=version, sha256=hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+            stage = Path(folder) / "source"
+            stage.write_bytes(data)
+            stage.replace(path)
+        stream.truncate(0)
+        stream.write(json.dumps(record, indent=2).encode())
+
+
+def authors(project):
+    files = engine.read_json(project / AUTHOR).get("authored_files", {})
+    for key, item in files.items():
+        path = authored_path(project, key)
+        if not path.is_file() or sha256_file(path) != item["sha256"]:
+            raise ValueError(f"Authored file changed: {key}")
+    return files
+
+
+def public_commit(head):
+    # Anonymous lookup, independent of the user's private remotes and credentials.
+    if not re.fullmatch("[0-9a-f]{40}", head or ""):
+        return False
+    url = "https://api.github.com/repos/vibeic/vibe-ic/commits/" + head
+    try:
+        with urllib.request.urlopen(url) as response:
+            return response.status == 200 and json.load(response).get("sha") == head
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 422):
+            return False
+        raise
+
+
+def replay(project, rows, summary, route, pdk):
+    files = authors(project)
+    lines = ["## Run it again", "Run `bash rerun.sh` from this record in a fresh directory with Git and Docker.",
+             "This reuses the published inputs and authored sources. It does not call an LLM to recreate them.",
+             "The commands follow selected rows in order. Review any manual interventions in the author disclosures.",
+             "", "### File authors"]
+    seeds = set(files)
+    for path in (project / "phase2/stage1").rglob("*"):
+        if (path.is_file() and path.suffix in {".v", ".sv", ".vhd", ".vh", ".svh", ".sby", ".hex", ".py", ".sdc"}
+                and "/functional/models/" not in path.as_posix()):
+            seeds.add(rel(project, path))
+    for key in sorted(seeds):
+        item = files.get(key)
+        model = f"{item['model']} version {item['version']} ({item['sha256']})" if item else "not recorded"
+        lines.append(f"- `{key}` — LLM {model}")
+    if not seeds:
+        lines.append("LLM name and version not recorded.")
+    commands = ["#!/bin/bash", "set -eu", "mkdir replay", "mkdir replay/project replay/tmp",
+                "cp -R input replay/project/", "git init -q replay/plugin"]
+    for key in sorted(seeds):
+        if clean(key) != key:
+            raise ValueError("Private replay filename")
+        commands.append("cp --parents -- " + shlex.quote(key) + " replay/project/")
+    lines.extend(["", "### Pinned runs"])
+    verified = set()
+    for producer, group in itertools.groupby(rows.values(), lambda row: row.get("produced_by") or {}):
+        head = producer.get("plugin_commit")
+        version = producer.get("plugin_version")
+        image = producer.get("image") or {}
+        digest = reference_digest(image.get("reference"))
+        if head not in verified:
+            if not public_commit(head):
+                raise ValueError("A public plugin commit is required for every selected row")
+            verified.add(head)
+        if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version or ""):
+            raise ValueError("Missing plugin tag")
+        if not digest or image.get("digest", digest) != digest:
+            raise ValueError("Missing or inconsistent runtime image digest")
+        names = [row["name"] for row in group]
+        pinned = IMAGE_REPO_DEFAULT + "@" + digest
+        lines.append(f"- {names[0]} through {names[-1]}: plugin v{version} at `{head}`, image `{pinned}`.")
+        args = ["--route", route, "--pdk", pdk, "--ppa-level", "0",
+                "--from", names[0], "--to", names[-1]]
+        for key in ("top_name", "ic_name", "delivery_target"):
+            if summary["route"].get(key):
+                args.extend(["--" + key.replace("_", "-"), summary["route"][key]])
+        if summary["route"].get("input_contract") == "original":
+            args.extend(["--rtl-input", "original"])
+        if any(clean(arg) != arg for arg in args):
+            raise ValueError("Private rerun argument")
+        commands += [
+            f"git -C replay/plugin fetch --depth=1 https://github.com/vibeic/vibe-ic.git {head}",
+            f"git -C replay/plugin checkout --detach {head}",
+            'docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/replay:/replay" '
+            '-w /replay/plugin/vibe-ic-marketplace/plugins/vibe-ic -e VIBEIC_TMP=/replay/tmp '
+            '-e PYTHONDONTWRITEBYTECODE=1 '
+            f'-e VIBEIC_PLUGIN_COMMIT={head} -e VIBEIC_EDA_IMAGE={pinned} --entrypoint python3 {pinned} '
+            'programs/vibeic_temp.py exec -- python3 programs/vibe_ic_one_shot_runner.py /replay/project '
+            + shlex.join(args)]
+    return seeds, lines, "\n".join(commands) + "\n"
 
 
 def versions(producer):
@@ -195,13 +323,14 @@ def build(project, output, notes, previous=None):
     table = engine.read_json(engine.TABLE)["steps"]
     route = "ic" if "design_release" in rows else "ip"
     pdk = summary["route"].get("pdk", "UNKNOWN")
+    files, recipe, commands = replay(project, rows, summary, route, pdk)
     labels = {s["name"]: f"{i} {s['name']}" for i, s in enumerate(table, 1)}
     groups = {}
     for name, row in rows.items():
         groups.setdefault(json.dumps(row.get("produced_by", {}), sort_keys=True), []).append(name)
     lines = [f"# {layout.stem} {pdk} {route.upper()}", "", f"{len(rows)} selected native rows passed.",
              "The flow report describes the last invocation. Step results cover the full selection.", "",
-             "## Versions"]
+             *recipe, "", "## Versions"]
     for producer, names in groups.items():
         lines.append(f"- {versions(json.loads(producer))}. Rows {', '.join(names)}")
     lines += ["", "## Outside the selected route", ", ".join(labels[n] for n in labels if n not in rows),
@@ -220,6 +349,7 @@ def build(project, output, notes, previous=None):
     lines += ["", "## Author disclosures", notes, "", "## Native results and limits"]
     lines.extend(f"- [{labels.get(n, n)}](steps/{n}/result.json) PASS" for n in rows)
     sources = {f"steps/{n}/result.json": f"steps/{n}/result.json" for n in rows}
+    sources.update({key: key for key in files})
     sources["reports/flow_engine.json"] = "flow_engine.json"
     for n in rows:
         for tail in ("aggregate.json", "waiver_match.json", "*/reports/lvs.netgen.rpt",
@@ -301,6 +431,7 @@ def build(project, output, notes, previous=None):
                             source_sha256=digest.hexdigest(), source_sha256_of="file hashes sorted by name",
                             decision="OUT_OF_PUBLISHED_SCOPE", published=[]))
     generated = {
+        "rerun.sh": commands,
         "RESULT.md": "\n".join(lines) + "\n",
         "GDS_MANIFEST.txt": manifest,
         "phase3/stage4/gds/GDS_MANIFEST.txt": manifest,
@@ -324,6 +455,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--write-authored", metavar="RELATIVE_PATH", help="Write one authored source from stdin")
+    parser.add_argument("--model")
+    parser.add_argument("--model-version")
     parser.add_argument("--notes", type=Path)
     parser.add_argument("--previous", type=Path, help="Previous public record for bench comparison")
     args = parser.parse_args()
@@ -331,6 +465,9 @@ def main():
     output = args.output or project.with_name(project.name + "-record")
     notes = args.notes or project.with_name(project.name + "-notes.md")
     try:
+        if args.write_authored:
+            write_authored(project, args.write_authored, sys.stdin.buffer.read(), args.model, args.model_version)
+            return
         if not notes.exists():
             check(project)
             with notes.open("x") as stream:

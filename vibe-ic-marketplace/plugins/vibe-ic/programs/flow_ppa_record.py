@@ -77,7 +77,12 @@ def plugin_commit():
 
 
 def image_record():
-    return {"reference": os.environ.get("VIBEIC_EDA_IMAGE"), "version": os.environ.get("VIBEIC_EDA_VERSION")}
+    from _eda_pin import reference_digest
+    image = {"reference": os.environ.get("VIBEIC_EDA_IMAGE"), "version": os.environ.get("VIBEIC_EDA_VERSION")}
+    digest = reference_digest(image["reference"])
+    if digest:
+        image["digest"] = digest
+    return image
 
 
 def row_record():
