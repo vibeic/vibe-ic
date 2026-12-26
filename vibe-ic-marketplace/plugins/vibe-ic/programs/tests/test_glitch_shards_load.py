@@ -431,3 +431,75 @@ def test_a_fail_of_the_aligned_deck_is_never_a_pass_under_a_larger_margin(window
         return glitch.decided_again(standard._case(margin), standard._case(1.00), stored, TWO_STAGE, guards, lambda g: True)
     assert again(1.05) == (None, "a stored FAIL is no longer above a margin")
     assert again(1.01) == (stored, "")
+
+
+def test_whole_round_interrupted_after_one_case(tmp_path):
+    shards = glitch_shards.GlitchShards(tmp_path / "round")
+    cases = [{"net": n, "state": "low", "reason": "pending"} for n in ("a", "b")]
+    analysed = [("tt", {}, cases, [], (), {}, {})]
+    pending = [(case, None) for case in cases]
+
+    def interrupt(cases, *, collect_records):
+        def records():
+            yield 1, {"standard_b": {"tier": "screen"}}, 1, 0
+            yield 0, {"error": "simulator unavailable"}, 1, 0
+            raise InterruptedError
+        collect_records(records())
+
+    def restart(missing, *, collect_records):
+        assert missing == pending[:1]
+        collect_records([(0, {"standard_b": {"tier": "screen"}}, 1, 0)])
+
+    def run(simulate):
+        shards.merge("tier2", analysed, pending, {}, 1, simulate_missing=simulate, checkpoint=True)
+
+    with pytest.raises(InterruptedError):
+        run(interrupt)
+    run(restart)
+    assert [case["verdict"] for case in cases] == ["PASS", "PASS"]
+    result = next(shards.root.glob("tier2/results/*.json"))
+    result.write_text(result.read_text().replace("screen", "other"))
+    with pytest.raises(glitch_shards.IncompleteRound):
+        run(restart)
+
+
+def test_whole_round_binds_simulator_models_and_prepared_inputs(tmp_path, monkeypatch):
+    import glitch_deck_cache as cache
+
+    monkeypatch.setattr(cache, "simulator_id", lambda: "one")
+    cells = tmp_path / "cells"
+    models = tmp_path / "models"
+    cells.write_text("* cells")
+    models.write_text("* models")
+    views = {"key": (tmp_path, cells, models, {})}
+    cases = [{"net": "a", "margin_v": 0.3}]
+    settings = {"two_stage": {"candidate": "a"}}
+    analysed = [("tt", {}, cases, [], "key", {}, {})]
+
+    def root():
+        return glitch_shards.GlitchShards.whole(tmp_path, analysed, settings, views).root
+
+    original = root()
+    assert original == root()
+    cases[0]["margin_v"] = 0.4
+    assert original != root()
+    cases[0]["margin_v"] = 0.3
+    settings["two_stage"]["candidate"] = "b"
+    assert original != root()
+    settings["two_stage"]["candidate"] = "a"
+    models.write_text("* changed")
+    assert original != root()
+    models.write_text("* models")
+    assert original == root()
+    monkeypatch.setattr(cache, "simulator_id", lambda: "two")
+    assert original != root()
+    # A fresh deck directory is empty. The user init directory precedes
+    # the view (working directory) even if the view has its own startup.
+    (tmp_path / ".spiceinit").write_text("set num_threads=1")
+    user = tmp_path / "user"
+    user.mkdir()
+    monkeypatch.setenv("SPICE_USERINIT_DIR", str(user))
+    (user / ".spiceinit").write_text("option reltol=1e-3")
+    loose = root()
+    (user / ".spiceinit").write_text("option reltol=1e-5")
+    assert loose != root()

@@ -30,6 +30,8 @@ from __future__ import annotations
 import argparse
 import gc
 import gzip
+import hashlib
+import marshal
 import json
 from pathlib import Path
 import pickle
@@ -192,12 +194,45 @@ class GlitchShards:
             raise IncompleteRound(f"missing prepared SPICE view for corner {position}")
         return {key: (place, cells, models, data["ports"])}
 
-    def _records(self, name, selected):
+    @staticmethod
+    def whole(project, analysed, settings, views):
+        """Scope one-case ranges to freshly prepared simulation inputs, excluding report timings."""
+        import glitch_deck_cache as cache
+
+        key = hashlib.sha256()
+        def bind(value):
+            # No object IDs or reference sharing in the wire representation.
+            key.update(marshal.dumps(value, 2))
+
+        bind((cache.simulator_id(), settings, glitch.declared_guards(), glitch.SIMULATION_SECONDS))
+        programs = Path(__file__).parent
+        for path in sorted([*programs.glob("glitch*.py"), programs / "flow_ic_checks.py",
+                            programs / "flow_native_adapters.py"]):
+            bind((path.name, path.read_bytes()))
+        for corner, spef, cases, libs, view, _, slews in analysed:
+            bind((corner, spef, cases, libs, view, slews))
+        for view, files in views.items():
+            if files[0] is None:
+                raise ValueError("SPICE view unavailable")
+            place, cells, models, ports = files
+            # The transient deck starts in empty scratch, not the view cwd.
+            bind((view, ports, cache._startup_content(None, place)))
+            for path in (cells, models, place / "candidate_models.sp"):
+                bind(cache.expanded(path) if path.is_file() else None)
+        return GlitchShards(Path(project) / "work/flow/glitch_ranges" / key.hexdigest())
+
+    def _range_name(self, content):
+        return hashlib.sha256(self.root.name.encode() + content).hexdigest() + ".json"
+
+    def _records(self, name, selected, *, checkpoint=False):
         """({case index: its native record}, CPU grants) of a round's range results."""
         records = {}
         grants = []
         for path in sorted((self.root / name / "results").glob("*.json")):
-            round_name, corner, start, stop, grant, native = json.loads(path.read_text())
+            content = path.read_bytes()
+            if checkpoint and path.name != self._range_name(content):
+                raise IncompleteRound(f"{name} mismatched range in {path.name}")
+            round_name, corner, start, stop, grant, native = json.loads(content)
             if not (round_name == name and 0 <= corner < len(selected)
                     and 0 <= start < stop <= len(selected[corner])
                     and len(native) == stop - start and grant > 0):
@@ -301,7 +336,7 @@ class GlitchShards:
         return taken, open_cases
 
     def merge(self, name, analysed, pending, settings, workers, *, on_settled=None,
-              simulate_missing=None):
+              simulate_missing=None, checkpoint=False):
         locations = {id(case): (corner, index) for corner, entry in enumerate(analysed)
                      for index, case in enumerate(entry[2])}
         selected = [[] for _ in analysed]
@@ -312,18 +347,25 @@ class GlitchShards:
         results = round_dir / "results"
         plan = round_dir / "cases.json"
         if not plan.is_file():
-            if simulate_missing is not None:
+            if simulate_missing is not None and not checkpoint:
                 if any(results.glob("*.json")):
                     raise IncompleteRound(f"{name} has range results with no prepared case list")
                 return simulate_missing(pending, on_settled=on_settled)
-            round_dir.mkdir(exist_ok=True)
+            round_dir.mkdir(parents=True, exist_ok=True)
             results.mkdir(exist_ok=True)
-            self._prepare_views(analysed, (i for i, cases in enumerate(selected) if cases), settings)
+            if not checkpoint:
+                self._prepare_views(analysed, (i for i, cases in enumerate(selected) if cases), settings)
             _publish(plan, lambda stream: stream.write(json.dumps(selected).encode()))
         elif json.loads(plan.read_text()) != selected:
             raise IncompleteRound(f"{name} selection differs from the prepared case list")
 
-        records, grants = self._records(name, selected)
+        records, grants = self._records(name, selected, checkpoint=checkpoint)
+        if checkpoint:
+            offsets = {index: (corner, offset) for corner, entries in enumerate(selected)
+                       for offset, (_, index) in enumerate(entries)}
+            if on_settled:
+                for index, result, *_ in records.values():
+                    on_settled(pending[index][0], result)
         if len(records) != len(pending):
             if simulate_missing is None:
                 raise IncompleteRound(f"{name} has {len(records)}/{len(pending)} case results")
@@ -333,12 +375,22 @@ class GlitchShards:
                 for index, result, spent, waiting in native:
                     position = missing[index]
                     records[position] = (position, result, spent, waiting)
+                    if checkpoint:
+                        # Incomplete decks remain visible this run and retry on restart.
+                        case = pending[position][0].copy()
+                        glitch._decide(case, result)
+                        if case["verdict"] in ("PASS", "FAIL"):
+                            c, start = offsets[position]
+                            content = json.dumps([name, c, start, start + 1, workers, [records[position]]]).encode()
+                            _publish(results / self._range_name(content), lambda stream: stream.write(content))
+                        if on_settled:
+                            on_settled(pending[position][0], result)
 
             simulate_missing([pending[index] for index in missing], collect_records=collect)
             grants.append(workers)
         return glitch.reduce_simulations(pending, (records[i] for i in range(len(pending))),
                                          glitch.SIMULATION_SECONDS, max(grants, default=workers),
-                                         on_settled=on_settled)
+                                         on_settled=None if checkpoint else on_settled)
 
     def correlate(self, measure, report, extra):
         path = self.root / "correlation.json"
