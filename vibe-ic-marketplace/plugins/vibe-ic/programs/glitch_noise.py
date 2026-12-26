@@ -2304,7 +2304,7 @@ def subckt_names(paths):
     return names
 
 
-def _modelled(driver, libs, ports, target, *, toggle, ties=None):
+def _modelled(driver, libs, ports, target, *, toggle, ties=None, endpoint_gaps=False):
     """The driver is a library cell with a drive plan and (when `ports` is given) a PDK subcircuit.
     `ties`: the netlist's constant inputs of the driver instance; the plan is looked for with them fixed, then
     without (the deck does the same and notes a tie conflict)."""
@@ -2315,6 +2315,8 @@ def _modelled(driver, libs, ports, target, *, toggle, ties=None):
         return False
     if ports is not None and driver["cell"].lower() not in ports:
         return False
+    if not endpoint_gaps and cell["state"].get("_unsupported") == "statetable":
+        return False  # Keep the near step outside the full endpoint deck.
     return (drive_plan(cell, driver["pin"], target, toggle=toggle, fixed=ties) is not None
             or (not cell["state"].get("_unsupported")
                 and drive_plan(cell, driver["pin"], target, toggle=toggle) is not None))
@@ -2335,6 +2337,7 @@ def stepped_aggressors(case, spef, libs, ports):
     target = 1 if case["state"] == "low" else 0
     return {a["net"] for a in case.get("aggressors", ())
             if not _modelled(_switching(spef["nets"][a["net"]]["driver"]), libs, ports, target, toggle=True,
+                             endpoint_gaps=case.get("endpoint_gaps"),
                              ties=_ties_of(spef, libs, _switching(spef["nets"][a["net"]]["driver"])))}
 
 
@@ -2396,7 +2399,7 @@ def deck_gap(case, spef, libs, ports=None):
             if not entry.get("complete"):
                 return f"{net} has no complete extracted SPEF block"
             if switching and not _modelled(driver, libs, ports, int(case["state"] == "low"), toggle=True,
-                                           ties=_ties_of(spef, libs, driver)):
+                                           endpoint_gaps=True, ties=_ties_of(spef, libs, driver)):
                 return f"aggressor {net} has no transistor driver or drive plan"
             pins = list(_deck_sinks(entry))
             if not driver.get("declared_ohm"):
@@ -2919,12 +2922,35 @@ class _CandidateBatch:
         return self.run(argv, cwd)
 
 
-def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate, rising=None):
+def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate, rising=None, strict=()):
     midpoint = vdd / 2
     crossing = {}
     # _read_wrdata checked time order. Only the right endpoint must be after earliest.
     first = max(1, bisect_right(rows, earliest, key=lambda row: row[0]))
     for column, agg in enumerate(case["aggressors"], len(watch)):
+        net = agg["net"]
+        if net in strict:
+            # A midpoint touch is not an edge. Require one unambiguous transition
+            # from the initial side to the requested side, including the final sample.
+            sign = 1 if rising else -1
+            if (first >= len(rows) or sign * (rows[first - 1][1][column] - midpoint) >= 0
+                    or sign * (rows[-1][1][column] - midpoint) <= 0):
+                continue
+            hit = None
+            for i in range(first, len(rows)):
+                t0, previous = rows[i - 1]
+                t, current = rows[i]
+                a, b = previous[column], current[column]
+                if sign * (b - midpoint) < 0:
+                    if net in crossing:
+                        del crossing[net]
+                        break
+                    hit = None
+                elif hit is None:
+                    hit = t0 + (t - t0) * (midpoint - a) / (b - a) if interpolate else t
+                if sign * (b - midpoint) > 0:
+                    crossing[net] = hit
+            continue
         for i in range(first, len(rows)):
             t0, previous = rows[i - 1]
             t, current = rows[i]
@@ -3151,7 +3177,10 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
         cell = _cell(libs, driver["cell"])[1] if driver and driver.get("cell") else None
         return cell and cell["state"].get("_unsupported") == "statetable"
 
-    if not ideal and (shared or any(state_table_driver(a["net"]) for a in case["aggressors"])):
+    strict = {net for group in shared.values() for net in group}
+    if not ideal and case.get("endpoint_gaps"):
+        strict.update(a["net"] for a in case["aggressors"] if state_table_driver(a["net"]))
+    if strict:
         aggressor_rising = case["state"] == "low"
 
     def aligned_shifts(crossing):
@@ -3237,7 +3266,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                         except (OSError, ValueError):
                             probe_rows = []
                         crossing = _aggressor_crossings(probe_rows, case, watch, vdd, t_switch - SETTLED_BEFORE_S,
-                                                        interpolate=bool(numerics), rising=aggressor_rising)
+                                                        interpolate=bool(numerics), rising=aggressor_rising, strict=strict)
                         parse_seconds = time.monotonic() - parsed
                         passes[-1].update(parse_seconds=parse_seconds, rows=len(probe_rows),
                                           columns=len(columns) + 2 if probe_rows else None)
@@ -3315,7 +3344,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
         if settled_rows:
             _check_settled(case, spef, libs, settled_rows[-1], watch, vdd, power, ground)
         crossing = _aggressor_crossings(rows, case, watch, vdd, t_switch - SETTLED_BEFORE_S,
-                                        interpolate=bool(numerics), rising=aggressor_rising)
+                                        interpolate=bool(numerics), rising=aggressor_rising, strict=strict)
         if len(crossing) != len(case["aggressors"]):
             direction = "" if aggressor_rising is None else " in the requested direction"
             return {"passes": passes, "error": f"an aggressor driver did not switch{direction} in the {attempt} pass",

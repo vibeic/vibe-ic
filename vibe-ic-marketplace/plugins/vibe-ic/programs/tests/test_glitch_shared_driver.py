@@ -23,6 +23,11 @@ def test_enable_before_clock(target):
     assert g.drive_plan(cell, "Q", target, toggle=True, fixed={"E": 0}) is None
     assert not g._modelled({"cell": "gate", "pin": "Q"}, [{"cells": {"gate": cell}}],
                            None, target, toggle=True, ties={"T": 0})
+    case = {"state": "low" if target else "high", "aggressors": [{"net": "a"}]}
+    spef = {"nets": {"a": {"driver": {"cell": "gate", "pin": "Q"}}}}
+    libs = [{"cells": {"gate": cell}}]
+    assert g.stepped_aggressors(case, spef, libs, None) == {"a"}
+    assert not g.stepped_aggressors(dict(case, endpoint_gaps=True), spef, libs, None)
     cell["pins"]["E"]["arcs"].clear()
     assert g.drive_plan(cell, "Q", target, toggle=True) is None
 
@@ -81,3 +86,14 @@ def test_output_skew_is_measured_without_independent_shifts(tmp_path, monkeypatc
                              tmp_path, run, tmp_path)
     assert result["shifts"] == {"X": 0, "Y": 0}
     assert result["aggressor_edge_spread_s"] == pytest.approx(1e-9)
+
+
+@pytest.mark.parametrize("rising", [True, False])
+@pytest.mark.parametrize("values,expected", [
+    ([0, .5, 0], None), ([0, .5, 0, 1], 2.5), ([0, 1, 0, 1], None),
+    ([0, .5, .5, 1], 1), ([0, 1, .5], None), ([1, 0, 1], None)])
+def test_new_driver_crossing_requires_a_change_of_side(rising, values, expected):
+    rows = [(i, [v if rising else 1 - v]) for i, v in enumerate(values)]
+    case = {"aggressors": [{"net": "a"}]}
+    hits = g._aggressor_crossings(rows, case, [], 1, 0, interpolate=True, rising=rising, strict={"a"})
+    assert hits.get("a") == expected
