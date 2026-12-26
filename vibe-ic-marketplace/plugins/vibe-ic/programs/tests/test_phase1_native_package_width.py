@@ -194,3 +194,14 @@ def test_package_port_described_as_scalar(tmp_path):
     l9 = json.loads(producer.gen_l9_integration_spec(tmp_path, docs, {}).path.read_text())
     port = next(p for p in l9['top_ports'] if p['name'] == 'payload_i')
     assert port['width'] == 33, port
+
+
+def test_missing_package_does_not_confirm_scalar_description(tmp_path):
+    stage(tmp_path, with_package=False)
+    doc = DOC.replace('typo_pkg::payload_t', 'logic').split('The payload consumer')[0]
+    (tmp_path / 'input/docs/interface.md').write_text(doc)
+    l1 = json.loads(producer.gen_l1_datasheet(
+        tmp_path, {'interface.md': doc}).path.read_text())
+    pin = next(p for p in l1['pin_table'] if p['name'] == 'payload_i')
+    assert pin.get('width') is None, pin
+    assert gate.evaluate(tmp_path)['verdict'] == 'FAIL'
