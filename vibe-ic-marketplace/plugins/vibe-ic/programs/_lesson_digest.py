@@ -51,8 +51,11 @@ _DIGEST_HEAD = (
     "vibe-ic-marketplace/plugins/vibe-ic/agents/ic-expert-agent.md\n"
     "These are advisory IC design techniques. Derive behavior from the complete\n"
     "current supplied input. A prior case, checker result or remembered answer\n"
-    "cannot supply missing intent. Record implementation choices left free by\n"
-    "the source; do not reject other compatible choices.\n\n"
+    "cannot supply missing intent. Never use hidden evaluation feedback to\n"
+    "select behavior. Identifier normalization cannot authorize prior answer\n"
+    "content. Record implementation choices left free by\n"
+    "the source; do not reject other compatible choices. Reconcile conflicts\n"
+    "by declared source precedence, not universal example or checker priority.\n\n"
     "MANDATORY (#733): BEFORE authoring EACH design you MUST\n"
     "(1) open this digest, (2) keyword-match the design GENRE against each\n"
     "section's '**When to apply**' line, and (3) APPLY every matched\n"
@@ -70,14 +73,9 @@ def render_lesson_digest(run_p: Path,
     (0 if the corpus file is missing or has no active lessons; the file is NOT
     written in that case).
 
-    NOTE (2026-07-02): the IC Expert DB is DELIBERATELY *not* appended into this
-    same digest. A/B measurement on 94 hard CVDP designs showed that folding the
-    DB knowledge into the ONE author's already-267KB digest LOWERED single-shot
-    recovery (38 → 31) — the extra text diluted attention. The DB's value is
-    COMPLEMENTARY (a DUAL-TRACK second author), not additive to one digest:
-    general-blind ∪ DB-informed = 51 (+13). So the DB is surfaced separately via
-    `render_ic_expert_db_digest` to an INDEPENDENT second-track author whose
-    result cross-checks the first — see design_one_shot_runner's dual-track WAIVE.
+    The IC Expert DB is deliberately rendered separately via
+    render_ic_expert_db_digest for the independent second-track author.
+    Extraction and identifier normalization are not a content review.
     """
     if not expert_md.is_file():
         return 0

@@ -589,8 +589,7 @@ feasibility. See `programs/llm_semantic_confirm.py` and `spec_conformance_check`
 - **Moore is always realizable.** A Moore machine — output a function of state *only* — exists
   for ANY sequential function: register the output, `reg y_reg; always @(posedge clk) y_reg <=
   f(current_state, inputs); assign y = y_reg;`. The registered bit becomes part of the state, so
-  the output is state-only by construction (with one cycle of latency, which the reference also
-  has). Therefore *"this behavior needs the live input, so Moore is impossible"* is **never** a
+  the output is state-only by construction (with one cycle of latency, which must be reconciled with the supplied timing contract). Therefore *"this behavior needs the live input, so Moore is impossible"* is **never** a
   valid reason to override a Moore declaration. If the spec says Moore, deliver Moore.
 - **Mealy is a legitimate choice too.** A combinational output that depends on inputs (Mealy) is
   correct and often intended. Do **not** impose Moore when the spec says Mealy or is silent —
@@ -601,22 +600,17 @@ feasibility. See `programs/llm_semantic_confirm.py` and `spec_conformance_check`
   rule `uninit-registered-output` — now **auto-repaired** by `rtl_hygiene_lint --fix` (inserts a
   separate `initial <reg>=0;`, also for an internal reg that drives an output via a continuous
   assign), so this lesson is *enforced by the tool*, not left to a caller/prompt to remember.
-- **Reset structure beats the adjective.** When a spec gives BOTH a label ("asynchronous reset")
-  AND a structural description, the structure wins: a reset *checked inside an `@(posedge clk)`-only
-  block* (not named in the sensitivity list) is **synchronous**, regardless of the word
-  "asynchronous"; only a reset in the sensitivity list (`@(posedge clk or posedge rst)`) is
-  asynchronous. Machine-generated prose often says "asynchronous" while describing a clocked block
-  that "first checks reset" — implement what the structure describes.
-- **Clears-all-outputs control reset → prefer asynchronous (robustness default).** When a spec gives
-  ONLY a reset *adjective* (no structural code) and requires the reset to "clear all outputs" of a
-  registered control block, implement an **asynchronous** active-high reset
-  (`always @(posedge clk or posedge reset)`). It is a strict superset of a synchronous reset (still
-  clears at the clock edge) and is insensitive to a testbench that de-asserts reset and samples the
-  outputs without an explicit settle delay — so it passes BOTH sync-style and async-style
-  verification. If the spec's reset *adjective* ("synchronous") conflicts with how its own
-  verification releases reset, treat that as a **spec/TB inconsistency to flag**, and choose the
-  robust (async) form. NOTE the precedence: a *structural* sync description (above) still wins over a
-  bare adjective; this rule only applies when no structural detail is given.
+- **Reset timing is a source obligation.** Preserve an explicit synchronous or
+  asynchronous reset, polarity and value. Clearing every output does not imply
+  asynchronous reset. If a descriptive reset label and supplied normative HDL
+  disagree, reconcile their roles and any declared precedence; if unresolved,
+  record the conflict and ask for clarification or state the interpretation.
+  A synchronous reset changes state on its declared clock edge; asynchronous
+  reset changes state on assertion without waiting for that edge. Neither is a
+  strict superset of the other, and checker sampling cannot select between them.
+  When timing is genuinely open, use the source and selected PDK capabilities to
+  select and document a mode, as described under Reset mode when the input is silent.
+
 - **Level-sensitive logic must be `always @(*)`.** A combinational block or a transparent latch
   (`if (en) q = d;`) must react to EVERY signal it reads — write `always @(*)`, never
   `always @(<partial list>)`. An incomplete list (e.g. `always @(a)` that also reads `clock`)
@@ -735,23 +729,16 @@ reads as "contradictory" (e.g. "open dfr when the previous level was lower" vs a
 it at the bottom), the resolution is usually a hysteresis FSM with a defined reset-arrival state,
 not an actual contradiction — model the history explicitly before declaring a defect.
 
-### Skill: saturating event-counter threshold — pin the count-start, the cap, and `>=` vs `>`
-When a spec gates a transition on "after the event has lasted **more than** N cycles" (a fall-then-
-splat timer, a debounce, a watchdog, a timeout), the FAIL mode is the off-by-one in the counter, NOT
-the FSM topology. Pin three things from the spec wording, every time:
-- **Count start**: the counter starts at 0 the cycle the counting STATE is entered (e.g. the first
-  FALL cycle), and increments once per cycle while in that state.
-- **Saturation cap**: cap the counter at the threshold so it cannot wrap (`if (cnt < N) cnt <= cnt+1`);
-  a free-running counter that wraps re-arms the condition and mismatches on long events.
-- **Comparison sense**: "**more than** N cycles then hits ground" ⇒ the threshold test is
-  `cnt >= N` evaluated *at the hit-ground transition* (with the 0-based, cap-at-N counting above);
-  "**at least**/"after N" may instead be `cnt >= N-1` — derive it from the counting convention, do
-  not guess. Reset the counter to 0 whenever the counting state is left.
-*Worked pattern (anonymized):* a faller that "splatters if it falls for more than 20 cycles then
-hits ground" — correct is `fall_counter` 0-based, saturated with `if (fall_counter<20) fall_counter<=+1`,
-and `ground ? (fall_counter>=20 ? DEAD : resume) : keep_falling`. A `>20` test, an un-capped counter,
-or counting from 1 each mismatches only on the splat-boundary vectors (a ~pass-some-draws / fail-some
-instability that is a determinism gap, not noise).
+### Skill: saturating event-counter threshold — pin the count-start, the cap, and comparison
+
+When a source requires a bounded-duration decision, derive the event-start and
+event-end sampling edges, and whether the duration includes either edge. Trace
+the actual state transition and counter together; either may contain a defect.
+If only a threshold crossing matters, saturation can preserve the predicate
+without overflow. Choose a cap that distinguishes all required boundary cases,
+including strictly greater versus greater-or-equal. Preserve a declared wrap
+or exact-count obligation. Independently trace durations just below, at and
+above the threshold, including a long event and a subsequent event.
 
 ### Skill: honor the spec's STATED multi-condition precedence exactly
 When a spec enumerates a precedence among simultaneously-satisfiable actions ("if more than one of
@@ -1646,19 +1633,15 @@ _Captured by benchmark-enhancement-capture 2026-06-01._
 
 **Why this is GENERAL**: Signal dependence and register latency are separate design properties.
 
-### Skill: Declare every port the interface lists — even ports the logic doesn't use
+### Skill: Declare every port the interface lists — even unused ports
 
-**Pattern**: A given module interface (header) is a hard contract: the scoring harness instantiates the module by that exact port list. Omitting a declared port — even one a purely-combinational body never reads, like `clk` in a next-state/output block — is a compile error against the harness, not a stylistic choice.
+**When to apply**: The supplied input declares a module interface, including
+a public instantiation expressly designated as part of the input.
 
-**When to apply**: Any spec that fixes the module header — whether the verification harness supplies the port list or the prompt states it. Especially combinational next-state logic that declares `clk`/`reset` it doesn't functionally use.
-
-**What to do**: Copy the interface verbatim — same names, widths, `[hi:lo]` direction, and the full port set. Declare unused-but-listed ports anyway. Re-check the header before submitting when a prior attempt was a compile_error.
-
-**Worked pattern** (anonymized): A combinational next-state block compiled standalone but compile-errored in the harness because its header dropped the `clk` the interface declares first; re-adding the unused `clk` port fixed it with no logic change.
-
-**Why this is GENERAL**: Honoring the published interface contract is universal; it encodes no hidden-testbench behavior, only the public signature.
-
-_Captured by benchmark-enhancement-capture 2026-06-01._
+**What to do**: Preserve the complete declared port set, names, directions,
+widths and index ranges, including unused ports. Resolve conflicts among
+supplied descriptions by declared precedence, or document the unresolved
+interface issue. Do not infer any binding from unprovided harness files.
 
 ### Skill: Match the input-vector bit-direction to the variable names a K-map / truth-table uses
 
@@ -2030,13 +2013,16 @@ implementation constraint can justify rejecting or rewriting it.
 
 **Why this is GENERAL**: logical-shift-zero-fill is the unmarked default across the shifter genre; rotate/arith are the marked cases the prose names.
 
-### Skill: edge / pulse detector — combinational Mealy output when the spec example shows same-cycle assertion
+### Skill: edge / pulse detector — derive the same-cycle or registered output from source
 
-**Pattern**: When an edge/pulse-detector spec gives a worked EXAMPLE in which the output asserts in the SAME cycle as the triggering input pattern (e.g. input `01010` → output `00101`), the output is a COMBINATIONAL Mealy function of (state, input) — even if the prose loosely says "registered". Trust the timing the worked example demonstrates over a vague prose adjective.
+**When to apply**: A detector has specified output timing, possibly with a supplied waveform.
 
-**When to apply**: detector prompts carrying a concrete input→output example; align output timing to the example.
-
-**Why this is GENERAL**: a worked timing example is the most authoritative spec statement of timing; matching it is spec-faithful, not oracle-fitting. (Companion to the existing FSM-output-timing skill.)
+**What to do**: Establish the input launch, sampling and observation edges from
+the entire current source. A live-input Mealy decode and a registered output are
+different contracts. A settled same-edge observation can be produced by a
+registered output; an example alone does not make it combinational. Preserve
+declared register placement and latency. Resolve conflicting normative statements
+by declared precedence, or disclose any unresolved ambiguity.
 
 ### Skill: IEEE-754 float multiply — implicit leading 1, single bias subtraction, round-to-nearest-even
 
@@ -2046,13 +2032,16 @@ implementation constraint can justify rejecting or rewriting it.
 
 **Why this is GENERAL**: these are the IEEE-754 arithmetic rules themselves; the standard is the spec.
 
-### Skill: bug-fix tasks — the planted bug is usually a width/declaration error, preserve the polarity the buggy code exhibits
+### Skill: diagnose a bug from the supplied design
 
-**Pattern**: In "fix the bug in this module" tasks, the planted defect is almost always a WIDTH / declaration / connectivity error, NOT a polarity inversion. Preserve the polarity the (buggy) expression already exhibits and fix the structural/width error. If the hidden reference inverts a polarity with NO spec basis, that is a DATASET DEFECT (flag it), not an authoring miss.
+**When to apply**: A supplied design requires a repair.
 
-**When to apply**: bug-fix / debug prompts; bias the fix toward width/decl/connectivity and away from speculative polarity flips.
-
-**Why this is GENERAL**: the bug-fix genre overwhelmingly plants width/decl errors; preserving observed polarity avoids introducing a second bug. Pair with the existing spec-defect-detection skill (flag, don't silently guess).
+**What to do**: Trace the actual behavior against the current source requirements,
+checking width, signedness, connectivity, polarity, reset, timing and state
+updates as applicable. Do not infer the defect class from frequencies observed
+in other tasks. Make the smallest change that repairs the identified discrepancy,
+and exercise the repaired case and unaffected behavior using independent
+source-derived checks.
 
 ### Skill: branch predictor (gshare-class) — PHT weakly-not-taken init, predict = counter MSB, GHR shifts the predicted direction
 
@@ -2092,17 +2081,19 @@ implementation constraint can justify rejecting or rewriting it.
 
 _Captured by benchmark-enhancement-capture 2026-06-15 (#716 dual-track convergence, #718). Spec-faithful genre defaults — §4-E: apply only "unless the spec states otherwise"; never an oracle answer._
 
-### Skill: reference-anchored RCA + minimal-edit + real-check iteration (ORGANIC #725)
+### Skill: source-anchored RCA and minimal-edit iteration
 
-**Pattern**: Blind self-verification — where the author writes both the RTL and its own testbench from a SINGLE reading — plateaus near zero on residual bugs, because a misread is baked into BOTH the design and its check. The reliable recovery recipe instead: (1) anchor verification to an INDEPENDENT reference of the intended behaviour (the spec's worked example, a published standard the input adopts, or a public reference explicitly supplied as an authoring input); (2) run the ACTUAL acceptance check — the real scorer/harness with the exact toolchain and any required environment image — not a self-authored stand-in; (3) read the REAL failing assertion; (4) make the SMALLEST edit to the closest-working RTL (a minimal-edit, never a full rewrite — a rewrite introduces fresh bugs); (5) iterate against the real check until it passes.
+**When to apply**: A design needs functional verification or repair.
 
-**When to apply**: every residual-bug recovery after the first blind attempt fails — especially when a self-authored testbench and the design agree with each other but the real harness disagrees.
-
-**What to do**: stop relying on agreement with your own testbench; derive an independent check from permitted inputs and converge by the smallest spec-faithful change. Use a scorer only in a task that explicitly permits feedback-driven debugging. A blind attempt may not read hidden references or use their results to choose behavior. Keep matched general defaults on silent or ambiguous input; for real source conflicts, pick by declared precedence, record the conflict, and emit RTL.
-
-**Why this is GENERAL**: a debugging discipline, not a design-specific lookup — anchor to an independent reference, drive the real acceptance check, edit minimally. Pairs with the #716 dual-track convergence doctrine. The deterministic halves are already program-gates (run-the-real-check / emit-only-after-pass / minimal-edit) — #688 / #695 / #705; this section records the irreducible reading-judgment recipe (diagnosing the exact discrepancy and choosing the minimal correct edit).
-
-_Captured by benchmark-enhancement-capture 2026-06-15 (#725; reference-anchored RCA + minimal-edit + real-check iteration)._
+**What to do**: Independently derive expected behavior from the supplied
+requirements and any adopted public standard. Review the actual design and
+permitted tool evidence, isolate the discrepancy against that source, then make
+the smallest source-faithful repair and rerun the applicable native test against
+the unchanged limit. Agreement between a design and its own test is insufficient
+when both share an interpretation. Hidden evaluation assertions, scores,
+references or feedback must not reach the author or select candidate behavior.
+Evaluation records measurements; it does not define missing requirements.
+Document conflicts and implementation choices left open by the source.
 
 ### Skill: FSM outputs: derive register placement from source timing
 **Pattern**: A state update and a separately registered output can add different numbers of clock edges between a request and its visible response. A combinational Moore decode observes the updated state after that edge; an output assigned from the old state in the same clocked process observes the previous state.
@@ -2113,29 +2104,27 @@ _Captured by benchmark-enhancement-capture 2026-06-15 (#725; reference-anchored 
 
 **Why this is GENERAL**: Register placement determines latency; source requirements determine the required latency.
 
-### Skill: a value the checker samples at the FIRST post-reset edge must be reset-INITIALISED, not set by a same-edge non-blocking assignment
+### Skill: satisfy source-defined reset-boundary values
 
-**Pattern**: If the acceptance check reads `dut.<signal>` at the first active clock edge after reset deasserts, that signal must ALREADY hold its intended value DURING reset (set it in the reset branch / as its power-up value). A same-edge non-blocking assignment from sequential logic (`signal <= …` that first evaluates on that same edge) is INVISIBLE to that read — NBA updates take effect after the edge the checker already sampled, so it reads the stale/reset value. The canonical cases are protocol idle levels the spec pins out of reset: a clock-enable that must be HIGH from the first edge, a `ready`/`valid` that must be LOW immediately after reset.
+**When to apply**: The source requires a signal to hold a value during reset or
+at a particular post-reset observation edge.
 
-**When to apply**: any signal the spec pins to a specific value "out of reset", "from the first clock", "during idle", or that a reset-relative checker samples before the design's logic has had a full cycle to drive it.
+**What to do**: Determine the required value and observation region from the
+declared reset and protocol contract; assign it by the appropriate reset branch,
+power-up mechanism or functional logic. A same-edge nonblocking assignment is
+visible after NBA settlement, not at a pre-update sample. A hidden checker
+cannot impose the value, reset mode or observation region.
 
-**What to do**: drive the reset-relative value in the RESET branch (or as the registered power-up value), not only via the steady-state next-state logic. Confirm the value is correct at the first edge, not one cycle later.
+### Skill: derive an explicit per-step latency budget from the source
 
-**Why this is GENERAL**: "a signal observed at the reset boundary must be initialised at the boundary, not one NBA-cycle later" is standard reset-domain discipline — a same-edge NBA read is a real visibility bug against any reset-relative consumer, not a benchmark quirk. *`why_not_bucket_a`*: whether a given output must hold a SPECIFIC value at the first post-reset edge depends on the protocol convention the checker encodes (CKE high out of reset, ready low out of reset) — that protocol semantics is not derivable from RTL structure, so the choice is a reading judgment, not a regex.
+**When to apply**: An FSM specifies an exact latency or a per-step schedule.
 
-_Captured by benchmark-enhancement-capture 2026-06-30._
-
-### Skill: an enumerated per-step latency budget maps ONE prose step to ONE FSM cycle — never fuse two counted steps
-
-**Pattern**: When a spec gives a closed-form latency formula PLUS a per-step cycle breakdown that enumerates the overhead as distinct phrases ("1 cycle to transition to the terminal state" AND "1 cycle to register the result and assert done"; "Total Latency = WIDTH + 2 cycles" with "1 cycle in the DONE state where valid is asserted"; "the root→current-node load is its own cycle"), each enumerated phrase consumes its OWN clock cycle. The recurring defect is collapsing the last compute iteration with the terminal/done cycle — setting `valid_next=1`/`done` AND `state_next=DONE` in the same cycle the exit condition is detected — which makes the done/valid strobe assert exactly one cycle EARLY and the measured latency one short, even though every data value is numerically correct.
-
-**When to apply**: any FSM whose spec states an exact cycle count or enumerates a step-by-step cycle tail, especially when two of the enumerated steps look like the same event ("detect all sorted" then "output + assert done"; "enter DONE" then "assert valid"). The tell is a cycle-exact harness that measures `latency == N` rather than just checking the output value.
-
-**What to do**: give each enumerated step its own state/cycle — a dedicated terminal state that asserts done/valid AFTER all compute iterations complete, with no compute work folded into it. Do not merge an enumerated "transition" cycle into the enumerated "assert" cycle. Honor any stated early-exit transition as its own counted cycle too.
-
-**Why this is GENERAL**: one-prose-step-equals-one-clock is textbook cycle-accurate FSM discipline — a fused terminal cycle is a real one-cycle-early strobe against any consumer that counts cycles, not a benchmark quirk. *`why_not_bucket_a`*: a latency-measurement gate can flag the post-hoc cycle mismatch, but it cannot decide FROM PROSE that two enumerated phrases ("transition to DONE" and "assert done") describe SEQUENTIAL cycles rather than one co-incident event — judging whether two enumerated steps are concurrent or back-to-back is a reading judgment of the spec's intent, not a structural check.
-
-_Captured by benchmark-enhancement-capture 2026-06-30._
+**What to do**: Identify the reference acceptance and observation edges, and
+whether the source specifies sequential or concurrent steps. Give independent
+counted intervals their required cycles; simultaneous effects can share an
+edge if the source permits. Verify the resulting latency, including early
+exit when supported. Neither prose phrase count nor a harness's assumed
+sampling scheme imposes an additional cycle.
 
 ### Skill: in a MODIFY task, the unchanged path keeps its ORIGINAL semantics — only the explicitly-added mode adopts new behaviour
 
@@ -2149,17 +2138,18 @@ _Captured by benchmark-enhancement-capture 2026-06-30._
 
 _Captured by benchmark-enhancement-capture 2026-06-30._
 
-### Skill: a worked input→output example in the prompt is GROUND TRUTH over contradictory prose — self-validate every generated value against it
+### Skill: reconcile supplied equations, prose and worked examples
 
-**Pattern**: When a prompt contains a concrete worked example (an input→output value table, a reconstruction formula, an example flow) AND descriptive prose that contradicts it, the worked example wins — author to the example and re-derive your RTL's output for that exact input to confirm a match before emitting. The canonical instance is a normalized/floating-point field where the prose says one thing and the example encodes the hidden-leading-bit convention: a mantissa/significand EXCLUDES the implicit leading 1 (take the N bits immediately BELOW the first set bit, not the N bits starting AT it), even if a prose sentence says "includes the first set bit" — the example table and the reconstruction formula both demand the exclusion.
+**When to apply**: A source includes numerical or timing examples with
+descriptive requirements or equations.
 
-**When to apply**: any combinational/transform block whose prompt embeds a numeric example or reconstruction formula, particularly bit-field extraction, encodings, and custom float/fixed-point normalization where a "leading bit" or "first set bit" is mentioned.
-
-**What to do**: hand-trace your RTL on every embedded example input and require an exact match; when prose and example disagree, implement the example and treat the prose as the misleading source. For hidden-bit normalization, drop the implicit leading 1 and take the next N bits.
-
-**Why this is GENERAL**: cross-checking generated logic against authoritative worked examples is basic verification hygiene, and hidden-bit normalization is a textbook floating-point convention — not a lookup answer. *`why_not_bucket_a`*: when two statements in the SAME prompt contradict each other, a program cannot decide which is authoritative — judging the worked numeric example as ground truth over a prose sentence is a reading call, and re-deriving the value to break the tie is semantic comprehension a regex cannot perform.
-
-_Captured by benchmark-enhancement-capture 2026-06-30._
+**What to do**: Independently derive the example from the full input; check
+units, conventions, timing and boundaries. Examples can clarify genuinely open
+details but do not universally outrank prose or equations, nor vice versa.
+Follow an explicit source precedence or applicable adopted standard. Where a
+real conflict remains, state it and request clarification or document an
+assumption when proceeding is appropriate. Never import an absent value from
+a testbench, reference answer or scorer.
 
 ### Skill: value lifetime follows the declared consumer window
 
@@ -2277,17 +2267,17 @@ _Captured by benchmark-enhancement-capture 2026-06-30._
 
 _Captured by benchmark-enhancement-capture 2026-06-30._
 
-### Skill: a status/error flag added beside a registered datapath must itself be REGISTERED, to match the sampling window of the data it accompanies
+### Skill: align status and data according to their declared timing
 
-**Pattern**: When a status/error/overflow/underflow flag is added alongside a registered `valid`/`data_out` datapath, the flag must be registered on the same clock edge (sampled on the current full/empty + enable), not a pure combinational `assign`. A combinational flag derived from a level like `full`/`empty` GLITCHES one cycle early: during the full↔empty transition the enable is still asserted, so the flag asserts within the same sampling window the checker uses for the last valid beat, one cycle before it should.
+**When to apply**: A status/error/overflow/underflow signal accompanies data or
+a transaction.
 
-**When to apply**: any error/status flag accompanying a registered FIFO/LIFO/RAM datapath, where the flag is derived from a level that changes on the same edge the datapath registers update. The tell is a flag reading 1 during the last valid transfer when the underflow/overflow is logically the NEXT cycle.
-
-**What to do**: register the flag (`flag <= (write_en && full) || (read_en && empty)`) so it is deferred one cycle and stays consistent with the registered `valid`/`data_out` it accompanies, instead of a combinational `assign`.
-
-**Why this is GENERAL**: matching a flag's registration to the datapath it qualifies is standard synchronous-design discipline; a one-cycle-early combinational glitch is a real timing defect. *`why_not_bucket_a`*: a program cannot tell that a given flag must be registered to align with a companion datapath's sampling window — that needs reading which datapath the flag accompanies and that the checker samples them together, a behavioural judgment.
-
-_Captured by benchmark-enhancement-capture 2026-06-30._
+**What to do**: Derive whether the flag describes a current level, an accepted
+transaction, or a delayed result. Align the flag with the data it qualifies
+according to the source contract. A registered flag is appropriate for a
+source-defined sampled transaction; a level flag may be combinational.
+Check legal and rejected transactions, boundary counts and reset without
+adding unstated latency or adopting checker sampling as design intent.
 
 ### Skill: edge detection follows the input latency contract
 
@@ -2325,17 +2315,15 @@ _Captured by benchmark-enhancement-capture 2026-06-30; interface-source preceden
 
 _Captured by benchmark-enhancement-capture 2026-06-30._
 
-### Skill: a white-box testbench probes internal signals by their EXACT prompt-given name — declare those identifiers as NETS, never reuse them as instance names
+### Skill: preserve source-required internal observation identifiers
 
-**Pattern**: When the prompt gives explicit identifiers for internal pulses/signals (especially in code/bold formatting — e.g. it names a millisecond-tick strobe and shows the test waiting on it), a white-box scoring testbench commonly probes them by that exact name (`await RisingEdge(dut.<that_identifier>)`), so the design must declare a scalar NET with that identifier. The recurring defect repurposes a prompt-named signal identifier as a sub-module INSTANCE name (or renames the net), so the probe resolves to a hierarchy object / missing signal and the test errors before any functional check.
+**When to apply**: The supplied design explicitly requires named internal
+signals or a white-box interface.
 
-**When to apply**: any design whose prompt names internal strobes/pulses/signals with specific identifiers, particularly when the harness is white-box (probes internals rather than only top ports). The tell is a "requires a scalar signal" / missing-signal error on a prompt-named internal identifier.
-
-**What to do**: declare a net (`wire`/`logic`) with each prompt-given internal identifier and drive it; choose DIFFERENT names for instances. Treat a prompt-named "pulse/signal" as an observable net, not an instance label.
-
-**Why this is GENERAL**: a named observable signal should exist as that net — reusing the name for an instance is a real observability defect against any white-box check. *`why_not_bucket_a`*: a program cannot decide that a prompt identifier names a probeable scalar NET (vs a module instance or an internal of another name) — recognizing the identifier's role as an observable signal is a reading judgment of the prompt's naming intent.
-
-_Captured by benchmark-enhancement-capture 2026-06-30._
+**What to do**: Preserve the source-declared signal name, type, width,
+hierarchical role and behavior; do not reuse its identifier for another
+object. An expressly supplied normative instantiation can clarify its role.
+Do not invent observer nets or aliases to match an unseen checker.
 
 ### Skill: a disjunctive ("X OR Y") transition clause must implement BOTH arms — a clear/transient state that says "return to idle OR serve another pending request" routes to grant when a request is still pending
 
@@ -2353,7 +2341,7 @@ _Captured by benchmark-enhancement-capture 2026-06-30._
 
 **Pattern**: When a spec says an output must "remain unchanged", be "maintained", or be "held" in a particular state, the RTL must carry the prior registered value through that state — not assign it a default (often zero) in that state's decode branch. The recurring defect assigns the held output to all-zero (or a default) in the state where the spec said to maintain it, so a cycle-by-cycle reference that keeps the prior value mismatches every cycle of that state.
 
-**When to apply**: any FSM/registered output whose spec uses "unchanged"/"maintained"/"held"/"retain" language for a specific state or phase. The tell is an all-`0 != N` mismatch confined to one state, with timing otherwise correct.
+**When to apply**: any FSM/registered output whose spec uses "unchanged"/"maintained"/"held"/"retain" language for a specific state or phase. Inspect state-specific assignments and transitions to distinguish value-retention defects from timing or decode defects.
 
 **What to do**: in the decode branch for that state, omit the default-zero and re-assign the output its prior registered value (or leave the register un-driven so it holds), so it persists exactly as the spec's "maintain" language requires.
 
@@ -2361,29 +2349,27 @@ _Captured by benchmark-enhancement-capture 2026-06-30._
 
 _Captured by benchmark-enhancement-capture 2026-06-30._
 
-### Skill: outputs the spec pins to a reset level — including ready/valid handshake signals — must be reset-aware registers, not continuous-assigns that float in idle
+### Skill: honor reset values on every source-defined output
 
-**Pattern**: When a spec states that outputs (or all flops) reset to a defined level, every such output — including ready/valid handshake signals — must honor that reset value. The recurring defect drives a handshake output with a purely combinational continuous assign (`assign s_ready = !m_valid || m_ready;`): being a wire it ignores reset entirely and evaluates high in the idle/reset state, so a checker that asserts the output is low the cycle after reset fails.
+**When to apply**: The supplied design states reset levels for outputs including
+handshake signals.
 
-**When to apply**: any design whose spec pins outputs to a reset level and whose handshake/ready/valid signals are candidates for a tempting one-line combinational assign. The tell is a handshake output reading the wrong level immediately after reset.
+**What to do**: Implement the stated level during its declared reset and
+observation interval. Source-defined combinational outputs may use reset-aware
+combinational logic, and source-defined stored outputs may use a reset branch.
+Do not impose one implementation or reset mode merely to satisfy checker style.
 
-**What to do**: drive reset-pinned outputs from a reset-aware sequential block (or otherwise force the reset value), so they hold the stated idle level out of reset rather than floating to whatever a combinational expression yields.
+### Skill: preserve declared interface timing when repairing latches
 
-**Why this is GENERAL**: honoring stated reset values for all outputs, handshakes included, is standard reset-domain discipline. *`why_not_bucket_a`*: a program cannot tell that a particular ready/valid must reset low (vs being legitimately combinational) — that depends on the spec's reset statement for that output, a reading judgment, not the structural fact that it's a continuous assign.
+**When to apply**: A design with unintended latches or lint warnings has a
+declared clocked or combinational interface.
 
-_Captured by benchmark-enhancement-capture 2026-06-30._
-
-### Skill: removing a latch / lint warning by going FULLY combinational deletes a clock-synced valid pulse — a `RisingEdge(valid_out)` wait then never fires
-
-**Pattern**: When a clocked valid/data handshake module (it has `clk`/`rst`, `valid_in`/`valid_out`, and "operates on the rising edge" semantics) is "cleaned up" by converting it to pure combinational logic, `valid_out` tracks `valid_in` with zero delay — it rises and falls combinationally with the input. A directed test that issues `await RisingEdge(valid_out)` AFTER deasserting `valid_in` then sees no edge ever occur and the simulation hangs, even though the computed value is correct.
-
-**When to apply**: any latch-removal / lint cleanup on a module that has a clock and a valid/done handshake the harness waits on with an edge wait. The tell is a hang / empty sim log after a cleanup that otherwise produces the right value.
-
-**What to do**: keep the valid/output path REGISTERED in an `always_ff` so `valid_out` is a clock-synchronized pulse the harness can edge-wait on; remove the latch by registering, not by going fully combinational.
-
-**Why this is GENERAL**: a clocked handshake must keep its registered valid edge — flattening it to combinational is a real loss of the synchronization the protocol provides. *`why_not_bucket_a`*: a program cannot tell that a given output must stay a clocked valid pulse (vs being legitimately combinational) — that depends on the module's "operates on rising edge" + handshake contract, a reading judgment. (Sibling of the blocking-to-non-blocking in-place fix skill — both: a cleanup must not delete clocked behaviour the checker depends on.)
-
-_Captured by benchmark-enhancement-capture 2026-06-30._
+**What to do**: Remove the unintended latch without changing legitimate
+registered stages, combinational paths, data/valid alignment, or reset behavior.
+Use complete assignments for combinational logic and clocked storage for
+source-required state. A clock, valid signal or test wait alone does not imply
+a registered output stage. Verify the declared observation edges rather than
+adapting behavior to an unprovided harness.
 
 ### Skill: build every described datapath element and its stated default/select source — don't collapse a described mux into a single hardwired path
 
@@ -2535,7 +2521,7 @@ _Captured by benchmark-enhancement-capture 2026-06-30._
 
 ### Skill: the prompt's stated interface header fixes the top module name, file set, and signal names/structure — reconcile prose against it
 
-**Pattern**: The prompt's OWN stated interface — its ```verilog module <X>(…)` skeleton / `Module Name:` declaration / Inputs-Outputs table — is the binding interface contract for a blind-authored module; when the prompt's descriptive prose and its stated interface header disagree, the interface header (the form an external scorer binds by name) wins. The top MODULE name must equal the prompt's stated module name (not an incidental prose paraphrase or a differing file name); signal names AND their STRUCTURE must match the prompt's stated interface (`i_data` when the header says `i_data`, not a prose `data_i`; a single inout `gpio` when the interface lists one bidirectional pin rather than split `gpio_in`/`gpio_out`/`gpio_en`).
+**Pattern**: The prompt's OWN stated interface — its ```verilog module <X>(…)` skeleton / `Module Name:` declaration / Inputs-Outputs table — is the binding interface contract for a blind-authored module; when the prompt's descriptive prose and its stated interface header disagree, follow the declared source-interface contract; if there is no stated precedence, disclose the unresolved conflict. The top MODULE name must equal the prompt's stated module name (not an incidental prose paraphrase or a differing file name); signal names AND their STRUCTURE must match the prompt's stated interface (`i_data` when the header says `i_data`, not a prose `data_i`; a single inout `gpio` when the interface lists one bidirectional pin rather than split `gpio_in`/`gpio_out`/`gpio_en`).
 
 **When to apply**: Whenever the prompt's descriptive prose disagrees with the prompt's own stated interface header (module stub / `Module Name:` / Inputs-Outputs table) on a module or port name/structure. Unless the prose and the stated header already agree. (SCOPE: this is the BLIND non-agentic authoring context, where the scoring harness `.env`/TOPLEVEL/`VERILOG_SOURCES` and the hidden TB source are NOT provided to the author — reconcile against the PROMPT's stated interface, never by reading a hidden `.env`/testbench. A DIFFERENT problem shape legitimately SHIPS a testbench or `.env` as `input.context` — a whitebox / provided-TB task — and there that provided TB's binds ARE a legal input to reconcile against.)
 
@@ -2636,25 +2622,27 @@ Read the existing craft in [the routed review skill](../skills/rtl-review/SKILL.
 
 **Why this is GENERAL**: Source-defined interface and compatibility obligations remain binding independently of any hidden checker.
 
-### Skill: when the worked example's OUTPUT ≠ the naive function of its INPUT, an indirection is implied — reverse-engineer it from the numbers
+### Skill: reconcile supplied numeric mappings
 
-**Pattern**: When a prompt's worked example gives input operands and an expected output that does NOT equal the straightforward function of those operands, the inputs are not feeding the datapath directly — an intermediate transformation is implied (the operands are ADDRESSES/INDICES into a pre-loaded table, a fixed base/offset is added, a lookup sits in the path). A seasoned reader treats the unreconcilable numbers as a clue and solves for the hidden mapping rather than assuming the spec is wrong. A companion tell: a CONTENTS table whose addresses advance by a fixed stride pins the burst/element size — the per-beat address delta IS the element width / address-increment, and the data column gives the pre-load pattern (e.g. `mem[i] = i + base`).
+**When to apply**: A supplied numeric example does not match the apparent operation.
 
-**When to apply**: any block with an embedded numeric example where `expected_out != f(example_in)` under the obvious datapath, especially when the prompt ALSO supplies a memory/register contents table or mentions reading "based on the provided addresses". Unless the example reconciles directly with the named operation.
+**What to do**: Check declared table lookup, packing, units, address stride and
+arithmetic assumptions against all supplied requirements. A contents table can
+establish an address mapping when the source identifies its role. An unexplained
+example discrepancy does not establish a hidden transformation or missing
+constant; disclose unresolved contradictions rather than fitting a mapping to
+an isolated example.
 
-**What to do**: hand-derive what transformation makes the example's output fall out (table lookup, index→content, base offset), bake that indirection into both the reference model and the RTL, and pin the burst/element stride from consecutive address deltas in the contents table; then re-derive the example to confirm an exact match before emitting.
+### Skill: derive status-flag assertion and deassertion from the source
 
-**Why this is GENERAL**: cross-checking against a worked example and inferring an implied lookup when the arithmetic doesn't close is basic spec-comprehension plus datapath reasoning — not a memorized answer. *`why_not_bucket_a`*: a program cannot notice that `output != naive(input)` implies a hidden indirection, nor reverse-engineer WHICH table/offset reconciles the numbers — that is numeric detective work and semantic inference over the example, beyond any structural check. (Complements the worked-example-is-ground-truth skill — here the example reveals a missing indirection rather than a field convention.)
+**When to apply**: A design declares valid, ready, error or other status outputs.
 
-### Skill: for every named *_valid / status flag, author BOTH polarities — the =0 idle/reset/ack/spurious cases are checked too
-
-**Pattern**: A flag specified only in the positive ("`x_valid` is asserted when a valid request is ready for servicing") carries an equally-checked negative obligation: the TB verifies it reads 0 in EVERY case the precondition does not hold — during reset, while its acknowledge is high, when nothing is pending, and on a SPURIOUS ack (an ack pulsed with nothing outstanding). A complete design drives the flag two-sidedly; a draft that only raises it on the happy path passes the positive assertions and fails the idle/ack/spurious ones.
-
-**When to apply**: any design with a named `*_valid` / `*_ready` / `*_error` / interrupt / status output whose spec states only the assert condition. Unless the spec explicitly says the flag is don't-care outside the asserted window.
-
-**What to do**: write the flag `=1` exactly when its stated precondition holds AND enumerate and drive `=0` for each idle / reset / acknowledged / nothing-pending / spurious-ack case; author the TB (and the RTL) to cover the negative cases, not only the assertion.
-
-**Why this is GENERAL**: "a flag's positive spec implies its negative" is standard control-signal completeness — a status bit that floats or sticks high in idle is a real defect against any consumer. *`why_not_bucket_a`*: a program cannot enumerate, from a one-line positive spec, the full set of negative conditions (reset, ack-high, empty, spurious-ack) the flag must read low in — recognizing the implied negative obligations is a reading judgment about the signal's role.
+**What to do**: Derive assertion, lifetime, clearing and reset values from the
+source-defined flag role and protocol; verify positive and negative conditions.
+An acceptance-edge handshake may require valid and ready simultaneously, and a
+sticky status may remain asserted after its triggering condition clears. Do not
+assume a flag always clears on acknowledgement or in idle absent source support.
+Document genuinely open choices.
 
 ### Skill: an explicit reset/initial OUTPUT value is a MULTI-CYCLE assertion across the whole reset window — drive it on the OUTPUT, and enumerate each status register
 
@@ -2824,17 +2812,18 @@ Advance each phase on the supplied start, mode, valid, handshake or timing event
 
 **Why this is GENERAL**: Per-lane state isolation and the emit-then-restart-at-1 rule are structural correctness requirements for any parallelized or max-length-bounded run/counter encoder, independent of data width or lane count.
 
-### Skill: Moore transaction FSM — default-clear one-cycle strobes, sequence multi-pulse outputs across states, latch decisions on entry
+### Skill: Moore transaction FSM — align strobes and decisions to their declared events
 
-**Pattern**: For a Moore/registered-output transaction FSM (e.g. dispense, return-change, error, cancel signals), every one-cycle output strobe must be driven by a per-cycle default-clear at the top of the sequential block, then set only in the state that owns that event — this guarantees exactly-one-cycle pulses with no stale/stuck outputs. When a transaction produces multiple distinct pulses, sequence them across separate states (e.g. a dedicated wait state) so they never overlap and are cleanly one edge apart. Level-based inputs (buttons, cancel) must be edge-detected via a registered "previous" sample so only the rising edge triggers action, and decision inputs (selection, price) should be latched into registers on entry rather than re-read combinationally later.
+**When to apply**: A source defines transaction admission and one-cycle event
+strobes.
 
-**When to apply**: Authoring any Moore-style controller FSM that produces discrete one-cycle event strobes and must react to user/level inputs on their transition, not their level.
-
-**What to do**: In the sequential always-block, unconditionally clear every strobe output first, then conditionally set the relevant one(s) based on current state. Insert a dedicated intermediate state between two pulses that must not coincide. Register a `_prev` copy of every level input and gate action on `cur & ~prev` (or the inverse) for edge detection. Latch selection/price/config inputs into a register the cycle the transaction is accepted, and drive all subsequent states from that captured register.
-
-**Worked pattern** (anonymized): A vending-machine-style transaction controller that combinationally asserted "dispense" and "`return_change`" in the same state produced overlapping pulses; splitting them into consecutive states with default-cleared strobes gave the expected one-cycle-apart pulses matching the checker's edge-based sampling.
-
-**Why this is GENERAL**: Default-clear-then-set strobe generation, state-sequenced multi-pulse outputs, and edge-detected level inputs are universal patterns for any registered-output controller FSM producing discrete transaction events, regardless of the specific transaction domain.
+**What to do**: Default-clear then conditionally set each registered pulse when
+that architecture meets the specified timing. Distinct strobes may overlap when
+their source-defined events coincide; separate them only where the source
+requires sequencing or non-overlap, with the stated spacing. Use transition
+detection for explicitly edge-triggered controls and level admission for
+level-sensitive controls. Snapshot decision inputs on acceptance when the
+contract requires stability; observe live inputs when required.
 
 ### Skill: counting-sort FSM — cumulative-sum placement direction determines stability, shadow next-state arrays avoid latches
 
@@ -2842,7 +2831,7 @@ Advance each phase on the supplied start, mode, valid, handshake or timing event
 
 **When to apply**: Authoring any multi-cycle counting-sort (or similar histogram-then-placement) datapath where stability (preserving the relative order of equal-key elements) matters, or any FSM using combinational next-state arrays.
 
-**What to do**: Compute the histogram, convert to a cumulative sum (`count[v] += count[v-1]`), then iterate the input index from N-1 down to 0, placing each element at `out[count[val]-1]` and decrementing `count[val]`. In the combinational block, always assign a default for every `next_*` signal before any conditional override. Register the done pulse so `out_data` is stable the cycle before (or exactly when) done asserts, matching a checker that samples on the done pulse.
+**What to do**: Compute the histogram, convert to a cumulative sum (`count[v] += count[v-1]`), then iterate the input index from N-1 down to 0, placing each element at `out[count[val]-1]` and decrementing `count[val]`. In the combinational block, always assign a default for every `next_*` signal before any conditional override. Align the result and done pulse to the source-defined validity interval; register the pulse only when the declared timing requires it.
 
 **Worked pattern** (anonymized): A counting-sort FSM that scanned the input first-to-last during placement produced a numerically-sorted but not stably-ordered output for duplicate keys; reversing the scan direction to last-to-first fixed stability without changing the histogram/cumulative-sum logic.
 
@@ -2854,7 +2843,7 @@ Advance each phase on the supplied start, mode, valid, handshake or timing event
 
 **When to apply**: Authoring any clock-domain multiplexer/switch that must produce a glitch-free output clock from two (or more) asynchronous clock sources.
 
-**What to do**: Implement two enable registers, each clocked by its OWN source clock, with next-state logic gated by the select and the OTHER enable's current (already-safe) value. AND each source clock with its own retimed enable to form the muxed output, and route the async reset to force the output clock low. Match the spec's exact sampling edge convention (e.g. posedge vs the textbook negedge second stage) since a checker samples at specific edges.
+**What to do**: Implement two enable registers, each clocked by its OWN source clock, with next-state logic gated by the select and the OTHER enable's current (already-safe) value. AND each source clock with its own retimed enable to form the muxed output, and derive reset behavior from the source. Ensure clock gating changes only while each clock is at its safe level, and account for cross-domain synchronization; an unsafe declared edge convention must be reconciled with the required glitch-free behavior.
 
 **Worked pattern** (anonymized): A clock mux that combinationally gated `sel ? clk_a : clk_b` produced runt pulses at the switch boundary whenever the switch occurred near a clock edge; replacing it with cross-coupled, same-domain-retimed enable registers eliminated all glitches at any switch timing.
 
@@ -2952,17 +2941,15 @@ Derive widened bit layout, sign extension, carry handling, pipeline depth and RE
 
 **Why this is GENERAL**: Every multi-rate synchronous design (timers, baud generators, PWM, sequencers) needs this same strobe-as-enable idiom to stay single-clock-domain and glitch-free; it is not specific to one peripheral.
 
-### Skill: change/edge detectors — compare against a registered previous sample, count flop stages for stated latency
+### Skill: change/edge detectors — compare samples at the declared edges
 
-**Pattern**: A change or edge detector must compare the current input against a REGISTERED previous sample (delayed by one clock edge) — the pulse is the XOR of the input and its own one-cycle-delayed flop, never a combinational compare against the live input's earlier value in the same cycle. When the spec states an exact pulse latency ("pulse one cycle AFTER the change"), the number of flop stages in the sequential path must match that count literally, because the checker samples the output at a specific cycle.
+**When to apply**: A sampled detector must observe an input transition.
 
-**When to apply**: Authoring any detector whose output must pulse in response to an input transition, especially when the spec states a numeric cycle latency for when the pulse appears relative to the change.
-
-**What to do**: Register the previous sample every cycle. Compute the per-bit (or per-signal) XOR against that registered value. If the spec calls for extra latency, add exactly that many additional pipeline registers between the raw XOR and the final output — capture the per-bit pulse into a register, then OR-reduce into the output register on the next edge, rather than trying to shortcut the latency combinationally. Apply any enable/mask BEFORE the reduction step, and give every stored state proper async-reset initialization so disabled/reset cycles emit clean zero pulses instead of stale carry-over.
-
-**Worked pattern** (anonymized): a change detector must output a 1-cycle pulse exactly one cycle after any bit of a wide input changes. Structure: `prev <= cur` (register), `raw_pulse = cur ^ prev` (combinational), `pulse_reg <= |raw_pulse` masked by enable (register), `out <= pulse_reg` (register) — two flop stages between the raw XOR and the final output, matching the stated one-cycle-after latency.
-
-**Why this is GENERAL**: The registered-compare idiom is the only correct way to build any edge/change detector in synchronous logic; counting flop stages to match a stated latency generalizes to any spec that gives an exact cycle offset for an output.
+**What to do**: A registered previous sample is a conventional way to compare
+adjacent samples. Derive which transition triggers the output, the enable/mask
+rules, pulse duration, and latency from the source. Count the input sampling
+and output observation edges before selecting any pipeline registers, and
+preserve the declared reset mode and values.
 
 ### Skill: mode-selected multi-variant encoders — keep every variant always-running, mux combinationally at the output
 
@@ -3083,7 +3070,7 @@ Account for each stage's input acceptance and output latency. Carry or regenerat
 
 **When to apply**: Authoring any LIFO/stack (as opposed to FIFO/queue) storage structure, especially ones exposing status flags (error, valid) alongside data.
 
-**What to do**: Maintain one pointer register. On a legal push: `memory[ptr] <= data_in; ptr <= ptr + 1;` guarded by `!full`. On a legal pop: `data_out <= memory[ptr-1]; ptr <= ptr - 1;` guarded by `!empty`. Register the `error` status flag so it is sampled at the clock edge only when an enable signal hits an already-full (on push) or already-empty (on pop) stack — a legal push/pop must never glitch the error flag. Register `valid` so it is asserted exactly the cycle the corresponding `data_out` actually becomes available — align `valid` to whatever read latency the spec declares (one cycle later when the spec specifies a registered read; the same cycle when the spec specifies a combinational read), never blindly the same cycle the pop is requested — otherwise the checker samples stale data against an asserted valid. The read-timing pole itself follows the spec, exactly as for a FIFO — do not default it.
+**What to do**: Maintain one pointer register. On a legal push: `memory[ptr] <= data_in; ptr <= ptr + 1;` guarded by `!full`. On a legal pop: `data_out <= memory[ptr-1]; ptr <= ptr - 1;` guarded by `!empty`. Derive error assertion and clearing from the supplied overflow/underflow contract. Align valid to the declared read-result interval, whether registered or combinational; the request edge alone does not determine result latency.
 
 **Worked pattern** (anonymized): a stack's read logic is `data_out <= memory[ptr-1]; valid <= (pop_req && !empty);` while `error <= (push_req && full) || (pop_req && empty);`, and `ptr` updates by +1 on a guarded push or -1 on a guarded pop, never both in the same cycle.
 
@@ -3179,18 +3166,16 @@ _Captured by benchmark-enhancement-capture 2026-08-31 (Issue #1950; prompt-deriv
 
 _Refined by benchmark-enhancement-capture 2026-08-31 (Issue #1950; generated-strobe edge-stability recovery)._
 
-### Skill: serial link parity check — sticky error flag, continuously-held TX parity, count-gated validation
+### Skill: serial link parity check — align validation with the complete received frame
 
-**Verification tier**: Tier 2 — VERIFIED converge-aid (zero-oracle blind A/B: lesson injection produced a directionally-correct improvement — closer latency, progressed past an earlier failure stage — but did not reach a full PASS alone).
-**Pattern**: In a serial TX/RX link with a parity-integrity check, the receiver must recompute parity over the fully-reassembled data word and compare it against the transmitted parity bit as a STICKY (latching) error flag that settles at least one cycle before the sampling edge of the "done"/frame-complete signal — a bare single-cycle pulse aligned exactly with "done" risks being sampled while the comparison is still resolving. The transmitted parity bit must be driven on a continuously-held (combinational, never clocked-overwritten) path so it stays valid through the entire frame for the receiver to compare against. Reception/validation must be gated on the RX-side bit counter reaching the expected frame width, not a fixed delay count, so the check only fires once all bits have genuinely arrived.
+**When to apply**: A supplied serial protocol includes parity validation.
 
-**When to apply**: Authoring any serial link (UART-like or custom) with an integrity/parity check and a frame-complete signal.
-
-**What to do**: Make the parity-error output a latched (sticky) register set combinationally from the recomputed-vs-received parity comparison, updated a cycle ahead of "done" being sampled. Drive the transmit-side parity bit from a continuously combinational expression across the frame, not a value that gets clocked and could go stale. Gate the comparison/validation logic on `bit_count == expected_width`, not a hardcoded delay.
-
-**Worked pattern** (anonymized): a serial link where parity-error was computed as a same-cycle pulse aligned with "done" (a race the checker sometimes sampled mid-resolution) and gated on a fixed cycle count rather than the actual bit counter. Making the error flag sticky and settle a cycle ahead of "done", and gating validation on the bit counter reaching full width, removed the race.
-
-**Why this is GENERAL**: Any serial protocol with an end-of-frame integrity check faces this same settle-before-sample race and delay-vs-counter gating choice; the fix (sticky flag + counter-gated validation) is protocol-agnostic.
+**What to do**: Derive the parity convention and bit order from the source;
+compute parity over the specified data and compare it at the declared frame
+validation boundary. Confirm that transmitted parity remains valid over its
+required interval. Preserve the source-defined error lifetime (pulse, level,
+sticky or other) and timing relative to completion. Do not add an extra
+cycle or sticky storage solely to match a checker observation.
 
 ### Skill: APB-style register-file peripheral — phase-qualified write strobe, ungated control/disable register, synchronized inout
 
@@ -3211,7 +3196,7 @@ _Refined by benchmark-enhancement-capture 2026-08-31 (Issue #1950; generated-str
 
 **When to apply**: Authoring any hardware BST/tree search FSM that must report a node's sorted position/rank, not just find/not-find.
 
-**What to do**: Use a pointer width of `ceil(log2(N))+1` so an all-ones value is a distinct NULL sentinel distinguishable from valid indices. Drive the datapath from stable combinational views of the packed child/key arrays indexed by the current pointer. On each right-turn during descent, push a sub-traversal to count the passed node's left subtree, adding 1 + that count to the running rank accumulator. Latch the final rank output in the SAME cycle the found/invalid completion flag asserts, so a checker never samples a stale value.
+**What to do**: Use a pointer width of `ceil(log2(N))+1` so an all-ones value is a distinct NULL sentinel distinguishable from valid indices. Drive the datapath from stable combinational views of the packed child/key arrays indexed by the current pointer. On each right-turn during descent, push a sub-traversal to count the passed node's left subtree, adding 1 + that count to the running rank accumulator. Align the final rank and completion indication to the source-defined validity and observation interval.
 
 **Worked pattern** (anonymized): a BST rank-search FSM that just counted descent depth as the rank, which is only correct for right-leaning paths; adding an explicit left-subtree-size sub-traversal at each right turn (plus the final node's own left subtree) produced the correct in-order rank for arbitrary tree shapes.
 
