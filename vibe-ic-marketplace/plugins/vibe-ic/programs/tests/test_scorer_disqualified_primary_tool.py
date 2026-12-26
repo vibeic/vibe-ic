@@ -118,21 +118,21 @@ def _rungs(monkeypatch, *, golden_built=True, golden_pass=True,
     seen: list[str] = []
     contexts = []
 
-    def fake_run_text(text, design, tb, design_dir, pass_re, fail_re, tag):
+    def fake_run_text(text, design, tb, design_dir, pass_re, fail_re, tag, snapshot):
         assert fail_re.pattern == ARGS["fail_regex"]
-        context = (design, tb, design_dir, pass_re.pattern, fail_re.pattern)
+        context = (design, tb, design_dir, pass_re.pattern, fail_re.pattern, id(snapshot))
         if contexts:
             assert context == contexts[0], "qualification arms must share the same runner context"
         contexts.append(context)
         seen.append(tag)
         if tag == "qualify_golden":
-            assert "module widget" in text
+            assert b"module widget" in text
             return (golden_built, golden_pass)
         if tag == "qualify_stub":
-            assert "assign q = 0;" in text
+            assert b"assign q = 0;" in text
             return (stub_built, stub_pass)
         if tag == "qualify_candidate":
-            assert text == _SAMPLE, "judge the submitted source bytes without repairing it"
+            assert text == _SAMPLE.encode(), "judge the submitted source bytes without repairing it"
             if candidate is None:
                 return (True, None)
             return (candidate.get("built", True),

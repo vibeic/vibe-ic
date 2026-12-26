@@ -1227,40 +1227,116 @@ def _control_marker_result(output: str, returncode: int, pass_re, fail_re,
     return None
 
 
-def _verilator_run_text(text: str, design: str, tb: Path, design_dir: Path,
-                        pass_re, fail_re, tag: str):
-    """Stage arbitrary RTL text in owned scratch and build+run it under
-    container Verilator against `tb`. Returns (built: bool, control: bool|None)."""
-    # Ladder step 2: derive the root from the project we were handed.
+def _snapshot_verilator_inputs(tb: Path, design_dir: Path):
+    """Freeze a complete bounded regular-file input tree, or abstain."""
+    try:
+        if design_dir.is_symlink() or not design_dir.is_dir() or tb.is_symlink():
+            return None
+        rel = tb.resolve().relative_to(design_dir.resolve())
+        files = {}
+        total = 0
+        for path in sorted(design_dir.rglob("*")):
+            if path.is_symlink():
+                return None
+            if path.is_dir():
+                continue
+            if not path.is_file() or len(files) >= 256:
+                return None
+            size = path.stat().st_size
+            if size > 64 * 1024 * 1024 - total:
+                return None
+            before = path.stat()
+            data = path.read_bytes()
+            after = path.stat()
+            if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+                return None
+            if len(data) != size:
+                return None
+            files[path.relative_to(design_dir).as_posix()] = data
+            total += len(data)
+        if rel.as_posix() not in files or "__vibeic_control_dut.v" in files:
+            return None
+        return rel.as_posix(), files
+    except (OSError, ValueError):
+        return None
+
+
+def _closed_verilator_context(data: bytes, files: dict) -> bool:
+    """Admit local static file reads only; unknown effects are not equivalent."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeError:
+        return False
+    lex = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\$[A-Za-z_][A-Za-z0-9_$]*|`[A-Za-z_][A-Za-z0-9_$]*|[A-Za-z_][A-Za-z0-9_$]*|[^\s]')
+    tokens = [m.group() for m in lex.finditer(text) if not m.group().startswith(("//", "/*"))]
+    safe = {"$display", "$displayb", "$displayh", "$displayo", "$write", "$writeb", "$writeh", "$writeo", "$strobe", "$monitor", "$finish", "$stop", "$fatal", "$error", "$warning", "$info", "$time", "$stime", "$realtime", "$timeformat", "$printtimescale", "$bits", "$clog2", "$signed", "$unsigned", "$size", "$dimensions", "$unpacked_dimensions", "$left", "$right", "$low", "$high", "$increment", "$countbits", "$countones", "$onehot", "$onehot0", "$isunknown", "$readmemh", "$readmemb"}
+    directives = {"`timescale", "`default_nettype", "`__LINE__"}
+    # __FILE__ may be canonicalized by the simulator; relative argv alone
+    # does not prove identical observed physical path across isolated arms.
+    for i, token in enumerate(tokens):
+        if token.startswith("`") and token not in directives:
+            return False
+        if token.startswith("$") and token not in safe:
+            return False
+        if token in {"$readmemh", "$readmemb"}:
+            if i+2 >= len(tokens) or tokens[i+1] != "(" or not re.fullmatch(r'"[A-Za-z0-9_. /-]+"', tokens[i+2]):
+                return False
+            name = tokens[i+2][1:-1]
+            if name.startswith("/") or ".." in Path(name).parts or Path(name).as_posix() not in files:
+                return False
+            if i+3 >= len(tokens) or tokens[i+3] != ",":
+                return False  # no dynamically concatenated filename
+        if token in {"import", "export"} and i+1 < len(tokens) and tokens[i+1].startswith('"DPI'):
+            return False
+    return True
+
+
+def _verilator_run_text(text, design: str, tb: Path, design_dir: Path,
+                        pass_re, fail_re, tag: str, snapshot=None):
+    """Run exact RTL bytes in a fresh equivalent input tree under Verilator."""
     root = _host_designs_root(design_dir)
     if root is None:
-        # Undecidable (no project, no env). Report "not built" (inconclusive)
-        # rather than mkdir-ing an invented path; the dict-returning caller
-        # below surfaces the structured needs-a-decision status.
         global _warned_no_designs_root
         if not _warned_no_designs_root:
             _warned_no_designs_root = True
             print(f"[score_iverilog_tb] {_DESIGNS_ROOT_HELP}", file=sys.stderr)
         return (False, None)
+    snapshot = _snapshot_verilator_inputs(tb, design_dir) if snapshot is None else snapshot
+    if snapshot is None:
+        return False, None
+    tb_rel, files = snapshot
+    data = text.encode("utf-8") if isinstance(text, str) else text
+    if not isinstance(data, bytes) or not _closed_verilator_context(data, files) or not _closed_verilator_context(files[tb_rel], files):
+        return False, None
+    # Verilator may discover same-directory modules implicitly. Their source
+    # must not introduce an unproven external effect either.
+    if any(Path(rel).suffix.lower() in {".v", ".sv", ".vh", ".svh"}
+           and not _closed_verilator_context(contents, files)
+           for rel, contents in files.items()):
+        return False, None
     scratch = tempfile.TemporaryDirectory(prefix="vibeic_verilator_")
     stage_dir = Path(scratch.name)
     container_stage = _to_container(scratch.name, design_dir) + "_container"
-    p = stage_dir / f"{re.sub(r'[^A-Za-z0-9_]', '_', design.split('/')[-1])}_{tag}.v"
+    work = stage_dir / "run"
+    name = "__vibeic_control_dut.v"  # same basename for every arm, independent of tag
     try:
-        p.write_text(text)
-        if _run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", container_stage),
+        work.mkdir()
+        for rel, contents in files.items():
+            p = work / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(contents)
+        (work / name).write_bytes(data)
+        cw = container_stage + "/run"
+        if _run(_ce.docker_exec_argv(_IV13_CONTAINER, "mkdir", "-p", cw),
                           capture_output=True, timeout=60).returncode != 0:
             return (False, None)
-        cs = f"{container_stage}/{p.name}"
-        if _run(["docker", "cp", str(p), f"{_IV13_CONTAINER}:{cs}"],
+        if _run(["docker", "cp", str(work) + "/.", f"{_IV13_CONTAINER}:{cw}"],
                           capture_output=True, timeout=60).returncode != 0:
             return (False, None)
-        cd = _to_container(str(Path(design_dir).resolve()), design_dir)
-        ctb = _to_container(str(Path(tb).resolve()), design_dir)
         mdir = f"{container_stage}/obj"
-        cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cd)} && "
+        cmd = (f"export PATH=/foss/tools/bin:$PATH && cd {shlex.quote(cw)} && "
                f"verilator --binary --timing -Wno-fatal -Wno-WIDTH -Wno-CASEINCOMPLETE "
-               f"-Mdir {shlex.quote(mdir)} -o native_sim {shlex.quote(cs)} {shlex.quote(ctb)} 2>&1 && echo __VBUILT__ && "
+               f"-Mdir {shlex.quote(mdir)} -o native_sim {shlex.quote('./' + name)} {shlex.quote('./' + tb_rel)} 2>&1 && echo __VBUILT__ && "
                f"timeout 90 {shlex.quote(mdir + '/native_sim')} 2>&1")
         r = _run(_ce.docker_exec_argv(_IV13_CONTAINER, "bash", "-lc", cmd),
                            capture_output=True, text=True, timeout=300)
@@ -1834,17 +1910,25 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
         if aliased_srcs is None:
             return None
         try:
-            golden_text = Path(aliased_srcs[0]).read_text()
+            golden_bytes = Path(aliased_srcs[0]).read_bytes()
+            golden_text = golden_bytes.decode("utf-8")
         except (OSError, UnicodeError):
             return None
+    sample = _resolve_sample_b(design, samples, dataset, layout)
+    if sample is None:
+        return None
+    try:
+        candidate_bytes = Path(sample).read_bytes()
+    except OSError:
+        return None
+    snapshot = _snapshot_verilator_inputs(tb, design_dir)
+    if snapshot is None:
+        return None
     built, golden_passes = _verilator_run_text(
-        golden_text, design, tb, design_dir, pass_re, fail_re, "qualify_golden")
+        golden_bytes, design, tb, design_dir, pass_re, fail_re, "qualify_golden", snapshot)
     if not built or golden_passes is not True:
         # Higher rung is unavailable, or it agrees the golden is bad. Either way we
         # have NOT established a qualified judge -> no determination.
-        return None
-    sample = _resolve_sample_b(design, samples, dataset, layout)
-    if sample is None:
         return None
     # A result parser must reject a deliberately wrong implementation.
     # Use a specific success token and a real failure veto, rather than a generic
@@ -1854,16 +1938,12 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
     if stub is None:
         return None
     stub_built, stub_passes = _verilator_run_text(
-        stub, design, tb, design_dir, pass_re, fail_re, "qualify_stub")
+        stub.encode("utf-8"), design, tb, design_dir, pass_re, fail_re, "qualify_stub", snapshot)
     if not stub_built or stub_passes is not False:
         return None
-    try:
-        candidate_text = Path(sample).read_text()
-    except (OSError, UnicodeError):
-        return None
     candidate_built, candidate_passes = _verilator_run_text(
-        candidate_text, design, tb, design_dir,
-        pass_re, fail_re, "qualify_candidate")
+        candidate_bytes, design, tb, design_dir,
+        pass_re, fail_re, "qualify_candidate", snapshot)
     if not candidate_built or candidate_passes is None:
         return None
     v = {"verdict": "PASS" if candidate_passes else "FAIL",

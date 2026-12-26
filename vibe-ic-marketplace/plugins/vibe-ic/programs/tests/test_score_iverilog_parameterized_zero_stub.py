@@ -241,7 +241,7 @@ def _native_functions(tmp_path):
              "_compile_with_tb_dialect", "_tb_side_verilog_dialect_error",
              "_control_marker_result", "_build_zero_stub", "_tb_is_non_discriminating",
              "_primary_tool_disqualified_escalation",
-             "_canonical_dut_name_shape_b"}
+             "_canonical_dut_name_shape_b", "_snapshot_verilator_inputs"}
     nodes = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in names:
@@ -345,16 +345,16 @@ def test_same_runner_qualification_requires_all_three_arms(tmp_path, outcomes, r
     layout = {"tb_filename": "test.v", "ref_glob": "reference.v"}
     args = {"pass_regex": PASS.pattern, "fail_regex": FAIL.pattern}
     calls = []
-    def run(text, ident, tb, cwd, positive, negative, tag):
-        calls.append((ident, tb, cwd, positive.pattern, negative.pattern, tag, text))
+    def run(text, ident, tb, cwd, positive, negative, tag, snapshot):
+        calls.append((ident, tb, cwd, positive.pattern, negative.pattern, id(snapshot), tag, text))
         return outcomes[len(calls)-1]
     env["_verilator_run_text"] = run
     result = env["_primary_tool_disqualified_escalation"]("unit", samples, tmp_path, layout, args)
     assert (result["verdict"] if result else None) == recovered
     assert len(calls) == len(outcomes)
-    assert all(call[:5] == calls[0][:5] for call in calls)
+    assert all(call[:6] == calls[0][:6] for call in calls)
     if len(calls) >= 2:
-        assert "assign z = 0;" in calls[1][-1]
+        assert b"assign z = 0;" in calls[1][-1]
     if len(calls) == 3:
         assert calls[0][-1] == calls[2][-1]
 
@@ -667,3 +667,66 @@ def test_native_concat_target_fidelity(tmp_path, drives_input):
     assert env["_tb_is_non_discriminating"](
         rtl, tmp_path / "reference" / "tb.sv", tmp_path / "reference",
         PASS, FAIL, top="unit") is (None if drives_input else False)
+
+
+def test_alternate_qualification_freezes_exact_crlf_candidate_and_input_tree(tmp_path):
+    env = _native_functions(tmp_path)
+    design = tmp_path / "unit"; design.mkdir()
+    samples = tmp_path / "samples"; samples.mkdir()
+    rtl = b"module unit(input a, output z);\r\nassign z=a;\r\nendmodule\r\n"
+    sample = samples / "unit.v"; sample.write_bytes(rtl)
+    (design / "reference.v").write_bytes(rtl.replace(b"\r\n", b"\n"))
+    tb = design / "test.v"; tb.write_text("module test_unit; endmodule")
+    auxiliary = design / "data.hex"; auxiliary.write_bytes(b"aa\n")
+    calls = []
+    def run(data, ident, tb, cwd, positive, negative, tag, snapshot):
+        calls.append((data, tag, snapshot))
+        assert snapshot[1]["data.hex"] == b"aa\n"
+        if len(calls) == 1:
+            auxiliary.write_bytes(b"bb\n")
+            sample.write_bytes(b"changed after admission")
+        return True, tag != "qualify_stub"
+    env["_verilator_run_text"] = run
+    out = env["_primary_tool_disqualified_escalation"]("unit", samples, tmp_path,
+        {"tb_filename": "test.v", "ref_glob": "reference.v"},
+        {"pass_regex": PASS.pattern, "fail_regex": FAIL.pattern})
+    assert out["verdict"] == "PASS"
+    assert calls[2][0] == rtl
+    assert calls[0][2] is calls[1][2] is calls[2][2]
+
+
+def test_isolated_alternate_runner_stages_same_relative_paths_and_exact_bytes(tmp_path, monkeypatch):
+    import importlib.util, shlex
+    spec = importlib.util.spec_from_file_location("neutral_isolation", SOURCE)
+    scorer = importlib.util.module_from_spec(spec); spec.loader.exec_module(scorer)
+    design = tmp_path / "inputs"; design.mkdir()
+    tb = design / "check.sv"
+    tb.write_text('module check; reg [7:0] data[0:0]; initial begin $readmemh("data.hex",data); $display("GOOD"); $finish; end endmodule')
+    asset = design / "data.hex"; asset.write_bytes(b"aa\n")
+    snapshot = scorer._snapshot_verilator_inputs(tb, design)
+    assert snapshot is not None
+    crlf = b"module unit(output z);\r\nassign z=0;\r\nendmodule\r\n"
+    copied, commands = [], []
+    monkeypatch.setattr(scorer, "_host_designs_root", lambda _: design)
+    monkeypatch.setattr(scorer, "_to_container", lambda p, _: p)
+    def fake(argv, **kwargs):
+        if argv[:2] == ["docker", "cp"]:
+            work = Path(argv[2]); copied.append((work, (work / "__vibeic_control_dut.v").read_bytes(), (work / "data.hex").read_bytes()))
+            (work / "data.hex").write_bytes(b"mutated only inside one arm")
+        if "bash" in argv:
+            commands.append(shlex.split(argv[-1])); return subprocess.CompletedProcess(argv, 0, "__VBUILT__\nGOOD", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    monkeypatch.setattr(scorer, "_run", fake)
+    for tag in ("qualify_golden", "qualify_stub", "qualify_candidate"):
+        assert scorer._verilator_run_text(crlf, "unit", tb, design, PASS, FAIL, tag, snapshot) == (True, True)
+    assert len({x[0] for x in copied}) == 3
+    assert all(x[1:] == (crlf, b"aa\n") for x in copied)
+    assert len({c[c.index("cd")+1] for c in commands}) == 3
+    assert all("./__vibeic_control_dut.v" in c and "./check.sv" in c for c in commands)
+    assert asset.read_bytes() == b"aa\n"
+    assert all(not x[0].exists() for x in copied)
+    # Dynamic/external paths, macros/DPI, and symlinks are not a closed context.
+    for stmt in [b'$readmemh("../x", data);', b'$readmemh(filename, data);', b'$readmemh("data.hex" + x, data);', b'$fopen("data.hex", "w");', b'`include "external.v"', b'$display(`__FILE__);', b'import "DPI-C" function int foo();']:
+        assert not scorer._closed_verilator_context(stmt, snapshot[1])
+    (design / "link").symlink_to(asset)
+    assert scorer._snapshot_verilator_inputs(tb, design) is None
