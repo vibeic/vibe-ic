@@ -1038,17 +1038,31 @@ _SYNTH_TAIL = ("hierarchy -check -top {top}; proc; flatten; "
                "log " + _MAPPED_MARK + "; stat")
 
 
-def _run(cmd: List[str], timeout: Optional[int] = 60) -> Tuple[int, str, str]:
+def _command_evidence(record, argv, outcome, returncode, stdout, stderr, **details):
+    """Keep the command's actual result alongside the existing advisory verdict."""
+    if record is not None:
+        def text(value):
+            return value.decode("utf-8", "replace") if isinstance(value, bytes) else value or ""
+        record.update(argv=list(argv), outcome=outcome, returncode=returncode,
+                      stdout=text(stdout), stderr=text(stderr), **details)
+
+
+def _run(cmd: List[str], timeout: Optional[int] = 60, *, evidence=None
+         ) -> Tuple[int, str, str]:
     try:
         cp = subprocess.run(cmd, capture_output=True, text=True,
                             timeout=timeout)
+        _command_evidence(evidence, cmd, "EXITED", cp.returncode, cp.stdout, cp.stderr)
         return cp.returncode, cp.stdout, cp.stderr
     except subprocess.TimeoutExpired as e:
+        _command_evidence(evidence, cmd, "TIMEOUT", None, e.stdout, e.stderr,
+                          detail=str(e))
         out = e.stdout
         if isinstance(out, bytes):
             out = out.decode("utf-8", "replace")
         return 124, out or "", "timeout"
     except FileNotFoundError as e:
+        _command_evidence(evidence, cmd, "NOT_STARTED", None, "", "", detail=str(e))
         return 127, "", str(e)
 
 
@@ -1094,7 +1108,7 @@ def _to_container_path(host_path: str, mounts: List[Tuple[str, str]]) -> str:
     return p
 
 
-def _docker_exec_raw(container: str, cmd: str, timeout: int = 600
+def _docker_exec_raw(container: str, cmd: str, timeout: int = 600, *, evidence=None
                      ) -> Tuple[int, str, str]:
     """Simple bounded wall-clock docker exec — for short probes. Long tool runs
     use `_docker_exec(..., marker=...)` → the progress-stall watchdog.
@@ -1107,31 +1121,54 @@ def _docker_exec_raw(container: str, cmd: str, timeout: int = 600
     try:
         cp = subprocess.run(full, capture_output=True, text=True,
                             timeout=timeout)
+        _command_evidence(evidence, full, "EXITED", cp.returncode, cp.stdout, cp.stderr)
         return cp.returncode, cp.stdout, cp.stderr
     except subprocess.TimeoutExpired as e:
+        _command_evidence(evidence, full, "TIMEOUT", None, e.stdout, e.stderr,
+                          detail=str(e))
         partial = e.stdout
         if isinstance(partial, bytes):
             partial = partial.decode("utf-8", "replace")
         return 124, partial or "", f"TIMEOUT after {timeout}s"
     except FileNotFoundError as e:
+        _command_evidence(evidence, full, "NOT_STARTED", None, "", "", detail=str(e))
         return 127, "", str(e)
 
 
 def _docker_exec(container: str, cmd: str, timeout: int = 600, *,
-                 marker=None, log_path=None) -> Tuple[int, str, str]:
+                 marker=None, log_path=None, evidence=None) -> Tuple[int, str, str]:
     """marker=None → `_docker_exec_raw` (short probes). marker set → the shared
     progress-stall watchdog (`_docker_watchdog.run_docker_supervised`) so a long
     synth run is killed ONLY on NO forward progress, never on a fixed estimate.
     `marker` is a token already in the tool's argv. chip/tool-AGNOSTIC."""
     if marker is None:
-        return _docker_exec_raw(container, cmd, timeout)
+        return _docker_exec_raw(container, cmd, timeout, evidence=evidence)
     import _docker_watchdog as _dw
-    return _dw.run_docker_supervised(
+    if evidence is None:
+        return _dw.run_docker_supervised(
+            container, cmd, marker, docker_exec_raw=_docker_exec_raw,
+            log_path=log_path)
+    # The watchdog already exposes the exact argv it will launch. Observe
+    # that seam, preserving its default dispatch and identity-stamped command.
+    argv = []
+    def observed_exec(selected, wrapped):
+        argv[:] = (["bash", "-lc", wrapped] if selected in ("", "host")
+                   else _ce.docker_exec_argv(selected, "bash", "-lc", wrapped))
+        return argv
+    rc, out, err = _dw.run_docker_supervised(
         container, cmd, marker, docker_exec_raw=_docker_exec_raw,
-        log_path=log_path)
+        exec_argv=observed_exec, log_path=log_path)
+    # This existing supervisor API returns only (rc, out, err), not the
+    # underlying outcome reason. A natural exit can equal a watchdog code
+    # or print the same words as a launch error. Preserve what was returned;
+    # do not infer a native-process exit, stall, timeout or launch failure.
+    _command_evidence(evidence, argv, "SUPERVISOR_RETURNED", rc, out, err,
+                      supervisor_returncode=rc,
+                      returncode_scope="supervisor result; native exit, transport or supervision outcome not distinguished")
+    return rc, out, err
 
 
-def synth_stat_in_container(rtl_path: Path, top: str, container: str
+def synth_stat_in_container(rtl_path: Path, top: str, container: str, *, evidence=None
                             ) -> Tuple[Optional[str], str]:
     """Synthesise `rtl_path` (module `top`) inside `container` and return
     (stat_text, err). On any failure stat_text is None and err is non-empty.
@@ -1140,15 +1177,25 @@ def synth_stat_in_container(rtl_path: Path, top: str, container: str
     (so we never depend on a particular bind-mount layout), synthesised with the
     canonical recipe, and the full transcript (which contains the `stat` block)
     is returned. NEVER fabricates a count."""
+    if evidence is not None:
+        evidence.update(native_attempted=False, commands=[])
+
+    def command(stage_name):
+        if evidence is None:
+            return None
+        row = {"stage": stage_name}
+        evidence["commands"].append(row)
+        return row
+
     stage = _vtmp.mkdtemp(prefix="ppa-area-")
     base = rtl_path.name
     # fresh staging dir + copy the RTL in
     rc, _o, e = _docker_exec(container, f"mkdir -p {shlex.quote(stage)}",
-                             timeout=30)
+                             timeout=30, evidence=command("mkdir"))
     if rc != 0:
         return None, f"could not create container staging dir: {e[-200:]}"
     rc, _o, e = _run(["docker", "cp", str(rtl_path),
-                      f"{container}:{stage}/{base}"], timeout=None)
+                      f"{container}:{stage}/{base}"], timeout=None, evidence=command("copy"))
     if rc != 0:
         return None, f"docker cp {base} → container failed: {e[-200:]}"
     yosys_path = (f"export PATH={_TOOLS_IN_CONTAINER}/yosys/bin:"
@@ -1156,9 +1203,15 @@ def synth_stat_in_container(rtl_path: Path, top: str, container: str
     recipe = _SYNTH_TAIL.format(top=top)
     cmd = (f"cd {stage} && {yosys_path} && "
            f"yosys -p 'read_verilog -sv {base}; {recipe}' 2>&1")
-    rc, out, err = _docker_exec(container, cmd, marker=base)
+    if evidence is not None:
+        # Attempted means we requested this launch, not that Yosys started;
+        # the command outcome and raw transcript distinguish those facts.
+        evidence["native_attempted"] = True
+    rc, out, err = _docker_exec(container, cmd, marker=base,
+                                evidence=command("yosys"))
     # best-effort cleanup
-    _docker_exec(container, f"rm -rf {stage}", timeout=20)
+    _docker_exec(container, f"rm -rf {stage}", timeout=20,
+                 evidence=command("cleanup"))
     blob = (out or "") + "\n" + (err or "")
     if rc != 0 or "ERROR" in (out or ""):
         return None, ("yosys synth failed: "
@@ -1201,6 +1254,11 @@ def run_ppa_area_threshold(
                         "GENERIC is ALSO sub-threshold is an unreachable target "
                         "→ NOT-APPLICABLE/advisory, not a block"),
     }
+
+    report["synthesis_execution"] = {"original": {"native_attempted": False, "commands": []},
+                                     "optimized": {"native_attempted": False, "commands": []}}
+    if reference is not None:
+        report["synthesis_execution"]["reference"] = {"native_attempted": False, "commands": []}
 
     # ── resolve the threshold clause(s) + combinator ──────────────────────────
     # explicit --threshold-pct wins; else parse from the prompt. An unparseable
@@ -1261,13 +1319,15 @@ def run_ppa_area_threshold(
     report["tool_available"] = True
 
     # ── synth + stat BOTH sides with the SAME recipe ──────────────────────────
-    orig_blob, orig_err = synth_stat_in_container(original, top, container)
+    orig_blob, orig_err = synth_stat_in_container(original, top, container,
+        evidence=report["synthesis_execution"]["original"])
     if orig_blob is None:
         report["verdict"] = "NOT_APPLICABLE"
         report["reason"] = (f"ORIGINAL synth/stat unavailable: {orig_err}; "
                             f"NOT-APPLICABLE (cannot measure → no false block)")
         return 0, report
-    opt_blob, opt_err = synth_stat_in_container(optimized, top, container)
+    opt_blob, opt_err = synth_stat_in_container(optimized, top, container,
+        evidence=report["synthesis_execution"]["optimized"])
     if opt_blob is None:
         report["verdict"] = "NOT_APPLICABLE"
         report["reason"] = (f"OPTIMIZED synth/stat unavailable: {opt_err}; "
@@ -1313,7 +1373,8 @@ def run_ppa_area_threshold(
     cells_red_ref_generic: Optional[float] = None
     wires_red_ref_generic: Optional[float] = None
     if reference is not None:
-        ref_blob, ref_err = synth_stat_in_container(reference, top, container)
+        ref_blob, ref_err = synth_stat_in_container(reference, top, container,
+            evidence=report["synthesis_execution"]["reference"])
         if ref_blob is None:
             report["reference_stat_note"] = (
                 f"reference synth/stat unavailable: {ref_err}; reachability "
