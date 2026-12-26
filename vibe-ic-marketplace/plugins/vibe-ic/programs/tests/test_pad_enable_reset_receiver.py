@@ -264,12 +264,23 @@ def test_the_convention_states_what_it_does_not_change():
 def test_resize_preserves_only_the_pad_receiver_net():
     chosen = _ring()
     config = {}
-    chip._protect_receiver_nets(config, chosen)
+    chip._protect_receiver_nets(config, chosen, {})
     assert config == {}
     chip._bind_reset_receiver_enable(chosen, _library(), "run_n")
     net = chosen["u_pad_signal_1"]["receiver_output"]["IN_H"]
     existing = ["existing"]
     config = {"RSZ_DONT_TOUCH_LIST": existing}
-    chip._protect_receiver_nets(config, chosen)
+    chip._protect_receiver_nets(config, chosen, config)
     assert config["RSZ_DONT_TOUCH_LIST"] == ["existing", net]
     assert existing == ["existing"]
+
+
+def test_receiver_protection_uses_resolved_resizer_list():
+    chosen = _ring()
+    chip._bind_reset_receiver_enable(chosen, _library(), "run_n")
+    net = chosen["u_pad_signal_1"]["receiver_output"]["IN_H"]
+    config = {"RSZ_DONT_TOUCH_LIST": "old"}
+    native = {"RSZ_DONT_TOUCH_LIST": ["old"]}
+    chip._protect_receiver_nets(config, chosen, native)
+    assert config["RSZ_DONT_TOUCH_LIST"] == ["old", net]
+    assert native["RSZ_DONT_TOUCH_LIST"] == ["old"]

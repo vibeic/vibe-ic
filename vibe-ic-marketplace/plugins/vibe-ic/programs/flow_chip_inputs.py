@@ -1727,13 +1727,14 @@ def keep_built_ring(record, ports, chosen, ordered, supplies, library):
     return kept, {side: list(instances) for side, instances in record["pad_sides"].items()}, supplies
 
 
-def _protect_receiver_nets(config: dict, chosen: dict) -> None:
+def _protect_receiver_nets(config: dict, chosen: dict, native: dict) -> None:
     # Pad-to-pad receiver outputs swing to the IO rail. A core buffer would
     # overdrive its own input and underdrive the pad enables.
     nets = [net for pad in chosen.values() for net in pad.get("receiver_output", {}).values()]
     if nets:
-        config["RSZ_DONT_TOUCH_LIST"] = list(dict.fromkeys(
-            [*(config.get("RSZ_DONT_TOUCH_LIST") or []), *nets]))
+        # Use the list LibreLane compiled, not a possible legacy string override.
+        existing = native.get("RSZ_DONT_TOUCH_LIST") or []
+        config["RSZ_DONT_TOUCH_LIST"] = list(dict.fromkeys([*existing, *nets]))
 
 
 def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_chip_l9=None,
@@ -1829,7 +1830,7 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
     sdc.write_text(_sdc(project, sdc_config, ports, declared=sdc_declared)
                    + _tap_sdc(project, sdc_config) + _pad_sdc(chosen, library))
     result = dict(core_config)
-    _protect_receiver_nets(result, chosen)
+    _protect_receiver_nets(result, chosen, native)
     pad_spice = list(dict.fromkeys([*(native.get("PAD_SPICE_MODELS") or []),
                                    *(native.get("PAD_CDLS") or [])]))
     if pad_spice:
