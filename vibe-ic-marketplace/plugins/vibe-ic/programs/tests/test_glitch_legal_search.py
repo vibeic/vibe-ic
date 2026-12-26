@@ -232,7 +232,7 @@ def test_a_start_is_left_out_only_when_its_deck_is_the_guard_below_a_climb_and_t
     assert skipped["start"] == 1 and skipped["level_v"]["u1/A"] < level * (1 - 1.2 * 0.07)
 
 
-def _on_a_line(level, error, begin, samples=(), band=None, journal=None, each=None):
+def _on_a_line(level, error, begin, samples=(), band=None, journal=None, each=None, decision_band=None, legal=None):
     """decide() on two aggressors where only x = crossing of a - crossing of b counts: level(x in ps), a's crossing
     error(offset of a, deck number), starts (x in ps, always), margin 1 V."""
     spans, count = {"a": (1e-9, 3e-9), "b": (1.9e-9, 2.1e-9)}, []
@@ -245,8 +245,9 @@ def _on_a_line(level, error, begin, samples=(), band=None, journal=None, each=No
     case = {"receivers": [{"inst": "u", "pin": "A", "margin_v": 1.0}]}
     starts = [{"targets": {"a": x * 1e-12, "b": 0.0}, "range": {"a": (-900e-12, 900e-12)}, "always": always}
               for x, always in begin]
-    return search.decide(case, spans, PERIOD, starts, deck, {}, lambda result: glitch._windows_admit(
-        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples, journal, each, band=band)
+    return search.decide(case, spans, PERIOD, starts, deck, {}, legal or (lambda result: glitch._windows_admit(
+        spans, PERIOD, result["aggressor_crossings_s"])), GUARDS, samples, journal, each, band=band,
+        decision_band=decision_band)
 
 
 def _second_hill(x):
@@ -1044,3 +1045,29 @@ def test_a_record_taken_over_twice_is_decided_as_when_taken_over_once(left, marg
     assert bool(once) is told and bool(why) is not told
     between, _ = again(middle, first, record)
     assert between and again(last, middle, between) == (once, why)
+
+
+@pytest.mark.parametrize("level, allowance", [(0.94, 0.0), (0.925, 0.01)])
+def test_guard_stops_before_an_unmeasured_higher_peak_and_replays_the_witness(tmp_path, level, allowance):
+    def run():
+        return _on_a_line(lambda x: level if x == 0 else 1.2, lambda *_: 0, [(0, True)],
+                          journal=_journal(tmp_path), decision_band=lambda m: allowance, legal=lambda _: False)
+    for reads in (0, 1):
+        found = run()
+        assert found["verdict"] == "NOT_MEASURED" and "guard" in found["why"]
+        assert found["decks"] == 1 and found["journal_decks"] == reads
+        assert found["result"]["receivers_level_v"] == found["level_v"] == {"u/A": level}
+        assert found["offsets_s"] == {"a": 0, "b": 0}
+
+
+def test_guard_preserves_a_measured_legal_violation_and_allows_equality():
+    for level, verdict in [(1.01, "FAIL"), (0.93, "PASS")]:
+        found = _on_a_line(lambda x: level, lambda *_: 0, [(0, True)], decision_band=lambda m: 0)
+        assert found["verdict"] == verdict
+
+
+def test_guard_does_not_hide_a_legal_violation_in_the_same_batch_or_in_the_journal(tmp_path):
+    for starts in ([(0, True), (100, True)], [(0, True)]):
+        found = _on_a_line(lambda x: 0.94 if x == 0 else 1.2, lambda *_: 0, starts,
+                           journal=_journal(tmp_path), decision_band=lambda m: 0)
+        assert found["verdict"] == "FAIL" and found["result"]["receivers_level_v"] == {"u/A": 1.2}

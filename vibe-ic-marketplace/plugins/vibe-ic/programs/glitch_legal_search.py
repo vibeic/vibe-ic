@@ -478,14 +478,15 @@ class Journal:
 
 
 def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=(), journal=None, each=None,
-           band=None, droop=None):
+           band=None, droop=None, decision_band=None):
     """Search from `begin` (starts()): {"verdict", "why", "level_v", "residual_v", "result": the deciding deck's full
     native result, "best": its highest alignments as starts, "decks", "journal_decks", ...}.
     simulate(offsets, shifts) runs one deck; legal(result) is the decision's own legality test; `samples` are the
     decision's own (offsets, result), which count like any deck of the search where they lie inside the box; `each`
     runs a list of independent calls and returns their results in order; `band`(margin) is the error band of the
     numerics (V), without which no climb ends before its finest step; `droop`(start, targets) is droops() of the case,
-    without which every aggressor gets its own decks."""
+    without which every aggressor gets its own decks. With decision_band(margin), stop when even zero residual
+    cannot clear this tier's guard and numerical allowance. Without it, keep looking for a legal violation."""
     margins = {f"{r['inst']}/{r['pin']}": r["margin_v"] for r in case["receivers"]}
     guard = max(glitch._align_guard(guards, m) / m for m in margins.values())
     side_by_side = each or (lambda calls: [call() for call in calls])
@@ -511,6 +512,17 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
 
     def lists():
         return getattr(own, "lists", (decks, passes, retried))
+
+    candidate = decision_band and any(decision_band(m) for m in margins.values())
+
+    def blocks(levels):
+        return any(levels.get(k, -math.inf) + glitch._align_guard(guards, m) + decision_band(m) > m
+                   for k, m in margins.items())
+
+    def guard_hit(d):
+        # A legal candidate climb may still find a violation that vetoes a conflicting reference PASS.
+        return (decision_band and (d["inside"] or d["legal"]) and blocks(d["levels"])
+                and not (d["legal"] and candidate))
 
     def run(offsets):
         result = simulate(offsets, shifts)
@@ -538,7 +550,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         entry["landed"] = entry["inside"] and off_aim <= STEPS_S[-1]
         entry["start"] = {"targets": {a: offsets[a] + entry["error"][a] for a in offsets}, "range": start["range"],
                           "always": True}
-        if ((tries > 0 or near > CORRECT_S and off_aim < last / 2) and not entry["landed"]
+        if not guard_hit(entry) and ((tries > 0 or near > CORRECT_S and off_aim < last / 2) and not entry["landed"]
                 and _miss(result["aggressor_crossings_s"], spans, period) < near):
             return deck(start, targets, entry["error"], tries - 1, near, off_aim)
         return entry
@@ -560,8 +572,11 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         lists()[0].append(entry)
         return entry
 
+    def violates(d):
+        return d["legal"] and any(d["levels"][k] > m for k, m in margins.items())
+
     def violation():
-        return next((d for d in decks if d["legal"] and any(d["levels"][k] > m for k, m in margins.items())), None)
+        return next(filter(violates, decks), None)
 
     def native(entry):
         """The deck's own full result, simulated here when the journal supplied it; None if it does not reproduce."""
@@ -743,14 +758,38 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         return finish(lost, change)
 
     def ended():
-        """Why the search stops at once: a violation decides, an incomplete deck leaves it undecided."""
+        """Check the whole ordered batch for a violation before stopping on the guard."""
         if violation():
             return "a legal deck is above a margin"
+        if any(map(guard_hit, decks)):
+            return "an in-box or legal level plus alignment guard and numerical allowance exceeds a margin"
         return "a deck did not complete" if any(d["ratio"] is None for d in decks) else ""
 
     skipped = []
 
+    def read_saved(decisive_only=False):
+        # Decks an earlier search of this case saved and this one did not ask for count too.
+        met = {journal.key(d["offsets"]) for d in decks} if journal else ()
+        for key, line in (journal.decks if journal else {}).items():
+            if decisive_only and not blocks(line["levels_v"]):
+                continue
+            offsets = line["offsets_s"]
+            saved = journal.find(offsets, shifts) if key not in met else None
+            if saved:
+                entry = graded(offsets, saved, True)
+                if entry["ratio"] is None or (decisive_only and not (guard_hit(entry) or violates(entry))):
+                    decks.pop()
+                    continue
+                passes.extend(saved["passes"])
+                entry["start"] = _start_at({a: offsets[a] + entry["error"][a] for a in spans}, spans, period,
+                                           dict.fromkeys(a for s in begin for a in s["range"]))
+
     def search():
+        # Check saved violations before a guard stop, even at offsets no climb would visit.
+        if decision_band:
+            read_saved(decisive_only=True)
+        if ended():
+            return None, ended(), {}
         firsts = each([lambda s=s: deck(s, s["targets"], {}, near=START_SEPARATION_S) for s in begin])
         if ended():
             return None, ended(), {}
@@ -780,19 +819,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 return None, "a start alignment's own crossings stayed off their aim", {}
             if why := again(start, at):
                 return None, why, {}
-        # Decks an earlier search of this case saved and this one did not ask for count too.
-        met = {journal.key(d["offsets"]) for d in decks} if journal else ()
-        for key, line in (journal.decks if journal else {}).items():
-            offsets = line["offsets_s"]
-            saved = journal.find(offsets, shifts) if key not in met else None
-            if saved:
-                passes.extend(saved["passes"])
-                entry = graded(offsets, saved, True)
-                if entry["ratio"] is None:  # not a finished deck of this case
-                    decks.pop()
-                    continue
-                entry["start"] = _start_at({a: offsets[a] + entry["error"][a] for a in spans}, spans, period,
-                                           dict.fromkeys(a for s in begin for a in s["range"]))
+        read_saved()
         if ended():
             return None, ended(), {}
         # The highest level must be where a climb ended, not a deck met on the way (one off its aim) nor a decision
@@ -836,7 +863,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                                       for k, m in margins.items()):
         verdict, chosen = "PASS", max(inside, key=lambda d: d["ratio"])
     else:
-        verdict, chosen = "NOT_MEASURED", None
+        verdict, chosen = "NOT_MEASURED", next(filter(guard_hit, inside), None)
         why = why or "highest legal level + alignment guard + search residual is above a margin"
     result = native(chosen) if chosen else None
     if chosen and result is None:
