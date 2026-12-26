@@ -11940,7 +11940,9 @@ def _v455_sanitize_and_merge_pins(
         kept.append(entry)
 
     have = {str(e.get("name")) for e in kept}
-    for extra in _v455_interface_pins(extracted):
+    cores = _enclosed_core_interfaces(extracted)
+    for extra in _v455_interface_pins({name: text for name, text in (extracted or {}).items()
+                                       if name not in cores}):
         if extra["name"] in have:
             continue
         # Same self-name guard on the re-add path — this walker is where the
@@ -22654,6 +22656,20 @@ def _v1_6_582_clean_feature_list(features) -> List[str]:
     return cleaned
 
 
+def _enclosed_core_interfaces(extracted: Dict[str, str]) -> Dict[str, set]:
+    """{document: modules} whose interface tables describe a core inside the
+    declared top. Empty unless another document gives the top's own port table."""
+    top = _extract_top_module_from_docs(extracted)
+    cores = {name: subjects for name, text in (extracted or {}).items()
+             if (subjects := _doc_comportable_module_subjects({name: text}))
+             and top and top not in subjects}
+    if any(name not in cores and _is_port_source_allowed(name)
+           and list(_v0_3_2_emit_pins_from_gfm_tables(text or ""))
+           for name, text in (extracted or {}).items()):
+        return cores
+    return {}
+
+
 def gen_l1_datasheet(project: Path,
                      extracted: Dict[str, str]) -> LDocResult:
     """L1: pin table + electrical specs + package."""
@@ -22887,7 +22903,9 @@ def gen_l1_datasheet(project: Path,
         if winner is entry:
             pins[existing_idx] = entry
 
-    for fname, text in extracted.items():
+    core_interfaces = _enclosed_core_interfaces(extracted)
+    pin_documents = {name: text for name, text in extracted.items() if name not in core_interfaces}
+    for fname, text in pin_documents.items():
         # v1.6.248 — for #110. Filename / suffix deny-list:
         # Doxyfile / Makefile / conf.py / *.yml etc. never
         # contribute to L1.pin_table.
@@ -23983,7 +24001,7 @@ def gen_l1_datasheet(project: Path,
     # role; no chip, PDK or vendor literal.
     _v2060_seen_pins = {str(p.get("name") or "").strip().lower()
                         for p in pins if isinstance(p, dict)}
-    for _fname, _text in (extracted or {}).items():
+    for _fname, _text in pin_documents.items():
         if not isinstance(_text, str) or not _text:
             continue
         try:
@@ -56122,6 +56140,7 @@ def gen_l9_integration_spec(project: Path,
                      if isinstance(p, dict)])
             except Exception:  # noqa: BLE001 — a harvest failure adds nothing
                 _stg_ports = []
+            _core_modules = set().union(*_enclosed_core_interfaces(extracted).values())
             _stg_by_name = {}
             for _p in top_module_pins:
                 if isinstance(_p, dict) and _p.get("name"):
@@ -56151,6 +56170,8 @@ def gen_l9_integration_spec(project: Path,
                             f"{_strat}+{_stgtop.EXTRACTION_STRATEGY}"
                             if _strat else _stgtop.EXTRACTION_STRATEGY)
                     continue
+                if _rp.get("module") in _core_modules:
+                    continue  # a core port the declared top does not bring out
                 # FX_P2 — typed like every doc-derived row. The row IS the
                 # staged RTL's own port declaration, so its RTL name is a
                 # measured fact of the input, and no synonym was read for it:
