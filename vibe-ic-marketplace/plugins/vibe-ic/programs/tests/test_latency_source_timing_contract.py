@@ -305,3 +305,86 @@ def test_native_opposite_edge_mutation_misses_source_selected_event(tmp_path):
     rtl = ACTIVE_LOW_TWO_STAGE.replace("negedge sample_clock", "posedge sample_clock")
     rc, report = run(tmp_path, rtl, 1, contract(), allow_no_handshake=True)
     assert rc == 1 and report["verdict"] == "TIMEOUT", report
+
+
+# A falling-edge command link. A response must remain valid and unchanged
+# through the first edge at which the consumer is allowed to take it.
+HELD_WORD = """
+module device(input sample_clock, reset, request_n, take,
+              output reg done_n, output reg [6:0] payload);
+always @(negedge sample_clock) begin
+  if (reset) begin done_n <= 1; payload <= 0; end
+  else if (!request_n) begin done_n <= 0; payload <= 7'h59; end
+  else if (take) begin done_n <= 1; payload <= 0; end
+  else if (!done_n) begin /* stalled */ end
+end
+endmodule
+"""
+
+
+@pytest.mark.parametrize("observation,expected", [("pre", 1), ("post", 0)])
+@pytest.mark.parametrize("defect", [
+    "", "done_n <= 1;", "payload <= 3;", "payload <= 'x;",
+    "payload <= payload + 1;",
+])
+def test_source_output_stall_until_transfer(tmp_path, observation, expected, defect):
+    require_native()
+    source = contract(input_values={"take": 0}, sink_ready="take", stall_cycles=2,
+                      held_output="payload")
+    source["observation"] = observation
+    rtl = HELD_WORD.replace("/* stalled */", defect)
+    rc, report = run(tmp_path, rtl, expected, source)
+    assert (rc, report["verdict"]) == ((1, "SOURCE_UNSTABLE") if defect else (0, "PASS")), report
+    if not defect:
+        assert report["measured_latency"] == expected
+        assert run(tmp_path, rtl, expected + 1, source)[0] == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"stall_cycles": 0}, {"sink_ready": "request_n"}, {"held_output": "absent"},
+    {"held_output": "done_n"}, {"sink_ready": "payload"}, {"stall_cycles": None},
+])
+def test_invalid_hold_measurement_never_silently_ignored(tmp_path, change):
+    source = contract(input_values={"take": 0}, sink_ready="take", stall_cycles=2,
+                      held_output="payload")
+    source.update(change)
+    assert run(tmp_path, HELD_WORD, 0, source)[0] == 2
+
+
+@pytest.mark.parametrize("break_on_release", [False, True])
+def test_cli_active_low_sink_rechecks_transfer_edge(tmp_path, break_on_release):
+    require_native()
+    # The sink is inactive high. A combinational change on release would
+    # otherwise pass both the first-valid and the blocked-edge samples.
+    rtl = HELD_WORD.replace("if (take)", "if (!take)")
+    if break_on_release:
+        rtl = rtl.replace("reg [6:0] payload);", "wire [6:0] payload);\n"
+                          "reg [6:0] saved; assign payload = take ? saved : 7'd0;")
+        rtl = rtl.replace("payload <=", "saved <=")
+    path = tmp_path / "device.sv"
+    path.write_text(rtl)
+    rc = lc.main(["--rtl", str(path), "--top", "device", "--event", "request_n",
+                  "--output", "done_n", "--expect", "0", "--source-exact",
+                  "--clock", "sample_clock", "--clock-edge", "negedge",
+                  "--observation", "post", "--latency-origin", "exclusive",
+                  "--event-idle-value", "1", "--event-value", "0", "--output-value", "0",
+                  "--reset", "reset", "--reset-active-high", "--input-drive", "take=1",
+                  "--sink-ready", "take", "--held-output", "payload", "--stall-cycles", "1"])
+    assert rc == int(break_on_release)
+
+
+@pytest.mark.parametrize("stall", [1, 4])
+def test_input_and_output_backpressure_do_not_shift_latency(tmp_path, stall):
+    require_native()
+    # Delay acceptance on the input side, then stall the independent output.
+    # The first valid response remains one cycle after acceptance.
+    rtl = READY.replace("output reg done_n);", "output reg done_n, output reg [3:0] tag);")
+    rtl = rtl.replace("if (accepted) done_n <= 0;", """
+    if (accepted) begin done_n <= 0; tag <= 4'h9; accepted <= 0; end
+    else if (!done_n && sink_ready) begin done_n <= 1; tag <= 0; end""")
+    source = contract(accept_ready="ready_n", ready_value=0, input_values={"sink_ready": 0},
+                      sink_ready="sink_ready", held_output="tag", stall_cycles=stall)
+    rc, report = run(tmp_path, rtl, 1, source)
+    assert (rc, report["measured_latency"]) == (0, 1), report
+    rc, report = run(tmp_path, rtl.replace("4'h9", "4'bx001"), 1, source)
+    assert (rc, report["verdict"]) == (1, "SOURCE_UNKNOWN"), report

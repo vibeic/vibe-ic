@@ -417,9 +417,13 @@ Declare the actual reset/polarity and each other held input with
 `--input-drive NAME=VALUE` (including a sink-ready/backpressure condition,
 when relevant). Repeat the measurement for every required source-defined
 condition. Test premature/missing acceptance and early/late result variants.
-A held-output requirement across backpressure, multiple outstanding requests,
-or an unsupported observation is a separate source-derived native test; never
-pretend this single-transaction measurement covers those cases.
+For a single request with a valid bit and stable response under stalls,
+select valid with `--output` and supply `--held-output DATA --sink-ready READY
+--input-drive READY=INACTIVE --stall-cycles N`. Give the inactive level as
+0 or 1 and the number of blocked active edges as N. Latency still ends at
+first valid. Valid and data are sampled through the accepting edge. Exercise
+unstalled transfers separately. Multiple outstanding requests or other
+observation points need a source-derived native test.
 
 ```bash
 python3 plugins/vibe-ic/programs/latency_conformance_check.py \
