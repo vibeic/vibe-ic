@@ -400,20 +400,48 @@ measurement.** An expected model derived from the same mistaken edge convention
 can confirm incorrect RTL. Derive the event, counting edge and observation point
 independently from the current supplied timing contract.
 
-`latency_conformance_check.py` measures the selected event and output. Its
-one-clock active-high event pulse and positive-edge count are an explicit
-measurement convention, not a universal interface contract. Use this mode only
-when it implements the supplied event polarity, duration, counting edge and
-observation point. If that contract differs, adapt the measurement stimulus to
-the input or report the unsupported measurement. Never change RTL to match an
-inapplicable measurement convention. A mismatch calls for RTL repair only after
-confirming that the measurement implements the input contract.
+For an exact source timing requirement use `latency_conformance_check.py
+--source-exact`. Read the supplied source to declare the clock, active edge,
+event idle/asserted values, output value and pre-edge or settled post-edge
+observation (the latter samples 1 ns after the active edge of the synthetic
+10 ns clock, for ordinary zero-delay RTL). Explicitly select the source-defined
+counting origin; there is no ±1 allowance.
+An explicit latency applies with or without a handshake. A result value can
+be a multi-bit value when the input defines it; do not infer commit from a
+candidate-only transient. If the source supplies a ready condition, name it
+with `--accept-ready` and its asserted value: the stimulus holds the request
+until the first acceptance edge, and measures from that edge, not from the
+initial request while backpressured. Without ready, use
+`--event-hold-cycles` if the stated event is held for multiple edges.
+Declare the actual reset/polarity and each other held input with
+`--input-drive NAME=VALUE` (including a sink-ready/backpressure condition,
+when relevant). Repeat the measurement for every required source-defined
+condition. Test premature/missing acceptance and early/late result variants.
+A held-output requirement across backpressure, multiple outstanding requests,
+or an unsupported observation is a separate source-derived native test; never
+pretend this single-transaction measurement covers those cases.
 
 ```bash
 python3 plugins/vibe-ic/programs/latency_conformance_check.py \
-    --rtl <your_rtl.sv> --top <module> \
-    --event <start_port> --output <valid_port> --expect "<expr>"
+    --rtl <your_rtl.sv> --top <module> --source-exact \
+    --clock <clock_port> --clock-edge <posedge_or_negedge> \
+    --observation <pre_or_post> --latency-origin <exclusive_or_inclusive> \
+    --event <request_or_input> \
+    --event-idle-value <idle> --event-value <asserted> \
+    --output <result_port> --output-value <expected_value> --expect "<expr>"
 ```
+
+Add `--reset <port> --reset-active-low` or `--reset-active-high` only as
+stated by the source. Use `--accept-ready <port> --ready-value <value>` for a
+source-defined accepted request. Add the source-defined input drive values
+as needed. One-cycle active-high positive-edge legacy mode is an explicit
+limited measurement convention, not a universal contract. Never change RTL
+to fit an inapplicable measurement. If the source exact contract cannot be
+represented, record it and use an independent source-derived native test.
+The exact mode does not reinterpret timeout as no-handshake or retry with
+candidate-derived stimuli. Unsupported array/multi-clock timing and absent
+native tools are non-PASS NOT_MEASURED results; do not promote them into native
+evidence.
 
 - `--expect` is the spec latency literal as arithmetic over the module's
   parameters (`WIDTH+2`, `N+1`, `8`); resolved against the `#(...)` defaults (or
@@ -430,7 +458,7 @@ python3 plugins/vibe-ic/programs/latency_conformance_check.py \
 **why_not_bucket_a:** the canonical MEASUREMENT (build the TB, pulse the event,
 count posedges to the output assertion) + the comparison against the resolved
 literal IS the deterministic program. The LLM residual is reading the spec to
-decide **WHICH** port is the event, **WHICH** is the output, and **WHICH**
+decide the source event, clock edge, observation, acceptance, output value and
 expected expression the prose names (`WIDTH+2` vs `N+1` vs a constant). This is
 the timing complement to **#697** (coverage attribution — force the self-TB to
 COVER each dimension) and **#700** (independent differential verify — cross-check

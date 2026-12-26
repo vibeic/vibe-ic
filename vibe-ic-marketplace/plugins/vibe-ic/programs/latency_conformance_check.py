@@ -1591,7 +1591,9 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
                          inactive_inputs: Optional[set] = None,
                          datapath_mode: bool = False,
                          localparams: Optional[set] = None,
-                         event_value: Optional[str] = None) -> str:
+                         event_value: Optional[str] = None,
+                         source_timing: Optional[Dict] = None,
+                         ready_port: Optional[PortInfo] = None) -> str:
     """Emit the self-contained canonical-latency measurement TB.
 
     Convention:
@@ -1632,7 +1634,19 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
     L: List[str] = []
     L.append("`timescale 1ns/1ps")
     L.append("module latency_tb;")
-    L.append("  reg clk = 0;")
+    tb_names = {"clock": "clk", "cycle": "cyc", "measured": "measured",
+                "wait": "lat_wait", "accepted": "lat_accepted"}
+    if source_timing is not None:
+        used = {p.name for p in [event_port, output_port, *resets, *others,
+                                *([ready_port] if ready_port is not None else [])]}
+        for role in tb_names:
+            name = f"__latency_{role}"
+            while name in used:
+                name += "_"
+            tb_names[role] = name
+            used.add(name)
+    tb_clk = tb_names["clock"]
+    L.append(f"  reg {tb_clk} = 0;")
     for r in resets:
         L.append(f"  reg{_decl_width(r, params)} {r.name}"
                  f"{_decl_unpacked(r, params)};")
@@ -1658,8 +1672,13 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
         L.append(f"  reg{_decl_width(output_port, params)} out_prev;")
         L.append("  integer last_change;")
         L.append("  integer change_count;")
-    L.append("  integer cyc;")
-    L.append("  integer measured;")
+    L.append(f"  integer {tb_names['cycle']};")
+    L.append(f"  integer {tb_names['measured']};")
+    if source_timing is not None:
+        L.append(f"  integer {tb_names['wait']};")
+        L.append(f"  reg {tb_names['accepted']};")
+        if ready_port is not None:
+            L.append(f"  wire {ready_port.name};")
     # DUT instance (named connections; only declared TB nets are wired). The
     # resolved params are passed through #(.NAME(VAL)) so the design's own
     # internal `WIDTH`-typed signals + the --expect resolution agree.
@@ -1676,24 +1695,29 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
             f".{nm}({val})" for nm, val in sorted(override_params.items())) + ")"
     conns: List[str] = []
     if clk is not None:
-        conns.append(f".{clk.name}(clk)")
+        conns.append(f".{clk.name}({tb_clk})")
     for r in resets:
         conns.append(f".{r.name}({r.name})")
     conns.append(f".{event_port.name}({event_port.name})")
     for o in others:
         conns.append(f".{o.name}({o.name})")
     conns.append(f".{output_port.name}({output_port.name})")
+    if ready_port is not None:
+        conns.append(f".{ready_port.name}({ready_port.name})")
     L.append(f"  {top}{inst_params} dut({', '.join(conns)});")
-    L.append("  always #5 clk = ~clk;")
+    L.append(f"  always #5 {tb_clk} = ~{tb_clk};")
     ev = event_port.name
     out = output_port.name
     L.append("  initial begin")
-    L.append("    measured = -1;")
+    L.append(f"    {tb_names['measured']} = -1;")
     # assert reset (each per its polarity), drive constant inputs + event low
     for r in resets:
         asserted = "1'b0" if reset_active_low_map.get(r.name, False) else "1'b1"
         L.append(f"    {r.name} = {asserted};")
-    L.append(f"    {ev} = 1'b0;")
+    if source_timing is not None:
+        L.append(f"    {ev} = {source_timing['event_idle']};")
+    else:
+        L.append(f"    {ev} = 1'b0;")
     for o in others:
         # all-ones (or the const) constant so the design progresses. The
         # replication count is the port's concrete width; a fixed small const
@@ -1707,7 +1731,9 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
         # NON-clearing value (`inactive_map[o.name]` = "1'b0" for an active-HIGH
         # clear, "1'b1" for an active-LOW clear), replicated across the port
         # width; the arbiter / mutex-bit set path maps to the unchanged all-zeros.
-        if o.name in inactive_map:
+        if source_timing is not None and o.name in source_timing["input_values"]:
+            val = source_timing["input_values"][o.name]
+        elif o.name in inactive_map:
             val = f"{{{_width_token(o, params)}{{{inactive_map[o.name]}}}}}"
         elif input_const < 0:
             val = f"{{{_width_token(o, params)}{{1'b1}}}}"
@@ -1724,6 +1750,9 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
                 L.append(f"    {o.name}[{k}] = {val};")
         else:
             L.append(f"    {o.name} = {val};")
+    if source_timing is not None:
+        return _source_timing_sequence(L, ev, out, resets, reset_active_low_map,
+                                       ready_port, source_timing, reset_hold, max_cycles, tb_names)
     # hold reset for `reset_hold` posedges
     L.append(f"    repeat ({reset_hold}) @(posedge clk);")
     # deassert reset
@@ -1857,6 +1886,78 @@ def build_measurement_tb(top: str, clk: Optional[PortInfo],
     return "\n".join(L) + "\n"
 
 
+def _source_timing_sequence(L, ev, out, resets, reset_polarity, ready, timing,
+                            reset_hold, max_cycles, names):
+    """Source-selected single-clock measurement; no RTL-derived stimulus retry.
+
+    Acceptance is sampled at the declared active edge before NBA updates;
+    post-edge observation is sampled after settling. The event remains stable
+    through backpressure until its first accepted edge, then deasserts away
+    from the edge. Only the declared output value ends the exact count.
+    """
+    edge = timing["clock_edge"]
+    opposite = "negedge" if edge == "posedge" else "posedge"
+    post = timing["observation"] == "post"
+    value = timing["output_value"]
+    clock, cycle, wait, accepted = (names[k] for k in ("clock", "cycle", "wait", "accepted"))
+    L.append(f"    repeat ({reset_hold}) @({edge} {clock});")
+    L.append(f"    @({opposite} {clock}); #1;")
+    for r in resets:
+        L.append(f"    {r.name} = " + ("1'b1;" if reset_polarity[r.name] else "1'b0;"))
+    L.append(f"    repeat (2) @({edge} {clock});")
+    L.append(f"    @({opposite} {clock}); #1;")
+    L.append(f"    if ((^{out} === 1'bx) || ({out} === {value})) begin")
+    L.append('      $display("LATENCY_SOURCE_PRECONDITION"); $finish; end')
+    L.append(f"    {ev} = {timing['event_value']};")
+    L.append(f"    {accepted} = 0;")
+    L.append(f"    for ({wait}=0; {wait}<{max_cycles}; {wait}={wait}+1) begin")
+    L.append(f"      @({edge} {clock});")
+    if ready is not None:
+        L.append(f"      if (^{ready.name} === 1'bx) begin")
+        L.append('        $display("LATENCY_SOURCE_UNKNOWN"); $finish; end')
+        L.append(f"      if ({ready.name} === {timing['ready_value']}) begin")
+        L.append(f"        {accepted} = 1;")
+        L.append(f"        {wait}={max_cycles};")
+        L.append("      end else begin")
+        # A completion from an unaccepted, isolated request violates the
+        # declared acceptance relationship; don't silently measure from it.
+        L.append(f"        if (^{out} === 1'bx) begin")
+        L.append('          $display("LATENCY_SOURCE_UNKNOWN"); $finish; end')
+        L.append(f"        if ({out} === {value}) begin")
+        L.append('          $display("LATENCY_SOURCE_EARLY"); $finish; end')
+        L.append("        #1;")
+        L.append(f"        if (^{out} === 1'bx) begin")
+        L.append('          $display("LATENCY_SOURCE_UNKNOWN"); $finish; end')
+        L.append(f"        if ({out} === {value}) begin")
+        L.append('          $display("LATENCY_SOURCE_EARLY"); $finish; end')
+        L.append("      end")
+    else:
+        L.append(f"      {accepted} = 1; {wait}={max_cycles};")
+    L.append("    end")
+    L.append(f"    if (!{accepted}) begin")
+    L.append('      $display("LATENCY_SOURCE_ACCEPT_TIMEOUT"); $finish; end')
+    L.append(f"    for ({cycle}=0; {cycle}<={max_cycles}; {cycle}={cycle}+1) begin")
+    L.append(f"      if ({cycle} != 0) @({edge} {clock});")
+    if post:
+        L.append("      #1; // observe committed edge")
+    L.append(f"      if (^{out} === 1'bx) begin")
+    L.append('        $display("LATENCY_SOURCE_UNKNOWN"); $finish; end')
+    L.append(f"      if ({out} === {value}) begin")
+    L.append(f'        $display("MEASURED_LATENCY=%0d", {cycle}); $finish; end')
+    if not post:
+        L.append("      #1; // drive away from the active edge")
+    L.append(f"      if ({cycle} == {timing['event_hold_cycles'] - 1}) {ev} = {timing['event_idle']};")
+    L.append("    end")
+    L.append(f'    $display("LATENCY_TIMEOUT %0d", {max_cycles}); $finish;')
+    L.append("  end")
+    L.append("  initial begin")
+    L.append(f"    #{(2 * max_cycles + reset_hold + 32) * 10 * 4};")
+    L.append(f'    $display("LATENCY_TIMEOUT %0d", {max_cycles}); $finish;')
+    L.append("  end")
+    L.append("endmodule")
+    return "\n".join(L) + "\n"
+
+
 def _width_token(pi: PortInfo, params: Optional[Dict[str, int]] = None) -> str:
     """A Verilog replication-count token for an all-ones constant of this
     port's width: the numeric width if known, else the symbolic `(MSB-LSB+1)`
@@ -1903,7 +2004,8 @@ _DP_MAX_EVENT_PROBES = 8
 
 
 def measure_latency(rtl_path: Path, tb_text: str, workdir: Path,
-                    context_files: Optional[List[Path]] = None
+                    context_files: Optional[List[Path]] = None,
+                    strict_exit: bool = False
                     ) -> Tuple[Optional[int], str, str]:
     """Compile + run the measurement TB; return (measured, status, err).
 
@@ -1933,6 +2035,14 @@ def measure_latency(rtl_path: Path, tb_text: str, workdir: Path,
                           + "; ".join(blob.splitlines()[:5]))
     rc2, out2, err2 = _run(["vvp", str(binp)])
     sim = out2 or ""
+    if strict_exit and rc2 != 0:
+        return None, "", f"native vvp exited {rc2}: {(err2 or '').strip()}"
+    for marker, status in (("LATENCY_SOURCE_PRECONDITION", "source_precondition"),
+                           ("LATENCY_SOURCE_UNKNOWN", "source_unknown"),
+                           ("LATENCY_SOURCE_EARLY", "source_early"),
+                           ("LATENCY_SOURCE_ACCEPT_TIMEOUT", "source_accept_timeout")):
+        if re.search(r"^" + marker + r"\s*$", sim, re.M):
+            return None, status, ""
     # precondition-high takes priority — it is emitted before any measurement.
     if _PRECOND_RE.search(sim):
         return None, "precondition_high", ""
@@ -1952,6 +2062,47 @@ def measure_latency(rtl_path: Path, tb_text: str, workdir: Path,
 
 
 # ─── orchestration ───────────────────────────────────────────────────────────
+def _validate_source_timing(timing, clk, event, out, ready, others, params):
+    t = dict(timing)
+    required = {"clock", "clock_edge", "observation", "event_idle", "event_value", "output_value"}
+    if not required <= t.keys():
+        raise ValueError(f"source timing missing explicit values: {sorted(required - t.keys())}")
+    if (ready is None) != ("ready_value" not in t):
+        raise ValueError("source ready port and ready value must be declared together")
+    if t.get("clock_edge") not in ("posedge", "negedge") or t.get("observation") not in ("pre", "post"):
+        raise ValueError("source timing requires a declared clock edge and observation")
+    if t.get("event_hold_cycles", 1) not in range(1, _MAX_EXPECT + 1):
+        raise ValueError("source event hold cycles out of range")
+    t.setdefault("event_hold_cycles", 1)
+    if ready is not None and t["event_hold_cycles"] != 1:
+        raise ValueError("held request after acceptance may be another transaction; declare a separate sequence")
+    def literal(port, value):
+        width = _resolved_output_width(port.width_str, params)
+        if port.is_array or width is None or width < 1 or width > 1048576:
+            raise ValueError(f"source timing cannot model declared width of {port.name}")
+        if type(value) is not int or value < 0 or value.bit_length() > width:
+            raise ValueError(f"source value {value!r} does not fit port {port.name}")
+        return f"{width}'d{value}"
+    if _resolved_output_width(clk.width_str, params) != 1 or clk.is_array:
+        raise ValueError("source timing clock must be scalar")
+    if ready is not None and (_resolved_output_width(ready.width_str, params) != 1 or ready.is_array):
+        raise ValueError("source timing ready must be scalar")
+    idle, asserted = t["event_idle"], t["event_value"]
+    if idle == asserted:
+        raise ValueError("source event idle and asserted values must differ")
+    t["event_idle"], t["event_value"] = literal(event, idle), literal(event, asserted)
+    t["output_value"] = literal(out, t["output_value"])
+    if ready is not None:
+        t["ready_value"] = literal(ready, t["ready_value"])
+    declared = t.get("input_values") or {}
+    by_name = {p.name: p for p in others}
+    if set(declared) != set(by_name):
+        missing, extra = set(by_name) - set(declared), set(declared) - set(by_name)
+        raise ValueError(f"source timing requires each held input value; missing={sorted(missing)}, extra={sorted(extra)}")
+    t["input_values"] = {name: literal(by_name[name], value) for name, value in declared.items()}
+    return t
+
+
 def run_latency_conformance(
     rtl_path: Path, top: Optional[str], event: str, output: str,
     expect: str, params_override: Dict[str, int],
@@ -1960,6 +2111,7 @@ def run_latency_conformance(
     mode: str = "latency", allow_no_handshake: bool = False,
     context_files: Optional[List[Path]] = None,
     latency_origin: str = "exclusive",
+    source_timing: Optional[Dict] = None,
 ) -> Tuple[int, Dict]:
     """Run the gate; return (rc, report). rc is the program exit code.
 
@@ -2015,6 +2167,42 @@ def run_latency_conformance(
     clk, resets, event_port, output_port, others = classify_ports(
         ports, event, output, reset_override, unpacked_map)
 
+    ready_port = None
+    if source_timing is not None:
+        required = {"clock", "clock_edge", "observation", "event_idle", "event_value", "output_value"}
+        if not required <= source_timing.keys() or (source_timing.get("accept_ready") is None) != ("ready_value" not in source_timing):
+            report.update(verdict="ERROR", reason="source timing requires explicit clock, edge, observation, event idle/value, output value, and ready port/value together")
+            return 2, report
+        if input_const != -1 or (reset_override is None and reset_active_low_flag is not None):
+            report.update(verdict="ERROR", reason="source exact timing requires named input drives and an explicitly named reset for reset polarity")
+            return 2, report
+        by_name = {n: PortInfo(n, d, w, unpacked_map.get(n, "")) for d, w, n in ports}
+        selected = by_name.get(source_timing.get("clock"))
+        ready_port = by_name.get(source_timing.get("accept_ready"))
+        if (selected is None or selected.direction != "input"
+                or selected.name in (event, reset_override)
+                or event_port is None or event_port.direction != "input"
+                or (source_timing.get("accept_ready") is not None
+                    and (ready_port is None or ready_port.direction != "output"
+                         or ready_port.name == output))):
+            report.update(verdict="ERROR", reason="source timing clock/event/ready must bind declared distinct ports of the stated directions")
+            return 2, report
+        # The source-declared clock, not its spelling, selects the driven net.
+        if reset_override is not None and (reset_override not in by_name
+                or by_name[reset_override].direction != "input"
+                or reset_override == event or reset_active_low_flag is None):
+            report.update(verdict="ERROR", reason="source reset requires a distinct declared input and explicit polarity")
+            return 2, report
+        # Only a source-selected reset has reset authority. All other inputs,
+        # including reset-like names/clock-like controls, require declared drive.
+        resets = [by_name[reset_override]] if reset_override else []
+        excluded = {selected.name, event, reset_override}
+        others = [p for p in by_name.values()
+                  if p.direction == "input" and p.name not in excluded]
+        clk = selected
+        report["source_timing"] = source_timing.copy()
+        report["methodology"] = "source-declared exact clock edge, event/output value, observation and optional ready acceptance; native simulation without inferred retries"
+
     if event_port is None:
         report["verdict"] = "ERROR"
         report["reason"] = (f"--event port {event!r} not found in module "
@@ -2049,8 +2237,13 @@ def run_latency_conformance(
     clock_inputs = [n for d, _w, n in ports
                     if d == "input" and n != event and _is_clock(n)
                     and _is_edge_sensed(n)]
+    if source_timing is not None:
+        body = _module_body(rtl_text, top) or ""
+        clock_inputs = [clk.name] + [n for d, _w, n in ports
+            if d == "input" and n not in (event, clk.name, reset_override)
+            and re.search(r"\b(?:pos|neg)edge\s+" + re.escape(n) + r"\b", body)]
     if len(clock_inputs) >= 2:
-        report["verdict"] = "NOT_APPLICABLE"
+        report["verdict"] = "NOT_MEASURED" if source_timing is not None else "NOT_APPLICABLE"
         report["clock_inputs"] = clock_inputs
         report["measured_latency"] = None
         report["reason"] = (
@@ -2058,6 +2251,9 @@ def run_latency_conformance(
             f"(multi-clock / CDC) — a single free-running-clock event->output "
             f"latency is undefined across asynchronous domains; NOT-APPLICABLE "
             f"(rc=3, NOT a false TIMEOUT or a fake PASS)")
+        if source_timing is not None:
+            report["reason"] = (f"source-exact single-clock measurement does not model distinct edge-sensed inputs {clock_inputs}; unsupported, not measured")
+            return 2, report
         return 3, report
 
     # ORGANIC #770 round-2 (Part C) — ARBITER / MUTUAL-EXCLUSION stimulus class.
@@ -2158,6 +2354,10 @@ def run_latency_conformance(
                              f"un-enumerable element-wise drive")
                 break
     if na_reason is not None:
+        if source_timing is not None:
+            report.update(verdict="NOT_MEASURED", measured_latency=None,
+                          reason=na_reason + "; source-exact contract unsupported, not measured")
+            return 2, report
         report["verdict"] = "NOT_APPLICABLE"
         report["measured_latency"] = None
         report["reason"] = (na_reason + "; NOT-APPLICABLE (NOT a silent PASS, "
@@ -2202,6 +2402,24 @@ def run_latency_conformance(
             "first-change-from-reset-value (multi-bit datapath output; the 1-bit "
             "pulse `out===1` model does not apply to a result bus)")
 
+    if source_timing is not None:
+        if latency_origin not in ("exclusive", "inclusive"):
+            report.update(verdict="ERROR", reason="source timing requires a declared counting origin")
+            return 2, report
+        if any(r.is_array or _resolved_output_width(r.width_str, params) != 1 for r in resets):
+            report.update(verdict="NOT_MEASURED", reason="source-selected reset must be a scalar; unsupported timing measurement")
+            return 2, report
+        try:
+            source_timing = _validate_source_timing(source_timing, clk, event_port, output_port,
+                                                    ready_port, others, params)
+        except ValueError as exc:
+            report.update(verdict="ERROR", reason=str(exc))
+            return 2, report
+        datapath_mode = False  # compare the declared result value, not a guessed change
+        report["datapath_output"] = False
+        report["measurement_method"] = "declared output value at source-selected observation"
+        report["no_handshake_waiver_ignored"] = bool(allow_no_handshake)
+
     # reset polarity map
     #
     # ORGANIC #811 round-16 — the `--reset-active-low`/`--reset-active-high`
@@ -2238,6 +2456,10 @@ def run_latency_conformance(
 
     # iverilog/vvp gate — refuse-don't-fake.
     if shutil.which("iverilog") is None or shutil.which("vvp") is None:
+        if source_timing is not None:
+            report.update(verdict="NOT_MEASURED", tool_available=False,
+                          reason="native iverilog/vvp unavailable for source-exact latency")
+            return 2, report
         report["verdict"] = "SKIP"
         report["tool_available"] = False
         report["reason"] = ("iverilog/vvp absent — cannot MEASURE the RTL's "
@@ -2246,18 +2468,22 @@ def run_latency_conformance(
         return 0, report
     report["tool_available"] = True
 
+    exact_builder_args = ({"source_timing": source_timing, "ready_port": ready_port}
+                          if source_timing is not None else {})
     tb = build_measurement_tb(top, clk, resets, event_port, output_port,
                               others, reset_active_low_map, input_const,
                               max_cycles, params=params,
                               datapath_mode=datapath_mode,
-                              localparams=localparams)
+                              localparams=localparams, **exact_builder_args)
     report["measurement_tb_lines"] = tb.count("\n")
 
     report["context_files"] = [str(p) for p in (context_files or [])]
     workdir = Path(tempfile.mkdtemp(prefix="latconf_"))
     try:
+        exact_run_args = {"strict_exit": True} if source_timing is not None else {}
         measured, status, err = measure_latency(rtl_path, tb, workdir,
-                                                context_files=context_files)
+                                                context_files=context_files,
+                                                **exact_run_args)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
@@ -2280,7 +2506,7 @@ def run_latency_conformance(
     #     is False), so the retry is structurally dead for it.
     #   * if the one-hot retry STILL times out (the grant is genuinely
     #     unreachable for the measured master), the original TIMEOUT stands.
-    if (status == "timeout" and is_arbiter_class and err == ""):
+    if (source_timing is None and status == "timeout" and is_arbiter_class and err == ""):
         # ORGANIC #770 r2 Step-2.7 — MUTEX-ARTIFACT PROOF before adopting the
         # one-hot result. The measured grant timing out under all-active stimulus
         # is a legitimate arbiter MUTEX artifact ONLY if the arbiter DID grant
@@ -2350,7 +2576,7 @@ def run_latency_conformance(
     # false DATAPATH_MULTI_CHANGE). Adopt the first that cleanly measures.
     # §4.05 no-leak: fires ONLY on a TIMEOUT (never on a MISMATCH); a bus that
     # does not change under ANY probed value still TIMEs out.
-    if status == "timeout" and datapath_mode and err == "":
+    if source_timing is None and status == "timeout" and datapath_mode and err == "":
         try:
             _ev_w_int = int(_width_token(event_port, params))
         except (ValueError, TypeError):
@@ -2420,7 +2646,7 @@ def run_latency_conformance(
     #     datapath_mode (its own event-value retry owns that);
     #   * if NO single set/reset-bit deactivation makes the output assert, the
     #     original TIMEOUT stands (a genuinely mis-latching design still blocks).
-    if (status == "timeout" and err == "" and not is_arbiter_class
+    if (source_timing is None and status == "timeout" and err == "" and not is_arbiter_class
             and not datapath_mode):
         _scalar_others = [o for o in others
                           if not o.is_array and _width_of(o.width_str) == 1
@@ -2465,7 +2691,7 @@ def run_latency_conformance(
     #   * excluded for arbiter-class / datapath_mode (their own retries own those);
     #   * if NO clear-equivalent deactivation makes the output assert, the
     #     original TIMEOUT stands (a genuinely mis-latching design still blocks).
-    if (status == "timeout" and err == "" and not is_arbiter_class
+    if (source_timing is None and status == "timeout" and err == "" and not is_arbiter_class
             and not datapath_mode):
         _scalar_in_names = {n for d, w, n in ports
                             if d == "input" and n != event
@@ -2505,6 +2731,14 @@ def run_latency_conformance(
         report["verdict"] = "ERROR"
         report["reason"] = err
         return 2, report
+    if status in ("source_precondition", "source_unknown", "source_early", "source_accept_timeout"):
+        report["verdict"] = status.upper()
+        report["measured_latency"] = None
+        report["reason"] = {"source_precondition": "declared result already present or unknown before isolated request",
+                            "source_unknown": "unknown source-declared observation or acceptance value",
+                            "source_early": "output appeared before request acceptance",
+                            "source_accept_timeout": "held request was not accepted within the bounded window"}[status]
+        return (2 if status == "source_precondition" else 1), report
     if status == "precondition_high":
         report["verdict"] = "PRECONDITION_HIGH"
         report["measured_latency"] = None
@@ -2521,7 +2755,7 @@ def run_latency_conformance(
         # exit code (3) so it can never be misread as a real PASS or a real
         # block. WITHOUT the flag the default behaviour is unchanged (a design
         # that SHOULD pulse but mis-latches must still hard-block, rc 1).
-        if allow_no_handshake:
+        if allow_no_handshake and source_timing is None:
             report["verdict"] = "NOT_APPLICABLE"
             report["measured_latency"] = None
             report["reason"] = (
@@ -2661,7 +2895,7 @@ def main(argv=None) -> int:
     pol.add_argument("--reset-active-high", dest="reset_active_low",
                      action="store_false", default=None,
                      help="force ALL detected resets active-HIGH")
-    ap.add_argument("--input-const", type=int, default=-1,
+    ap.add_argument("--input-const", type=int, default=None,
                     help="constant driven on all other data inputs; -1 (default)"
                          " = all-ones, else a fixed decimal value")
     ap.add_argument("--max-cycles", type=int, default=None,
@@ -2670,7 +2904,7 @@ def main(argv=None) -> int:
     ap.add_argument("--mode", default="latency", choices=_MODES,
                     help="timing-conformance mode (only 'latency' is wired)")
     ap.add_argument("--latency-origin", dest="latency_origin",
-                    choices=("exclusive", "inclusive"), default="exclusive",
+                    choices=("exclusive", "inclusive"), default=None,
                     help="AUTHOR-DECLARED counting origin for --expect (#744 "
                          "round-17). 'exclusive' (default, unchanged): --expect "
                          "counts posedges AFTER the event-latch edge (that edge "
@@ -2687,6 +2921,21 @@ def main(argv=None) -> int:
                          "report a DISTINCT NOT-APPLICABLE (rc 3) instead of a "
                          "TIMEOUT — the event->output latency convention does "
                          "not apply (#729). Default OFF: a TIMEOUT stays rc 1.")
+    ap.add_argument("--source-exact", action="store_true",
+                    help="measure the source-declared exact contract, without inferred retries or a no-handshake waiver")
+    ap.add_argument("--clock", help="source-declared clock input for --source-exact")
+    ap.add_argument("--clock-edge", choices=("posedge", "negedge"), default=None)
+    ap.add_argument("--observation", choices=("pre", "post"), default=None,
+                    help="source-declared pre-edge or settled post-edge output sample")
+    ap.add_argument("--event-idle-value", type=lambda s: int(s, 0), default=None)
+    ap.add_argument("--event-value", type=lambda s: int(s, 0), default=None)
+    ap.add_argument("--output-value", type=lambda s: int(s, 0), default=None)
+    ap.add_argument("--accept-ready", default=None, help="source-declared acceptance-ready output; hold event until accepted")
+    ap.add_argument("--ready-value", type=lambda s: int(s, 0), default=None)
+    ap.add_argument("--event-hold-cycles", type=int, default=None,
+                    help="hold event for this many active edges (without ready); default 1")
+    ap.add_argument("--input-drive", action="append", default=[],
+                    help="source-declared constant held input NAME=VALUE (repeatable)")
     ap.add_argument("--second-output", default=None,
                     help="(#740 G3) a SECOND output port whose latency has no "
                          "event->output handshake to MEASURE; its intended "
@@ -2735,13 +2984,48 @@ def main(argv=None) -> int:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
 
+    declared_options = (args.clock, args.clock_edge, args.observation, args.event_idle_value,
+                        args.event_value, args.output_value, args.accept_ready, args.ready_value,
+                        args.event_hold_cycles)
+    source_timing = None
+    if args.source_exact:
+        if (not args.clock or not args.clock_edge or not args.observation or not args.latency_origin
+                or any(v is None for v in (args.event_idle_value, args.event_value, args.output_value))):
+            ap.error("--source-exact requires explicit clock, edge, observation, origin, event idle/value and output value")
+        if (args.accept_ready is None) != (args.ready_value is None):
+            ap.error("--accept-ready and --ready-value must be declared together")
+        if args.reset is None and args.reset_active_low is not None:
+            ap.error("source reset polarity requires a named --reset")
+        if args.input_const is not None or args.second_output is not None or args.expect_second is not None:
+            ap.error("source-exact uses named input drives and one declared output, not legacy global drives or advisory inference")
+        drive_names = [item.split("=", 1)[0].strip() for item in args.input_drive]
+        if len(set(drive_names)) != len(drive_names):
+            ap.error("duplicate source input drive")
+        try:
+            drives = _parse_param_override(args.input_drive)
+        except ExpectError as exc:
+            ap.error(str(exc))
+        source_timing = {"clock": args.clock, "clock_edge": args.clock_edge,
+                         "observation": args.observation, "accept_ready": args.accept_ready,
+                         "event_idle": args.event_idle_value,
+                         "event_value": args.event_value,
+                         "output_value": args.output_value,
+                         "event_hold_cycles": 1 if args.event_hold_cycles is None else args.event_hold_cycles,
+                         "input_values": drives}
+        if args.ready_value is not None:
+            source_timing["ready_value"] = args.ready_value
+    elif any(v is not None for v in declared_options) or args.input_drive:
+        ap.error("source timing options require --source-exact")
+
     rc, report = run_latency_conformance(
         rtl_path=rtl_path, top=args.top, event=args.event, output=args.output,
         expect=args.expect, params_override=overrides,
         reset_override=args.reset, reset_active_low_flag=args.reset_active_low,
-        input_const=args.input_const, max_cycles_override=args.max_cycles,
+        input_const=-1 if args.input_const is None else args.input_const,
+        max_cycles_override=args.max_cycles,
         mode=args.mode, allow_no_handshake=args.allow_no_handshake,
-        context_files=context_files, latency_origin=args.latency_origin)
+        context_files=context_files, latency_origin=args.latency_origin or "exclusive",
+        source_timing=source_timing)
 
     # ORGANIC #740 (G3) — SECOND-output per-output latency inference (ADVISORY).
     # Never changes rc: it only annotates the report + prints an advisory note.
@@ -2776,6 +3060,10 @@ def main(argv=None) -> int:
     elif verdict == "PRECONDITION_HIGH":
         print(f"LATENCY-ERROR: output {args.output} already asserted before "
               f"event {args.event}", file=sys.stderr)
+    elif verdict and verdict.startswith("SOURCE_"):
+        print(f"LATENCY-{verdict}: {report['reason']}", file=sys.stderr)
+    elif verdict == "NOT_MEASURED":
+        print(f"LATENCY-NOT-MEASURED: {report['reason']}", file=sys.stderr)
     elif verdict == "ERROR":
         print(f"ERROR: {report['reason']}", file=sys.stderr)
     elif verdict == "NOT_APPLICABLE":
@@ -2805,7 +3093,7 @@ def main(argv=None) -> int:
         # inclusive` — so the author can DECLARE the convention instead of being
         # told only to re-check. (The default origin stays exclusive, so the hint
         # only ever fires when the author has NOT yet declared inclusive.)
-        if report.get("latency_origin") != "inclusive":
+        if report.get("latency_origin") != "inclusive" and source_timing is None:
             print("  hint (#744): `measured` counts posedges AFTER the "
                   "event-latch edge (that edge is t=0); a spec that counts "
                   "INCLUSIVELY expects measured+1. If your --expect is stated in "
