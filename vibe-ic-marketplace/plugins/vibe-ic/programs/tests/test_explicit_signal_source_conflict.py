@@ -207,3 +207,21 @@ def test_scoped_reset_semantics_cannot_be_overwritten_by_global_confirmation(mon
             'Module named beta.\nReset beta_rst is asynchronous and active-high.\nOutput b is combinational.')
     alpha=extract_spec_contract(source,top='alpha',confirm=True)
     assert (alpha.reset_signal,alpha.reset_mode,alpha.reset_polarity,alpha.latency_registered)==('alpha_rst','synchronous','active-low',True)
+
+@pytest.mark.parametrize('source,field', [
+    ('The reference clock is 50 MHz.\nOutput q is registered.\nOutput q is combinational.', 'latency_registered'),
+    ('The reset mode is documented below.\nReset r is synchronous.\nReset r is asynchronous.', 'reset_mode'),
+    ('The product has an optional debug interface.\n\n# Module core\nOutput q is registered.\nOutput q is combinational.', 'latency_registered'),
+    ('Obsolete behavior.\nOutput q is combinational.\n\nCurrent requirements.\nOutput q is registered.\nOutput q is combinational.', 'latency_registered'),
+    ('# Obsolete behavior\nOutput q is combinational.\n# Current requirements\nOutput q is registered.\nOutput q is combinational.', 'latency_registered'),
+])
+def test_ordinary_context_and_explicit_current_requirements_rearm(source,field):
+    rows=explicit_signal_conflicts(source)
+    assert len(rows)==1 and rows[0]['field']==field
+    assert explicit_conflict_review({'doc':source}) is not None
+
+
+def test_nested_current_heading_does_not_revoke_quoted_outer_scope():
+    source=('# Examples\n## Current requirements\nOutput q is registered.\n'
+            'Output q is combinational.')
+    assert explicit_signal_conflicts(source)==[]

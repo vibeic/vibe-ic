@@ -2122,11 +2122,25 @@ _SIGNAL_VALUES = {
                'unregistered': ('latency_registered', False),
                'non-registered': ('latency_registered', False)},
 }
+# Framing, not mere domain vocabulary (e.g. reference clock, reset mode,
+# optional interface). Only explicit section/context instructions suppress
+# a later run of named declarations.
 _NON_GOVERNING_SECTION = re.compile(
-    r"\b(?:examples?|illustrations?|alternatives?|options?|variants?|modes?|"
+    r"^(?:examples?|illustrations?|alternatives?|options?|variants?|modes?|"
     r"conditional|legacy|historical|history|discussion|comparison|scenario|"
     r"tests?|reference|proposal|draft|obsolete|superseded|deprecated|prior|"
     r"previous|formerly|earlier|optional|quoted|quotation|if|when)\b", re.I)
+_NON_GOVERNING_PROSE = re.compile(
+    r"^(?:for|in|during|under|while|if|when|obsolete|superseded|deprecated|"
+    r"historical|legacy|formerly|previous|earlier)\b|"
+    r"\b(?:do not use|not applicable|ignore the following|only if|"
+    r"quoted for comparison|for illustration only|for reference only|"
+    r"(?:requirements?|statements?)\s+(?:are|is)\s+optional|"
+    r"(?:following|these)\s+(?:obsolete|superseded|deprecated|historical|"
+    r"alternative|optional)\b)", re.I)
+_GOVERNING_SECTION = re.compile(
+    r"^(?:current|applicable|normative|actual|governing)\s+"
+    r"(?:requirements?|specifications?|behavior|behaviour)\s*[.:]?$", re.I)
 _MODULE_SCOPE_RE = re.compile(
     r'(?:module\s+name:\s*|module(?:\s+named)?\s+)`?([A-Za-z_]\w*)`?(?:\b|\s|\.|$)', re.I)
 
@@ -2184,7 +2198,8 @@ def _explicit_signal_claims(text: str) -> dict:
                 module_scope = None
             # An introductory non-governing paragraph owns its nested
             # headings; a heading inside it is not a fresh source authority.
-            if blocked_level is not None and level <= blocked_level:
+            if (blocked_level is not None and level <= blocked_level
+                    and (_GOVERNING_SECTION.fullmatch(title) or module)):
                 blocked_level = None
             if _NON_GOVERNING_SECTION.search(title):
                 blocked_level = level if blocked_level is None else min(level, blocked_level)
@@ -2193,6 +2208,15 @@ def _explicit_signal_claims(text: str) -> dict:
         if not line:
             # This also preserves the boundary of text joined from distinct
             # source files. Never bind opposing statements across that join.
+            run += 1
+            continue
+        # A positively identified current governing section can end an
+        # earlier introductory paragraph, but not a deeper nested context.
+        context_level = headings[-1][0] if headings else 0
+        if (_GOVERNING_SECTION.fullmatch(line) and blocked_level is not None
+                and context_level <= blocked_level
+                and not any(_NON_GOVERNING_SECTION.search(h) for _, h, _ in headings)):
+            blocked_level = None
             run += 1
             continue
         module = _MODULE_SCOPE_RE.match(line)
@@ -2227,9 +2251,7 @@ def _explicit_signal_claims(text: str) -> dict:
         # Inspect the whole nondeclaration, not just its first word. An
         # explicit signal named 'mode' is parsed above and is not mistaken
         # for contextual prose. Unknown text still separates assertion runs.
-        if (line.endswith(':') or _NON_GOVERNING_SECTION.search(line)
-                or re.match(r'^(?:for|in|during|under|while)\b', line, re.I)
-                or re.search(r'\b(?:do not use|not applicable|ignore the following)\b', line, re.I)):
+        if line.endswith(':') or _NON_GOVERNING_PROSE.search(line):
             blocked_level = headings[-1][0] if headings else 0
         run += 1
     return claims
