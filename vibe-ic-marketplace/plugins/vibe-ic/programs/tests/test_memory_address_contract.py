@@ -206,3 +206,15 @@ def test_conflicting_port_width_or_role_declines_in_either_order():
                 separator, "\n".join([decl, separator] if before else [separator, decl]))
             assert memory_synth.solve(r) is None
             assert memory_synth.family_of(r) is None
+
+
+@pytest.mark.parametrize("extra", [
+    "Simultaneous read and write to the same location returns the stored contents from before the write.",
+    "When rd_addr equals wr_addr, return the contents from before the write.",
+])
+def test_explicit_prior_contents_collision_declines(extra):
+    assert emitted(read_address=4, extra=extra) is None
+
+
+def test_distinct_address_read_during_write_remains_supported():
+    assert emitted(read_address=4, extra="Reads from a different address are unaffected by the write.")

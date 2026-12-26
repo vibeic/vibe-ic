@@ -414,9 +414,16 @@ def _try_ram(prompt: str, ins, outs, params, top) -> Optional[str]:
                         r"returns (?:the )?new (?:word|data|value) after the write edge\s*", clause):
             continue
         if re.search(r"\b(?:read[- ]first|no[- ]change|read[- ]during[- ]write|"
-                     r"collisions?|(?:previous|old)[- ](?:word|data|value)|same[- ]address(?:es)?|"
+                     r"collisions?|(?:previous|old)[- ](?:word|data|value|contents)|same[- ]address(?:es)?|"
                      r"matching addresses|simultaneous read/write|(?:holds?|retains?) (?:its |the )?"
                      r"(?:output|value|data))\b", clause):
+            return None
+        # An explicitly returned pre-write value is not the continuously
+        # visible post-edge word implemented here. Recognize that requirement
+        # independent of port names or whether the collision is spelled out.
+        if re.search(r"\b(?:returns?|reads?)\s+(?:the\s+)?(?:stored\s+)?"
+                     r"(?:contents|word|data|value)\s+(?:from\s+)?"
+                     r"(?:before|prior\s+to)\s+(?:the\s+)?write\b", clause):
             return None
     if sync_read or not async_read:
         # Registered-read latency is not parsed by this emitter.
