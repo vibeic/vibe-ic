@@ -232,3 +232,33 @@ def test_indexed_encoding_identity_requires_scoped_replay(tmp_path, module):
     report.write_text(f".fsm {module} lane[0].state\n.map 00 01\n")
     source = ("rename -hide a:fsm_encoding=auto\n" if module == "other" else "") + "async2sync\n"
     assert eqy_register_source(tmp_path, source, "unit", report, None)[0] is None
+
+
+@pytest.mark.parametrize("kind", ["inverted", "scope", "connected_scope", "derived"])
+def test_independent_clock_reset_structure(tmp_path, kind):
+    path = _write(tmp_path, "gate")
+    data = json.loads(path.read_text())
+    module = data["modules"]["unit"]
+    cells = module["cells"]
+    if "scope" in kind:
+        cells["scope"] = {"type": "$scopeinfo", "attributes": {},
+                          "connections": {} if kind == "scope" else {"A": [4]}}
+    else:
+        module["ports"]["rst_n"] = {"direction": "input", "bits": [50]}
+        cells["inv"] = {"type": "$_NOT_", "attributes": {},
+                        "connections": {"A": [50 if kind == "inverted" else 20], "Y": [51]}}
+        cells["clear"] = {"type": "$_MUX_", "attributes": {"vibeic_reset": "P0"},
+                          "connections": {"A": [11], "B": ["0"], "S": [51], "Y": [52]}}
+        cells["state0"]["connections"]["D"] = [52]
+    path.write_text(json.dumps(data))
+    side = eqy_register_points._Side(path, "unit", "gate")
+    if kind in ("connected_scope", "derived"):
+        assert side.independent_clocks() is None
+        return
+    assert side.independent_clocks() == {"clk_a[0]": {"P"}, "clk_b[0]": {"P"}}
+    if kind == "inverted":
+        assert side.domain(side.flops[0]) == ("clk_a[0]", "P", "rst_n[0]", "N")
+        inputs = {"clk_a[0]": 1, "clk_b[0]": 0, "rst_n[0]": 0, "d[0]": 1}
+        assert side.next_state([1, 0], inputs, 1)[0] == 0
+        inputs["rst_n[0]"] = 1
+        assert side.next_state([1, 0], inputs, 1)[0] == 1
