@@ -1227,18 +1227,26 @@ def _control_marker_result(output: str, returncode: int, pass_re, fail_re,
     return None
 
 
-def _snapshot_verilator_inputs(tb: Path, design_dir: Path):
-    """Freeze a complete bounded regular-file input tree, or abstain."""
+def _snapshot_verilator_inputs(tb: Path, design_dir: Path, excluded=()):
+    """Freeze bounded non-RTL assets and the explicit testbench, or abstain."""
     try:
         if design_dir.is_symlink() or not design_dir.is_dir() or tb.is_symlink():
             return None
         rel = tb.resolve().relative_to(design_dir.resolve())
         files = {}
+        excluded = {p.resolve() for p in excluded}
+        if tb.resolve() in excluded:
+            return None
         total = 0
         for path in sorted(design_dir.rglob("*")):
             if path.is_symlink():
                 return None
             if path.is_dir():
+                continue
+            # Only the explicit arm may provide RTL. Verilator can implicitly
+            # discover same-named module files from its current directory.
+            if path.resolve() in excluded or (path.resolve() != tb.resolve() and
+                    path.suffix.lower() in {".v", ".sv", ".vh", ".svh"}):
                 continue
             if not path.is_file() or len(files) >= 256:
                 return None
@@ -1261,7 +1269,7 @@ def _snapshot_verilator_inputs(tb: Path, design_dir: Path):
         return None
 
 
-def _closed_verilator_context(data: bytes, files: dict) -> bool:
+def _closed_verilator_context(data: bytes, files: dict, reads=None) -> bool:
     """Admit local static file reads only; unknown effects are not equivalent."""
     try:
         text = data.decode("utf-8")
@@ -1286,9 +1294,36 @@ def _closed_verilator_context(data: bytes, files: dict) -> bool:
                 return False
             if i+3 >= len(tokens) or tokens[i+3] != ",":
                 return False  # no dynamically concatenated filename
+            if Path(name).suffix.lower() in {".v", ".sv", ".vh", ".svh"}:
+                return False  # no incidental RTL admission through a data path
+            if reads is not None:
+                reads.add(Path(name).as_posix())
         if token in {"import", "export"} and i+1 < len(tokens) and tokens[i+1].startswith('"DPI'):
             return False
     return True
+
+
+def _prepare_verilator_snapshot(snapshot, arms):
+    """Stage only the TB and the union of proven literal local data reads."""
+    if snapshot is None:
+        return None
+    tb_rel, files = snapshot
+    reads = set()
+    if any(not _closed_verilator_context(data, files, reads)
+           for data in (files[tb_rel], *arms)):
+        return None
+    return tb_rel, {name: files[name] for name in sorted(reads | {tb_rel})}
+
+
+def _declares_verilator_dut(data, name):
+    """A submitted arm must itself declare the intended module, not borrow it."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeError:
+        return False
+    lex = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z0-9_$]*|[^\s]')
+    tokens = [m.group() for m in lex.finditer(text) if not m.group().startswith(("//", "/*"))]
+    return any(a == "module" and b == name for a, b in zip(tokens, tokens[1:]))
 
 
 def _verilator_run_text(text, design: str, tb: Path, design_dir: Path,
@@ -1301,18 +1336,17 @@ def _verilator_run_text(text, design: str, tb: Path, design_dir: Path,
             _warned_no_designs_root = True
             print(f"[score_iverilog_tb] {_DESIGNS_ROOT_HELP}", file=sys.stderr)
         return (False, None)
-    snapshot = _snapshot_verilator_inputs(tb, design_dir) if snapshot is None else snapshot
+    data = text.encode("utf-8") if isinstance(text, str) else text
+    if not isinstance(data, bytes):
+        return False, None
+    if snapshot is None:
+        snapshot = _prepare_verilator_snapshot(_snapshot_verilator_inputs(tb, design_dir), (data,))
     if snapshot is None:
         return False, None
     tb_rel, files = snapshot
-    data = text.encode("utf-8") if isinstance(text, str) else text
-    if not isinstance(data, bytes) or not _closed_verilator_context(data, files) or not _closed_verilator_context(files[tb_rel], files):
+    if not _closed_verilator_context(data, files) or not _closed_verilator_context(files[tb_rel], files):
         return False, None
-    # Verilator may discover same-directory modules implicitly. Their source
-    # must not introduce an unproven external effect either.
-    if any(Path(rel).suffix.lower() in {".v", ".sv", ".vh", ".svh"}
-           and not _closed_verilator_context(contents, files)
-           for rel, contents in files.items()):
+    if any(rel != tb_rel and Path(rel).suffix.lower() in {".v", ".sv", ".vh", ".svh"} for rel in files):
         return False, None
     scratch = tempfile.TemporaryDirectory(prefix="vibeic_verilator_")
     stage_dir = Path(scratch.name)
@@ -1921,21 +1955,21 @@ def _primary_tool_disqualified_escalation(design: str, samples: Path, dataset: P
         candidate_bytes = Path(sample).read_bytes()
     except OSError:
         return None
-    snapshot = _snapshot_verilator_inputs(tb, design_dir)
+    # The positive source supplies only its own arm, and the candidate must
+    # independently declare the intended DUT. No reference file may become a
+    # module-search fallback in the candidate's isolated working directory.
+    top = _canonical_dut_name_shape_b(design, dataset, layout)
+    stub = _build_zero_stub(golden_text, top) if top else None
+    if stub is None or not _declares_verilator_dut(candidate_bytes, top):
+        return None
+    snapshot = _prepare_verilator_snapshot(
+        _snapshot_verilator_inputs(tb, design_dir, refs),
+        (golden_bytes, stub.encode("utf-8"), candidate_bytes))
     if snapshot is None:
         return None
     built, golden_passes = _verilator_run_text(
         golden_bytes, design, tb, design_dir, pass_re, fail_re, "qualify_golden", snapshot)
     if not built or golden_passes is not True:
-        # Higher rung is unavailable, or it agrees the golden is bad. Either way we
-        # have NOT established a qualified judge -> no determination.
-        return None
-    # A result parser must reject a deliberately wrong implementation.
-    # Use a specific success token and a real failure veto, rather than a generic
-    # substring that can occur in a message reporting failure or zero errors.
-    top = _canonical_dut_name_shape_b(design, dataset, layout)
-    stub = _build_zero_stub(golden_text, top) if top else None
-    if stub is None:
         return None
     stub_built, stub_passes = _verilator_run_text(
         stub.encode("utf-8"), design, tb, design_dir, pass_re, fail_re, "qualify_stub", snapshot)

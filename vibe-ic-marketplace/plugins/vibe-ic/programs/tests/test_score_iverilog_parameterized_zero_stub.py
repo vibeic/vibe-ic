@@ -241,7 +241,7 @@ def _native_functions(tmp_path):
              "_compile_with_tb_dialect", "_tb_side_verilog_dialect_error",
              "_control_marker_result", "_build_zero_stub", "_tb_is_non_discriminating",
              "_primary_tool_disqualified_escalation",
-             "_canonical_dut_name_shape_b", "_snapshot_verilator_inputs"}
+             "_canonical_dut_name_shape_b", "_snapshot_verilator_inputs", "_closed_verilator_context", "_prepare_verilator_snapshot", "_declares_verilator_dut"}
     nodes = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in names:
@@ -528,6 +528,16 @@ def test_production_verilator_auto_top_qualification():
         assert result["discrimination_audit_status"] == "DISCRIMINATING"
         assert scorer._verilator_run_text(wrong, "unit", tb, design, PASS, FAIL,
                                           "neutral_wrong") == (True, False)
+        # A normal same-name RTL file would be auto-discoverable in the input directory.
+        # It must never be staged in the candidate arm or rescue a missing DUT.
+        (design / "unit.v").write_text(rtl)
+        missing = "module unrelated(input a, output z); assign z=a; endmodule"
+        assert scorer._verilator_run_text(missing, "unit", tb, design, PASS, FAIL,
+                                          "neutral_missing_dut") == (False, None)
+        sample.write_text(missing)
+        assert scorer._primary_tool_disqualified_escalation(
+            "unit", samples, root, layout, args,
+            trigger="primary_candidate_compile_tool_gap") is None
 
 
 @pytest.mark.parametrize("body", [
@@ -676,7 +686,7 @@ def test_alternate_qualification_freezes_exact_crlf_candidate_and_input_tree(tmp
     rtl = b"module unit(input a, output z);\r\nassign z=a;\r\nendmodule\r\n"
     sample = samples / "unit.v"; sample.write_bytes(rtl)
     (design / "reference.v").write_bytes(rtl.replace(b"\r\n", b"\n"))
-    tb = design / "test.v"; tb.write_text("module test_unit; endmodule")
+    tb = design / "test.v"; tb.write_text('module test_unit; reg [7:0] data[0:0]; initial $readmemh("data.hex",data); endmodule')
     auxiliary = design / "data.hex"; auxiliary.write_bytes(b"aa\n")
     calls = []
     def run(data, ident, tb, cwd, positive, negative, tag, snapshot):
@@ -703,15 +713,18 @@ def test_isolated_alternate_runner_stages_same_relative_paths_and_exact_bytes(tm
     tb = design / "check.sv"
     tb.write_text('module check; reg [7:0] data[0:0]; initial begin $readmemh("data.hex",data); $display("GOOD"); $finish; end endmodule')
     asset = design / "data.hex"; asset.write_bytes(b"aa\n")
+    (design / "unit.v").write_bytes(b"module unit(output z); assign z=1; endmodule")
     snapshot = scorer._snapshot_verilator_inputs(tb, design)
     assert snapshot is not None
+    assert "unit.v" not in snapshot[1]
     crlf = b"module unit(output z);\r\nassign z=0;\r\nendmodule\r\n"
     copied, commands = [], []
     monkeypatch.setattr(scorer, "_host_designs_root", lambda _: design)
     monkeypatch.setattr(scorer, "_to_container", lambda p, _: p)
     def fake(argv, **kwargs):
         if argv[:2] == ["docker", "cp"]:
-            work = Path(argv[2]); copied.append((work, (work / "__vibeic_control_dut.v").read_bytes(), (work / "data.hex").read_bytes()))
+            work = Path(argv[2]); assert not (work / "unit.v").exists()
+            copied.append((work, (work / "__vibeic_control_dut.v").read_bytes(), (work / "data.hex").read_bytes()))
             (work / "data.hex").write_bytes(b"mutated only inside one arm")
         if "bash" in argv:
             commands.append(shlex.split(argv[-1])); return subprocess.CompletedProcess(argv, 0, "__VBUILT__\nGOOD", "")
@@ -730,3 +743,21 @@ def test_isolated_alternate_runner_stages_same_relative_paths_and_exact_bytes(tm
         assert not scorer._closed_verilator_context(stmt, snapshot[1])
     (design / "link").symlink_to(asset)
     assert scorer._snapshot_verilator_inputs(tb, design) is None
+
+
+def test_reference_rtl_cannot_supply_missing_dut_or_become_data(tmp_path):
+    env = _native_functions(tmp_path)
+    design = tmp_path / "unit"; design.mkdir()
+    samples = tmp_path / "samples"; samples.mkdir()
+    ref = design / "unit.v"
+    ref.write_text("module unit(input a, output z); assign z=a; endmodule")
+    (design / "test.v").write_text("module test_unit; endmodule")
+    sample = samples / "unit.v"
+    sample.write_text("module unrelated(input a, output z); assign z=a; endmodule")
+    env["_verilator_run_text"] = lambda *_: pytest.fail("missing DUT must not reach any native arm")
+    layout = {"tb_filename": "test.v", "ref_glob": "unit.v"}
+    args = {"pass_regex": PASS.pattern, "fail_regex": FAIL.pattern}
+    assert env["_primary_tool_disqualified_escalation"]("unit", samples, tmp_path, layout, args) is None
+    snapshot = env["_snapshot_verilator_inputs"](design / "test.v", design, (ref,))
+    assert snapshot is not None and "unit.v" not in snapshot[1]
+    assert env["_prepare_verilator_snapshot"](snapshot, (b'$readmemh("unit.v", data);',)) is None
