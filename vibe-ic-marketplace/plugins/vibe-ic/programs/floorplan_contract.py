@@ -993,6 +993,31 @@ def native_top_def_template(project: Path, top: str) -> tuple[Path, str] | None:
     return next(iter(templates.items()), None)
 
 
+def native_core_flow(project: Path, top: str, pdk: Optional[str]) -> Optional[str]:
+    """Why this die is LibreLane's Classic core with pins on its edge, or None.
+
+    Two facts are needed: the platform ships no IO cells (`io_library` is null in the PDK
+    registry), so no pad ring can be built for any design, and the top's own LibreLane
+    configuration names the Classic flow. On a platform with IO cells a chip keeps its ring.
+    """
+    from flow_config import _load, _pdk_name
+
+    try:
+        config = json.loads((project / "input/librelane.json").read_text())
+    except (OSError, ValueError):
+        return None
+    meta = config.get("meta") if isinstance(config, dict) else None
+    if not pdk or not isinstance(meta, dict) or meta.get("flow") != "Classic" or config.get("DESIGN_NAME") != top:
+        return None
+    overrides = _load(project / "work/flow/native_overrides.json")
+    if any(view.get(key) for view in (config, overrides) for key in ("PAD_LIBS", "PAD_LEFS")):
+        return None
+    registry = json.loads(Path(__file__).with_name("pdk_registry.json").read_text())["pdks"]
+    if not any(row.get("name") == _pdk_name(pdk) and row.get("io_library", "") is None for row in registry):
+        return None
+    return f"input/librelane.json#/meta/flow=Classic; {_pdk_name(pdk)} ships no IO cells (pdk_registry.json#/io_library)"
+
+
 def is_fixed_pinout_wrapper(project: Path,
                             top_module: Optional[str] = None
                             ) -> Tuple[bool, Dict[str, Any]]:

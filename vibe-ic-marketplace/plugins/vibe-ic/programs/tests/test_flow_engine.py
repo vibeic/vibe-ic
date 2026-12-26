@@ -4,6 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 import sys
 import subprocess
+import types
 from decimal import Decimal
 
 import pytest
@@ -1873,6 +1874,78 @@ def test_floorplan_uses_the_chip_ring_unless_the_parent_fixes_the_top_pins(
     assert features.get("fixed_pinout_template") == (str(template) if uses_parent_pins else None)
     assert bool(features.get("fixed_pinout_template_error")) == unusable
     assert ("OpenROAD.PadRing" in engine.choose_tool(tool, features)["steps"]) == (not uses_parent_pins)
+
+
+_CLASSIC = {"meta": {"version": 2, "flow": "Classic"}, "DESIGN_NAME": "top"}
+
+
+@pytest.mark.parametrize("source", ["input/librelane.json", "work/flow/native_overrides.json"])
+def test_explicit_pad_views_keep_the_chip_ring(tmp_path, source):
+    engine.write_json(tmp_path / "input/librelane.json", _CLASSIC)
+    engine.write_json(tmp_path / source, {**engine.read_json(tmp_path / source), "PAD_LIBS": {"*": ["pads.lib"]}})
+    route = {"delivery_target": "shippable_gds", "top_name": "top", "pdk": "nangate45"}
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, route, table)
+    assert not features["core_only_die"]
+    floorplan = next(row["tool"] for row in table["steps"] if row["name"] == "die_floorplan_and_macros")
+    assert "OpenROAD.PadRing" in engine.choose_tool(floorplan, features)["steps"]
+
+
+@pytest.mark.parametrize("config,pdk,own_ring,core_only", [
+    (_CLASSIC, "nangate45", False, True),
+    (_CLASSIC, "nangate45", True, False),
+    (_CLASSIC, "sky130A", False, False),
+    (_CLASSIC, "gf180mcuD", False, False),
+    (_CLASSIC, "asap7", False, False),
+    (_CLASSIC, None, False, False),
+    ({**_CLASSIC, "DESIGN_NAME": "child"}, "nangate45", False, False),
+    ({**_CLASSIC, "meta": {"version": 2, "flow": "Chip"}}, "nangate45", False, False),
+    ({"DESIGN_NAME": "top"}, "nangate45", False, False),
+    (None, "nangate45", False, False),
+])
+def test_only_a_platform_without_io_cells_builds_a_classic_die(tmp_path, monkeypatch, config, pdk, own_ring, core_only):
+    import flow_config
+    from _tapeout_declaration import SELF_TAPEOUT_REL
+
+    if config is not None:
+        engine.write_json(tmp_path / "input/librelane.json", config)
+    engine.write_json(tmp_path / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json", {"fields": {"pdk_target": pdk}})
+    if own_ring:
+        declaration = tmp_path / SELF_TAPEOUT_REL
+        declaration.parent.mkdir(parents=True, exist_ok=True)
+        declaration.write_text("Self tapeout\n")
+    table = engine.read_json(engine.TABLE)
+    route = {"delivery_target": "shippable_gds", "top_name": "top"}
+    sources = {}
+    features = engine.design_features(tmp_path, route, table, sources=sources)
+    assert features["ic"] and features["core_only_die"] is core_only
+    if core_only:
+        assert sources["core_only_die"].startswith("input/librelane.json#/meta/flow=Classic; nangate45 ships no IO")
+    tools = {row["name"]: row["tool"] for row in table["steps"]}
+    floorplan = engine.choose_tool(tools["die_floorplan_and_macros"], features)["steps"]
+    placement = engine.choose_tool(tools["placement_and_optimization"], features)["steps"]
+    assert ("OpenROAD.PadRing" in floorplan) == (not core_only)
+    assert ("OpenROAD.IOPlacement" in placement) == core_only
+
+    built = []
+    monkeypatch.setitem(sys.modules, "librelane", types.ModuleType("librelane"))
+    for name, attribute in (("librelane.state", "State"), ("librelane.common", "Toolbox")):
+        module = types.ModuleType(name)
+        setattr(module, attribute, object)
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(flow_config, "build_native_config",
+                        lambda project, *, route, **options: built.append(route) or {"DESIGN_NAME": "top"})
+
+    def create(kind, *args, **options):
+        built.append(kind)
+        raise ValueError("stop after the native flow is chosen")
+
+    monkeypatch.setattr(flow_config, "create_native_flow", create)
+    chain = engine.NativeChain(tmp_path, route)
+    chain.core_only_die = features["core_only_die"]
+    with pytest.raises(ValueError, match="stop after"):
+        chain.initialize()
+    assert built == (["ip", "Classic"] if core_only else ["ic", "Chip"])
 
 
 def test_fixed_wrapper_floorplan_does_not_measure_die_pad_placement(tmp_path, monkeypatch):

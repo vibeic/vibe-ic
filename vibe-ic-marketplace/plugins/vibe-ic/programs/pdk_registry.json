@@ -1266,6 +1266,8 @@
       "site": "FreePDK45_38x28_10R_NP_162NW_34O",
       "_tapcell_master_comment": "EXPLICIT because an omitted key is indistinguishable from an explicit null, and null means 'this PDK ships no tapcell master' \u2014 which routes the PERC latch-up gate down the tapless-cell path and downgrades a genuinely skipped tapcell step from a conclusive FAIL to a non-blocking INCOMPLETE (vibe-ic#586). Verified present as a MACRO in this PDK's own cell LEF inside the shipped image.",
       "tapcell_master": "TAPCELL_X1",
+      "io_library": null,
+      "_io_library_comment": "Explicit: every master in this PDK's cell LEF is CLASS CORE, and it ships no IO cell, pad or corner view, so no pad ring can be built.",
       "metal_prefix": "metal",
       "clk_buf_cell": "CLKBUF_X1",
       "clk_buf_root_cell": "CLKBUF_X3",
