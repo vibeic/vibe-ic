@@ -1,6 +1,6 @@
 ---
 name: field-agent
-description: "Exercise the public product path on real design input, identify general defects, and verify the resulting fixes."
+description: "Maintainers only. Never trigger on a user design. Require an explicit request for each external action. Exercise the public product path on real design input, identify general defects, and verify the resulting fixes."
 ---
 
 # Field agent

@@ -1,6 +1,6 @@
 ---
 name: gatekeeper-loop
-description: "Review requested changes against native results and original limits, then use the owner's current landing workflow."
+description: "Maintainers only. Never trigger on a user design. Require an explicit request for each external action. Review requested changes against native results and original limits, then use the owner's current landing workflow."
 ---
 
 # Gatekeeper loop

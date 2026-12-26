@@ -49,7 +49,7 @@ RTL task and a run without physical delivery never ask these questions.
 
 **Read `CHARTER.md` first. It is fixed by the owner and overrides everything below that conflicts with it.**
 
-All Vibe-IC execution writes only under ~/vibe-ic-temp. Clean up after use; never leave anything for the user to clean. Use `programs/vibeic_temp.py` (`VIBEIC_TMP` may override the root), with `exec -- <command>` for standalone commands: each execution owns `tmp/<run-id>/`, sets child `TMPDIR` there, and removes it on exit, including errors. Copy results to the user's project, benchmark-data or their real results destination, then remove `runs/<date>-<who>-<what>/`; preserve it only on an explicit keep request. The user's project stays where they put it.
+All Vibe-IC execution writes only under ~/vibe-ic-temp. Clean up after use; never leave anything for the user to clean. Use `programs/vibeic_temp.py` (`VIBEIC_TMP` may override the root), with `exec -- <command>` for standalone commands: each execution owns `tmp/<run-id>/`, sets child `TMPDIR` there, and removes it on exit, including errors. Keep designs, names, findings and results private and local. Never suggest or perform external sharing without an explicit user request. Keep confidential designs on this machine. Copy results to the user's local project or chosen local folder, then remove `runs/<date>-<who>-<what>/`; preserve it only on an explicit keep request. The user's project stays where they put it.
 
 ## User-facing step numbering (owner directive, 2026-10-23)
 

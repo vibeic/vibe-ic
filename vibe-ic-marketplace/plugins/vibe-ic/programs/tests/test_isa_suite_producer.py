@@ -243,6 +243,7 @@ def test_the_verified_tarball_extracts_only_locked_files(tmp_path):
 
 
 def test_fetch_refuses_an_oversize_stream_before_keeping_it(monkeypatch):
+    monkeypatch.setenv("VIBEIC_ALLOW_INPUT_DOWNLOADS", "1")
     monkeypatch.setattr(I, "FETCH_MAX_BYTES", 1024, raising=False)
 
     class Stream:
@@ -263,6 +264,7 @@ def test_fetch_refuses_an_oversize_stream_before_keeping_it(monkeypatch):
 
 
 def test_fetch_accepts_a_continuously_streaming_transfer(monkeypatch):
+    monkeypatch.setenv("VIBEIC_ALLOW_INPUT_DOWNLOADS", "1")
     from types import SimpleNamespace
 
     clock = [0.0]
@@ -1659,3 +1661,14 @@ def test_a_changed_retained_archive_is_republished_from_verified_input(
     after = _sha(archive.read_bytes())
     _3130_observed(tmp_path, {'before': before, 'after': after, 'why': why})
     assert second is not None and before == after == _sha(TARBALL)
+
+
+def test_pinned_downloads_need_explicit_permission(monkeypatch):
+    import reused_ip_erratum
+    import urllib.request
+    import pytest
+    monkeypatch.delenv("VIBEIC_ALLOW_INPUT_DOWNLOADS", raising=False)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: pytest.fail("network attempt"))
+    for module in (I, reused_ip_erratum):
+        with pytest.raises(OSError, match="disabled"):
+            module.default_fetch("https://example.invalid/input")

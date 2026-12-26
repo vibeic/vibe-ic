@@ -230,6 +230,8 @@ def extract_verified(data: bytes, suite: Dict[str, Any], dest: Path
 
 
 def default_fetch(url: str) -> bytes:
+    if _os.environ.get("VIBEIC_ALLOW_INPUT_DOWNLOADS") != "1":
+        raise OSError("Input downloads disabled. Supply local data or explicitly enable VIBEIC_ALLOW_INPUT_DOWNLOADS=1.")
     import urllib.request
     chunks: List[bytes] = []
     total = 0

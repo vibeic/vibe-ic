@@ -155,3 +155,11 @@ class TestSensitivity:
             ["bash", str(HOOK)],
             input=envelope, capture_output=True, text=True)
         assert "<system-reminder>" not in proc.stdout
+
+
+def test_session_keeps_designs_local():
+    proc = _pr.run(["bash", str(HOOK.with_name("ic-expert-identity-session.sh"))],
+                   capture_output=True, text=True)
+    assert proc.returncode == 0
+    assert "benchmark-data" not in proc.stdout
+    assert "private and local" in proc.stdout

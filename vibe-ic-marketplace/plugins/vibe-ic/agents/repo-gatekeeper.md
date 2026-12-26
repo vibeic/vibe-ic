@@ -1,6 +1,6 @@
 ---
 name: repo-gatekeeper
-description: "Maintain the Vibe-IC repository by reproducing general defects, reviewing actual native results, and following the owner's current landing workflow."
+description: "Maintainers only. Never trigger on a user design. Require an explicit request for each external action. Maintain the Vibe-IC repository by reproducing general defects, reviewing actual native results, and following the owner's current landing workflow."
 ---
 
 # Repo Gatekeeper

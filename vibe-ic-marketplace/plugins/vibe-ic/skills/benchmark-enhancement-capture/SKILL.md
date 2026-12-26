@@ -3,6 +3,10 @@ name: benchmark-enhancement-capture
 description: "Capture a proven AI-assisted recovery into the responsible design, local tool fork, plugin program, or expert skill without adding a policy layer."
 ---
 
+Keep findings private and local. Never suggest external action. Only an
+explicit user request can authorize a de-identified external report.
+Never include confidential or proprietary design data or identifiers.
+
 # Capture a proven recovery
 
 Read `CHARTER.md`. Capture a recovery when AI review finds and resolves a real

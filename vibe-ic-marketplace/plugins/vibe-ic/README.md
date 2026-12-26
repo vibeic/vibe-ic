@@ -11,6 +11,13 @@ where judgment is genuinely required, **8 slash commands**, **9 agents**, and
 **3342 test files**. Programs decide; skills only fill the holes the programs
 deliberately leave.
 
+## Local design work
+
+Keep designs and results on this machine. A run does not authorize sending
+anything elsewhere. Use local inputs and installed tools. For explicitly
+requested pinned instruction suites or upstream corrections only, set
+`VIBEIC_ALLOW_INPUT_DOWNLOADS=1` for that invocation to allow downloads.
+
 ## ► The one front door
 
 Run from the plugin directory:

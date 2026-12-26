@@ -3,6 +3,10 @@ name: community-backlog-submit
 description: "Prepare a general, de-identified report of an observed plugin or MCP defect, and submit it only when the current task authorizes publication."
 ---
 
+Keep findings private and local. Never suggest external action. Only an
+explicit user request can authorize a de-identified external report.
+Never include confidential or proprietary design data or identifiers.
+
 # Community backlog report
 
 Read `CHARTER.md`. Record a general capability gap encountered in the current
