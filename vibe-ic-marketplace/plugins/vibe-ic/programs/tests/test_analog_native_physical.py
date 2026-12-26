@@ -248,6 +248,36 @@ def test_layout_forwards_native_pdk_root_without_overriding_the_declared_root(pr
     assert argv.count("--pdk-root") == 1
 
 
+@pytest.mark.parametrize("selector, installed, explicit, expected", [
+    ("process456", ["vendor-process456"], None, "process456"),
+    ("process123", ["vendor-process123"], "custom", "custom"),
+    ("process123", ["vendor-process1230"], None, "process123"),
+    ("vendor1-process123", ["vendor2-process123"], None, "vendor1-process123"),
+    ("process123", ["other-process123"], None, "process123"),
+    ("process123", ["vendor-process123", "process123"], None, "process123"),
+    ("process123", ["vendor-process123"], "process123", "process123"),
+    ("process123", ["vendor-process123"], None, "vendor-process123"),
+])
+def test_layout_pdk_selection(project, monkeypatch, selector, installed, explicit, expected):
+    import pdk_family_identity as identity
+
+    monkeypatch.setattr(identity, "registry_names", lambda: [
+        "vendor-process123", "vendor-process456", "other-process456"])
+    root = project / "installed"
+    for name in installed:
+        (root / name / "libs.tech/ngspice").mkdir(parents=True)
+    calls = []
+
+    def run(program, argv, **kwargs):
+        calls.append(argv)
+        return {"returncode": 69}
+
+    physical.run_step("A11", project, {"name": "unit"},
+                      {"pdk": selector, "native_config": {"PDK_ROOT": str(root), "PDK": explicit}}, run)
+    argv, = calls
+    assert argv[argv.index("--family") + 1] == expected
+
+
 @pytest.mark.parametrize("rc", [130, 137, 143, -9, -15])
 def test_layout_interruption_without_measured_failure_is_unmeasured(project, rc):
     result = physical.run_step("A11", project, {"name": "unit"}, {},

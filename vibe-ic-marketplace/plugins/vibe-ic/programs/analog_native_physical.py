@@ -203,9 +203,25 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
         if cfg.get("pdk_root") is None:
             cfg = {**cfg, "pdk_root": (options.get("native_config") or {}).get("PDK_ROOT")}
         report = work / f"A11-{uuid.uuid4().hex}.json"
-        argv = [str(project), "--block", name,
-                "--container", str(options.get("container") or ""),
-                "--family", str(options.get("pdk") or ""), "--json", str(report)]
+        import pdk_family_identity as identity
+
+        container = str(options.get("container") or "")
+        explicit = (options.get("native_config") or {}).get("PDK")
+        selected = str(explicit or options.get("pdk") or "")
+        # A document can omit the vendor prefix. Only expand a unique registered
+        # suffix, and never replace an explicit project PDK or an exact directory.
+        if selected and not explicit and not (options.get("config") or {}).get("pdk"):
+            names = identity.registry_names()
+            aliases = [name for name in names if name.partition("-")[2] == selected]
+            if selected not in names and len(aliases) == 1:
+                import analog_pdk_availability as availability
+                root = str(cfg.get("pdk_root") or availability.DEFAULT_PDKS_ROOT)
+                installed = availability.resolve_pdk(
+                    selected, container=container or None, pdks_root=root).get("installed", [])
+                if selected not in installed and aliases[0] in installed:
+                    selected = aliases[0]
+        argv = [str(project), "--block", name, "--container", container,
+                "--family", selected, "--json", str(report)]
         for key in ("magicrc", "pdk_root", "gencell_tcl", "drc_tech", "magic_tech",
                     "tech_lef", "wire_width_um", "via_pad_half_um", "max_row_width_um"):
             if cfg.get(key) is not None:
