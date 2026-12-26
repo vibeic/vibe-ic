@@ -361,3 +361,25 @@ def test_the_vectorised_screen_values_equal_the_pure_python_ones(seed):
         assert (new.get("offsets_win_s") or {}).keys() == (old.get("offsets_win_s") or {}).keys()
         drop = lambda out: {k: v for k, v in out.items() if k != "offsets_win_s"}
         assert drop(new) == drop(old)
+
+
+def test_large_screen_batches_unique_saves_before_one_ordered_write(tmp_path, monkeypatch):
+    case, spef, libs, ports, _, _ = _setup(tmp_path)
+    names = [f"n{i}" for i in range(1092)]
+    names.insert(128, names[0])
+    names.append(names[127])
+    columns = [(0, i, name) for i, name in enumerate(names)]
+    monkeypatch.setattr(glitch, "_screen_deck_lines", lambda *_: (["RC"], columns))
+    decks = []
+
+    def capture(argv, cwd):
+        decks.append(Path(argv[-1]).read_text())
+
+    glitch.full_network_screen(case, spef, libs, ports, {"aggr": {"low": 40.0}}, tmp_path, capture, {})
+    deck, = decks
+    before, after = deck.split("\ntran ")
+    saves = [line.split()[1:] for line in before.splitlines() if line.startswith("save ")]
+    assert all(0 < len(batch) <= 128 for batch in saves)
+    vectors = [f"v({name})" for name in names]
+    assert [v for batch in saves for v in batch] == list(dict.fromkeys(vectors))
+    assert [line.split()[2:] for line in after.splitlines() if line.startswith("wrdata ")] == [vectors]
