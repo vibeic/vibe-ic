@@ -23,9 +23,14 @@ from _tool_probes import not_verified_reason
     (4, 929_000, (121_000, 123_000)),
     (6, 940_000, None),               # 65 um between pads leaves 67.5 um ends
     (6, 740_000, None),               # 37 um between pads leaves 37.5 um ends
+    (5, 929_000, None),               # 88 um between pads leaves 88.5 um ends
+    (8, 929_000, None),               # 32 um between pads leaves 32.5 um ends
 ])
 def test_a_corner_gap_off_the_site_is_refused_as_native_does(count, available, expected):
     assert pads.side_spacing(80_000 * count, count, available, 1_000) == expected
+    if expected is not None:
+        between, start = expected
+        assert available - 80_000 * count - between * (count - 1) - start == start
 
 
 def test_a_coarser_spacing_multiple_closes_every_side():
@@ -55,7 +60,8 @@ def _native_script():
 
 
 def _native_case(tmp_path, count, *, edge=0, die=1_300_000, multiple=1):
-    names = {s: [f"pad_{s}_{i}" for i in range(count)] for s in pads.SIDES}
+    counts = count if isinstance(count, dict) else dict.fromkeys(pads.SIDES, count)
+    names = {s: [f"pad_{s}_{i}" for i in range(counts[s])] for s in pads.SIDES}
     signals = {name: name + "_signal" for side in names.values() for name in side}
     config = ring._config(
         PAD_EDGE_SPACING=edge, PAD_FILLERS=["pad_fill1"], SIGNAL_MAP=signals,
@@ -140,10 +146,45 @@ def test_native_accepts_exactly_the_sides_the_producer_accepts(tmp_path, count, 
     expected = pads.side_spacing(80_000 * count, count, available, 1_000, multiple=multiple * 1000)
     root, config, lef = _native_case(tmp_path, count, edge=edge, multiple=multiple)
     result = _run_native(root, config, lef, _native_script())
-    assert (result.returncode == 0) == (expected is not None), result.stdout + result.stderr
+    assert result.returncode == (1 if expected is None else 0), result.stdout + result.stderr
     if expected is None:
         return
     placed = sorted(int(x) for x in re.findall(
         r"^\s*- pad_S_\d+ \S+.*?\( (\d+) \d+ \)", (root / "native.def").read_text(), re.M | re.S))
     start = round((180 + edge) * 1000) + expected[1]
     assert placed == [start + index * (80_000 + expected[0]) for index in range(count)]
+
+
+@pytest.mark.parametrize("edge,multiple", [(5.5, 1), (0, 2)])
+def test_original_four_side_population_matches_native_without_rebalance(tmp_path, edge, multiple):
+    counts = {"S": 4, "E": 7, "N": 5, "W": 8}
+    root, config, lef = _native_case(tmp_path, counts, edge=edge, multiple=multiple)
+    assignment = root / pads.ASSIGNMENT_REL
+    before = assignment.read_bytes()
+    result = _run_native(root, config, lef, _native_script())
+    assert assignment.read_bytes() == before
+    log = result.stdout + result.stderr
+    if edge == 5.5:
+        # South closes, then seven east pads leave (929 - 560 - 6 * 46) / 2.
+        assert result.returncode == 1, log
+        assert "Placing pads for PAD_EAST" in log
+        assert ("The remaining area for the pads on the side (46.5) "
+                "is not divisible by the minimum site width" in log)
+        assert not (root / "native.def").exists()
+        return
+
+    assert result.returncode == 0, log
+    # With 940 um available and a 2 um multiple, check each named pad in order.
+    placed = {name: (int(x), int(y)) for name, x, y in re.findall(
+        r"^\s*- (pad_[SENW]_\d+) pad_bidir [^;]*?\( (\d+) (\d+) \)",
+        (root / "native.def").read_text(), re.M)}
+    expected = {}
+    for side, (between, end) in {"S": (124, 124), "E": (46, 52),
+                                 "N": (90, 90), "W": (32, 38)}.items():
+        assert pads.side_spacing(80_000 * counts[side], counts[side], 940_000,
+                                 1_000, multiple=2_000) == (between * 1000, end * 1000)
+        for i in range(counts[side]):
+            along = (180 + end + i * (80 + between)) * 1000
+            across = 0 if side in "SW" else 1_120_000
+            expected[f"pad_{side}_{i}"] = (along, across) if side in "SN" else (across, along)
+    assert placed == expected
