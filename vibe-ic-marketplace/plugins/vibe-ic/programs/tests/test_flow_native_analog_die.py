@@ -537,3 +537,37 @@ def test_finishing_xor_finds_the_analog_seal_state_in_its_attempt_folder(tmp_pat
     result = verification.finishing_xor(tmp_path, tmp_path / "work", {}, None, state=State(gds="final.gds", mag_gds="pre.gds"),
                                         config={"PRIMARY_GDSII_STREAMOUT_TOOL": "magic", "CORE_AREA": [1, 1, 9, 9]})
     assert result["VIBEIC_FINISHING_SEALED_GDS"] == "sealed.gds"
+
+
+@pytest.mark.parametrize("has_seal", [False, True])
+def test_finishing_xor_requires_the_seal_row_in_live_run(tmp_path, monkeypatch, has_seal):
+    import flow_native_verification as verification
+    from flow_native_adapters import Commands
+
+    monkeypatch.setattr(die.vibeic_temp, "current_run", lambda: tmp_path / "run")
+    monkeypatch.setitem(sys.modules, "librelane_plugins.librelane_plugin_vibeic.signoff",
+                        SimpleNamespace(FinishingXOR=object))
+    calls = []
+    monkeypatch.setattr(verification, "layout_step", lambda *args: calls.append(args[7]))
+    rows = {"stream_out": "stream.gds"}
+    if has_seal:
+        rows["seal_ring_and_die_identification"] = "sealed.gds"
+    for row, gds in rows.items():
+        folder = tmp_path / "run" / row / "tool"
+        folder.mkdir(parents=True)
+        (folder / "config.json").write_text("{}")
+        (folder / "state_out.json").write_text(json.dumps({"gds": gds}))
+
+    class State(dict):
+        metrics = {"design__seal_ring__verified": 1}
+
+    result = verification.finishing_xor(
+        tmp_path, tmp_path / "work", {}, Commands(tmp_path),
+        state=State(gds="filled.gds", klayout_gds="stream.gds"),
+        config={"PRIMARY_GDSII_STREAMOUT_TOOL": "klayout", "CORE_AREA": [0, 0, 10, 10]})
+    if has_seal:
+        assert calls[0]["VIBEIC_FINISHING_PRE_GDS"] == "stream.gds"
+        assert calls[0]["VIBEIC_FINISHING_SEALED_GDS"] == "sealed.gds"
+    else:
+        assert not calls
+        assert not result["ran"] and "seal-ring output" in result["detail"]
