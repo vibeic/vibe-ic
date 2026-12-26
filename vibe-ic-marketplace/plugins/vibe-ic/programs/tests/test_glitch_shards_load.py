@@ -431,3 +431,25 @@ def test_a_fail_of_the_aligned_deck_is_never_a_pass_under_a_larger_margin(window
         return glitch.decided_again(standard._case(margin), standard._case(1.00), stored, TWO_STAGE, guards, lambda g: True)
     assert again(1.05) == (None, "a stored FAIL is no longer above a margin")
     assert again(1.01) == (stored, "")
+
+
+def test_plan_priority_and_partial_round(tmp_path):
+    shards = glitch_shards.GlitchShards(tmp_path)
+    cases = [dict(net=str(i), state="low", margin_v=1, peak_v=0.9 if i == 1 else 0.1)
+             for i in range(5)]
+    shards.save({"analysed": [(None, None, cases)] * 3})
+    folder = tmp_path / "tier2"
+    (folder / "results").mkdir(parents=True)
+    (folder / "cases.json").write_text(json.dumps([[[i, c * 5 + i] for i in range(5)] for c in range(3)]))
+    (folder / "results/a.json").write_text(json.dumps(["tier2", 2, 3, 4, 1, [[13, {"error": "x"}, 1, 0]]]))
+    plan = shards.plan("tier2", ["2"], [2, 1], 80)
+    assert plan["done"] == 1 and plan["total"] == 15
+    assert plan["non_pass"][0]["verdict"] == "NOT_MEASURED"
+    ranges = [job["range"] for job in plan["jobs"]]
+    assert ranges[:3] == [(c, 2, 3) for c in (2, 1, 0)]
+    assert ranges[3:6] == [(c, 1, 2) for c in (2, 1, 0)]
+    assert ranges[6:] == [(2, 0, 1), (2, 4, 5), (1, 0, 1), (1, 3, 5), (0, 0, 1), (0, 3, 5)]
+    output = Path(plan["jobs"][0]["argv"][-1])
+    assert not output.is_absolute()
+    retry = shards.plan("tier2", ["2"], [2, 1], 80)
+    assert retry["jobs"][0]["argv"][-1] != str(output)

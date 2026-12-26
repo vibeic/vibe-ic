@@ -11,6 +11,11 @@ every stored native result that decides its case under the new limits is taken
 over, and tier2/to_simulate.json lists the cases left for `run`, which reads the
 earlier jobs' search decks with --legal-journal. `merge` stays the only verdict.
 
+Run `plan DIRECTORY tier2 --repaired NET --first WORST SECOND` after preparation
+and as results arrive. Execute each argv in writable scratch, then atomically move its
+result.json to the indicated destination. Replan only after outstanding jobs
+finish. When jobs is empty use merge; a plan is never a round verdict.
+
 Use `pack <prepared> <output> <corner> [<corner> ...]` once before dispatch to
 give each worker just its corner's input. Pass <output>/<corner> to `run`
 and keep the full prepared directory on the coordinator for `merge`.
@@ -210,6 +215,47 @@ class GlitchShards:
                 records[index] = (index, result, spent, waiting)
         return records, grants
 
+    def plan(self, name, repaired, first, size):
+        """Prioritize likely violations without changing selection or grading."""
+        import sys
+        import uuid
+
+        attempt = Path("jobs") / uuid.uuid4().hex
+
+        selected = json.loads((self.root / name / "cases.json").read_text())
+        if size < 1 or any(not 0 <= c < len(selected) for c in first):
+            raise ValueError("Expected a positive range size and valid corner indices")
+        records, _ = self._records(name, selected)
+        analysed = self.load()["analysed"]
+        non_pass = []
+        priority, hard, bulk = [], [], []
+        for corner in dict.fromkeys([*first, *range(len(selected))]):
+            cases = analysed[corner][2]
+            for pos, (index, number) in enumerate(selected[corner]):
+                case = cases[index]
+                if number in records:
+                    glitch._decide(case, records[number][1])
+                    if case["verdict"] != "PASS":
+                        non_pass.append(dict(corner=corner, position=pos, net=case["net"],
+                                             state=case["state"], verdict=case["verdict"], reason=case["reason"]))
+                elif case["net"] in repaired:
+                    priority.append((corner, pos, pos + 1))
+                elif ((case.get("peak_v") or 0) >= 0.85 * case["margin_v"]
+                      or (case.get("pad_driven") and len(case["aggressors"]) > 1)):
+                    hard.append((corner, pos, pos + 1))
+                elif bulk and bulk[-1][0] == corner and bulk[-1][2] == pos and pos - bulk[-1][1] < size:
+                    bulk[-1] = (corner, bulk[-1][1], pos + 1)
+                else:
+                    bulk.append((corner, pos, pos + 1))
+        jobs = []
+        for bounds in priority + hard + bulk:
+            tag = "-".join(map(str, bounds))
+            output = attempt / tag
+            jobs.append(dict(range=bounds, argv=[sys.executable, str(Path(__file__).resolve()), "run",
+                             str(self.root), name, *map(str, bounds), str(output)],
+                             destination=str(self.root / name / "results" / (tag + ".json"))))
+        return dict(done=len(records), total=sum(map(len, selected)), non_pass=non_pass, jobs=jobs)
+
     def _corner_inputs(self, prepared, corner):
         """What every deck of a corner is built from besides its case, and the clock uncertainty of its searches."""
         name, spef, cases, libs, key, _, slews = prepared["analysed"][corner]
@@ -408,6 +454,12 @@ def main():
     prepare = commands.add_parser("prepare", help="Prepare from a native config and State")
     for name in ("directory", "output", "config", "state"):
         prepare.add_argument(name, type=Path)
+    plan = commands.add_parser("plan", help="Report non-PASS cases and list missing range commands in priority order")
+    plan.add_argument("directory", type=Path)
+    plan.add_argument("round")
+    plan.add_argument("--first", type=int, nargs="+", default=[], help="Corner indices, worst first")
+    plan.add_argument("--repaired", action="append", default=[], help="Prioritize this net (repeatable)")
+    plan.add_argument("--size", type=int, default=80)
     worker = commands.add_parser("run", help="Run one native shard in the granted container")
     worker.add_argument("directory", type=Path)
     worker.add_argument("round")
@@ -429,6 +481,9 @@ def main():
     merge.add_argument("output", type=Path)
     args = parser.parse_args()
     shards = GlitchShards(args.directory)
+    if args.action == "plan":
+        print(json.dumps(shards.plan(args.round, args.repaired, args.first, args.size)))
+        return
     if args.action == "run":
         shards.run_range(args.round, args.corner, args.start, args.stop, args.output,
                          journal=args.legal_journal, clock_uncertainty_s=args.clock_uncertainty_s)
