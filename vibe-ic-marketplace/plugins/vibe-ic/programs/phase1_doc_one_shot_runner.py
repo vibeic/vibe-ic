@@ -11940,9 +11940,8 @@ def _v455_sanitize_and_merge_pins(
         kept.append(entry)
 
     have = {str(e.get("name")) for e in kept}
-    cores = _enclosed_core_interfaces(extracted)
-    for extra in _v455_interface_pins({name: text for name, text in (extracted or {}).items()
-                                       if name not in cores}):
+    pin_documents, _ = _top_pin_sources(extracted)
+    for extra in _v455_interface_pins(pin_documents):
         if extra["name"] in have:
             continue
         # Same self-name guard on the re-add path — this walker is where the
@@ -22656,18 +22655,43 @@ def _v1_6_582_clean_feature_list(features) -> List[str]:
     return cleaned
 
 
-def _enclosed_core_interfaces(extracted: Dict[str, str]) -> Dict[str, set]:
-    """{document: modules} whose interface tables describe a core inside the
-    declared top. Empty unless another document gives the top's own port table."""
-    top = _extract_top_module_from_docs(extracted)
-    cores = {name: subjects for name, text in (extracted or {}).items()
-             if (subjects := _doc_comportable_module_subjects({name: text}))
-             and top and top not in subjects}
-    if any(name not in cores and _is_port_source_allowed(name)
-           and list(_v0_3_2_emit_pins_from_gfm_tables(text or ""))
-           for name, text in (extracted or {}).items()):
-        return cores
-    return {}
+def _top_pin_sources(extracted: Dict[str, str]) -> Tuple[Dict[str, str], set]:
+    """Mask enclosed interface sections only when the top declares its own table."""
+    documents = extracted or {}
+    if not _doc_comportable_module_subjects(documents):
+        return documents, set()
+    top = _extract_top_module_from_docs(documents)
+    if not top:
+        return documents, set()
+
+    filtered = {}
+    enclosed = set()
+    owns_table = False
+    for name, text in documents.items():
+        if not isinstance(text, str):
+            filtered[name] = text
+            continue
+        parts = []
+        core_depth = None
+        for section in re.split(r"(?m)(?=^ {0,3}#{1,6}[ \t]+)", text):
+            heading = re.match(r" {0,3}(#{1,6})[ \t]+", section)
+            depth = len(heading[1]) if heading else 0
+            if core_depth is not None and depth <= core_depth:
+                core_depth = None
+            subjects = _doc_comportable_module_subjects({name: section})
+            if subjects and top not in subjects:
+                enclosed.update(subjects)
+                if core_depth is None:
+                    core_depth = depth
+            elif (top in section and _is_port_source_allowed(name)
+                  and next(_v0_3_2_emit_pins_from_gfm_tables(section), None)
+                  and _extract_top_module_from_docs({name: section}, explicit_only=True) == top):
+                owns_table = True
+                core_depth = None
+            # Keep source line and column offsets for evidence in later sections.
+            parts.append(section if core_depth is None else re.sub(r"[^\r\n]", " ", section))
+        filtered[name] = "".join(parts)
+    return (filtered, enclosed) if owns_table else (documents, set())
 
 
 def gen_l1_datasheet(project: Path,
@@ -22903,8 +22927,7 @@ def gen_l1_datasheet(project: Path,
         if winner is entry:
             pins[existing_idx] = entry
 
-    core_interfaces = _enclosed_core_interfaces(extracted)
-    pin_documents = {name: text for name, text in extracted.items() if name not in core_interfaces}
+    pin_documents, _ = _top_pin_sources(extracted)
     for fname, text in pin_documents.items():
         # v1.6.248 — for #110. Filename / suffix deny-list:
         # Doxyfile / Makefile / conf.py / *.yml etc. never
@@ -49798,7 +49821,8 @@ def _top_module_status_for(strategy: Optional[str]) -> str:
     return TOP_MODULE_STATUS_DERIVED
 
 
-def _doc_module_name_label_or_inline(extracted: Dict[str, str]) -> Optional[str]:
+def _doc_module_name_label_or_inline(extracted: Dict[str, str], *,
+        explicit_only: bool = False) -> Optional[str]:
     """Return a module identifier stated by an explicit prose convention.
 
     Recognizes, in descending strength:
@@ -49869,7 +49893,7 @@ def _doc_module_name_label_or_inline(extracted: Dict[str, str]) -> Optional[str]
     subjects = _doc_comportable_module_subjects(extracted)
     if subjects:
         return next(iter(subjects)) if len(subjects) == 1 else None
-    if inline_counts:
+    if inline_counts and not explicit_only:
         return sorted(inline_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
     return None
 
@@ -50322,7 +50346,8 @@ def _doc_comportable_module_subjects(extracted: Dict[str, str]) -> set:
     return subjects
 
 
-def _extract_top_module_from_docs(extracted: Dict[str, str]) -> Optional[str]:
+def _extract_top_module_from_docs(extracted: Dict[str, str], *,
+        explicit_only: bool = False) -> Optional[str]:
     """Walk the extracted-doc text and return the highest-priority top-
     module identifier. v1.6.273 — for #135 ORGANIC; v1.6.274 — for #139
     tightened with English stop-list + structural identifier filter via
@@ -50399,13 +50424,14 @@ def _extract_top_module_from_docs(extracted: Dict[str, str]) -> Optional[str]:
     # signal (author states the exact RTL identifier to implement). This wins
     # over the low-confidence heading / intro-phrase heuristics below, which
     # otherwise left prompt-only specs on the `chip_top` sentinel.
-    _named = _doc_module_name_label_or_inline(extracted)
+    _named = _doc_module_name_label_or_inline(extracted, explicit_only=explicit_only)
     _comportable = _doc_comportable_module_subjects(extracted)
     if _named:
         return (_named if _named in _comportable
                 else _normalize_top_module_case(_named, extracted))
-    if _comportable:
-        return None  # Conflicting subjects cannot fall back to a heading.
+    if _comportable or explicit_only:
+        # A loose heading or prose mention cannot establish table ownership.
+        return None
 
     def _walk(pattern: "re.Pattern[str]") -> Optional[str]:
         counts: Dict[str, int] = {}
@@ -56140,7 +56166,8 @@ def gen_l9_integration_spec(project: Path,
                      if isinstance(p, dict)])
             except Exception:  # noqa: BLE001 — a harvest failure adds nothing
                 _stg_ports = []
-            _core_modules = set().union(*_enclosed_core_interfaces(extracted).values())
+            _, _core_modules = _top_pin_sources(extracted)
+            _stg_ports = [row for row in _stg_ports if row.get("module") not in _core_modules]
             _stg_by_name = {}
             for _p in top_module_pins:
                 if isinstance(_p, dict) and _p.get("name"):
@@ -56170,8 +56197,6 @@ def gen_l9_integration_spec(project: Path,
                             f"{_strat}+{_stgtop.EXTRACTION_STRATEGY}"
                             if _strat else _stgtop.EXTRACTION_STRATEGY)
                     continue
-                if _rp.get("module") in _core_modules:
-                    continue  # a core port the declared top does not bring out
                 # FX_P2 — typed like every doc-derived row. The row IS the
                 # staged RTL's own port declaration, so its RTL name is a
                 # measured fact of the input, and no synonym was read for it:
