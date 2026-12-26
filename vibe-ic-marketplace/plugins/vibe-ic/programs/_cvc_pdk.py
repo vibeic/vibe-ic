@@ -67,8 +67,9 @@ def assemble_cdl(text, config, pdk, models, source):
         f"libs.ref/{config['STD_CELL_LIBRARY']}/cdl/{config['STD_CELL_LIBRARY']}.cdl")]
     # Netgen.LVS lets SPICE_MODELS replace CELL_SPICE_MODELS, then adds extras/pads.
     spices = config.get("SPICE_MODELS") or config.get("CELL_SPICE_MODELS") or []
+    extras = config.get("EXTRA_SPICE_MODELS") or []
     paths = [*cdls, *(config.get("EXTRA_CDLS") or []), *(config.get("PAD_CDLS") or []),
-             *spices, *(config.get("EXTRA_SPICE_MODELS") or []),
+             *spices, *extras,
              *(config.get("PAD_SPICE_MODELS") or [])]
     selected = {}
     for master, macro in (config.get("MACROS") or {}).items():
@@ -76,6 +77,12 @@ def assemble_cdl(text, config, pdk, models, source):
         if views:
             selected.setdefault(master.casefold(), set()).update(map(str, views))
             paths.extend(views)
+    # PadRing masters leave MACROS. Their selected views travel together in
+    # EXTRA_SPICE_MODELS, so resolve by subcircuit name, never by list order.
+    if extras:
+        pad_views = set(map(str, extras))
+        for terminal in config.get("PAD_PLACE_IO_TERMINALS") or []:
+            selected.setdefault(terminal.partition("/")[0].casefold(), pad_views)
     # PDK CDL wrappers may call cells in their library's companion SPICE view.
     for cdl in [*cdls, *(config.get("EXTRA_CDLS") or []), *(config.get("PAD_CDLS") or [])]:
         paths.extend(sorted((Path(cdl).parent.parent / "spice").glob("*.spice")))

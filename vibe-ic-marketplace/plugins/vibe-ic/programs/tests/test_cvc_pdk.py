@@ -511,3 +511,25 @@ def test_extracted_ports_drop_only_aliased_nodes(tmp_path):
     text = assemble_cdl(die, {"CELL_CDLS": [view]}, tmp_path, "", source)
     assert "Xu g p block" in text
     assert "Xv p s g block" in text
+
+
+@pytest.mark.parametrize("definition", ["unique", "duplicate", "missing"])
+def test_selected_pad_views_bind_by_master(tmp_path, definition):
+    from _cvc_pdk import assemble_cdl
+    source, cells, first, second = (tmp_path / n for n in ("die.sp", "cells.cdl", "a.sp", "b.sp"))
+    die = ".subckt die s p g\nXu s p g block\nXv p g supply\n.ends\n"
+    source.write_text(".subckt block A VP VG\n.ends\n.subckt supply VP VG\n.ends\n" + die)
+    cells.write_text(".subckt block A VP VG\nRother A VP 200\n.ends\n")
+    pad = ".subckt block VG VP A\nRpad A VG 100\n.ends\n"
+    first.write_text("" if definition == "missing" else pad)
+    second.write_text(".subckt supply VG VP\nRfeed VG VP 10\n.ends\n"
+                      + (pad.upper() if definition == "duplicate" else ""))
+    config = {"CELL_CDLS": [cells], "PAD_PLACE_IO_TERMINALS": ["SUPPLY/VP", "BLOCK/A"],
+              "EXTRA_SPICE_MODELS": [first, second, first]}
+    if definition != "unique":
+        with pytest.raises(ValueError, match="block"):
+            assemble_cdl(die, config, tmp_path, "", source)
+        return
+    text = assemble_cdl(die, config, tmp_path, "", source)
+    assert "Xu g p s block" in text and "Rpad A VG 100" in text and "Rother" not in text
+    assert "Xv g p supply" in text and "Rfeed VG VP 10" in text
