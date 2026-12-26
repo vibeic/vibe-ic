@@ -624,3 +624,66 @@ def test_whole_round_native_preparation_failure_never_authorizes_fallback(tmp_pa
             pytest.fail("native preparation failure authorized fresh simulation")
     assert seen.value is failure
     assert len(paths) == 1 and not paths[0].exists()
+
+
+@pytest.mark.parametrize("stage", ["cell_fold", "native_inventory"])
+@pytest.mark.parametrize("kind", ["stalled", "interrupted", "keyboard", "optional_io"])
+def test_whole_round_nested_native_preparation_preserves_terminal_error(tmp_path, monkeypatch, stage, kind):
+    from _progress_run import Stalled
+    from flow_native_adapters import Commands
+    import path_spice_tool
+    import glitch_deck_cache
+
+    failure = {"stalled": Stalled(["ngspice"], 3, 0.1, 0.3, {"cpu": True}),
+               "interrupted": InterruptedError("interrupted native preparation"),
+               "keyboard": KeyboardInterrupt(), "optional_io": OSError("optional file unavailable")}[kind]
+    shards, _, _ = _checkpoint_inputs(tmp_path)
+    spef = {"nets": {"v": {"driver": {"cell": "INV"}, "sinks": []}}}
+    libs = [{"voltage": 1.8, "supplies": {}, "path": "nominal.lib", "temperature": 25}]
+    analysed = [("tt", spef, [], libs, "key", {}, {})]
+    settings = {"cell_sources": [], "tech_dir": str(tmp_path / "sky130A/libs.tech/ngspice"),
+                "power": "VPWR", "ground": "VGND", "two_stage": True}
+    observed = []
+    scratch = []
+
+    def fold(sources, voltages, power, ground, destination):
+        scratch.append(destination.parent.parent.parent)
+        destination.parent.mkdir(parents=True)
+        if stage == "cell_fold":
+            observed.append("cell_fold")
+            raise failure
+        destination.write_text(".subckt INV A Y VPWR VGND\nM1 Y A VGND VGND fet L=1u W=1u\n.ends INV\n")
+        return {"path": str(destination)}
+
+    def model(*args):
+        path = args[-1]
+        path.write_text(".model fet.1 nmos\n.model fet.2 nmos\n")
+        return {"path": str(path)}
+
+    def command(self, argv, cwd=None, **_):
+        assert stage == "native_inventory"
+        assert argv[:2] == ["ngspice", "-b"] and argv[-1].is_file()
+        assert "Xinventory_0" in argv[-1].read_text()
+        observed.append("native_inventory")
+        raise failure
+
+    monkeypatch.setattr(path_spice_tool, "fold_subckts", fold)
+    monkeypatch.setattr(path_spice_tool, "model_file", model)
+    monkeypatch.setattr(Commands, "run", command)
+    # Real whole_with_views -> _prepare_views -> spice_views and, where
+    # applicable, prepare_candidate_models: only leaf IO/native call is neutral.
+    if kind == "optional_io":
+        monkeypatch.setattr(glitch_deck_cache, "simulator_id", lambda: "neutral simulator identity")
+        with shards.whole_with_views(tmp_path, tmp_path, analysed, [0], settings) as (checkpoint, views):
+            if stage == "cell_fold":
+                assert checkpoint is None and views == {}
+            else:
+                assert checkpoint is not None and views["key"][0].is_dir()
+                assert not (views["key"][0] / "candidate_models.sp").exists()
+    else:
+        with pytest.raises(type(failure)) as seen:
+            with shards.whole_with_views(tmp_path, tmp_path, analysed, [0], settings):
+                pytest.fail("native preparation was converted into optional fallback")
+        assert seen.value is failure
+    assert observed == [stage]
+    assert len(scratch) == 1 and not scratch[0].exists()

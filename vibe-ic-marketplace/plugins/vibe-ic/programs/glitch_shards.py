@@ -156,6 +156,8 @@ class GlitchShards:
             target.save({"analysed": entries, "settings": prepared["settings"]})
 
     def _prepare_views(self, analysed, selected, settings):
+        from _progress_run import Stalled
+
         directory = self.root / "views"
         directory.mkdir(exist_ok=True)
         keys = {entry[4]: position for position, entry in reversed(list(enumerate(analysed)))}
@@ -170,6 +172,8 @@ class GlitchShards:
                     libs, settings["cell_sources"], settings["tech_dir"],
                     settings["power"], settings["ground"], place)
                 files = [str(Path(path).resolve().relative_to(place)) for path in (cells, models)]
+            except (Stalled, InterruptedError):
+                raise  # Native stalls/cancellation are not unmeasured view metadata.
             except Exception as exc:
                 # Carry the same native view-generation failure to each affected case.
                 data = {"error": repr(exc)}

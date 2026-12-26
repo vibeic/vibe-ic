@@ -5694,6 +5694,8 @@ def prepare_candidate_models(place, cells, models, ports, spefs, libs, power, gr
     The inventory instantiates each cell type once, with the same model file,
     startup, and binning option. No operating-point or transient analysis runs.
     """
+    from _progress_run import Stalled
+
     used_cells = set()
     for spef in spefs:
         for net in spef["nets"].values():
@@ -5743,6 +5745,8 @@ def prepare_candidate_models(place, cells, models, ports, spefs, libs, power, gr
         temporary = reduced.with_suffix(".tmp")
         temporary.write_bytes(b"".join(kept))
         temporary.replace(reduced)
+    except (Stalled, InterruptedError):
+        raise  # Native findings and cancellation must never become optimization fallback.
     except OSError:
         # The ordinary view is still available if the optional optimization fails.
         return
