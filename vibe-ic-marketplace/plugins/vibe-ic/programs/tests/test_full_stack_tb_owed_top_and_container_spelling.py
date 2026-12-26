@@ -227,13 +227,15 @@ def test_input_pad_bridge_requires_procedural_stimulus(tmp_path):
     top = "module chip(inout wire d); assign d = 1'b0; endmodule"
     cases = [
         ("logic d; assign d = 1'b1;", False, False),
-        ("reg d;", False, True),
+        ("reg d;", False, False),
+        ("wire d;", False, True),
         ("reg d;", True, True),
         ("logic d;", True, True),
     ]
     for decl, procedural, builds in cases:
-        # Read-only variable must keep DUT observation; a continuously driven
-        # variable must keep the simulator's own unresolved-driver error.
+        # A read-only net must retain DUT observation. An authored variable
+        # without procedural input stimulus is not silently converted to a net:
+        # the simulator must still reject the illegal inout connection.
         stimulus = "initial d = 1'b0;" if procedural else ""
         actual_check = "dut.d" if procedural else "d"
         bench = f"""module tb; {decl}
@@ -252,6 +254,12 @@ def test_input_pad_bridge_requires_procedural_stimulus(tmp_path):
         if builds:
             run = subprocess.run(["vvp", "-n", tmp_path / "sim"], capture_output=True, text=True)
             assert run.returncode == 0 and "PASS pad" in run.stdout, run.stdout
+        elif decl == "reg d;":
+            assert "Inout port expression must support continuous assignment" in built.stderr, built.stderr
+        else:
+            assert any(diagnostic in built.stderr.lower() for diagnostic in (
+                "inout port expression must support continuous assignment",
+                "unresolved", "multiple drivers", "cannot be driven by")), built.stderr
 
 
 def test_bridge_refuses_ambiguous_variable_drivers():
