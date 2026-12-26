@@ -1966,3 +1966,88 @@ def test_reused_a05_op_bench_needs_its_own_calibration_before_the_count_is_publi
     assert result["metrics"].get("known_stimulus_calibration") == published
     rows = result["metrics"]["known_stimulus_calibration_studies"]
     assert any(row.get("bench") == "reused A05 operating point" and row["status"] == op_status for row in rows)
+
+
+@pytest.mark.parametrize("unit,status,definitions,analyses,expected", [
+    ("bit", "PASS", ["enob"], [".tran"], 0),
+    ("bits", "PASS", ["enob"], [".tran"], 0),
+    ("ratio", "PASS", ["enob"], [".tran"], 1),
+    ("count", "PASS", ["enob"], [".tran"], 1),
+    ("1", "PASS", ["enob"], [".tran"], 1),
+    ("V", "PASS", ["enob"], [".tran"], 1),
+    (None, "PASS", ["enob"], [".tran"], None),
+    (" ", "PASS", ["enob"], [".tran"], None),
+    ("bit", "NOT_MEASURED", ["enob"], [".tran"], None),
+    ("bit", "PASS", [], [".tran"], None),
+    ("bit", "PASS", ["enob"], [], None),
+])
+def test_a06_incremental_method_units_without_nominal_value(
+        project, monkeypatch, unit, status, definitions, analyses, expected):
+    import analog_incremental_capture as incremental
+
+    source = {"name": "enob", "target": 12}
+    if unit is not None:
+        source["unit"] = unit
+    (project / "phase3/analog/stage/spec.json").write_text(json.dumps({"specs": [source]}))
+    monkeypatch.setattr(incremental, "consume_study", lambda *args: {
+        "native_inputs": {"spec": {"path": str(project / "phase3/analog/stage/spec.json"),
+                                   "sha256": sim._sha256_file(project / "phase3/analog/stage/spec.json")}},
+        "status": status, "definitions": definitions, "analyses": analyses, "measurements": {},
+        "calibration": {"status": "PASS", "value": 0}})
+    config = {"blocks": {"stage": {"measurement_studies": [{"kind": "incremental_capture"}]}}}
+    metrics = sim.run_step("A06", project, {"name": "stage"}, _options(config=config), _never)["metrics"]
+    assert metrics["source_measurement_coverage"]["measured"] == []
+    assert "enob" not in metrics
+    if expected is None:
+        assert "unit_mismatches" not in metrics
+    else:
+        assert metrics["unit_mismatches"] == expected
+
+
+@pytest.mark.parametrize("source,roles,expected", [
+    (None, ["measurement"], None),
+    ("other.json", ["measurement"], None),
+    ("spec.json", ["applied_condition"], None),
+    ("spec.json", ["measurement", "applied_condition"], False),
+    ("spec.json", ["measurement", "measurement"], None),
+])
+def test_incremental_method_binds_native_source_and_role(tmp_path, source, roles, expected):
+    spec = tmp_path / "spec.json"
+    rows = [{"name": "enob", "unit": "bit", "role": role} for role in roles]
+    spec.write_text(json.dumps({"specs": rows}))
+    study = {"status": "PASS", "definitions": ["enob"], "analyses": [".tran"]}
+    if source:
+        study["native_inputs"] = {"spec": {"path": str(tmp_path / source), "sha256": sim._sha256_file(spec)}}
+    assert sim._incremental_method_mismatch(spec, study) is expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("unit,expected", [("ratio", 1), ("bit", None)])
+def test_a06_proved_unit_mismatch_survives_an_unresolved_increment(project, monkeypatch, reverse, unit, expected):
+    import analog_incremental_capture as incremental
+    spec = project / "phase3/analog/stage/spec.json"
+    spec.write_text(json.dumps({"specs": [{"name": "enob", "min": 12, "unit": unit}]}))
+    known = {"status": "PASS", "definitions": ["enob"], "analyses": [".tran"],
+             "native_inputs": {"spec": {"path": str(spec.resolve()), "sha256": sim._sha256_file(spec)}},
+             "measurements": {}}
+    unknown = {"status": "NOT_MEASURED", "definitions": ["enob"], "analyses": [".tran"], "measurements": {}}
+    rows = iter([unknown, known] if reverse else [known, unknown])
+    monkeypatch.setattr(incremental, "consume_study", lambda *args: next(rows))
+    config = {"blocks": {"stage": {"measurement_studies": [{"kind": "incremental_capture"}] * 2}}}
+    result = sim.run_step("A06", project, {"name": "stage"}, _options(config=config), _never)
+    assert result["status"] == "NOT_MEASURED"
+    metrics = result["metrics"]
+    assert metrics.get("unit_mismatches") == expected
+    assert "enob" not in metrics and metrics["source_measurement_coverage"]["measured"] == []
+
+
+def test_incremental_method_refuses_path_only_or_changed_spec_bytes(tmp_path):
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"specs": [{"name": "enob", "unit": "bit"}]}))
+    study = {"status": "PASS", "definitions": ["enob"], "analyses": [".tran"],
+             "native_inputs": {"spec": {"path": str(spec.resolve())}}}
+    assert sim._incremental_method_mismatch(spec, study) is None
+    study["native_inputs"]["spec"]["sha256"] = sim._sha256_file(spec)
+    assert sim._incremental_method_mismatch(spec, study) is False
+    spec.write_text(json.dumps({"specs": [{"name": "enob", "unit": "ratio"}]}))
+    assert sim._incremental_method_mismatch(spec, study) is None

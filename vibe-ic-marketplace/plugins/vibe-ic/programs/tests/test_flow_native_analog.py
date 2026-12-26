@@ -403,14 +403,15 @@ def test_signoff_compares_the_full_reported_pvt_population(tmp_path, last, expec
     result = analog.execute(project, work, {"step": "analog_block_signoff"}, Commands(work))
     assert evaluate(ToolResult(**result), []) == expected
 
-def test_a06_step_publishes_block_counts_only_when_every_block_reports_them(tmp_path, monkeypatch):
+@pytest.mark.parametrize("known_mismatch", [0, 1])
+def test_a06_step_publishes_block_counts_only_when_every_block_reports_them(tmp_path, monkeypatch, known_mismatch):
     import analog_native_flow as native
     project = project_at(tmp_path)
     docs = project / "phase1/generated_docs/L5_ADI_SPEC.json"
     docs.write_text(json.dumps({"analog_blocks": [
         {"name": "one", "type": "ldo", "spec": {"specs": [{"name": "Vout", "min": 1.1, "max": 1.3}]}},
         {"name": "two", "type": "ldo", "spec": {"specs": [{"name": "Vout", "min": 1.1, "max": 1.3}]}}]}))
-    reported = {"one": {"measurement_window_errors": 0, "unit_mismatches": 0},
+    reported = {"one": {"measurement_window_errors": 0, "unit_mismatches": known_mismatch},
                 "two": {"measurement_window_errors": 1}}
     monkeypatch.setattr(native, "_dispatch", lambda step, project, block, options, run: {
         "status": "PASS", "detail": "", "metrics": reported[block["name"]], "native_ran": True})
@@ -419,7 +420,7 @@ def test_a06_step_publishes_block_counts_only_when_every_block_reports_them(tmp_
     step = next(name for name, native_step in analog.NATIVE_STEPS.items() if native_step == "A06")
     result = analog.execute(project, output, {"step": step}, Commands(output))
     assert result["metrics"]["measurement_window_errors"] == 1
-    assert "unit_mismatches" not in result["metrics"]
+    assert result["metrics"].get("unit_mismatches") == (known_mismatch or None)
 
 
 def test_only_bounded_measured_quantities_are_graded_other_rows_are_observed(tmp_path):

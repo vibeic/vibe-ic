@@ -631,13 +631,19 @@ def execute(project, directory, tool, commands, *, state=None, config=None, rout
                 native_steps.append({"name": step, "ran": False, "exit_code": None,
                                      "status": "NOT_MEASURED", "reason": "declared analog blocks are absent"})
             if step == "A06" and population:
-                # The step's own checks name these counts; publish their sum
-                # only when every block reported it.
+                # The step's own checks name these counts. A complete sum
+                # requires every block; a known unit violation still blocks.
                 for key in ("measurement_window_errors", "unit_mismatches", "known_stimulus_calibration"):
                     counts = [metrics.get(block.get("name") or block.get("block"), {}).get(key)
                               for block in population]
                     if all(type(value) is int and value >= 0 for value in counts):
                         metrics[key] = sum(counts)
+                    elif key == "unit_mismatches":
+                        # The existing zero-limit gate rejects a proved
+                        # mismatch even if another block remains unmeasured.
+                        known = sum(value for value in counts if type(value) is int and value > 0)
+                        if known:
+                            metrics[key] = known
             if step == "A12" and population:
                 counts = []
                 for block in population:
