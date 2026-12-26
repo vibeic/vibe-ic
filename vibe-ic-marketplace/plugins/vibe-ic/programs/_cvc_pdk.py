@@ -70,6 +70,8 @@ def assemble_cdl(text, config, pdk, models, source):
     paths = [*cdls, *(config.get("EXTRA_CDLS") or []), *(config.get("PAD_CDLS") or []),
              *spices, *(config.get("EXTRA_SPICE_MODELS") or []),
              *(config.get("PAD_SPICE_MODELS") or [])]
+    for macro in (config.get("MACROS") or {}).values():
+        paths.extend((macro.get("spice") if isinstance(macro, dict) else macro.spice) or [])
     # PDK CDL wrappers may call cells in their library's companion SPICE view.
     for cdl in [*cdls, *(config.get("EXTRA_CDLS") or []), *(config.get("PAD_CDLS") or [])]:
         paths.extend(sorted((Path(cdl).parent.parent / "spice").glob("*.spice")))
@@ -110,6 +112,7 @@ def assemble_cdl(text, config, pdk, models, source):
 
     defined = {name.casefold() for name in re.findall(r"(?im)^\s*\.subckt\s+(\S+)", text)}
     defined.update(model_definitions(models))
+    views = []
     pending = references(text) - defined
     while pending:
         name = min(pending)
@@ -117,7 +120,7 @@ def assemble_cdl(text, config, pdk, models, source):
         if name in defined or name not in circuits:
             continue  # CVC reports a genuinely unresolved cell; never invent a model.
         block, path = circuits[name]
-        text += f"\n* PDK subcircuit from {path}\n{block}\n"
+        views.extend(logical_lines(f"\n* PDK subcircuit from {path}\n{block}"))
         defined.add(name)
         target = logical_lines(block)[0].split()[2:]
         if name in headers:
@@ -143,6 +146,8 @@ def assemble_cdl(text, config, pdk, models, source):
                         if head:
                             line += " " + head.string[head.start():]
         output.append(line)
+    # Only extracted calls use Magic pin order. Library calls already use their view order.
+    output.extend(views)
     return "\n".join(output) + "\n"
 
 

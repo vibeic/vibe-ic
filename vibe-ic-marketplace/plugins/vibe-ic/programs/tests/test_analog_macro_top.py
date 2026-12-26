@@ -193,6 +193,7 @@ def test_a18_generates_two_macro_config_and_both_netlists(tmp_path):
     assert config["VDD_NETS"] == ["supply", "supply_io"]
     assert config["GND_NETS"] == ["VSS", "IOVSS"]
     assert config["PAD_SOUTH"][0] == "bond_sample"
+    assert [Path(p).name for p in config["EXTRA_SPICE_MODELS"]] == ["bond_cell.spice"]
     assert config["PDN_ENABLE_GLOBAL_CONNECTIONS"] is False
     pdn = (tmp_path / "phase3/analog_top/pdn.tcl").read_text()
     assert "-net {supply_io} -inst_pattern {^u_core__second$}" in pdn

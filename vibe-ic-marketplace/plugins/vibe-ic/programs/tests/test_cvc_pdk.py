@@ -375,6 +375,27 @@ def test_native_pdk_io_cell_and_default_resistor_complete_cvc_without_losing_a_l
         assert result["result"] == "PASS" and metrics["cvc_electrical_errors"] == 0
 
 
+@pytest.mark.parametrize("macro_type", [dict, SimpleNamespace])
+def test_macro_circuits_come_from_their_declared_spice_view(tmp_path, macro_type):
+    """A hard macro is a named black box in the die extraction; CVC judges the
+    circuit its own SPICE view holds, bound by port name."""
+    from _cvc_pdk import assemble_cdl
+    view = tmp_path / "block.sp"
+    view.write_text(".lib corners.lib tt\n.subckt block VG VP A\nXm A VP VG VG hv w=2u l=1u\n.ends\n"
+                    ".subckt pair s p g\nXchild g p s block\n.ends\n")
+    source = tmp_path / "die.spice"
+    die = ".subckt die s p g\nXu s p g block\nXp s p g pair\n.ends\n"
+    source.write_text(".subckt block A VP VG\n.ends\n.subckt pair s p g\n.ends\n" + die)
+    config = {"CELL_CDLS": [], "STD_CELL_LIBRARY": "cells",
+              "MACROS": {"block": macro_type(gds=[], lef=[], spice=[str(view)])}}
+    (tmp_path / "libs.ref/cells/cdl").mkdir(parents=True)
+    (tmp_path / "libs.ref/cells/cdl/cells.cdl").write_text("")
+    text = assemble_cdl(die, config, tmp_path, "MN hv Vth=.7\n", source)
+    assert "Xm A VP VG VG hv w=2u l=1u" in text and ".lib" not in text
+    assert "Xu g p s block" in text
+    assert "Xchild g p s block" in text
+
+
 @pytest.mark.parametrize("distinct_unused", [False, True])
 def test_native_cvc_resolves_transitive_companion_spice_from_selected_cdl(tmp_path, distinct_unused):
     pytest.importorskip("librelane")

@@ -219,6 +219,7 @@ def generate(project):
     pad_masters = {p["master"] for p in pads}
     pad_lefs = list(dict.fromkeys(macros[m]["lef"][0] for m in pad_masters))
     pad_gds = list(dict.fromkeys(macros[m]["gds"][0] for m in pad_masters))
+    pad_spice = list(dict.fromkeys(macros[m]["spice"][0] for m in macros if m in pad_masters))
     auxiliary_supplies = {}
     for master in config["PAD_FILLERS"] + config["PAD_CORNER"]:
         identifier(master, "pad auxiliary master")
@@ -357,7 +358,7 @@ def generate(project):
                                  for p in pad_rows]})
     pdn.write_text("\n".join(pdn_lines) + "\n")
     config.update(DESIGN_NAME="chip_top", MACROS={m: v for m, v in macros.items() if m not in pad_masters},
-                  PAD_LEFS=pad_lefs, PAD_GDS=pad_gds,
+                  PAD_LEFS=pad_lefs, PAD_GDS=pad_gds, EXTRA_SPICE_MODELS=pad_spice,
                   PAD_PLACE_IO_TERMINALS=sorted({p["master"] + "/" + p["terminal"] for p in pad_rows}),
                   PAD_BONDPAD_NAME=None,
                   VDD_NETS=[n for n, k in rails.items() if k == "POWER"],
