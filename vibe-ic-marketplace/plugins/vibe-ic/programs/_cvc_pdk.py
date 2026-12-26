@@ -130,10 +130,14 @@ def assemble_cdl(text, config, pdk, models, source):
             result.add((line[:head.start()] if head else line).split()[-1].casefold())
         return result
 
+    retained = {block[1].casefold(): (block[0], source)
+                for block in re.finditer(block_pattern, text)}
     defined = {name.casefold() for name in re.findall(r"(?im)^\s*\.subckt\s+(\S+)", text)}
     defined.update(model_definitions(models))
     views = []
     checked = set()
+    # Selected masters still need validation when extraction supplied the body.
+    defined.difference_update(retained.keys() & selected.keys())
     pending = references(text) - defined
     while pending:
         name = min(pending)
@@ -143,9 +147,10 @@ def assemble_cdl(text, config, pdk, models, source):
         if name in defined or name not in circuits:
             continue  # CVC reports a genuinely unresolved cell; never invent a model.
         block, path = circuits[name]
-        views.extend(logical_lines(f"\n* PDK subcircuit from {path}\n{block}"))
         defined.add(name)
-        if name in headers:
+        if name not in retained:
+            views.extend(logical_lines(f"\n* PDK subcircuit from {path}\n{block}"))
+        if name not in retained and name in headers:
             header = logical_lines(block)[0].split(";", 1)[0]
             target = re.split(r"(?i)\s+params:|\s+\w+\s*=", header, maxsplit=1)[0].split()[2:]
             bindings[name] = ([pin.casefold() for pin in headers[name]],
@@ -154,13 +159,15 @@ def assemble_cdl(text, config, pdk, models, source):
         # reachable definition in its calling view, even after output deduplication.
         children = references(block)
         library = frozenset(selected.get(name, (path,)))
-        todo = children.copy()
+        todo = {name} if name in retained else children.copy()
         while todo:
             child = todo.pop()
-            if child not in circuits or (library, child) in checked:
+            # A retained helper wins over every library, including for nested calls.
+            resolved = retained.get(child) or circuits.get(child)
+            if not resolved or (library, child) in checked:
                 continue
             checked.add((library, child))
-            chosen, origin = circuits[child]
+            chosen, origin = resolved
             for view in library:
                 for local in local_blocks.get((view, child), ()):
                     if logical_lines(local) != logical_lines(chosen):

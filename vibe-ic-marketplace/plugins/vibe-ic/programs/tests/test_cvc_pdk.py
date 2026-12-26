@@ -562,3 +562,30 @@ def test_nested_helper_must_match_the_calling_view(tmp_path, ports, shared_bridg
         assert "Xl G P link" in text
         assert text.count(".subckt link") == 1
         assert ".subckt link P G\nD1 P G diode" in text
+
+
+@pytest.mark.parametrize("mode", ["master", "bridge", "split"])
+@pytest.mark.parametrize("ports", ["P G", "G P"])
+def test_retained_definition_matches_reachable_selected_view(tmp_path, mode, ports):
+    from _cvc_pdk import assemble_cdl
+    source, view, part, cells = (tmp_path / n for n in ("die.sp", "block.sp", "part.sp", "cells.cdl"))
+    master = mode == "master"
+    name = "block" if master else "link"
+    leaf = ".subckt " + name + " {}\nD1 P G diode\n.ends\n"
+    bridge = ".subckt bridge P G\nXl G P link\n.ends\n"
+    die = leaf.format("P G") + ".subckt die P G\nXu P G block m=2\n.ends\n"
+    die = ".subckt unused P G\nD1 P G diode\n.ends\n" + die
+    if mode == "bridge":
+        die = bridge + die
+    source.write_text(die)
+    cells.write_text(bridge if mode == "split" else "")
+    view.write_text("" if master else ".subckt block P G\nXb P G bridge\n.ends\n")
+    part.write_text(leaf.format(ports) + ".subckt unused G P\nD1 P G diode\n.ends\n")
+    config = {"CELL_CDLS": [cells], "MACROS": {"block": {"spice": [view, part]}}}
+    if ports == "G P":
+        with pytest.raises(ValueError, match=name):
+            assemble_cdl(die, config, tmp_path, "", source)
+    else:
+        result = assemble_cdl(die, config, tmp_path, "", source)
+        assert result.count(f".subckt {name} ") == 1
+        assert leaf.format("P G") in result
