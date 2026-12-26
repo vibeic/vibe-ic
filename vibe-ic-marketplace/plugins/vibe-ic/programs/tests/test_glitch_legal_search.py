@@ -355,6 +355,22 @@ def test_a_far_peak_is_searched_although_the_screen_clears_it(seen):
     assert found["verdict"] == "FAIL"
 
 
+@pytest.mark.parametrize("key", ["_measured", "_io_measured"])
+def test_box_refuses_a_union_covering_the_whole_launch_period(key):
+    case = _case(1.0)
+    case["aggressors"] = case["aggressors"][:2]
+
+    def run(start):
+        return _slews({"a": (start, start + 1), "b": (start + 2, start + 3)},
+                      _clocks={"clk": 4, "other": 10}, _arrival_clocks={"a": "clk", "b": "clk"})
+
+    primary = run(3)
+    primary[key] = run(1)
+    assert search.box(case, SPEF, primary) == (({"a": (1, 4), "b": (3, 6)}, 4), None)
+    primary[key] = run(0)
+    assert search.box(case, SPEF, primary) == (None, "no aggressor has a bounded switching window")
+
+
 def test_the_box_holds_every_window_the_decision_counts_as_legal():
     case = _case(1.0)
     wide = {**SPANS, "a": (2.5e-9, 3.1e-9)}
