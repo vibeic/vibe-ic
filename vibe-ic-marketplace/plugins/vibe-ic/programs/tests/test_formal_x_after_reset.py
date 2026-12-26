@@ -79,7 +79,8 @@ def test_native_x_after_reset(tmp_path, defect):
 
 
 @pytest.mark.parametrize("observable", [False, True])
-def test_native_unreset_datapath_flop_fails_only_when_observable(tmp_path, observable):
+@pytest.mark.parametrize("guarded", [False, True])
+def test_native_unreset_datapath_flop_fails_only_when_observable(tmp_path, observable, guarded):
     """A minimal-reset design: `data` has no reset and is loaded before `valid` lets it out."""
     _native()
     from flow_native_adapters import Commands
@@ -96,13 +97,21 @@ def test_native_unreset_datapath_flop_fails_only_when_observable(tmp_path, obser
   assign q = {gate} & data;
 endmodule
 """)
+    if guarded:
+        if not shutil.which("bitwuzla"):
+            pytest.skip("Bitwuzla required")
+        formal = tmp_path / "phase2/stage1/formal"
+        formal.mkdir(parents=True)
+        (formal / "x_after_reset_lemmas.json").write_text(json.dumps([
+            {"unless": {"valid": 0}, "flops": ["data"]},
+            {"when": {"valid": 1}, "then": {"load": 1}},
+        ]))
     work = tmp_path / "native"
     work.mkdir()
     result = prove(tmp_path, work, Commands(work), lambda: ([rtl], "dut", {}))
     row = result["row"]
     assert row["checked_signals"] == 1, result
-    # `data` is X after reset, so the flop-strengthened property never decides here.
-    assert row["flop_lemma_proof"]["status"] != "PASS", result
+    assert (row["flop_lemma_proof"]["status"] == "PASS") is (guarded and not observable), result
     assert row["status"] == ("FAIL" if observable else "PASS"), result
     assert row["unknown_after_reset"] == (["q"] if observable else []), result
 
@@ -581,3 +590,16 @@ endmodule
     assert result["row"]["status"] == "NOT_MEASURED", result
     assert declaration in result["detail"] and diagnostic in result["detail"]
     assert not (work / "x_after_reset/x_after_reset.sby").exists()
+
+
+def test_guarded_flop_masks_leave_outputs_unconditional():
+    from formal_x_after_reset import wrapper
+    args = ("dut", [("rst_n", 1)], [("out", 1), ("valid", 1), ("data", 8)], {"rst_n": 0}, 1)
+    rules = [{"unless": {"valid": 0}, "flops": ["data"]}]
+    text, _ = wrapper(*args, lemmas=rules, outputs={"out"})
+    assert "known_0: assert (vibeic_xr_x_0 == 0);" in text
+    assert "known_2: assert (vibeic_xr_x_2 == 0 || (vibeic_xr_d_1 == 0));" in text
+    assert "assume" not in text
+    rules[0]["flops"] = ["out"]
+    with pytest.raises(ValueError):
+        wrapper(*args, lemmas=rules, outputs={"out"})

@@ -231,7 +231,8 @@ def _id(name):
     return "\\" + name + " "
 
 
-def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fetch=None, exposed=(), channels=()):
+def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fetch=None, exposed=(), channels=(), *,
+            lemmas=(), outputs=()):
     """The reset sequence and one assertion per output X mask.
 
     `qualified` maps a payload output to (strobe output, active level): its X
@@ -259,6 +260,29 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
             connections.append(f".{_id(name)}({_id(name)})")
     labels, index_of = {}, {name: index for index, (name, _) in enumerate(unknown)}
     strobes = {strobe for strobe, _ in qualified.values()}
+    guards, invariants = {}, []
+
+    def flop_values(values):
+        if not values:
+            raise ValueError("empty flop condition")
+        terms = []
+        for name, value in values.items():
+            if type(value) is not int or not 0 <= value < 1 << dict(unknown)[name]:
+                raise ValueError("invalid flop value")
+            strobes.add(name)
+            terms.append(f"vibeic_xr_d_{index_of[name]} == {value}")
+        return " && ".join(terms)
+
+    # Project hints can only change auxiliary assertions. No HDL or assumptions.
+    for rule in lemmas:
+        if "unless" in rule:
+            guard = flop_values(rule["unless"])
+            for name in rule["flops"]:
+                if name in outputs or name not in index_of:
+                    raise ValueError("only exposed flops can be guarded")
+                guards.setdefault(name, []).append(guard)
+        else:
+            invariants.append(f"    assert (!({flop_values(rule['when'])}) || ({flop_values(rule['then'])}));")
     tags = {name: tag for tag, name in (fetch or {}).get("signals", {}).items()}
     for name, width_ in exposed:
         tag = tags[name]
@@ -332,14 +356,17 @@ def wrapper(top, inputs, unknown, levels, cycles, clock=None, qualified=None, fe
         ]
     lines.append("  always @* if (vibeic_xr_released) begin")
     for index, (name, _) in enumerate(unknown):
-        if name in qualified:
+        if name in guards:
+            skip = " || ".join(f"({term})" for term in guards[name])
+            lines.append(f"    known_{index}: assert (vibeic_xr_x_{index} == 0 || {skip});")
+        elif name in qualified:
             strobe, level = qualified[name]
             s = index_of[strobe]
             lines.append(f"    known_{index}: assert (vibeic_xr_x_{index} == 0 || "
                          f"(vibeic_xr_x_{s} == 0 && vibeic_xr_d_{s} == {1 - level}));")
         else:
             lines.append(f"    known_{index}: assert (vibeic_xr_x_{index} == 0);")
-    lines += ["  end", "endmodule", ""]
+    lines += invariants + ["  end", "endmodule", ""]
     return "\n".join(lines), labels
 
 
@@ -369,8 +396,8 @@ def _similar_port_name(declared, port):
 
 
 
-def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered):
-    """The output assertions plus every flip-flop known, as one k-induction proof.
+def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered, hints=None):
+    """Prove the output assertions and optional guarded flop invariants together.
 
     The flop assertions only strengthen the property: a PASS proves every
     output assertion of the outputs-only proof (when all flops are reset, the
@@ -390,10 +417,12 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
     if elaborated is None or elaborated.returncode != 0 or not model.is_file():
         return {"status": "NOT_MEASURED", "reports": [script]}
     module, inputs, unknown = _ports(json.loads(model.with_suffix(".json").read_text()))
-    outputs = _output_names(primary) or set()
-    if module is None or not outputs <= {name for name, _ in unknown}:
+    outputs = _output_names(primary)
+    if module is None or not outputs or not outputs <= {name for name, _ in unknown}:
         return {"status": "NOT_MEASURED", "reports": [script]}
-    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified)
+    lemmas = json.loads(hints.read_text()) if hints and hints.is_file() else ()
+    text, labels = wrapper(module, inputs, unknown, levels, cycles, clock, qualified,
+                           lemmas=lemmas, outputs=outputs)
     (work / "wrapper.sv").write_text(text)
     (work / "known_signals.json").write_text(json.dumps(labels, indent=2) + "\n")
     # When every flop is reset, the strengthened property holds from release on
@@ -402,7 +431,8 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
     # outputs-only proof decides. Not a time budget: SBY's status is final.
     depth = (2 * cycles if clock else cycles) + (2 if clock else 1)
     deck = work / "x_after_reset_flop_lemmas.sby"
-    deck.write_text(f"[options]\nmode prove\ndepth {depth}\n\n[engines]\nsmtbmc yices\n\n[script]\n"
+    solver = "bitwuzla" if lemmas else "yices"
+    deck.write_text(f"[options]\nmode prove\ndepth {depth}\n\n[engines]\nsmtbmc {solver}\n\n[script]\n"
                     f"read_rtlil design_xprop.il\nread_verilog -formal wrapper.sv\nprep -top {WRAPPER}\n"
                     "chformal -cover -remove\n\n"
                     f"[files]\n{model}\n{work / 'wrapper.sv'}\n")
@@ -410,7 +440,7 @@ def _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qu
     completed = commands.run(["sby", "-f", "-d", proof, deck], cwd=work)
     words = (proof / "status").read_text().split() if (proof / "status").is_file() else []
     return {"status": words[0] if words else "NOT_MEASURED", "deck": deck, "proof": proof,
-            "flops": len(labels) - len(outputs), "depth": depth, "completed": completed,
+            "flops": len(labels) - len(outputs), "depth": depth, "completed": completed, "guarded": bool(lemmas),
             "reports": [script, model.with_suffix(".json"), work / "wrapper.sv", work / "known_signals.json", deck,
                         *sorted(proof.glob("*.txt"))]}
 
@@ -554,7 +584,8 @@ def prove(project, directory, commands, rtl_inputs):
     lemma = None
     if "data" not in fetch and not channels:
         try:
-            lemma = _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered)
+            lemma = _flop_lemma_proof(output, commands, frontend, top, levels, cycles, clock, qualified, clock_lowered,
+                                      Path(project) / "phase2/stage1/formal/x_after_reset_lemmas.json")
         except Exception as exc:  # noqa: BLE001 -- the lemma gives no verdict; the outputs-only proof decides
             lemma = {"status": "NOT_MEASURED", "reports": [], "error": repr(exc)}
     if lemma:
@@ -646,7 +677,8 @@ def prove(project, directory, commands, rtl_inputs):
                  f"{cover_status}"
                  if "data" in fetch else "") + ".")
     if lemma and lemma["status"] == "PASS":
-        detail += ((f" Proven together with every internal flip-flop known ({lemma['flops']} flop signals), a stronger property,"
+        detail += ((" Proven together with project-specified flop invariants," if lemma.get("guarded") else
+                    f" Proven together with every internal flip-flop known ({lemma['flops']} flop signals), a stronger property,"
                     if lemma["flops"] else " Proven with no internal flip-flop beyond the outputs,")
                    + f" by SBY smtbmc k-induction at depth {lemma['depth']}.")
     named = sorted(convention_resets(project) & set(levels))
