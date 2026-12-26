@@ -1452,3 +1452,33 @@ def test_the_recorded_window_sample_is_legal_whenever_every_window_is_bounded(se
     record = _wl_decision(case, spans, period, screen)
     flags = {s["sample"]: s["legal"] for s in record["samples"]}
     assert flags.get("linear_worst_window", True) is True  # absent only when it repeats an earlier sample
+
+
+def test_multiclock_windows_follow_the_aggressors_not_the_clock_count(tmp_path):
+    import glitch_legal_search as search
+
+    case, spef = _case(["a", "port_agg"]), _spef("a")
+    out = ("CLK other 10\nCLK launch 4\nARR u_a/Z 0 1 0 1\nARR rst_n 2 3 2 3\n"
+           "DOMAIN u_a/Z launch\nDOMAIN rst_n launch\n")
+
+    def run(argv, cwd):
+        (cwd / "glitch_resolved.sdc").write_text("set_propagated_clock [get_clocks {launch}]\n")
+        return SimpleNamespace(returncode=0, stdout=out)
+
+    slews = glitch.sta_slews([], "n.v", "n.sdc", "n.spef", "top", NS, run, tmp_path)
+    slews["_clock_uncertainty_s"] = 0
+    found, why = search.box(case, spef, slews)
+    assert why is None
+    spans, period = found
+    assert period == PERIOD and spans["port_agg"] == (2 * NS, 3 * NS)
+    assert not glitch._windows_admit(spans, period, {"a": 0, "port_agg": 0})
+
+    slews["_clocks"]["other"] = PERIOD
+    slews["_propagated"].add("other")
+    for source in ("other", None):
+        slews["_arrival_clocks"]["rst_n"] = source
+        assert search.box(case, spef, slews)[0] is None
+
+    slews["_arrival_clocks"]["rst_n"] = "launch"
+    slews["_measured"] = {**slews, "_arrival_clocks": {"rst_n": "other", "u_a/Z": "other"}}
+    assert search.box(case, spef, slews)[0] is None
