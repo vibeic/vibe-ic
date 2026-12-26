@@ -227,6 +227,8 @@ class GlitchShards:
     @contextmanager
     def whole_with_views(cls, project, root, analysed, corners, settings):
         """Own optional checkpoint preparation scratch for precisely the native round."""
+        from _progress_run import Stalled
+
         with ExitStack() as stack:
             try:
                 directory = stack.enter_context(tempfile.TemporaryDirectory(
@@ -237,6 +239,10 @@ class GlitchShards:
                 for corner in corners:
                     views.update(source._views(analysed, analysed[corner][4]))
                 checkpoint = cls.whole(project, analysed, settings, views)
+            except (Stalled, InterruptedError):
+                # A real native no-progress finding or interruption is not a
+                # cache-admission problem and must never authorize a retry.
+                raise
             except Exception:
                 # Optional preparation cannot invalidate the original native path.
                 checkpoint, views = None, {}

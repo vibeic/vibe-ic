@@ -604,3 +604,23 @@ def test_whole_round_view_scratch_is_owned_and_cleans_on_native_exit(tmp_path, m
     monkeypatch.setattr(glitch_shards.GlitchShards, "_prepare_views", fail_prepare)
     with shards.whole_with_views(tmp_path, tmp_path, analysed, [0], {}) as (checkpoint, views):
         assert checkpoint is None and views == {} and not paths[-1].exists()
+
+
+@pytest.mark.parametrize("kind", ["stalled", "interrupted", "keyboard"])
+def test_whole_round_native_preparation_failure_never_authorizes_fallback(tmp_path, monkeypatch, kind):
+    from _progress_run import Stalled
+
+    failure = {"stalled": Stalled(["ngspice"], 3, 0.1, 0.3, {"cpu": True}),
+               "interrupted": InterruptedError("interrupted native preparation"),
+               "keyboard": KeyboardInterrupt()}[kind]
+    shards, analysed, _ = _checkpoint_inputs(tmp_path)
+    paths = []
+    def fail_prepare(self, *_):
+        paths.append(self.root)
+        raise failure
+    monkeypatch.setattr(glitch_shards.GlitchShards, "_prepare_views", fail_prepare)
+    with pytest.raises(type(failure)) as seen:
+        with shards.whole_with_views(tmp_path, tmp_path, analysed, [0], {}):
+            pytest.fail("native preparation failure authorized fresh simulation")
+    assert seen.value is failure
+    assert len(paths) == 1 and not paths[0].exists()
