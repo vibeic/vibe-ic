@@ -2121,19 +2121,7 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
         marker = _control_marker_result(out, r.returncode, pass_re, fail_re, "iverilog")
         if marker is True:
             return {"design": design, "verdict": "PASS", "tool": f"iverilog-{dialect}"}
-        if marker is None:
-            return {"design": design, "verdict": "FAIL", "reason": "runtime_inconclusive",
-                    "measurement_status": "NOT_MEASURED", "tool": f"iverilog-{dialect}"}
-        if pass_re.search(out):
-            if fail_re and fail_re.search(out):
-                m = re.search(r"(\d+)\s*/\s*\d+\s*failures", out)
-                return {"design": design, "verdict": "FAIL",
-                        "reason": f"functional_mismatch ({m.group(0) if m else 'test failed'})",
-                        "tool": f"iverilog-{dialect}"}
-        return {"design": design, "verdict": "FAIL",
-                "reason": "no_pass_marker" + (" (some Test failed)" if fail_re and fail_re.search(out) else ""),
-                "tool": f"iverilog-{dialect}",
-                "diagnostics": {
+        diagnostics = {
                     "compile": {
                         "args": c.args if c.args is not None else "unknown",
                         "cwd": "unknown",  # Not retained by CompletedProcess.
@@ -2145,7 +2133,21 @@ def _score_shape_b_impl(design: str, samples: Path, dataset: Path,
                                 if args.get("cwd_design_dir", True)
                                 else _VVP_SCRATCH_CWD),
                         "returncode": r.returncode,
-                        "stdout": r.stdout, "stderr": r.stderr}}}
+                        "stdout": r.stdout, "stderr": r.stderr}}
+        if marker is None:
+            return {"design": design, "verdict": "FAIL", "reason": "runtime_inconclusive",
+                    "measurement_status": "NOT_MEASURED", "tool": f"iverilog-{dialect}",
+                    "diagnostics": diagnostics}
+        if pass_re.search(out):
+            if fail_re and fail_re.search(out):
+                m = re.search(r"(\d+)\s*/\s*\d+\s*failures", out)
+                return {"design": design, "verdict": "FAIL",
+                        "reason": f"functional_mismatch ({m.group(0) if m else 'test failed'})",
+                        "tool": f"iverilog-{dialect}"}
+        return {"design": design, "verdict": "FAIL",
+                "reason": "no_pass_marker" + (" (some Test failed)" if fail_re and fail_re.search(out) else ""),
+                "tool": f"iverilog-{dialect}",
+                "diagnostics": diagnostics}
 
 
 def _golden_ref_self_compiles(prob: str, dataset: Path, layout: dict):
