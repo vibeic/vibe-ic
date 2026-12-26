@@ -319,6 +319,9 @@ def _a18_io_supply(project):
         l9 = _read(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {}) or {}
         pads = [row for row in l9.get("pad_instances") or [] if isinstance(row, dict)]
         settings = (_read(project / "input/analog_flow.json", {}) or {}).get("analog_top", {})
+        from analog_macro_top_gen import hardmacro_core
+        if hardmacro_core(project, l9, settings):
+            return {"status": "NOT_APPLICABLE", "reason": "HARDMACRO: the integrating die owns the pads"}
         rails = {str(row["rail"]).casefold(): row for row in derive(project)["rails"]}
         root = settings.get("pdk_root") or availability.local_pdks_root()
         if not pads or not rails:
