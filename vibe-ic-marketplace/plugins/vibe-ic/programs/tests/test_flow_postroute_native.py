@@ -1,5 +1,6 @@
 import json
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -495,3 +496,323 @@ def test_closing_design_rule_pass_reopens_only_the_nets_it_edits():
     assert steps.index('OpenROAD.RCX') < steps.index('Vibeic.RoutedDesignRuleRepair') \
         < steps.index('Vibeic.DetailedRoutingAfterRuleRepair') \
         < steps.index('Vibeic.RCXAfterRuleRepair') < steps.index('OpenROAD.STAPostPNR')
+
+
+def native_round_views(directory, geometry, date, *, parasitic=1):
+    from librelane.state import DesignFormat
+    directory.mkdir(parents=True, exist_ok=True)
+    files = {
+        DesignFormat.ODB: f"native-db {geometry}",
+        DesignFormat.DEF: f"VERSION 5.8 ;\nCOMPONENTS 1 ;\n- u BUF + PLACED ( {geometry} 0 ) N ;\nEND COMPONENTS\nEND DESIGN\n",
+        DesignFormat.NETLIST: "module neutral(input a, output z); assign z=a; endmodule\n",
+        DesignFormat.POWERED_NETLIST: "module neutral(input a, output z); assign z=a; endmodule\n",
+        DesignFormat.SDC: "create_clock -period 10 clk\n",
+    }
+    views = {}
+    for fmt, contents in files.items():
+        path = directory / fmt.id
+        path.write_text(contents)
+        views[fmt] = str(path)
+    views[DesignFormat.SPEF] = {}
+    for corner in ("fast", "slow"):
+        path = directory / f"{corner}.spef"
+        path.write_text(f'*SPEF "IEEE 1481-1998"\n*DESIGN "neutral"\n*DATE "{date}"\n*D_NET a {parasitic}\n*END\n')
+        views[DesignFormat.SPEF][corner] = str(path)
+    return views
+
+
+@pytest.mark.parametrize('damage', ['log', 'metrics', 'empty_metrics', 'invalid_metrics',
+                                   'odb', 'def', 'nl', 'pnl', 'sdc', 'spef_empty',
+                                   'spef_file', 'spef_corner', 'spef_value', 'def_geometry',
+                                   'connectivity', 'date_only', 'junk_table', 'unowned'])
+def test_repair_round_key_requires_complete_native_state(tmp_path, damage):
+    import librelane.steps
+    from librelane.common import Path as NativePath
+    from librelane.state import DesignFormat, State
+
+    def native_state(views):
+        return State({fmt: ({corner: NativePath(path) for corner, path in value.items()}
+                            if isinstance(value, dict) else NativePath(value))
+                      for fmt, value in views.items()})
+
+    calls = [{"name": "Vibeic.RoutedDesignRuleRepair", "reports": str(tmp_path), "status": "PASS"}]
+    log = tmp_path / "vibeic-routeddesignrulerepair.log"
+    log.write_text("final | -1 | 2\n")
+    metrics = tmp_path / "or_metrics_out.json"
+    metrics.write_text('{"changed": 1}')
+    state = native_round_views(tmp_path / "first", geometry=10, date="now")
+    other = native_round_views(tmp_path / "second", geometry=10, date="later")
+    corners = {"fast": "rule", "slow": "rule"}
+    key = engine.repair_round_key(calls, native_state(state), state, corners)
+    assert key is not None
+    assert engine.repair_round_equal(key, engine.repair_round_key(calls, native_state(other), other, corners))
+    if damage == 'log':
+        log.write_text("no table\n")
+    elif damage == 'junk_table':
+        log.write_text("just | junk\n")
+    elif damage == 'metrics':
+        metrics.unlink()
+    elif damage == 'empty_metrics':
+        metrics.write_text('{}')
+    elif damage == 'invalid_metrics':
+        metrics.write_text('[1]')
+    elif damage == 'spef_empty':
+        other[DesignFormat.SPEF] = {}
+    elif damage == 'spef_file':
+        Path(other[DesignFormat.SPEF]["slow"]).unlink()
+    elif damage == 'spef_corner':
+        other[DesignFormat.SPEF].pop("slow")
+    elif damage == 'date_only':
+        Path(other[DesignFormat.SPEF]["slow"]).write_text('*DATE "later"\n')
+    elif damage == 'unowned':
+        assert engine.repair_round_key(calls, native_state(other), state, corners) is None
+        return
+    elif damage == 'spef_value':
+        other = native_round_views(tmp_path / "third", geometry=10, date="later", parasitic=2)
+    elif damage == 'def_geometry':
+        Path(other[DesignFormat.DEF]).write_text("VERSION 5.8 ;\nEND DESIGN\n")
+    elif damage == 'connectivity':
+        Path(other[DesignFormat.NETLIST]).write_text("module neutral; endmodule\n")
+    else:
+        fmt = {'odb': DesignFormat.ODB, 'def': DesignFormat.DEF, 'nl': DesignFormat.NETLIST,
+               'pnl': DesignFormat.POWERED_NETLIST, 'sdc': DesignFormat.SDC}[damage]
+        Path(other[fmt]).write_bytes(b'')
+    changed = engine.repair_round_key(calls, native_state(other), other, corners)
+    if damage in {'spef_value', 'def_geometry', 'connectivity'}:
+        assert changed is not None and not engine.repair_round_equal(key, changed)
+    else:
+        assert changed is None
+
+
+@pytest.mark.parametrize("race", ["replacement_descriptor", "earlier_path_changed"])
+def test_repair_round_equal_refuses_transient_view_changes(tmp_path, monkeypatch, race):
+    import librelane.steps
+
+    calls = [{"name": "Vibeic.RoutedDesignRuleRepair", "reports": str(tmp_path), "status": "PASS"}]
+    (tmp_path / "or_metrics_out.json").write_text('{"changed": 1}')
+    (tmp_path / "vibeic-routeddesignrulerepair.log").write_text("final | -1 | 2\n")
+    corners = {"fast": "rule", "slow": "rule"}
+    a = native_round_views(tmp_path / "first", geometry=10, date="now")
+    b = native_round_views(tmp_path / "second", geometry=10, date="later")
+    first = engine.repair_round_key(calls, a, a, corners)
+    second = engine.repair_round_key(calls, b, b, corners)
+    assert first is not None and second is not None
+    assert engine.repair_round_equal(first, second)
+    open_path = Path.open
+    early = first[1][0][1]
+    later = second[1][-1][1]
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(later.read_bytes())
+
+    def opened(path, *args, **kwargs):
+        if path == later:
+            if race == "replacement_descriptor":
+                # A different inode with identical bytes was opened while the
+                # path itself still has its original stamp.
+                return open_path(replacement, *args, **kwargs)
+            with open_path(early, "ab") as stream:
+                stream.write(b"changed")
+        return open_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", opened)
+    assert not engine.repair_round_equal(first, second)
+
+
+def test_repair_round_key_native_geometry(tmp_path):
+    import re
+    import shutil
+    import subprocess
+    import librelane.steps
+    from librelane.common import Path as NativePath
+    from librelane.state import DesignFormat, State
+    from _postroute_fanout_fixture import write_fixture
+
+    openroad = shutil.which("openroad")
+    if not openroad:
+        pytest.skip("native OpenROAD required")
+    calls = [{"name": "Vibeic.RoutedDesignRuleRepair", "reports": str(tmp_path), "status": "PASS"}]
+    # Keep the reported counters and timing table identical to isolate the
+    # question of whether the actual native state can distinguish the routes.
+    (tmp_path / "or_metrics_out.json").write_text('{"changed": 1, "route__wirelength": 18}')
+    (tmp_path / "vibeic-routeddesignrulerepair.log").write_text("final | -1 | 2\n")
+    keys = []
+    for number, shift in enumerate((0, 1000, 0)):
+        directory = tmp_path / str(number)
+        directory.mkdir()
+        write_fixture(directory, 2, False)
+        # Translate the equal-length routes, cells and pin locations together;
+        # do not change the die, rows, pin rectangles or connectivity.
+        original = (directory / "input.def").read_text()
+        translated = "\n".join(re.sub(r"\( (\d+) (\d+) \)",
+            lambda m: f"( {int(m[1]) + shift} {m[2]} )" if int(m[1]) >= 100 else m[0], line)
+            if line.startswith("- ") else line for line in original.splitlines())
+        (directory / "routed.def").write_text(translated + "\n")
+        (directory / "export.tcl").write_text("""set_thread_count 1
+read_lef cells.lef
+read_liberty cells.lib
+read_def routed.def
+write_db native.odb
+write_def native.def
+write_verilog native.v
+write_verilog -include_pwr_gnd native.pnl.v
+create_clock -period 10 [get_ports input]
+write_sdc -no_timestamp native.sdc
+set_wire_rc -signal -layer M1
+estimate_parasitics -placement -spef_file native.spef
+""")
+        run = subprocess.run([openroad, "-exit", "-no_splash", "export.tcl"], cwd=directory,
+                             capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0, run.stdout + run.stderr
+        native = {fmt: NativePath(directory / filename) for fmt, filename in (
+            (DesignFormat.ODB, "native.odb"), (DesignFormat.DEF, "native.def"),
+            (DesignFormat.NETLIST, "native.v"), (DesignFormat.POWERED_NETLIST, "native.pnl.v"),
+            (DesignFormat.SDC, "native.sdc"))}
+        native[DesignFormat.SPEF] = {"nom": NativePath(directory / "native.spef")}
+        key = engine.repair_round_key(calls, State(native), native, {"nom": "rule"})
+        assert key is not None
+        keys.append(key)
+    assert not engine.repair_round_equal(keys[0], keys[1])
+    assert engine.repair_round_equal(keys[0], keys[2])
+    # A second comparison must not use stale filecmp/cache identity, even
+    # if a mutation was made without changing file length or its mtime.
+    import os
+    view = tmp_path / "2/native.def"
+    before = view.stat()
+    contents = view.read_bytes()
+    view.write_bytes(contents.replace(b"neutral", b"changed", 1))
+    os.utime(view, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert not engine.repair_round_equal(keys[0], keys[2])
+
+
+@pytest.mark.parametrize("corners,patterns,expected_reads,coverage", [
+    ("fast_tt fast_ss slow_tt", "fast* f.spef slow* s.spef",
+     ["fast_tt f.spef", "fast_ss f.spef", "slow_tt s.spef"], 1),
+    ("fast_tt", "fast* f.spef slow* s.spef", ["fast_tt f.spef"], 0),
+    ("fast_tt slow_tt", "* first.spef slow* second.spef",
+     ["fast_tt first.spef", "slow_tt first.spef"], 0),
+    ("fast_tt slow_tt", "fast* f.spef", ["fast_tt f.spef"], None),
+    ("fast_tt", "fast* INVALID", [], None),
+])
+def test_native_repair_spef_selection_coverage(tmp_path, corners, patterns, expected_reads, coverage):
+    import shutil
+    import subprocess
+
+    tool = shutil.which("openroad")
+    if not tool:
+        pytest.skip("native OpenROAD Tcl required")
+    tcl = (Path(__file__).parents[1] /
+           "librelane_plugins/librelane_plugin_vibeic/postroute_sizing.tcl").read_text()
+    selection = tcl[tcl.index("set used_spefs"):tcl.index("set sizing_args")]
+    # Exercise the real selection/coverage block in the native Tcl interpreter,
+    # substituting only the read callback to observe selection and read failure.
+    script = tmp_path / "selection.tcl"
+    script.write_text(f"""
+namespace eval lln {{}}
+proc lln::get_corner_names {{}} {{return {{{corners}}}}}
+rename read_spef original_read_spef
+proc read_spef {{selector corner path}} {{
+    if {{$path eq "INVALID"}} {{error "native SPEF rejected"}}
+    puts "read: $corner $path"
+}}
+rename utl::metric_integer original_metric_integer
+proc utl::metric_integer {{name value}} {{puts "metric: $name $value"}}
+set spef_selector -scene
+set ::env(VIBEIC_ROUTED_SPEFS) {{{patterns}}}
+{selection}
+""")
+    run = subprocess.run([tool, "-exit", "-no_splash", str(script)], cwd=tmp_path,
+                         capture_output=True, text=True, timeout=30)
+    reads = [line.removeprefix("read: ") for line in run.stdout.splitlines() if line.startswith("read: ")]
+    assert reads == expected_reads
+    metric = "metric: vibeic__postroute__spef_coverage"
+    if coverage is None:
+        assert run.returncode != 0
+        assert metric not in run.stdout
+    else:
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert f"{metric} {coverage}" in run.stdout
+
+
+@pytest.mark.parametrize('cycle', [True, False])
+@pytest.mark.parametrize('evidence_fault', [None, 'partial', 'unowned', 'mutation', 'coverage_missing', 'coverage_invalid'])
+def test_changed_rounds_track_routing_and_setup_until_repeat(tmp_path, monkeypatch, cycle, evidence_fault):
+    import librelane.steps
+    from librelane.state import DesignFormat
+    repeat = next(row['tool']['repeat_while_changed'] for row in engine.read_json(engine.TABLE)['steps']
+                  if row['name'] == 'post_route_timing_repair')
+    group = repeat['steps']
+    tool = {'steps': [*group, 'OpenROAD.STAPostPNR'], 'repeat_while_changed': repeat}
+    # Flat violation count while slack improves, then a change in routing alone.
+    rounds = [(n, 2, 10) for n in range(-15, 0)] + [
+        (-1, 2, 20), (-1, 1, 20), (-1, 2, 10) if cycle else (0, 0, 20)]
+    if evidence_fault:
+        # Repeated metrics and route are insufficient when owner evidence is
+        # consistently incomplete, or the accepted input no longer matches.
+        rounds += [(0, 0, 20)] if cycle else []
+    calls = []
+
+    class State(dict):
+        metrics = {}
+
+        def dumps(self):
+            return json.dumps({fmt.id: value for fmt, value in self.items()})
+
+    def native_step(name):
+        class Step:
+            def __init__(self, config, state):
+                self.state = state
+
+            def start(self, **kwargs):
+                Path('state_in.json').write_text(self.state.dumps())
+                views, metrics = self.run(self.state)
+                updated = State({**self.state, **views})
+                Path('state_out.json').write_text(updated.dumps() if evidence_fault != 'unowned' else '{}')
+                return updated
+
+            def run(self, state):
+                if name == group[0]:
+                    assert len(calls) < len(rounds), 'repeated a completed cycle'
+                    calls.append(rounds[len(calls)])
+                    if evidence_fault == 'mutation' and state.get(DesignFormat.DEF):
+                        Path(state[DesignFormat.DEF]).write_text("changed since prior emission")
+                    Path('vibeic-routeddesignrulerepair.log').write_text(
+                        f'    final | {calls[-1][0]} | 2\n')
+                    metrics = {repeat['metric']: int(calls[-1][0] != 0)}
+                    if evidence_fault != 'coverage_missing':
+                        metrics['vibeic__postroute__spef_coverage'] = (
+                            0 if evidence_fault == 'coverage_invalid' else 1)
+                elif name == group[1]:
+                    metrics = {'global_route__fastroute__run_s': len(calls)}
+                else:
+                    metrics = {'route__drc_errors': calls[-1][1]}
+                if name not in group[-2:]:
+                    Path('or_metrics_out.json').write_text(json.dumps(metrics))
+                views = {}
+                if name in group[-2:]:
+                    views = native_round_views(Path.cwd() / "views", calls[-1][2], len(calls))
+                    if name == group[-2]:
+                        views.pop(DesignFormat.SPEF)
+                    else:
+                        spefs = views[DesignFormat.SPEF]
+                        if evidence_fault == 'partial':
+                            spefs.pop('slow')
+                        views = {DesignFormat.SPEF: spefs}
+                return views, metrics
+        return Step
+
+    steps = ModuleType('librelane.steps')
+    steps.Step = SimpleNamespace(factory=SimpleNamespace(get=native_step))
+    steps.StepError = type('StepError', (Exception,), {})
+    steps.StepException = type('StepException', (Exception,), {})
+    monkeypatch.setitem(sys.modules, 'librelane.steps', steps)
+    chain = engine.NativeChain(tmp_path, {'delivery_target': 'ip_hardmacro'})
+    chain.owner = SimpleNamespace(config={"RCX_RULESETS": {"fast": "rule", "slow": "rule"}}, gating_config_vars={})
+    chain.state = State()
+    monkeypatch.setattr(chain, 'prepare', lambda **kwargs: None)
+    result = chain.execute(tmp_path / 'repair', tool)
+    assert calls == rounds
+    assert result.native_steps[-1]['name'] == 'OpenROAD.STAPostPNR'
+    repeated = cycle and not evidence_fault
+    assert result.metrics[repeat['metric']] == int(repeated)
+    assert engine.evaluate(result, []) == ('NOT_MEASURED' if repeated else 'PASS')
+    assert engine.evaluate(result, [{'status': 'FAIL'}]) == 'FAIL'
