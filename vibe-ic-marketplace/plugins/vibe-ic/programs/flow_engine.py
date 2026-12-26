@@ -276,8 +276,7 @@ def design_features(project: Path, route: dict, table: dict, *, pdk: str | None 
                     features["fixed_pinout_wrapper"] = True
                     features["fixed_pinout_template"] = str(path)
                     sources["fixed_pinout_wrapper"] = source
-                elif declared := native_core_flow(
-                        project, top, pdk or layers.get("L19", ({},))[0].get("pdk_target")):
+                elif declared := native_core_flow(project, top, pdk):
                     features["core_only_die"] = True
                     sources["core_only_die"] = declared
     observe("multidie", "L18", "dies", "chiplets")

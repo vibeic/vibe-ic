@@ -1000,7 +1000,7 @@ def native_core_flow(project: Path, top: str, pdk: Optional[str]) -> Optional[st
     registry), so no pad ring can be built for any design, and the top's own LibreLane
     configuration names the Classic flow. On a platform with IO cells a chip keeps its ring.
     """
-    from flow_config import _load, _pdk_name
+    from flow_config import _load, _pdk_name, declared_platform
 
     try:
         config = json.loads((project / "input/librelane.json").read_text())
@@ -1010,7 +1010,8 @@ def native_core_flow(project: Path, top: str, pdk: Optional[str]) -> Optional[st
     if not isinstance(meta, dict) or meta.get("flow") != "Classic" or config.get("DESIGN_NAME") != top:
         return None
     overrides = _load(project / "work/flow/native_overrides.json")
-    pdk = overrides.get("PDK", pdk)
+    l19 = _load(project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json")
+    pdk = overrides.get("PDK", declared_platform(project, pdk, l19, {}))
     if not pdk or any(view.get(key) for view in (config, overrides) for key in ("PAD_LIBS", "PAD_LEFS")):
         return None
     registry = json.loads(Path(__file__).with_name("pdk_registry.json").read_text())["pdks"]

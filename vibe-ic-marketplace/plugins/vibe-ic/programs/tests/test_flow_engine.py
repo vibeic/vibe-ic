@@ -1904,6 +1904,15 @@ def test_explicit_pad_views_follow_native_platform(tmp_path, cli, override):
     assert not features["core_only_die"]
 
 
+def test_explicit_pad_views_ignore_archived_constraints(tmp_path):
+    engine.write_json(tmp_path / "input/librelane.json", _CLASSIC)
+    docs = tmp_path / "phase1/generated_docs"
+    engine.write_json(docs / "L19_ARCHIVE.json", {"fields": {"pdk_target": "nangate45"}})
+    engine.write_json(docs / "L19_CONSTRAINTS_PDK.json", {"fields": {"pdk_target": "sky130A"}})
+    route = {"delivery_target": "shippable_gds", "top_name": "top"}
+    assert not engine.design_features(tmp_path, route, engine.read_json(engine.TABLE))["core_only_die"]
+
+
 @pytest.mark.parametrize("config,pdk,own_ring,core_only", [
     (_CLASSIC, "nangate45", False, True),
     (_CLASSIC, "nangate45", True, False),

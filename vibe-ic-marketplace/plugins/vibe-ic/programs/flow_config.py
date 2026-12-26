@@ -832,27 +832,33 @@ def clock_period_ns(clock: dict):
             1000 / float(clock["freq_mhz"]) if clock.get("freq_mhz") else None)
 
 
+def declared_platform(project: Path, pdk, l19, sources, inputs=None):
+    fields = l19.get("fields", {})
+    pdk = pdk or fields.get("pdk_target") or l19.get("pdk_target")
+    if not pdk:
+        from parametric_spec_extractor import extract_pdk_target
+
+        for source, text in (inputs if inputs is not None else _input_docs(project)).items():
+            target = extract_pdk_target(text)
+            if target:
+                pdk = target["pdk"]
+                sources["PDK"] = source
+                break
+    return pdk
+
+
 def build_config(project: Path | str, *, route: str | None = None, pdk: str | None = None) -> dict[str, Any]:
     """Read L documents and produced RTL; route is supplied by the Router caller."""
     project = Path(project).resolve()
     docs = project / "phase1/generated_docs"
     l19 = _load(docs / "L19_CONSTRAINTS_PDK.json")
     fields = l19.get("fields", {})
-    pdk = pdk or fields.get("pdk_target") or l19.get("pdk_target")
     rtl_root = project / "phase2/stage1/rtl"
     inputs = _input_docs(project)
     sources: dict[str, Any] = {}
     rtl, top, parameters = _resolve_rtl_inputs(project, sources)
     assumptions = []
-    if not pdk:
-        from parametric_spec_extractor import extract_pdk_target
-
-        for source, text in inputs.items():
-            target = extract_pdk_target(text)
-            if target:
-                pdk = target["pdk"]
-                sources["PDK"] = source
-                break
+    pdk = declared_platform(project, pdk, l19, sources, inputs)
     if not pdk:
         raise FileNotFoundError("Top module and PDK must be declared in design documents")
     pdk = _pdk_name(pdk)
