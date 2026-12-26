@@ -168,14 +168,17 @@ def evidence_for(field: str, text: str) -> str:
 
 def confirm_contract(contract, spec_text: str,
                      client_factory: Optional[Callable[[], Any]] = None,
-                     model: Optional[str] = None) -> List[Confirmation]:
+                     model: Optional[str] = None, *, preserve_fields=()) -> List[Confirmation]:
     """LLM-confirm every semantic field present on `contract`, mutating it in place to the
     confirmed value. Returns the list of Confirmation records (for manifest / provenance).
-    Only prose-derived contracts are confirmed — JSON contracts are authoritative."""
+    Only prose-derived candidates are confirmed — JSON contracts and explicitly
+    scoped named-source declarations already bound by the extractor are authoritative."""
     confs: List[Confirmation] = []
     if getattr(contract, "source", "") == "json":
         return confs
     for field in _SEMANTIC_FIELDS:
+        if field in preserve_fields:
+            continue
         candidate = getattr(contract, field, None)
         if candidate is None:
             continue  # nothing declared → nothing to confirm
