@@ -7,6 +7,7 @@ import ast
 from dataclasses import dataclass, field
 from decimal import Decimal
 import fnmatch
+import hashlib
 import importlib
 import json
 import math
@@ -599,6 +600,30 @@ def command_tool(project: Path, directory: Path, tool: dict) -> ToolResult:
     return result
 
 
+def repair_round_key(calls):
+    """Compare complete OpenROAD rounds, including resizer timing absent from JSON."""
+    digest = hashlib.sha256()
+    try:
+        for call in calls:
+            directory = Path(call["reports"])
+            metrics = read_json(directory / "or_metrics_out.json")
+            if not metrics:
+                return None
+            # FastRoute wall times change even on identical routes.
+            values = {k: v for k, v in metrics.items()
+                      if not (k.startswith("global_route__fastroute__") and k.endswith("_s"))}
+            digest.update(json.dumps(values, sort_keys=True).encode())
+        repair = calls[0]
+        log = Path(repair["reports"]) / (repair["name"].lower().replace(".", "-") + ".log")
+        with log.open("rb") as report:
+            for line in report:
+                if b"|" in line:
+                    digest.update(line)
+    except (OSError, ValueError, KeyError):
+        return None
+    return digest.digest()
+
+
 class NativeChain:
     def __init__(self, project: Path, route: dict, pdk: str | None = None):
         self.project, self.route = project, route
@@ -752,6 +777,7 @@ class NativeChain:
                 reclose = (name == restart.get("step") and edited
                            and result.native_steps[-1].get("status") == "PASS")
                 if repeat and (name == repeat["steps"][-1] or reclose):
+                    seen = {}
                     while limit is None or round_number <= limit:
                         if result.exit_code or (not reclose and result.metrics.get(repeat["metric"]) != 1):
                             break
@@ -760,6 +786,17 @@ class NativeChain:
                                 and not (call.get("native_config_disabled") or call.get("native_no_change"))
                                 for call in result.native_steps):
                             break
+                        if limit is None and not reclose:
+                            block = result.native_steps[-len(repeat["steps"]):]
+                            key = repair_round_key(block)
+                            if key is not None and key in seen:
+                                detail = (f" Repair round {round_number - 1} repeated round {seen[key]}"
+                                          " with edits still reported. Closure not measured.")
+                                block[0].update(status="NOT_MEASURED", detail=detail)
+                                result.detail += detail
+                                break
+                            if key is not None:
+                                seen[key] = round_number - 1
                         for again in repeat["steps"]:
                             yield again, round_number
                         reclose = False

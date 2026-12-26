@@ -1,5 +1,6 @@
 import json
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -495,3 +496,60 @@ def test_closing_design_rule_pass_reopens_only_the_nets_it_edits():
     assert steps.index('OpenROAD.RCX') < steps.index('Vibeic.RoutedDesignRuleRepair') \
         < steps.index('Vibeic.DetailedRoutingAfterRuleRepair') \
         < steps.index('Vibeic.RCXAfterRuleRepair') < steps.index('OpenROAD.STAPostPNR')
+
+
+@pytest.mark.parametrize('cycle', [True, False])
+def test_changed_rounds_track_routing_and_setup_until_repeat(tmp_path, monkeypatch, cycle):
+    repeat = next(row['tool']['repeat_while_changed'] for row in engine.read_json(engine.TABLE)['steps']
+                  if row['name'] == 'post_route_timing_repair')
+    group = repeat['steps']
+    tool = {'steps': [*group, 'OpenROAD.STAPostPNR'], 'repeat_while_changed': repeat}
+    # Flat violation count while slack improves, then a change in routing alone.
+    rounds = [(n, 2) for n in range(-15, 0)] + [(-1, 1), (-1, 2) if cycle else (0, 0)]
+    calls = []
+
+    class State(dict):
+        metrics = {}
+
+        def dumps(self):
+            return '{}'
+
+    def native_step(name):
+        class Step:
+            def __init__(self, config, state):
+                self.state = state
+
+            def start(self, **kwargs):
+                self.run(self.state)
+                return self.state
+
+            def run(self, state):
+                if name == group[0]:
+                    assert len(calls) < len(rounds), 'repeated a completed cycle'
+                    calls.append(rounds[len(calls)])
+                    Path('vibeic-routeddesignrulerepair.log').write_text(
+                        f'    final | {calls[-1][0]} | 2\n')
+                    metrics = {repeat['metric']: int(calls[-1][0] != 0)}
+                elif name == group[1]:
+                    metrics = {'global_route__fastroute__run_s': len(calls)}
+                else:
+                    metrics = {'route__drc_errors': calls[-1][1]}
+                Path('or_metrics_out.json').write_text(json.dumps(metrics))
+                return {}, metrics
+        return Step
+
+    steps = ModuleType('librelane.steps')
+    steps.Step = SimpleNamespace(factory=SimpleNamespace(get=native_step))
+    steps.StepError = type('StepError', (Exception,), {})
+    steps.StepException = type('StepException', (Exception,), {})
+    monkeypatch.setitem(sys.modules, 'librelane.steps', steps)
+    chain = engine.NativeChain(tmp_path, {'delivery_target': 'ip_hardmacro'})
+    chain.owner = SimpleNamespace(config={}, gating_config_vars={})
+    chain.state = State()
+    monkeypatch.setattr(chain, 'prepare', lambda **kwargs: None)
+    result = chain.execute(tmp_path / 'repair', tool)
+    assert calls == rounds
+    assert result.native_steps[-1]['name'] == 'OpenROAD.STAPostPNR'
+    assert result.metrics[repeat['metric']] == int(cycle)
+    assert engine.evaluate(result, []) == ('NOT_MEASURED' if cycle else 'PASS')
+    assert engine.evaluate(result, [{'status': 'FAIL'}]) == 'FAIL'
