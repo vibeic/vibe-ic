@@ -592,6 +592,7 @@ def parse_port_list_ansi(header: str, file_path: str, base_line: int,
     current_dir = 'UNKNOWN'
     current_width_expr = ''
     current_width = 1
+    current_type = ''
     current_line_offset = 0
 
     # Split by commas but respect nested brackets
@@ -631,7 +632,7 @@ def parse_port_list_ansi(header: str, file_path: str, base_line: int,
             # and over the 107-directory corpus this accounts for 7 of the
             # 7 rc=1 results: every failure this gate reported was its own
             # parser, not a design defect.
-            r'(?:(?:wire|reg|logic|signed|unsigned)\s*)*'
+            r'(?P<builtin>(?:(?:wire|reg|logic|signed|unsigned)\b\s*)*)'
             # A user-defined or package-qualified type, e.g.
             # `input ibex_pkg::pc_sel_e pc_mux_i`. Optional and non-greedy by
             # construction: on `input clk` there is no space-separated word
@@ -657,13 +658,14 @@ def parse_port_list_ansi(header: str, file_path: str, base_line: int,
             if m.group('dir'):
                 current_dir = m.group('dir')
             width_expr = (m.group('width') or '').strip()
-            if width_expr:
+            # A bare name continues the preceding ANSI declaration. An
+            # explicit new type/net/modifier/range starts a new declaration
+            # even when its direction is inherited.
+            if (m.group('dir') or m.group('builtin') or m.group('type')
+                    or width_expr):
+                current_type = (m.group('type') or '').strip()
                 current_width_expr = width_expr
-                current_width = eval_width_expr(width_expr)
-            elif m.group('dir'):
-                # New direction without width resets to scalar
-                current_width_expr = ''
-                current_width = 1
+                current_width = eval_width_expr(width_expr) if width_expr else 1
             name = m.group('name')
             duplicate = name in ports
             if duplicate and issues is not None:
@@ -676,7 +678,7 @@ def parse_port_list_ansi(header: str, file_path: str, base_line: int,
                 width_expr=current_width_expr,
                 line=line_num,
                 file=file_path,
-                data_type=(m.group('type') or '').strip(),
+                data_type=current_type,
                 unpacked_dims=(m.group('unpacked') or '').strip(),
             )
             if duplicate:

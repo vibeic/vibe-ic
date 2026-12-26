@@ -184,7 +184,10 @@ def declared_ports(modules: Dict[str, Any], top: str,
         # the `width: 1` that made a 100-plus-bit TL-UL request struct look
         # like a wire. The type name is the honest answer; the number is
         # withheld.
-        _typed_instance = bool(rec["data_type"]) and not rec["width_expr"]
+        # A packed range on an unpacked array describes only its elements.
+        # A packed range on a user type multiplies the type's width; the
+        # structural range width alone is never the total packed width.
+        _typed_instance = bool(rec["unpacked_dims"]) or bool(rec["data_type"])
         if isinstance(width, int) and width > 0 and not _typed_instance:
             rec["width"] = width
         if rec["name"]:
@@ -274,9 +277,30 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
     for pin in pins:
         port = by_name.get(pin.get("name"), {})
         typ = port.get("data_type", "")
-        if (pin.get("width") is None and not port.get("width_expr")
-                and not port.get("unpacked_dims")
-                and re.fullmatch(r"[A-Za-z_]\w*::[A-Za-z_]\w*", typ)):
+        # A scalar document type cannot establish the size of a package type.
+        scalar = pin.pop("_scalar_default", False) and pin.get("width") == 1
+        package_type = bool(re.fullmatch(r"[A-Za-z_]\w*::[A-Za-z_]\w*", typ))
+        if scalar and port.get("unpacked_dims") and not package_type:
+            # Even an untyped/built-in array cannot be represented as one
+            # scalar or as its packed element width. Explicit document width
+            # declarations remain untouched.
+            pin.update(width=None, width_unresolved=True)
+            pin.pop("msb", None)
+            pin.pop("lsb", None)
+        if not package_type:
+            continue
+        if scalar:
+            pin.update(width=None, type_ref=typ, width_symbolic=typ, width_unresolved=True)
+            pin.pop("msb", None)
+            pin.pop("lsb", None)
+        # Reproduce only context-independent literal packed dimensions.
+        # Module-local parameters, macros, unpacked dimensions and other
+        # expressions require the original elaborated context; abstain.
+        dims = port.get("width_expr", "")
+        literal_dims = not dims or bool(re.fullmatch(
+            r"(?:\[\s*-?\d+\s*:\s*-?\d+\s*\]\s*)+", dims))
+        if (pin.get("width") is None and literal_dims
+                and not port.get("unpacked_dims")):
             selected.append((pin, port))
     if not selected:
         return
@@ -290,9 +314,12 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
     (report / "error.log").unlink(missing_ok=True)
     probe = report / "type_probe.sv"
     lines = ["module vibeic_type_probe;"]
-    lines += [f"  {port['data_type']} {pin['name']};" for pin, port in selected]
+    lines += [f"  {port['data_type']} {port.get('width_expr', '')} {pin['name']};"
+              for pin, port in selected]
     lines.append("  initial begin")
-    lines += [f'    $display("VIBEIC_WIDTH|{pin["name"]}|%0d", $bits({pin["name"]}));'
+    # A typedef can itself contain unpacked dimensions invisible in the header.
+    lines += [f'    $display("VIBEIC_WIDTH|{pin["name"]}|%0d|%0d", '
+              f'$bits({pin["name"]}), $unpacked_dimensions({pin["name"]}));'
               for pin, _ in selected]
     lines += ["    $finish;", "  end", "endmodule", ""]
     probe.write_text("\n".join(lines))
@@ -317,12 +344,13 @@ def measure_package_pin_widths(project: Path, pins: List[dict]) -> None:
                                report / "widths.log", image=image)
             if rc:
                 return
-        measured = dict(re.findall(r"^VIBEIC_WIDTH\|([A-Za-z_]\w*)\|([1-9]\d*)$",
+        measured = dict(re.findall(r"^VIBEIC_WIDTH\|([A-Za-z_]\w*)\|([1-9]\d*)\|0$",
                                    (report / "widths.log").read_text(), re.M))
         for pin, port in selected:
             if pin["name"] not in measured:
                 continue
             width = int(measured[pin["name"]])
+            pin.pop("width_unresolved", None)
             pin.update(width=width, msb=width - 1, lsb=0,
                        data_type=port["data_type"],
                        rtl_declaration_evidence=port["source_file"],
