@@ -109,6 +109,8 @@ class _Side:
                 logic[pins["Y"]] = (_LOGIC[cell["type"]], [pins[pin] for pin in "ABS" if pin in pins])
                 if cell["type"] in {"$_NOT_", "$_BUF_"}:
                     inverted[pins["A"]].append((pins["Y"], cell["type"] == "$_NOT_"))
+            elif cell["type"] == "$scopeinfo" and not cell["connections"]:
+                continue  # Flattening metadata with no signal pins.
             elif cell["type"] != "$_FF_":
                 self.unknown.add(cell["type"])
         for cell in module["cells"].values():
@@ -121,6 +123,13 @@ class _Side:
                 flop.update(reset=pins["S"], level=marks["vibeic_reset"][0], value=int(marks["vibeic_reset"][1]))
                 flop["seen"] = visible.get(state, state)
                 name, pins, marks = driver.get(pins["B" if flop["level"] == "N" else "A"], (None, {}, {}))
+                # Compare reset domains at the input. Keep the actual inverter
+                # and both muxes in the next-state logic and in EQY.
+                reset = flop["reset"]
+                if reset not in self.inputs and reset in driver:
+                    source, ports, _ = driver[reset]
+                    if module["cells"][source]["type"] == "$_NOT_" and ports["A"] in self.inputs:
+                        flop.update(reset=ports["A"], level="N" if flop["level"] == "P" else "P")
             flop.update(clock=pins.get("S"), edge=marks.get("vibeic_edge"))
             self.enables[name] = flop["clock"]
             self.flops.append(flop)

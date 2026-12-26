@@ -372,3 +372,61 @@ def test_normal_register_alias_respects_live_cell_and_marked_names(tmp_path, col
         assert wanted not in aliases
         assert aliases[0].startswith("vibeic_register_")
         assert aliases[1] == "r1"  # normal, safely hidden wire alias still usable
+@pytest.mark.parametrize("kind", ["inverted", "scope", "connected_scope", "derived"])
+def test_independent_clock_reset_structure(tmp_path, kind):
+    path = _write(tmp_path, "gate")
+    data = json.loads(path.read_text())
+    module = data["modules"]["unit"]
+    cells = module["cells"]
+    if "scope" in kind:
+        cells["scope"] = {"type": "$scopeinfo", "attributes": {},
+                          "connections": {} if kind == "scope" else {"A": [4]}}
+    else:
+        module["ports"]["rst_n"] = {"direction": "input", "bits": [50]}
+        cells["inv"] = {"type": "$_NOT_", "attributes": {},
+                        "connections": {"A": [50 if kind == "inverted" else 20], "Y": [51]}}
+        cells["clear"] = {"type": "$_MUX_", "attributes": {"vibeic_reset": "P0"},
+                          "connections": {"A": [11], "B": ["0"], "S": [51], "Y": [52]}}
+        cells["state0"]["connections"]["D"] = [52]
+    path.write_text(json.dumps(data))
+    side = eqy_register_points._Side(path, "unit", "gate")
+    if kind in ("connected_scope", "derived"):
+        assert side.independent_clocks() is None
+        return
+    assert side.independent_clocks() == {"clk_a[0]": {"P"}, "clk_b[0]": {"P"}}
+    if kind == "inverted":
+        assert side.domain(side.flops[0]) == ("clk_a[0]", "P", "rst_n[0]", "N")
+        inputs = {"clk_a[0]": 1, "clk_b[0]": 0, "rst_n[0]": 0, "d[0]": 1}
+        assert side.next_state([1, 0], inputs, 1)[0] == 0
+        inputs["rst_n[0]"] = 1
+        assert side.next_state([1, 0], inputs, 1)[0] == 1
+
+
+@pytest.mark.parametrize("wrong_polarity", [False, True])
+def test_native_inverted_primary_reset_preserves_equivalence(tmp_path, wrong_polarity):
+    """A physical inverter in an async-reset path must remain in native EQY."""
+    if not (shutil.which("eqy") and shutil.which("yosys")):
+        pytest.skip("Native EQY and Yosys are required")
+    gold, gate, cells = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text("""module unit(input a,b,rst_n,d, output reg x,y);
+      always @(posedge a or negedge rst_n) if (!rst_n) x<=0; else x<=d;
+      always @(posedge b) y<=x;
+      endmodule
+    """)
+    gate_rtl = r"""module unit(input a,b,rst_n,d, output x,y);
+      (* keep *) wire r;
+      \$_NOT_ inv (.A(rst_n),.Y(r));
+      \$_DFF_PP0_ xff (.C(a),.D(d),.R(r),.Q(x));
+      \$_DFF_P_ yff (.C(b),.D(x),.Q(y));
+      endmodule
+    """
+    gate.write_text(gate_rtl.replace(".R(r)", ".R(rst_n)") if wrong_polarity else gate_rtl)
+    cells.write_text("library(neutral) {}\n")
+    directory = tmp_path / "step"
+    directory.mkdir()
+    result = eqy(tmp_path, directory, {}, Commands(directory), state={"nl": str(gate)},
+                 config={"DESIGN_NAME":"unit", "VERILOG_FILES":[str(gold)], "DEFAULT_CORNER":"typical",
+                         "LIB":{"typical":[str(cells)]}})
+    step = result["native_steps"][0]
+    assert step["status"] == ("FAIL" if wrong_polarity else "PASS"), result
+    assert step["clock_model"] == "independent_clocks", result
