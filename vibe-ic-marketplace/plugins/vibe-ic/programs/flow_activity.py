@@ -115,18 +115,32 @@ def _instance_port_nets(wrapper_text, module, instance, core_text):
                       + re.escape(instance) + r"\s*\(((?:[^()]|\([^()]*\))*)\)\s*;", code)
     if not found:
         return {}
-    # Appending the core index is valid only for identical declared ranges.
-    def ranges(text, kinds):
-        return {name: (left, right) for left, right, name in re.findall(
-            rf"\b(?:{kinds})\s+(?:wire\s+)?(?:\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*)?"
-            r"([A-Za-z_][\w$]*)\s*(?=[,;)])", text)}
+    # Reuse existing declarations, including grouped ports and unpacked shape.
+    # The wrapper bit-index transfer is only valid for scalar/one packed range.
+    from module_port_audit import parse_modules
 
-    core = re.search(r"\bmodule\s+" + re.escape(module) + r"\s*\((.*?)\bendmodule\b",
-                     strip_hdl_comments_and_strings(core_text), re.S)
-    if not core:
+    def port_ranges(text, top):
+        modules = [entry for entry in parse_modules(text, "<activity netlist>") if entry.name == top]
+        if len(modules) != 1:
+            return {}
+        result = {}
+        for port in modules[0].ports.values():
+            compact = re.sub(r"\s+", "", port.width_expr)
+            if (port.direction in ("input", "output", "inout") and not port.unpacked_dims
+                    and not port.data_type and (not compact or re.fullmatch(r"\[\d+:\d+\]", compact))):
+                result[port.name] = compact
+        return result
+
+    wrapper_module = re.search(r"\bmodule\s+([A-Za-z_][\w$]*)", code)
+    if not wrapper_module:
         return {}
-    ports = ranges(core[1], "input|output|inout")
-    nets = ranges(code, "wire|input|output|inout")
+    ports = port_ranges(core_text, module)
+    nets = port_ranges(wrapper_text, wrapper_module[1])
+    # The generated wrapper declares its internal nets individually.
+    nets.update({name: f"[{left}:{right}]" if left else ""
+                 for left, right, name in re.findall(
+                     r"\bwire\s+(?:\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*)?"
+                     r"([A-Za-z_][\w$]*)\s*;", code)})
     connections = re.findall(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([A-Za-z_][\w$]*)\s*\)", found.group(1))
     return {port: net for port, net in connections if port in ports and ports[port] == nets.get(net)}
 
@@ -593,6 +607,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 *_read_sdc(simulation_sdc[0], core_environment),
                 "read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"]),
                 "set core_activity {}",
+                "set core_drivers {}",
+                "set core_sinks {}",
                 "set core_ports {}",
                 "set core_outputs {}",
                 "foreach port [get_ports *] {",
@@ -601,6 +617,17 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "    dict set core_outputs [get_full_name $port] 1",
                 '  } elseif {$origin eq "vcd"} {',
                 "    dict set core_ports [get_full_name $port] [list $density $duty]",
+                # A top-level Port is not a Pin in OpenSTA. The exact top Pin's
+                # terminal connects to the internal net; the pin's own net is NULL.
+                "    set port_pin [[sta::top_instance] find_pin [get_name $port]]",
+                '    if {$port_pin eq "NULL" || $port_pin eq ""} {continue}',
+                "    set term [$port_pin term]",
+                '    if {$term eq "NULL" || $term eq ""} {continue}',
+                "    set net [$term net]",
+                '    if {$net eq "NULL" || $net eq ""} {continue}',
+                '    foreach sink [get_pins -quiet -of_objects $net -filter "direction!=output"] {',
+                "      dict lappend core_sinks [get_full_name $port] [get_full_name $sink]",
+                "    }",
                 "  }",
                 "}",
                 "foreach pin [get_pins -hierarchical *] {",
@@ -608,6 +635,8 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 '  if {$origin eq "vcd"} {',
                 "    foreach net [get_nets -of_objects $pin] {",
                 "      dict set core_activity [get_full_name $net] [list $density $duty]",
+                '      set drivers [get_pins -quiet -of_objects $net -filter "direction==output"]',
+                "      if {[llength $drivers] == 1} {dict set core_drivers [get_full_name $net] [get_full_name [lindex $drivers 0]]}",
                 "    }",
                 "  }",
                 "}"]
@@ -617,13 +646,14 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         if core_scope:
             core_port_nets = _instance_port_nets(wrapper, simulation_top, core_scope, simulation_netlist[0].read_text())
             lines += ["set core_scope " + _word(core_scope),
-                "set port_nets {}",
+                "set port_nets {" + " ".join(f"{_word(port)} {_word(net)}" for port, net in sorted(core_port_nets.items())) + "}",
+                "set linked_core 0",
                 "set chip_nets {}",
                 "foreach net [get_nets -hierarchical *] {dict set chip_nets [get_full_name $net] $net}",
                 # A wrapper connection alone cannot identify the linked core.
                 "foreach name [concat [dict keys $core_activity] [dict keys $core_ports]] {",
                 '  if {[dict exists $chip_nets "$core_scope/$name"] || [dict exists $chip_nets "$core_scope.$name"]} {',
-                "    set port_nets {" + " ".join(f"{_word(port)} {_word(net)}" for port, net in sorted(core_port_nets.items())) + "}",
+                "    set linked_core 1",
                 "    break",
                 "  }",
                 "}",
@@ -641,6 +671,14 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "    if {[dict exists $chip_nets $target]} {",
                 '      set pins [get_pins -of_objects [dict get $chip_nets $target] -filter "direction==output"]',
                 "      if {$boundary && [llength $pins] != 1} {continue}",
+                # If every core net was flattened into a wrapper alias, the native
+                # driver can still preserve its exact core instance and pin identity.
+                "      if {$boundary && !$linked_core} {",
+                "        if {![dict exists $core_drivers $name]} {continue}",
+                "        set old_driver [dict get $core_drivers $name]",
+                "        set actual [get_full_name [lindex $pins 0]]",
+                '        if {$actual ne "$core_scope/$old_driver" && $actual ne "$core_scope.$old_driver"} {continue}',
+                "      }",
                 "      set_power_activity -pins $pins -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
                 "    }",
                 "  }",
@@ -655,6 +693,20 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                 "  if {![regexp {^([^\\[]+)(.*)$} $name -> base index] || ![dict exists $port_nets $base]} {continue}",
                 '  set net [get_nets -quiet "[dict get $port_nets $base]$index"]',
                 "  if {![llength $net]} {continue}",
+                # A flattened wrapper input alias must still lead to an exact
+                # native core sink if no original scoped net survives.
+                "  if {!$linked_core} {",
+                "    if {![dict exists $core_sinks $name]} {continue}",
+                "    set proven 0",
+                '    foreach sink [get_pins -quiet -of_objects $net -filter "direction!=output"] {',
+                "      set actual [get_full_name $sink]",
+                "      foreach expected [dict get $core_sinks $name] {",
+                '        if {$actual eq "$core_scope/$expected" || $actual eq "$core_scope.$expected"} {set proven 1; break}',
+                "      }",
+                "      if {$proven} {break}",
+                "    }",
+                "    if {!$proven} {continue}",
+                "  }",
                 '  foreach driver [get_pins -quiet -of_objects $net -filter "direction==output"] {',
                 '    foreach pad [get_pins -quiet -of_objects [get_cells -of_objects $driver] -filter "direction!=output"] {',
                 "      if {![llength [get_ports -quiet -of_objects [get_nets -quiet -of_objects $pad]]]} {continue}",
