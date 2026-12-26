@@ -149,3 +149,53 @@ END LIBRARY
         odb.dbSBox.create(wire, db.getTech().findVia("join"), x, 10000, "STRIPE")
     assert pdn.drop_vias_inside_pads(block, {"SUPPLY": "POWER"}) == upper_covers
     assert sorted(shape.getViaXY()[0] for shape in wire.getWires()) == ([40000] if upper_covers else [10000, 40000])
+
+
+@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize("power,ground,expected", [
+    (["M2"], ["M3"], ["M2", "M3"]),
+    (["M2", "M3"], [], ["M3"]),
+    (["M2"], ["M2"], ["M2"]),
+])
+def test_pad_recipe_selects_top_layer_per_terminal(tmp_path, monkeypatch, bound, power, ground, expected):
+    from unittest.mock import Mock
+
+    layers = {f"M{i}": Mock(getRoutingLevel=lambda i=i: i, getName=lambda i=i: f"M{i}",
+                           getDirection=lambda i=i: "V" if i % 2 == 0 else "H")
+              for i in range(1, 6)}
+    db = Mock()
+    db.getTech().findLayer.side_effect = layers.get
+    db.getTech().getLayers.return_value = list(layers.values())
+    block = db.getChip().getBlock.return_value
+    block.getDbUnitsPerMicron.return_value = 1000
+    block.getCoreArea.return_value = Mock(xMin=lambda: 0, yMin=lambda: 0, xMax=lambda: 100, yMax=lambda: 100)
+    pad = Mock(getName=lambda: "pad")
+    pad.getMaster().isPad.return_value = True
+    block.getInsts.return_value = [pad]
+    block.findInst.return_value = pad
+
+    def terminal(kind, x, levels):
+        rect = Mock(xMin=lambda: x, xMax=lambda: x+10, yMin=lambda: -10, yMax=lambda: 10)
+        net = Mock(getName=lambda: kind[0]) if bound else None
+        term = Mock(getNet=lambda: net, getGeometries=lambda: [(layers[level], rect) for level in levels])
+        term.getMTerm().getSigType.return_value = kind
+        return term
+
+    # Global connections can bind the rails after recipe generation.
+    terms = [terminal("POWER", 10, power), terminal("SIGNAL", 30, ["M1"]),
+             terminal("GROUND", 100, ["M1"])]
+    if ground:
+        terms.append(terminal("GROUND", 50, ground))
+    pad.getITerms.return_value = terms
+    odb = Mock()
+    odb.dbDatabase.create.return_value = db
+    monkeypatch.setitem(sys.modules, "odb", odb)
+    config = dict.fromkeys(["PDN_"+axis+key for axis in "VH" for key in ("WIDTH", "PITCH", "OFFSET", "SPACING")], 1)
+    config.update(PDN_VERTICAL_LAYER="M4", PDN_HORIZONTAL_LAYER="M5", PDN_CORE_RING_VWIDTH=1, PDN_CORE_RING_HWIDTH=1)
+    recipe = tmp_path / "pdn.tcl"
+    pdn.prepare_recipe("input.odb", config, {"rails": {"P": "POWER", "G": "GROUND"},
+                                            "core_instances": [], "pads": []}, "", recipe)
+    prefix = "add_pdn_connect -grid a18_pad_access -layers "
+    assert [line for line in recipe.read_text().splitlines() if line.startswith(prefix)] == [
+        f"{prefix}{{{layer} M4}}" for layer in expected]
+    assert "-instances {pad} -grid_over_pg_pins" in recipe.read_text()
