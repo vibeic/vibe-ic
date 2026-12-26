@@ -28,6 +28,8 @@ the folder an earlier preparation filled; see glitch_deck_cache.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, ExitStack
+import fcntl
 import gc
 import gzip
 import hashlib
@@ -221,6 +223,26 @@ class GlitchShards:
                 bind(cache.expanded(path) if path.is_file() else None)
         return GlitchShards(Path(project) / "work/flow/glitch_ranges" / key.hexdigest())
 
+    @classmethod
+    @contextmanager
+    def whole_with_views(cls, project, root, analysed, corners, settings):
+        """Own optional checkpoint preparation scratch for precisely the native round."""
+        with ExitStack() as stack:
+            try:
+                directory = stack.enter_context(tempfile.TemporaryDirectory(
+                    dir=root, ignore_cleanup_errors=True))
+                source = cls(directory)
+                source._prepare_views(analysed, corners, settings)
+                views = {}
+                for corner in corners:
+                    views.update(source._views(analysed, analysed[corner][4]))
+                checkpoint = cls.whole(project, analysed, settings, views)
+            except Exception:
+                # Optional preparation cannot invalidate the original native path.
+                checkpoint, views = None, {}
+                stack.close()
+            yield checkpoint, views
+
     def _range_name(self, content):
         return hashlib.sha256(self.root.name.encode() + content).hexdigest() + ".json"
 
@@ -336,7 +358,27 @@ class GlitchShards:
         return taken, open_cases
 
     def merge(self, name, analysed, pending, settings, workers, *, on_settled=None,
-              simulate_missing=None, checkpoint=False):
+              simulate_missing=None, checkpoint=False, checkpoint_fallback=None):
+        options = dict(on_settled=on_settled, simulate_missing=simulate_missing,
+                       checkpoint=checkpoint, checkpoint_fallback=checkpoint_fallback)
+        if not checkpoint:
+            return self._merge(name, analysed, pending, settings, workers, **options)
+        # A checkpoint is optional. Only one live writer may admit and publish
+        # records for this round; a competing native run can proceed uncached.
+        with ExitStack() as stack:
+            try:
+                round_dir = self.root / name
+                round_dir.mkdir(parents=True, exist_ok=True)
+                lock = stack.enter_context((round_dir / ".checkpoint.lock").open("a+b"))
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                if checkpoint_fallback is None:
+                    raise
+                return checkpoint_fallback()
+            return self._merge(name, analysed, pending, settings, workers, **options)
+
+    def _merge(self, name, analysed, pending, settings, workers, *, on_settled,
+               simulate_missing, checkpoint, checkpoint_fallback):
         locations = {id(case): (corner, index) for corner, entry in enumerate(analysed)
                      for index, case in enumerate(entry[2])}
         selected = [[] for _ in analysed]
@@ -346,20 +388,27 @@ class GlitchShards:
         round_dir = self.root / name
         results = round_dir / "results"
         plan = round_dir / "cases.json"
-        if not plan.is_file():
-            if simulate_missing is not None and not checkpoint:
-                if any(results.glob("*.json")):
-                    raise IncompleteRound(f"{name} has range results with no prepared case list")
-                return simulate_missing(pending, on_settled=on_settled)
-            round_dir.mkdir(parents=True, exist_ok=True)
-            results.mkdir(exist_ok=True)
-            if not checkpoint:
-                self._prepare_views(analysed, (i for i, cases in enumerate(selected) if cases), settings)
-            _publish(plan, lambda stream: stream.write(json.dumps(selected).encode()))
-        elif json.loads(plan.read_text()) != selected:
-            raise IncompleteRound(f"{name} selection differs from the prepared case list")
-
-        records, grants = self._records(name, selected, checkpoint=checkpoint)
+        try:
+            if not plan.is_file():
+                if checkpoint or simulate_missing is not None:
+                    if results.exists() and any(p.suffix == ".json" for p in results.iterdir()):
+                        raise IncompleteRound(f"{name} has range results with no prepared case list")
+                if simulate_missing is not None and not checkpoint:
+                    return simulate_missing(pending, on_settled=on_settled)
+                round_dir.mkdir(parents=True, exist_ok=True)
+                results.mkdir(exist_ok=True)
+                if not checkpoint:
+                    self._prepare_views(analysed, (i for i, cases in enumerate(selected) if cases), settings)
+                _publish(plan, lambda stream: stream.write(json.dumps(selected).encode()))
+            elif json.loads(plan.read_text()) != selected:
+                raise IncompleteRound(f"{name} selection differs from the prepared case list")
+            records, grants = self._records(name, selected, checkpoint=checkpoint)
+        except (OSError, ValueError, TypeError, KeyError, IndexError, IncompleteRound):
+            # Only admission can fall back. No native result or settled callback
+            # has happened yet, so this is the exact original simulation path.
+            if not checkpoint or checkpoint_fallback is None:
+                raise
+            return checkpoint_fallback()
         if checkpoint:
             offsets = {index: (corner, offset) for corner, entries in enumerate(selected)
                        for offset, (_, index) in enumerate(entries)}
@@ -381,8 +430,11 @@ class GlitchShards:
                         glitch._decide(case, result)
                         if case["verdict"] in ("PASS", "FAIL"):
                             c, start = offsets[position]
-                            content = json.dumps([name, c, start, start + 1, workers, [records[position]]]).encode()
-                            _publish(results / self._range_name(content), lambda stream: stream.write(content))
+                            try:
+                                content = json.dumps([name, c, start, start + 1, workers, [records[position]]]).encode()
+                                _publish(results / self._range_name(content), lambda stream: stream.write(content))
+                            except (OSError, TypeError, ValueError):
+                                pass  # Keep the native result even if persistence is unavailable.
                         if on_settled:
                             on_settled(pending[position][0], result)
 

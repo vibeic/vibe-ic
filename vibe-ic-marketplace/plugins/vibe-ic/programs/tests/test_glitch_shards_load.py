@@ -503,3 +503,104 @@ def test_whole_round_binds_simulator_models_and_prepared_inputs(tmp_path, monkey
     loose = root()
     (user / ".spiceinit").write_text("option reltol=1e-5")
     assert loose != root()
+
+
+def _checkpoint_inputs(tmp_path):
+    shards = glitch_shards.GlitchShards(tmp_path / "round")
+    cases = [{"net": n, "state": "low", "reason": "pending"} for n in ("a", "b")]
+    analysed = [("tt", {}, cases, [], (), {}, {})]
+    pending = [(case, None) for case in cases]
+    return shards, analysed, pending
+
+
+def test_whole_round_orphan_is_not_admitted_or_overwritten(tmp_path):
+    shards, analysed, pending = _checkpoint_inputs(tmp_path)
+    results = shards.root / "tier2/results"
+    results.mkdir(parents=True)
+    orphan = results / "preserve.json"
+    orphan.write_bytes(b"old observations")
+    calls = []
+    options = dict(checkpoint=True, simulate_missing=lambda *_a, **_kw: pytest.fail("used orphan"))
+    with pytest.raises(glitch_shards.IncompleteRound, match="no prepared case list"):
+        shards.merge("tier2", analysed, pending, {}, 1, **options)
+    assert shards.merge("tier2", analysed, pending, {}, 1,
+                        checkpoint_fallback=lambda: calls.append("fresh"), **options) is None
+    assert calls == ["fresh"] and orphan.read_bytes() == b"old observations"
+    assert not (results.parent / "cases.json").exists()
+
+
+def test_whole_round_concurrent_writer_cannot_publish_or_replace_results(tmp_path):
+    shards, analysed, pending = _checkpoint_inputs(tmp_path)
+    calls = []
+    result = {"standard_b": {"tier": "screen"}}
+
+    def first(cases, *, collect_records):
+        collect_records([(0, result, 1, 0)])
+        before = {p.name: p.read_bytes() for p in shards.root.glob("tier2/results/*.json")}
+        # Separate file descriptor for the same round cannot acquire the live lock.
+        contender = glitch_shards.GlitchShards(shards.root)
+        out = contender.merge("tier2", analysed, pending, {}, 2, checkpoint=True,
+                              simulate_missing=lambda *_a, **_kw: pytest.fail("second writer"),
+                              checkpoint_fallback=lambda: calls.append("uncached"))
+        assert out is None and before == {p.name: p.read_bytes() for p in shards.root.glob("tier2/results/*.json")}
+        collect_records([(1, result, 2, 0)])
+
+    shards.merge("tier2", analysed, pending, {}, 1, checkpoint=True, simulate_missing=first)
+    before = {p.name: p.read_bytes() for p in shards.root.glob("tier2/results/*.json")}
+    shards.merge("tier2", analysed, pending, {}, 2, checkpoint=True,
+                 simulate_missing=lambda *_a, **_kw: pytest.fail("duplicate simulation"))
+    assert len(before) == 2 and calls == ["uncached"]
+    assert before == {p.name: p.read_bytes() for p in shards.root.glob("tier2/results/*.json")}
+
+
+def test_whole_round_optional_record_io_does_not_change_native_verdict(tmp_path, monkeypatch):
+    shards, analysed, pending = _checkpoint_inputs(tmp_path)
+    for case, _ in pending:
+        case.update(_victim(case["net"], 1.0, pad_aggressors=[]))
+    publish = glitch_shards._publish
+    def blocked(path, write):
+        if path.parent.name == "results":
+            raise OSError("cache unavailable")
+        publish(path, write)
+    monkeypatch.setattr(glitch_shards, "_publish", blocked)
+    seen = []
+    def simulate(cases, *, collect_records):
+        collect_records([(0, _simulated(0.8), 1, 0), (1, _simulated(1.2), 1, 0)])
+    shards.merge("tier2", analysed, pending, {}, 1, checkpoint=True,
+                 simulate_missing=simulate, on_settled=lambda case, _: seen.append(case["net"]),
+                 checkpoint_fallback=lambda: pytest.fail("must not repeat native simulation"))
+    assert seen == ["a", "b"]
+    assert [case["verdict"] for case, _ in pending] == ["PASS", "FAIL"]
+    assert not list(shards.root.glob("tier2/results/*.json"))
+
+
+def test_whole_round_optional_plan_io_falls_back_before_native_observations(tmp_path, monkeypatch):
+    shards, analysed, pending = _checkpoint_inputs(tmp_path)
+    monkeypatch.setattr(glitch_shards, "_publish", lambda *_: (_ for _ in ()).throw(OSError("cache unavailable")))
+    result = shards.merge("tier2", analysed, pending, {}, 1, checkpoint=True,
+                          simulate_missing=lambda *_a, **_kw: pytest.fail("partial simulation"),
+                          on_settled=lambda *_: pytest.fail("replayed partial observations"),
+                          checkpoint_fallback=lambda: "native fresh")
+    assert result == "native fresh"
+    assert not (shards.root / "tier2/cases.json").exists()
+
+
+def test_whole_round_view_scratch_is_owned_and_cleans_on_native_exit(tmp_path, monkeypatch):
+    shards, analysed, _ = _checkpoint_inputs(tmp_path)
+    paths = []
+    def prepare(self, analysed, corners, settings):
+        paths.append(self.root)
+    monkeypatch.setattr(glitch_shards.GlitchShards, "_prepare_views", prepare)
+    monkeypatch.setattr(glitch_shards.GlitchShards, "_views", lambda *_: {})
+    monkeypatch.setattr(glitch_shards.GlitchShards, "whole", lambda *_: shards)
+    with pytest.raises(InterruptedError):
+        with shards.whole_with_views(tmp_path, tmp_path, analysed, [0], {}) as (checkpoint, _):
+            assert checkpoint is shards and paths[0].is_dir()
+            raise InterruptedError("native must propagate")
+    assert not paths[0].exists()
+    def fail_prepare(self, *_):
+        paths.append(self.root)
+        raise OSError("optional cache preparation unavailable")
+    monkeypatch.setattr(glitch_shards.GlitchShards, "_prepare_views", fail_prepare)
+    with shards.whole_with_views(tmp_path, tmp_path, analysed, [0], {}) as (checkpoint, views):
+        assert checkpoint is None and views == {} and not paths[-1].exists()
