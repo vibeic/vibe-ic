@@ -13,10 +13,8 @@ This pins:
     WAIVE detail tells the author to read it, and extras carries the path+count.
     The digest surfaces the divider topology lesson AND multiple other genres
     (it is the full general corpus, not a divider special-case).
-  §4.05 NO-LEAK — the surfaced digest is blindness-clean: it carries NO benchmark
-    design identifier (ProbNNN / circuitN / freq_div* / verified_*), so it never
-    leaks a design-name->solution association to a blind author. And the scrubber
-    does NOT over-scrub general prose (a bare "circuit", "divider", "Problem").
+  Identifier normalization checks structured identifier spellings only;
+    it is not evidence of source purity or absence of prior-answer content.
   NO OVER-FIRE — a pure-analog WAIVE (no RTL track) surfaces NO digest.
   BACK-COMPAT — benchmark_dispatch._render_lesson_digest still renders.
 """
@@ -128,11 +126,8 @@ def test_scrubber_masks_dataset_ids_but_not_general_prose():
         assert keep in scrub(f"x {keep} y"), f"over-scrubbed general prose: {keep}"
 
 
-def test_scrubber_case_insensitive_and_cvdp_and_breaks_oracle_binding():
-    # NON-CIRCULAR adversarial guard (Step-2.7 re-review): the scrubber must not
-    # be fooled by case variants or the CVDP cid form, and must BREAK a design→
-    # oracle-value association (a value is only a cheat when bound to a NAMED
-    # design — strip the name and the value is unusable).
+def test_scrubber_case_insensitive_without_claiming_source_purity():
+    # Identifier normalization is cosmetic, not an authoring authority check.
     scrub = _lesson_digest._scrub_design_identifiers
     ph = "a benchmark design"
     # case variants of the structured ids (NOT the literal lower-case patterns)
@@ -141,14 +136,75 @@ def test_scrubber_case_insensitive_and_cvdp_and_breaks_oracle_binding():
         assert tok not in scrub(f"see {tok} here"), f"case-variant not scrubbed: {tok}"
     # CVDP cid
     assert "cvdp_copilot_fifo_0007" not in scrub("cvdp_copilot_fifo_0007 splits")
-    # a design→oracle-value sentence: the NAME is removed (binding broken),
-    # the standalone value alone is harmless without it
-    out = scrub("Prob099 expects output 0xF2 at reset")
-    assert "Prob099" not in out and ph in out
+    # An unrelated synthetic assertion demonstrates that masking a name
+    # leaves its asserted value intact. That does not make the assertion
+    # admissible; remove unsupported values at the owning knowledge source.
+    out = scrub("Prob987 claims the idle voltage code is 37")
+    assert "Prob987" not in out and ph in out
+    assert "idle voltage code is 37" in out
     # general words that merely CONTAIN a pattern substring stay intact
     for keep in ("the problem domain", "CVDP harness", "circuit topology",
                  "verified results", "this is a frequency-divider genre"):
         assert keep in scrub(f"z {keep} z"), f"over-scrubbed: {keep}"
+
+
+def test_active_guidance_preserves_source_authority(tmp_path):
+    _, res = _waive(tmp_path)
+    txt = _lesson_path(res).read_text()
+
+    def skill(title):
+        return next(part for part in txt.split("### Skill:")[1:]
+                    if title in part.splitlines()[0])
+
+    # Neutral examples of distinct contracts: a door-control register can
+    # require synchronous reset even if it clears every output; an event
+    # detector can require a registered value observed after NBA settlement.
+    reset = _lesson_digest.EXPERT_AGENT_MD.read_text().split(
+        "**Reset timing is a source obligation.**", 1)[1].split(
+        "- **Level-sensitive logic", 1)[0]
+    assert "Preserve an explicit synchronous or" in reset
+    assert "Clearing every output does not imply" in reset
+    assert "checker sampling cannot select between them" in reset
+    detector = skill("edge / pulse detector — derive")
+    assert "Preserve" in detector and "declared register placement" in detector
+    assert "settled same-edge observation can be produced" in detector
+
+    # A supplied temperature-code table and its formula may disagree; neither
+    # is privileged absent declared authority, and hidden values cannot resolve it.
+    values = skill("reconcile supplied equations")
+    assert "do not universally outrank" in values
+    assert "Follow an explicit source precedence" in values
+    assert "Never import an absent value" in values
+    assert "Hidden evaluation assertions, scores" in skill("source-anchored RCA")
+    assert "either may contain a defect" in skill("saturating event-counter")
+    # Neutral independent events may occur on the same cycle (for example a
+    # sample capture and an independent maintenance notification).
+    strobes = skill("Moore transaction FSM — align")
+    assert "Distinct strobes may overlap" in strobes
+    assert "only where the source" in strobes
+    assert "A synchronous reset changes" in reset
+    assert "strict superset of a synchronous reset" not in txt
+
+
+def test_active_db_advice_preserves_open_choices_and_explicit_contracts():
+    import json
+    db = json.loads((_lesson_digest.EXPERT_AGENT_MD.parent / "ic_expert_db"
+                     / "ic_expert_db.json").read_text())
+    entries = {entry["ic_class"]: entry["lessons"] for entry in db["entries"]}
+    # Explicit source preference stays binding; no hidden sampling rule, reset
+    # or lookup scheduling is supplied by a recalled design.
+    assert "Retain declared output register placement" in entries["edge-change-detector"][1]
+    assert "reset mode" in entries["apb-csr-shift-register"][0]
+    assert "Neither equations nor examples have universal precedence" in entries[
+        "iterative-training-datapath"][5]
+    assert "Do not assume combinational memory" in entries["tlb-cache-lookup"][1]
+    assert "document a compatible engineering choice" in entries["rounding-unit"][1]
+    assert "source-defined output validity interval" in entries["counting-sort-fsm"][0]
+    assert "safe level" in entries["glitch-free-clock-mux"][0]
+    assert "supplied contract" in entries["glitch-free-clock-mux"][0]
+    assert "declared validity window" in entries["bst-rank-search-fsm"][0]
+    assert "declared status and read-latency requirements" in entries["lifo-stack"][0]
+    assert "Identifier removal alone cannot make prior answer content permissible" in db["_source"]
 
 
 # ── NO OVER-FIRE: pure-analog WAIVE (no RTL track) surfaces no digest ─────────
