@@ -1988,6 +1988,7 @@ def test_parent_slot_does_not_remove_local_esd_obligations(tmp_path, obligation)
     (True, None, False, False), (True, "other", False, False),
     (True, "top", True, False), (True, "top", False, True),
     (True, "top", "rtl", False), (True, "top", "core", True),
+    (True, "top", "array", False),
     (True, "top", "nested", False), (True, "top", "external", False),
 ])
 def test_final_perc_checks_pad_protection_only_where_the_top_has_pads(tmp_path, fixed, slot, pads, parent):
@@ -2001,6 +2002,7 @@ def test_final_perc_checks_pad_protection_only_where_the_top_has_pads(tmp_path, 
         logic = {
             "core": "assign pin = 1'b0;",
             "rtl": "IO_PAD u_io (.PAD(pin));",
+            "array": "IO_PAD u_io [1:0] (.PAD({pin, pin}));",
             "nested": "child u_child (.out(pin));",
             "external": "unknown_cell u_io (pin);",
         }[pads]
