@@ -528,3 +528,72 @@ def test_production_verilator_auto_top_qualification():
         assert result["discrimination_audit_status"] == "DISCRIMINATING"
         assert scorer._verilator_run_text(wrong, "unit", tb, design, PASS, FAIL,
                                           "neutral_wrong") == (True, False)
+
+
+@pytest.mark.parametrize("body", [
+    "initial #2 $finish;",
+    "initial $stop;",
+    'initial $fatal(1, "error");',
+    'initial $display("message");',
+    "integer fd; initial fd = $fopen(\"scratch.txt\", \"w\");",
+    "initial $unknown_plugin_task;",
+    "integer r; initial r = $random;",
+    'import "DPI-C" function void external_call();',
+    "event changed; initial -> changed;",
+    "initial external_call;",
+    "initial external_call();",
+    "initial force z = 0;",
+    "initial assert (z);",
+])
+def test_non_interface_observable_or_uncertain_body_is_inconclusive(body):
+    assert stub("module unit(input a, output z); " + body + " endmodule") is None
+
+
+def test_pure_value_system_functions_allowed_and_strings_are_not_tasks():
+    source = """
+module unit #(parameter W = $clog2(16), parameter LABEL = "$finish")
+    (input [W-1:0] a, output [W-1:0] z);
+    // $display("ignored");
+    assign z = $unsigned(a);
+endmodule
+"""
+    assert stub(source) is not None
+    assert stub("module unit(input clk, input a, output reg z); "
+                "always @(posedge clk) z <= a; endmodule") is not None
+    assert stub("module unit(input a, output reg z); always @(*) z=a; endmodule") is not None
+
+
+@pytest.mark.skipif(not shutil.which("iverilog") or not shutil.which("vvp"),
+                    reason="native Icarus unavailable")
+@pytest.mark.parametrize("side_effect,tb_source", [
+    ("initial #2 $finish;", 'initial begin #1; $display("GOOD"); #2; $display("BAD"); $finish; end'),
+    ('initial $display("GOOD");', 'initial begin #1; $finish; end'),
+])
+def test_termination_or_console_effect_cannot_qualify_a_weak_testbench(tmp_path, side_effect, tb_source):
+    rtl = "module unit(input a, output z); assign z=a; " + side_effect + " endmodule"
+    # This is the old generator's exact interface-only output for these inputs.
+    stripped_zero = "module unit (input a, output z);\n    assign z = 0;\nendmodule\n"
+    tb = "module test_unit; reg a=1; wire z; unit dut(a,z); " + tb_source + " endmodule"
+    for label, dut, expected in [
+        ("reference", rtl, True),
+        ("candidate", rtl, True),
+        ("actual_wrong", rtl.replace("assign z=a;", "assign z=0;"), True),
+        ("stripped_zero", stripped_zero, False),
+    ]:
+        work = tmp_path / label
+        work.mkdir()
+        (work / "dut.sv").write_text(dut)
+        (work / "tb.sv").write_text(tb)
+        built = subprocess.run(
+            ["iverilog", "-g2012", "-s", "test_unit", "-o", "sim", "dut.sv", "tb.sv"],
+            cwd=work, capture_output=True, text=True, timeout=15)
+        assert built.returncode == 0, built.stderr
+        run = subprocess.run(["vvp", "sim"], cwd=work, capture_output=True, text=True, timeout=15)
+        assert marker(run.stdout + run.stderr, run.returncode, PASS, FAIL, "iverilog") is expected
+    # The source-based eligibility gate abstains before compiling the invalid
+    # negative control, including via the actual Icarus control entry point.
+    env = _native_functions(tmp_path)
+    assert stub(rtl, "unit") is None
+    assert env["_tb_is_non_discriminating"](
+        rtl, tmp_path / "reference" / "tb.sv", tmp_path / "reference",
+        PASS, FAIL, top="unit") is None

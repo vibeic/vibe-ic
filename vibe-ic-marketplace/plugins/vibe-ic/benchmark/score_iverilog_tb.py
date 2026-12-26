@@ -846,7 +846,7 @@ def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[st
     """
     # Tokenize comments and strings before inspecting punctuation: parentheses
     # and commas in a quoted default or a comment do not delimit a header.
-    lex = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z0-9_$]*|[^\s]')
+    lex = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\$[A-Za-z_][A-Za-z0-9_$]*|[A-Za-z_][A-Za-z0-9_$]*|[^\s]')
     source = lex.sub(lambda m: " " * len(m.group()) if m.group().startswith(
         ("//", "/*")) else m.group(), sample_text)
     tokens = list(lex.finditer(source))
@@ -857,6 +857,19 @@ def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[st
     # or unexpanded interface into an apparently discriminating zero control.
     # The lexer leaves quoted backticks atomic and removes comments first.
     if "`" in values:
+        return None
+    # Only value-query/conversion system functions on local expressions are
+    # supported. Termination, logging, file IO, random state and VPI services
+    # are not output-port behavior. Removing any such operation can turn an
+    # unconditional TB into an apparently discriminating one.
+    pure_system_functions = {
+        "$bits", "$clog2", "$signed", "$unsigned", "$size", "$dimensions",
+        "$unpacked_dimensions", "$left", "$right", "$low", "$high",
+        "$increment", "$countbits", "$countones", "$onehot", "$onehot0",
+        "$isunknown"
+    }
+    if (any(v.startswith("$") and v not in pure_system_functions for v in values)
+            or any((a, b) == (":", ":") for a, b in zip(values, values[1:]))):
         return None
     name_re = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
     pairs = {"(": ")", "[": "]", "{": "}"}
@@ -917,7 +930,18 @@ def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[st
     body = values[end + 2:module_end]
     if end >= module_end or any(v in body for v in (
             "parameter", "bind", "defparam", "macromodule", "interface",
-            "program", "package", "checker", "primitive", "config", ".")):
+            "program", "package", "checker", "primitive", "config", ".",
+            # Simulator effects, external scope access, and constructs whose
+            # semantics this small supported subset cannot establish.
+            "import", "export", "extern", "context", "event", "assert",
+            "assume", "cover", "restrict", "expect", "force", "release",
+            "alias", "final", "clocking", "global", "randcase", "randsequence",
+            "fork", "join", "join_any", "join_none", "disable", "wait_order",
+            "specify", "endspecify", "function", "task", "#")):
+        return None
+    if any((a, b) in {(":", ":"), ("-", ">")}
+           or ((a, b) == ("(", "*") and (j == 0 or body[j-1] != "@"))
+           for j, (a, b) in enumerate(zip(body, body[1:]))):
         return None
     # An instance of a definition supplied by the companion compilation unit
     # can change native auto-top selection even when this source contains only
@@ -933,6 +957,17 @@ def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[st
         "always", "always_comb", "always_ff", "always_latch", "initial",
         "begin", "end", "assign", "return", "generate", "endgenerate"
     }
+    # A bare call can resolve upward (including a task declared in the
+    # companion TB), even without hierarchical punctuation. No arbitrary
+    # callable body is supported; pure system queries above remain eligible.
+    for j, (a, b) in enumerate(zip(body, body[1:])):
+        if name_re.fullmatch(a) and b == "(" and a not in declaration_or_control:
+            return None
+        if (name_re.fullmatch(a) and b == ";" and j > 0
+                and body[j-1] in {";", "begin", "end", "else", ")", ":",
+                                  "forever", "initial", "always", "always_comb",
+                                  "always_ff", "always_latch", "generate"}):
+            return None
     for j in range(len(body)-2):
         a, b, c = body[j:j+3]
         if a == "#" and b == "(":
@@ -960,7 +995,7 @@ def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[st
         j += 1
 
     direction = None
-    outs, ports, seen = [], [], set()
+    outs, ports, seen, inputs = [], [], set(), set()
     port_types = {"wire", "reg", "logic", "bit", "tri", "integer", "int",
                   "byte", "shortint", "longint", "time", "signed", "unsigned"}
     for start, stop in declarations:
@@ -983,19 +1018,44 @@ def _build_zero_stub(sample_text: str, top: Optional[str] = None) -> Optional[st
                     return None
         else:
             k = start
-        if direction is None or k != stop - 1 or not name_re.fullmatch(values[k]):
+        if (direction is None or direction == "inout" or k != stop - 1
+                or not name_re.fullmatch(values[k])):
             return None
         port = values[k]
         if port in port_types or port in {"input", "output", "inout"} or port in seen:
             return None
         seen.add(port)
         raw = source[tokens[start].start():tokens[stop - 1].end()]
+        if direction == "input":
+            inputs.add(port)
         if direction == "output":
             outs.append(port)
             raw = re.sub(r"^output\s+reg\b", "output", raw)
         ports.append(raw)
     if not outs:
         return None
+    # A Verilog net declared input may be coerced to a bidirectional net by
+    # the native elaborator when the module drives it. This is not a valid
+    # output-only mutation. Reject uncertain assignment forms involving an
+    # input, including selects and concatenated targets.
+    for j, token in enumerate(body):
+        if token not in inputs:
+            continue
+        k = j + 1
+        while k < len(body) and body[k] == "[":
+            close = closing(end + 2 + k)
+            if close is None or close >= module_end:
+                return None
+            k = close - (end + 2) + 1
+        if k < len(body) and body[k] in {"=", "<", "+", "-", "*", "/", "%", "&", "|", "^", "{", "}"}:
+            # Exclude ordinary binary expressions; assignment or increment
+            # operators retain their punctuation as adjacent tokens.
+            tail = body[k:k+2]
+            if ((body[k] == "=" and tail != ["=", "="]) or body[k] == "}"
+                    or (len(tail) == 2 and (tail[1] == "=" or tail in (["+", "+"], ["-", "-"])))):
+                return None
+        if j >= 2 and body[j-2:j] in (["+", "+"], ["-", "-"]):
+            return None
     drives = "\n".join(f"    assign {o} = 0;" for o in outs)
     return f"module {name}{params} ({', '.join(ports)});\n{drives}\nendmodule\n"
 
