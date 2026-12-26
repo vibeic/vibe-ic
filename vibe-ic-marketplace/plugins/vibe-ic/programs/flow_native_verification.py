@@ -804,6 +804,7 @@ def eqy_register_source(directory, source, top, encoding, commands):
     from eqy_register_points import clock_step_map, lowering, register_points
     from flow_native_adapters import _word
     from lec_run import fsm_signal_names
+    from librelane_eqy import indexed_fsm_words
 
     # The probe stops before reset replay. Never pair a different initial design.
     if re.search(r"(?m)^sim ", source):
@@ -813,6 +814,10 @@ def eqy_register_source(directory, source, top, encoding, commands):
     recoded = []
     if encoding:
         recoded = fsm_signal_names(encoding, indexed_suffixes=True)
+        if recoded and fsm_signal_names(encoding) is None:
+            if hidden not in source:
+                return None, "", []
+            recoded = indexed_fsm_words(encoding, top)
         if recoded is None:
             return None, "", []
         # Recode in gold the state words that synthesis recoded, with the same native passes.
@@ -833,22 +838,24 @@ def eqy_register_source(directory, source, top, encoding, commands):
             return None, "", reports
 
     def codes(path):
-        table, word = {}, None
+        table = {}
         for line in Path(path).read_text().splitlines():
             fields = line.split()
             if fields[:1] == [".fsm"]:
-                word = table.setdefault(fields[2], [])
+                key = tuple(fields[1:])
+                if key in table:
+                    return None
+                table[key] = []
             elif fields[:1] == [".map"]:
-                word.append(fields[1:])
+                table[key].append(fields[1:])
         return table
 
     if recoded and "fsm_recode -encfile" in source:
-        if not recoding.is_file():
+        if not fsm_signal_names(recoding, indexed_suffixes=True):
             return None, "", reports
         gold = codes(recoding)
-        for word, table in codes(encoding).items():
-            if table not in [found for name, found in gold.items() if name == word or name.endswith("." + word)]:
-                return None, "", reports
+        if not gold or gold != codes(encoding):
+            return None, "", reports
     points, detail = register_points(designs["gold"], designs["gate"], top, recoded)
     for path in designs.values():
         path.unlink()

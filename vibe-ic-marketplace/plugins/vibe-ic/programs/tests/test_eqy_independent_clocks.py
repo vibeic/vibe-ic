@@ -156,3 +156,77 @@ def test_unreadable_recoding_keeps_native_clock_lowering(tmp_path):
     encoding.write_text(".fsm unit\n")
     script, _, _ = eqy_register_source(tmp_path, "async2sync\n", "unit", encoding, None)
     assert script is None
+
+
+@pytest.mark.parametrize("gold_words", [
+    ["unit lane[0].state"], ["other lane[0].state"], ["unit lane[1].state"],
+    ["unit lane[0].state", "unit lane[0].state"],
+    ["unit lane[0].state", "unit extra.state"], ["unit prefix.lane[0].state"],
+])
+def test_indexed_encoding_identity(tmp_path, gold_words):
+    from flow_native_verification import eqy_register_source
+
+    def report(words):
+        return "".join(f".fsm {word}\n.map 00 01\n.map 01 10\n" for word in words)
+
+    encoding = tmp_path / "fsm_encoding.enc"
+    expected = ["unit lane[0].state"]
+    encoding.write_text(report(expected))
+
+    class Probe:
+        def run(self, argv):
+            side = argv[-1].stem.removeprefix("register_probe_")
+            _write(tmp_path, side).rename(argv[-1].with_suffix(".json"))
+            (tmp_path / "gold_fsm_encoding.enc").write_text(report(gold_words))
+            return subprocess.CompletedProcess(argv, 0)
+
+    source = "[script]\n[gold]\nrename -hide a:fsm_encoding=auto\n[script]\nasync2sync\n"
+    script, _, _ = eqy_register_source(tmp_path, source, "unit", encoding, Probe())
+    assert (script is not None) == (gold_words == expected)
+
+
+def test_indexed_encoding_identity_selection(tmp_path):
+    from librelane_eqy import eqy_script
+
+    report = tmp_path / "fsm_encoding.enc"
+    report.write_text(".fsm unit lane[0].state\n.map 00 01\n")
+    script = eqy_script("unit", [], tmp_path / "unit.nl.v", "cells.lib", synthesis={})
+    assert "setattr -unset fsm_encoding w:* unit/w:lane[[]0].state %d\n" in script
+    assert script.index("\nflatten\n") < script.index("\nfsm_detect\n")
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("active_value", [0, 1])
+def test_reset_assertion_and_capture(tmp_path, monkeypatch, native, active_value):
+    """Both models sample D before the edge. Resetting x to zero makes r ? 0 : x equal x."""
+    if not (shutil.which("eqy") and shutil.which("yosys")):
+        pytest.skip("Native EQY and Yosys are required")
+    if native:
+        monkeypatch.setattr("flow_native_verification.eqy_register_source", lambda *args: (None, "", []))
+    rtl = """module unit(input a, b, r, d, output reg x, y);
+      always @(posedge a or posedge r) if (r) x <= 0; else x <= d;
+      always @(posedge b) y <= x;
+    endmodule
+    """
+    gold, gate, cells = [tmp_path / name for name in ("gold.v", "gate.v", "cells.lib")]
+    gold.write_text(rtl)
+    gate.write_text(rtl.replace("y <= x", f"y <= r ? 1'b{active_value} : x"))
+    cells.write_text("library(neutral) {}\n")
+    directory = tmp_path / "step"
+    directory.mkdir()
+    result = eqy(tmp_path, directory, {}, Commands(directory), state={"nl": str(gate)},
+                 config={"DESIGN_NAME": "unit", "VERILOG_FILES": [str(gold)], "DEFAULT_CORNER": "typical",
+                         "LIB": {"typical": [str(cells)]}})
+    step = result["native_steps"][0]
+    assert step["clock_model"] == ("clk2fflogic" if native else "independent_clocks"), result
+    assert step["status"] == ("FAIL" if active_value else "PASS"), result
+
+
+@pytest.mark.parametrize("module", ["unit", "other"])
+def test_indexed_encoding_identity_requires_scoped_replay(tmp_path, module):
+    from flow_native_verification import eqy_register_source
+
+    report = tmp_path / "fsm_encoding.enc"
+    report.write_text(f".fsm {module} lane[0].state\n.map 00 01\n")
+    source = ("rename -hide a:fsm_encoding=auto\n" if module == "other" else "") + "async2sync\n"
+    assert eqy_register_source(tmp_path, source, "unit", report, None)[0] is None

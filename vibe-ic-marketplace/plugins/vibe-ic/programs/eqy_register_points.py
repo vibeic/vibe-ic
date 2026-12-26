@@ -6,7 +6,9 @@ sides, so EQY loses its match points and one partition grows to the whole design
 Here every flip-flop keeps one named output net and becomes one state bit of a common
 step: it loads its data in a step in which its clock input is 1, and takes its
 asynchronous reset value while its reset is active. A step with a clock input at 1 is
-one active edge of that clock. The clock inputs stay free and separate, so every order
+one active edge of that clock. As in clk2fflogic, D is sampled before the edge:
+the current reset masks the visible output now and the stored value in the next step.
+The clock inputs stay free and separate, so every order
 of edges, simultaneous edges included, is a trace of this model, and a flip-flop on the
 wrong clock is a difference. The state bits are `$_FF_` cells without a clock pin: a
 prover that sees a clock pin assumes the level of that clock before the edge, and the
