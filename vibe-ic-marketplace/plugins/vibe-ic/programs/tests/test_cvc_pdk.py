@@ -451,3 +451,63 @@ def test_internal_core_supplies_share_the_native_cvc_domain_declaration(tmp_path
         assert result.splitlines().count("/CORE power 1.8") == 1
         assert result.splitlines().count("/RETURN power 0.0") == 1
         assert not any(line.startswith(("CORE power ", "RETURN power ")) for line in result.splitlines())
+
+
+@pytest.mark.parametrize("ports", ["vg vp a", "vg vp missing", "vg VG a"])
+@pytest.mark.parametrize("extra", [True, False])
+def test_extracted_ports_require_unambiguous_spice_names(tmp_path, ports, extra):
+    from _cvc_pdk import assemble_cdl
+    source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
+    die = ".subckt die s p g\nXu s p g block m=2\n.ends\n"
+    source.write_text(".subckt block A VP VG\n.ends\n" + die)
+    cells.write_text("")
+    view.write_text(f".subckt block {ports}\nRcore a vg 100\n.ends\n")
+    config = {"CELL_CDLS": [cells]}
+    if extra:
+        config["EXTRA_SPICE_MODELS"] = [view]
+    else:
+        config["MACROS"] = {"block": {"spice": [view]}}
+    if ports == "vg vp a":
+        assert "Xu g p s block m=2" in assemble_cdl(die, config, tmp_path, "", source)
+    else:
+        with pytest.raises(ValueError, match="block"):
+            assemble_cdl(die, config, tmp_path, "", source)
+
+
+def test_selected_macro_overrides_only_its_own_master(tmp_path):
+    from _cvc_pdk import assemble_cdl
+    source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
+    die = ".subckt die s p g\nXu s p g block\nXv s g link\n.ends\n"
+    source.write_text(".subckt block A VP VG\n.ends\n" + die)
+    cells.write_text(".subckt block A VP VG\nRother A VP 200\n.ends\n"
+                     ".subckt link A B\nRlink A B 10\n.ends\n")
+    view.write_text(".subckt block VG VP A\nRcore A VG 100\n.ends\n"
+                    ".subckt link A B\nRother A B 20\n.ends\n")
+    config = {"CELL_CDLS": [cells], "MACROS": {"BLOCK": {"spice": [view]}}}
+    text = assemble_cdl(die, config, tmp_path, "", source)
+    assert "Xu g p s block" in text and "Rcore A VG 100" in text
+    assert "Rlink A B 10" in text and "Rother" not in text
+
+
+@pytest.mark.parametrize("definitions", [0, 2])
+def test_selected_macro_requires_one_definition(tmp_path, definitions):
+    from _cvc_pdk import assemble_cdl
+    source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
+    die = ".subckt die s g\nXu s g block\n.ends\n"
+    source.write_text(".subckt block A G\n.ends\n" + die)
+    cells.write_text(".subckt block A G\nRother A G 200\n.ends\n")
+    view.write_text(".subckt block A G\nRcore A G 100\n.ends\n" * definitions)
+    config = {"CELL_CDLS": [cells], "MACROS": {"block": {"spice": [view]}}}
+    with pytest.raises(ValueError, match="block"):
+        assemble_cdl(die, config, tmp_path, "", source)
+
+
+def test_extracted_ports_drop_only_aliased_nodes(tmp_path):
+    from _cvc_pdk import assemble_cdl
+    source, view = tmp_path / "die.sp", tmp_path / "cells.cdl"
+    die = ".subckt die p g s\nXu p p g block\nXv p s g block\n.ends\n"
+    source.write_text(".subckt block P PAD_ONLY G\n.ends\n" + die)
+    view.write_text(".subckt block g p params: r=2\nR0 p g r\n.ends\n")
+    text = assemble_cdl(die, {"CELL_CDLS": [view]}, tmp_path, "", source)
+    assert "Xu g p block" in text
+    assert "Xv p s g block" in text

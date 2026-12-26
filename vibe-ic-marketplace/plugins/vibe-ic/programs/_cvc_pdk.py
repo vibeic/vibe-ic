@@ -70,8 +70,12 @@ def assemble_cdl(text, config, pdk, models, source):
     paths = [*cdls, *(config.get("EXTRA_CDLS") or []), *(config.get("PAD_CDLS") or []),
              *spices, *(config.get("EXTRA_SPICE_MODELS") or []),
              *(config.get("PAD_SPICE_MODELS") or [])]
-    for macro in (config.get("MACROS") or {}).values():
-        paths.extend((macro.get("spice") if isinstance(macro, dict) else macro.spice) or [])
+    selected = {}
+    for master, macro in (config.get("MACROS") or {}).items():
+        views = (macro.get("spice") if isinstance(macro, dict) else macro.spice) or []
+        if views:
+            selected.setdefault(master.casefold(), set()).update(map(str, views))
+            paths.extend(views)
     # PDK CDL wrappers may call cells in their library's companion SPICE view.
     for cdl in [*cdls, *(config.get("EXTRA_CDLS") or []), *(config.get("PAD_CDLS") or [])]:
         paths.extend(sorted((Path(cdl).parent.parent / "spice").glob("*.spice")))
@@ -99,7 +103,13 @@ def assemble_cdl(text, config, pdk, models, source):
         else:
             library = Path(path).read_text()
         for block in re.finditer(block_pattern, library):
-            circuits.setdefault(block[1].casefold(), (block[0], path))
+            name = block[1].casefold()
+            if name in selected:
+                if path not in selected[name]:
+                    continue
+                if name in circuits:
+                    raise ValueError(f"Multiple definitions of {name} in selected SPICE views")
+            circuits.setdefault(name, (block[0], path))
 
     def references(source):
         result = set()
@@ -117,14 +127,18 @@ def assemble_cdl(text, config, pdk, models, source):
     while pending:
         name = min(pending)
         pending.remove(name)
+        if name in selected and name not in circuits:
+            raise ValueError(f"Missing {name} in selected SPICE views")
         if name in defined or name not in circuits:
             continue  # CVC reports a genuinely unresolved cell; never invent a model.
         block, path = circuits[name]
         views.extend(logical_lines(f"\n* PDK subcircuit from {path}\n{block}"))
         defined.add(name)
-        target = logical_lines(block)[0].split()[2:]
         if name in headers:
-            bindings[name] = (headers[name], target)
+            header = logical_lines(block)[0].split(";", 1)[0]
+            target = re.split(r"(?i)\s+params:|\s+\w+\s*=", header, maxsplit=1)[0].split()[2:]
+            bindings[name] = ([pin.casefold() for pin in headers[name]],
+                              [pin.casefold() for pin in target])
         pending.update(references(block) - defined)
     output = []
     for line in logical_lines(text):
@@ -137,7 +151,7 @@ def assemble_cdl(text, config, pdk, models, source):
                 nodes = [node for node in words[1:-1] if node != "/"]
                 named = dict(zip(original, nodes))
                 if (len(nodes) == len(original) == len(named)
-                        and all(pin in named for pin in target)):
+                        and len(set(target)) == len(target) and all(pin in named for pin in target)):
                     mapped = [named[pin] for pin in target]
                     # A missing physical terminal may be omitted only when its
                     # node already occurs on the native model's retained ports.
@@ -145,6 +159,9 @@ def assemble_cdl(text, config, pdk, models, source):
                         line = " ".join([words[0], *mapped, words[-1]])
                         if head:
                             line += " " + head.string[head.start():]
+                elif len(nodes) == len(target):
+                    # CVC can detect a count mismatch, but not a silent permutation.
+                    raise ValueError(f"Cannot bind {master} terminals {original} to {target}")
         output.append(line)
     # Only extracted calls use Magic pin order. Library calls already use their view order.
     output.extend(views)
