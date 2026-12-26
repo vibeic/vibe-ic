@@ -569,9 +569,32 @@ def _startup_paths(tool, cwd, environment):
                    str((Path(cwd) / ".spiceinit").resolve())})
 
 
+def _spec_source(path: Path) -> tuple:
+    """Read the exact specification bytes used by the native decoder."""
+    raw = path.read_bytes()
+    return json.loads(raw), {"path": str(path.resolve()),
+                             "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def read_bound_spec(record: dict) -> dict:
+    """Never retrofit current source identity onto a retained native point."""
+    views = record.get("native_inputs")
+    view = views.get("spec") if isinstance(views, dict) else None
+    if not isinstance(view, dict) or not isinstance(view.get("path"), str) or not view.get("sha256"):
+        raise ValueError("legacy native point lacks measurement specification digest; rerun in a fresh directory")
+    spec, actual = _spec_source(Path(view["path"]))
+    if any(view.get(key) != value for key, value in actual.items()):
+        raise ValueError("native point measurement specification bytes differ; rerun in a fresh directory")
+    return spec
+
+
 def validate_point(record: dict) -> tuple:
     """Read native captures and logs, then redo the decode."""
     views = record.get("native_inputs") or {}
+    try:
+        read_bound_spec(record)
+    except (OSError, ValueError, TypeError) as exc:
+        return False, str(exc)
     if not declared_dut_consumed(views):
         return False, "declared native DUT is absent from the executed include closure"
     declaration = record.get("incremental_decode")
@@ -1416,6 +1439,10 @@ def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: f
         index = point.get("settings", {}).get("phase_index")
         if not isinstance(index, int) or index in indexed:
             return {"status": "NOT_MEASURED", "detail": "missing or duplicate native phase index"}
+        try:
+            read_bound_spec(point)
+        except (OSError, ValueError, TypeError) as exc:
+            return {"status": "NOT_MEASURED", "detail": str(exc), "phase_index": index}
         if native_execution_failure(point):
             return {"status": "FAIL", "detail": "native conversion execution failed", "phase_index": index}
         for execution in point.get("executions") or []:
@@ -1444,7 +1471,7 @@ def coherent_sndr(points: list[dict], length: int, tone_bin: int, target_bits: f
             expected_input = offset + amplitude * math.sin(2 * math.pi * tone_bin * index / length)
             if not math.isclose(conversions[0]["input_v"], expected_input, rel_tol=1e-12, abs_tol=1e-12):
                 raise ValueError("native input does not match its coherent phase")
-            spec = json.loads(Path(point["native_inputs"]["spec"]["path"]).read_text())
+            spec = read_bound_spec(point)
             if source_enob_min(spec) != target_bits:
                 raise ValueError("target differs from the source ENOB minimum")
         except (KeyError, TypeError, ValueError, OSError) as exc:
@@ -1510,7 +1537,7 @@ def replay_score(path: Path, *, check_nominal_point=None) -> dict:
             point["_receipt_path"] = str(point_path)
             points.append(point)
         settings = points[0]["settings"]
-        spec = json.loads(Path(points[0]["native_inputs"]["spec"]["path"]).read_text())
+        spec = read_bound_spec(points[0])
         result = coherent_sndr(points, settings["series_length"], settings["tone_bin"], source_enob_min(spec))
         result["points"] = entries
         result["outputs"] = [str(Path(path).resolve())] + [str(item) for item in sorted(seen)]
@@ -1592,7 +1619,8 @@ def prepare_deck(template: Path, spec: dict, topology: dict, settings: dict, des
 def run_point(project: Path, netlist: Path, template: Path, spec_path: Path,
               topology_path: Path, settings: dict, destination: Path, run, *, input_views=None) -> dict:
     destination.mkdir(parents=True, exist_ok=True)
-    spec, topology = json.loads(spec_path.read_text()), json.loads(topology_path.read_text())
+    spec, spec_identity = _spec_source(spec_path)
+    topology = json.loads(topology_path.read_text())
     text, clock, declaration = prepare_deck(template, spec, topology, settings, destination, netlist=netlist)
     deck = destination / "conversion.sp"
     deck.write_text(text)
@@ -1602,7 +1630,10 @@ def run_point(project: Path, netlist: Path, template: Path, spec_path: Path,
             and declaration["extra_node_voltages"]["netlist"] != views["netlist"]):
         raise ValueError("extra voltage observable source changed during deck preparation")
     views.update(bound.consumed_input_views(project, deck))
+    views["spec"] = spec_identity
     views.update(input_views or {})
+    if views.get("spec") != spec_identity or _spec_source(spec_path)[1] != spec_identity:
+        raise ValueError("measurement specification changed during native deck preparation")
     if not declared_dut_consumed(views):
         return {"status": "NOT_MEASURED", "detail": "declared native DUT is absent from the executed include closure",
                 "project": str(project.resolve()), "settings": settings, "native_inputs": views,
@@ -1624,6 +1655,11 @@ def run_point(project: Path, netlist: Path, template: Path, spec_path: Path,
     record = {"status": "FAIL" if native_failed(native_log) else "NOT_MEASURED" if interrupted else "FAIL" if failed else "NOT_MEASURED", "project": str(project.resolve()),
               "settings": settings, "native_inputs": views, "executions": [execution],
               "clock": list(clock), "incremental_decode": declaration, "decoded": {}}
+    try:
+        read_bound_spec(record)
+    except (OSError, ValueError, TypeError) as exc:
+        record.update(status="NOT_MEASURED", detail=str(exc))
+        return record
     dump = destination / "conversion.dat"
     if not failed and dump.is_file():
         try:
@@ -1709,6 +1745,13 @@ def series_main(argv, launch=None):
     template = Path(common.get("testbench", bdir / ("tb_" + args.block + ".sp")))
     if not template.is_absolute():
         template = project / template
+    _, expected_spec = _spec_source(bdir / "spec.json")
+    def same_spec(record):
+        try:
+            read_bound_spec(record)
+            return (record.get("native_inputs") or {}).get("spec") == expected_spec
+        except (OSError, ValueError, TypeError):
+            return False
     output.mkdir(parents=True, exist_ok=True)
     import threading
     finished, lock = [0], threading.Lock()
@@ -1728,7 +1771,7 @@ def series_main(argv, launch=None):
         settings = phase_settings(common, index)
         if point_path.is_file():
             record = json.loads(point_path.read_text())
-            matched = record.get("settings") == settings
+            matched = record.get("settings") == settings and same_spec(record)
             if matched and native_execution_failure(record):
                 return {"status": "FAIL", "detail": "current retained native conversion failed", "result": str(point_path)}
             current, why = validate_point(record)
@@ -1751,6 +1794,9 @@ def series_main(argv, launch=None):
         if not point_path.is_file():
             return {"status": "NOT_MEASURED", "detail": "native producer did not write its terminal point", "phase_index": index}
         record = json.loads(point_path.read_text())
+        if not same_spec(record):
+            return {"status": "NOT_MEASURED", "detail": "native point measurement specification missing or changed; use a fresh output directory",
+                    "result": str(point_path)}
         current, why = validate_point(record)
         if native_execution_failure(record):
             return {"status": "FAIL", "detail": "native control/conversion failed", "result": str(point_path)}
@@ -1808,7 +1854,7 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
         expected = {role: {'path': str(source.resolve())} for role, source in
             (("netlist", bdir / (name + ".sp")), ("spec", bdir / "spec.json"),
              ("topology", bdir / "topology.json"), ("testbench", template))}
-        spec = json.loads((bdir / "spec.json").read_text())
+        spec, expected["spec"] = _spec_source(bdir / "spec.json")
         topology = json.loads((bdir / "topology.json").read_text())
         phase = phase_settings(common, 0)
         prepare_deck(template, spec, topology, phase, score_path.parent / "point-000")
@@ -1848,6 +1894,12 @@ def consume_study(project: Path, name: str, entry: dict, options: dict, run, ste
                        and record.get("settings") == phase_settings(common, index))
             if not matched:
                 return False, "native point project, inputs or settings differ from the current method"
+            try:
+                read_bound_spec(record)
+                if views["spec"].get("sha256") != expected["spec"]["sha256"]:
+                    raise ValueError("native point measurement specification differs from the current method")
+            except (OSError, ValueError, TypeError) as exc:
+                return False, str(exc)
             return True, ""
         def current_point(record, index):
             matched, reason = bindings_current(record, index)
@@ -2076,8 +2128,7 @@ def score_main(argv):
     args = parser.parse_args(argv)
     try:
         points = [{**json.loads(path.read_text()), "_receipt_path": str(path.resolve())} for path in args.point]
-        spec_path = Path(points[0]["native_inputs"]["spec"]["path"])
-        target = source_enob_min(json.loads(spec_path.read_text()))
+        target = source_enob_min(read_bound_spec(points[0]))
         result = coherent_sndr(points, args.length, args.tone_bin, target)
     except (KeyError, OSError, TypeError, ValueError) as exc:
         result = {"status": "NOT_MEASURED", "detail": "native series unavailable: " + str(exc)}
