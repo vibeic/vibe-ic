@@ -344,3 +344,31 @@ def test_native_fallback_register_name_cannot_collide_with_port(tmp_path):
                if line.startswith(("rename vibeic_gold_", "rename vibeic_gate_")) and len(line.split()) == 3]
     assert any(name.startswith("vibeic_register_") for name in aliases), script
     assert "vibeic_register_0" not in aliases
+
+
+@pytest.mark.parametrize("collision", ["cell", "marked", "point"])
+def test_normal_register_alias_respects_live_cell_and_marked_names(tmp_path, collision):
+    gold, gate = (_write(tmp_path, side) for side in ("gold", "gate"))
+    g = json.loads(gold.read_text())
+    h = json.loads(gate.read_text())
+    gm, hm = g["modules"]["unit"], h["modules"]["unit"]
+    if collision == "cell":
+        hm["cells"]["r0"] = hm["cells"].pop("enable0")
+        wanted = "r0"
+    elif collision == "marked":
+        hm["netnames"]["r0"] = {"bits": [80], "hide_name": 1,
+                                 "attributes": {"vibeic_register": 1}}
+        wanted = "r0"
+    else:
+        # Opposite-side point still exists until its own later rename.
+        gm["netnames"]["vibeic_gate_1"] = gm["netnames"].pop("r0")
+        wanted = "vibeic_gate_1"
+    gold.write_text(json.dumps(g))
+    gate.write_text(json.dumps(h))
+    points, detail = register_points(gold, gate, "unit")
+    assert points is not None, detail
+    for side in ("gold", "gate"):
+        aliases = [line.split()[-1] for line in points[side] if line.startswith(f"rename vibeic_{side}_")]
+        assert wanted not in aliases
+        assert aliases[0].startswith("vibeic_register_")
+        assert aliases[1] == "r1"  # normal, safely hidden wire alias still usable

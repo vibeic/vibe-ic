@@ -88,7 +88,10 @@ class _Side:
                 index = _bit_index(net, index)
                 self.names[bit].append((bool(net.get("hide_name")), f"{name}[{index}]" if len(net["bits"]) > 1 else name))
         self.ports = set(module["ports"])
-        self.occupied = self.ports | set(module["netnames"]) | set(module["cells"])
+        self.cell_names = set(module["cells"])
+        self.marked = {name for name, net in module["netnames"].items()
+                       if "vibeic_register" in net.get("attributes", {})}
+        self.occupied = self.ports | set(module["netnames"]) | self.cell_names
         self.inputs = {bit: f"{name}[{_bit_index(port, index)}]" for name, port in module["ports"].items()
                        if port["direction"] in {"input", "inout"}
                        for index, bit in enumerate(port["bits"]) if type(bit) is int}
@@ -309,7 +312,12 @@ def register_points(gold_json: Path, gate_json: Path, top: str, recoded=()):
     for number in _disagreeing(gold, gate, pairs):
         for side, index in ((gold, number), (gate, pairs[number])):
             held.update(filter(None, (word(name) for item in side.support(index) for name in side.known[item])))
-    lines, used, groups = {"gold": [], "gate": []}, gold.ports | gate.ports, collections.defaultdict(list)
+    # Ordinary wire aliases are deliberately hidden before issuing renames.
+    # Ports, cells and marked state wires are not hidden, on either side.
+    # Reserve them even when a normal public name would otherwise be preferred.
+    lines, groups = {"gold": [], "gate": []}, collections.defaultdict(list)
+    used = (gold.ports | gate.ports | gold.cell_names | gate.cell_names | gold.marked | gate.marked
+            | set(gold.point) | set(gate.point))
     occupied = gold.occupied | gate.occupied
     fallback = 0
     for number, other in sorted(pairs.items()):
