@@ -5062,7 +5062,9 @@
           {
             "when": "analog_physical and not digital_physical",
             "tool": {
-              "kind": "librelane",
+              "kind": "adapter",
+              "adapter": "physical_state",
+              "step": "metal_density_fill",
               "steps": [
                 "KLayout.Filler",
                 "VibeIC.FillGuidelines"
@@ -5224,6 +5226,28 @@
               "kind": "adapter",
               "adapter": "analog",
               "step": "final_physical_verification"
+            }
+          },
+          {
+            "when": "analog_physical and not digital_physical and hard_ip and not package_interface",
+            "tool": {
+              "kind": "adapter",
+              "adapter": "physical_state",
+              "step": "final_physical_verification",
+              "steps": [
+                "Magic.DRC",
+                "KLayout.DRC",
+                "Checker.MagicDRC",
+                "Checker.KLayoutDRC",
+                "VibeIC.WellSoftConnections",
+                "Magic.SpiceExtraction",
+                "Checker.IllegalOverlap",
+                "Netgen.LVS",
+                "Checker.LVS"
+              ],
+              "imports": [
+                "flow_ic_checks"
+              ]
             }
           },
           {

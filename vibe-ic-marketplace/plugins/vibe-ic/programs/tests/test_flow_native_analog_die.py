@@ -601,3 +601,279 @@ def test_macro_extraction_preserves_tied_boundary_ports(tmp_path, monkeypatch, t
                          state=SimpleNamespace(metrics={}), config=config, route={"delivery_target": target})
     assert result.get("MAGIC_EXT_SHORT_RESISTOR") is expected
     assert config == original
+
+
+@pytest.mark.parametrize("name", ["metal_density_fill", "final_physical_verification"])
+def test_analog_macro_finishes_on_produced_state(tmp_path, monkeypatch, name):
+    import flow_engine as engine
+    from flow_native_adapters import physical_state
+
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == name)
+    features = dict(analog_physical=True, digital_physical=False, hard_ip=True,
+                    package_interface=False, ic=False, assembly_only=False)
+    tool = engine.choose_tool(row["tool"], features)
+    assert (tool["kind"], tool.get("adapter"), tool.get("step")) == ("adapter", "physical_state", name)
+    assert engine.choose_tool(row["tool"], dict(features, ic=True, hard_ip=False))["adapter"] == "analog"
+    digital = engine.choose_tool(row["tool"], dict(features, digital_physical=True, analog_physical=False))
+    assert digital["kind"] == ("native_report" if name == "metal_density_fill" else "librelane")
+    if name == "metal_density_fill":
+        assert tool["steps"] == ["KLayout.Filler", "VibeIC.FillGuidelines"]
+        assert tool["imports"] == ["flow_manual_guidelines"]
+    else:
+        assert tool["steps"] == digital["steps"]
+        assert tool["imports"] == digital["imports"]
+
+    config = {"PDK": "native-process"}
+    stream, filled = _finished_states(tmp_path)
+    state = {"gds": filled if name == "final_physical_verification" else stream}
+    l9 = tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    l9.parent.mkdir(parents=True)
+    l9.write_text(json.dumps({"ties": {"serial": "data"}, "ports": [
+        {"name": "serial", "direction": "output"}, {"name": "data", "direction": "output"}]}))
+    monkeypatch.setattr(die, "_earlier_state", lambda project, step: (state, config))
+
+    def native(project, directory, selected, route, previous, settings):
+        assert previous is state and selected == tool
+        assert settings.get("MAGIC_EXT_SHORT_RESISTOR") is (True if name == "final_physical_verification" else None)
+        return dict(die._result("native", ran=True), exit_code=1)
+
+    monkeypatch.setattr(die, "_native", native)
+    commands = SimpleNamespace(result=lambda: {"reports": [], "tool_seconds": 0})
+    result = physical_state(tmp_path, tmp_path, tool, commands, {"delivery_target": "ip_hardmacro"})
+    assert result["ran"] and result["exit_code"] == 1
+    assert config == {"PDK": "native-process"}
+
+
+
+def _finished_states(project):
+    paths = {}
+    for row, filename in [("stream_out", "stream.gds"), ("metal_density_fill", "filled.gds")]:
+        attempt = project / "steps" / row / "attempt"
+        attempt.mkdir(parents=True)
+        gds = attempt / filename
+        gds.write_bytes(b"neutral source-only file " + filename.encode())
+        state = attempt / "state_out.json"
+        state.write_text(json.dumps({"gds": str(gds)}))
+        (attempt / "config.json").write_text('{"PDK": "native-process"}')
+        (attempt.parent / "result.json").write_text(json.dumps({"reports": [str(state)]}))
+        paths[row] = str(gds)
+    filled = Path(paths["metal_density_fill"])
+    filled.with_name("state_in.json").write_text(json.dumps({"gds": paths["stream_out"]}))
+    return paths["stream_out"], paths["metal_density_fill"]
+
+
+@pytest.mark.parametrize("problem", [None, "new_stream", "missing_stream", "missing_fill",
+                                    "missing_input", "unfilled", "wrong_native_output",
+                                    "wrong_supplied_state", "foreign_fill_result"])
+def test_macro_final_checks_follow_current_stream(tmp_path, monkeypatch, problem):
+    from flow_native_adapters import physical_state
+    stream, filled = _finished_states(tmp_path)
+    state = {"gds": filled}
+    if problem == "new_stream":
+        new = Path(stream).with_name("replacement.gds")
+        new.write_bytes(b"replacement stream")
+        Path(stream).with_name("state_out.json").write_text(json.dumps({"gds": str(new)}))
+    elif problem == "missing_stream":
+        Path(stream).unlink()
+    elif problem == "missing_fill":
+        Path(filled).unlink()
+    elif problem == "missing_input":
+        Path(filled).with_name("state_in.json").unlink()
+    elif problem == "unfilled":
+        state["gds"] = stream
+        Path(filled).with_name("state_out.json").write_text(json.dumps({"gds": stream}))
+    elif problem == "wrong_native_output":
+        # The selected row reports an inherited stale output but the actual Filler
+        # output State records another GDS.
+        final = Path(filled).parent.parent / "last"
+        final.mkdir()
+        (final / "state_out.json").write_text(json.dumps({"gds": filled}))
+        (final / "config.json").write_text('{"PDK": "native-process"}')
+        Path(filled).with_name("state_out.json").write_text(json.dumps({"gds": stream}))
+        (final.parent / "result.json").write_text(json.dumps({"reports": [str(final / "state_out.json")]}))
+    elif problem == "wrong_supplied_state":
+        state["gds"] = stream
+    elif problem == "foreign_fill_result":
+        (Path(filled).parent.parent / "result.json").write_text(json.dumps({"reports": [str(tmp_path / "foreign/state_out.json")]}))
+    calls = []
+    def native(project, directory, tool, route, state, config):
+        calls.append(state["gds"])
+        return dict(die._result("native", ran=True), exit_code=1)
+    monkeypatch.setattr(die, "_native", native)
+    commands = SimpleNamespace(result=lambda **kw: {"reports": [], "tool_seconds": 0, **kw})
+    tool = {"step": "final_physical_verification", "steps": ["Magic.DRC"]}
+    result = physical_state(tmp_path, tmp_path, tool, commands, {"delivery_target": "ip_hardmacro"},
+                            state=state, config={"PDK": "native-process"})
+    if problem is None:
+        assert calls == [filled] and result["ran"] and result["exit_code"] == 1
+    else:
+        assert not calls and "stream" in result["detail"]
+
+
+@pytest.mark.parametrize("ties,override,expected", [
+    ({"serial": "data"}, None, True),
+    ({"serial": "data"}, False, False),
+    ({"serial": "ghost"}, None, None),
+    ({"sample": "data"}, None, None),
+    ({"serial": "data", "data": "serial"}, None, None),
+    ([["serial", "data"]], None, None),
+])
+def test_final_adapter_reuses_validated_output_ties(tmp_path, monkeypatch, ties, override, expected):
+    from flow_native_adapters import physical_state
+    _, filled = _finished_states(tmp_path)
+    l9 = tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    l9.parent.mkdir(parents=True)
+    l9.write_text(json.dumps({"ties": ties, "ports": [
+        {"name": "serial", "direction": "output"}, {"name": "data", "direction": "output"},
+        {"name": "sample", "direction": "input"}]}))
+    config = {"PDK": "native-process"}
+    if override is not None:
+        config["MAGIC_EXT_SHORT_RESISTOR"] = override
+    before = dict(config)
+    def native(project, directory, tool, route, state, received):
+        assert received.get("MAGIC_EXT_SHORT_RESISTOR") is expected
+        return dict(die._result("native", ran=True), exit_code=0)
+    monkeypatch.setattr(die, "_native", native)
+    commands = SimpleNamespace(result=lambda **kw: {"reports": [], "tool_seconds": 0, **kw})
+    tool = {"step": "final_physical_verification", "steps": ["Magic.SpiceExtraction"]}
+    result = physical_state(tmp_path, tmp_path, tool, commands, {"delivery_target": "ip_hardmacro"},
+                            state={"gds": filled}, config=config)
+    assert result["ran"] and result["exit_code"] == 0 and config == before
+
+
+@pytest.mark.parametrize("relocated", [False, True])
+def test_current_local_state_must_not_select_foreign_gds(tmp_path, monkeypatch, relocated):
+    from flow_native_adapters import physical_state
+    foreign = tmp_path / "original"
+    project = tmp_path / "copied"
+    foreign_stream, foreign_fill = _finished_states(foreign)
+    stream, filled = _finished_states(project)
+    if not relocated:
+        stream, filled = foreign_stream, foreign_fill
+        for row, view in [("stream_out", stream), ("metal_density_fill", filled)]:
+            (project / "steps" / row / "attempt/state_out.json").write_text(json.dumps({"gds": view}))
+    calls = []
+    def native(*args):
+        calls.append(args[4]["gds"])
+        return dict(die._result("native", ran=True), exit_code=0)
+    monkeypatch.setattr(die, "_native", native)
+    commands = SimpleNamespace(result=lambda **kw: {"reports": [], "tool_seconds": 0, **kw})
+    tool = {"step": "final_physical_verification", "steps": ["Magic.DRC"]}
+    result = physical_state(project, project, tool, commands, {"delivery_target": "ip_hardmacro"},
+                            state={"gds": filled}, config={"PDK": "native-process"})
+    assert calls == ([filled] if relocated else [])
+    assert bool(result.get("ran")) is relocated
+
+
+@pytest.mark.parametrize("storage", ["archived", "live"])
+def test_same_current_attempt_native_sibling_state_valid(tmp_path, monkeypatch, storage):
+    project = tmp_path / "project"
+    root = project / "reports/native/run1" if storage == "archived" else tmp_path / "live"
+    root.mkdir(parents=True)
+    if storage == "live":
+        monkeypatch.setattr(die.vibeic_temp, "current_run", lambda *a: root)
+    stream_path = root / "stream_out/native_a/klayout_streamout"
+    fill_path = root / "metal_density_fill/native_b/klayout_filler"
+    result_path = fill_path.parent / "vibeic_fillguidelines"
+    for path in (stream_path, fill_path, result_path):
+        path.mkdir(parents=True)
+    stream, filled = str(stream_path / "stream.gds"), str(fill_path / "filled.gds")
+    Path(stream).write_bytes(b"neutral original")
+    Path(filled).write_bytes(b"neutral fill")
+    for directory, gds in [(stream_path, stream), (fill_path, filled), (result_path, filled)]:
+        (directory / "state_out.json").write_text(json.dumps({"gds": gds}))
+        (directory / "config.json").write_text('{"PDK": "native-process"}')
+    (fill_path / "state_in.json").write_text(json.dumps({"gds": stream}))
+    if storage == "archived":
+        for row, directory in (("stream_out", stream_path), ("metal_density_fill", result_path)):
+            d = project / "steps" / row
+            d.mkdir(parents=True)
+            (d / "result.json").write_text(json.dumps({"reports": [str(directory / "state_out.json")]}))
+    from flow_native_adapters import physical_state
+    calls = []
+    def native(*args):
+        calls.append(args[4]["gds"])
+        return dict(die._result("native", ran=True), exit_code=0)
+    monkeypatch.setattr(die, "_native", native)
+    commands = SimpleNamespace(result=lambda **kw: {"reports": [], "tool_seconds": 0, **kw})
+    tool = {"step": "final_physical_verification", "steps": ["Magic.DRC"]}
+    result = physical_state(project, project, tool, commands, {"delivery_target": "ip_hardmacro"},
+                            state={"gds": filled}, config={"PDK": "native-process"})
+    assert calls == [filled] and result["ran"]
+    # A different attempt of the same fill row is still foreign.
+    other = root / "metal_density_fill/native_other/klayout_filler"
+    other.mkdir(parents=True)
+    alternate = other / "foreign.gds"
+    alternate.write_bytes(Path(filled).read_bytes())
+    (other / "state_in.json").write_text(json.dumps({"gds": stream}))
+    (other / "state_out.json").write_text(json.dumps({"gds": str(alternate)}))
+    (result_path / "state_out.json").write_text(json.dumps({"gds": str(alternate)}))
+    (fill_path / "state_out.json").write_text(json.dumps({"gds": str(alternate)}))
+    calls.clear()
+    blocked = physical_state(project, project, tool, commands, {"delivery_target": "ip_hardmacro"},
+                             state={"gds": str(alternate)}, config={"PDK": "native-process"})
+    assert not calls and not blocked.get("ran")
+
+
+@pytest.mark.parametrize("stream_options,fill_options,expected,refuse", [
+    ({"MAGIC_EXT_USE_GDS": True, "MAGIC_DRC_USE_GDS": True}, {},
+     {"MAGIC_EXT_USE_GDS": True, "MAGIC_DRC_USE_GDS": True}, False),
+    ({"MAGIC_EXT_USE_GDS": False, "MAGIC_DRC_USE_GDS": False}, {},
+     {"MAGIC_EXT_USE_GDS": False, "MAGIC_DRC_USE_GDS": False}, False),
+    ({}, {}, {}, False),
+    ({"MAGIC_EXT_SHORT_RESISTOR": False}, {}, {"MAGIC_EXT_SHORT_RESISTOR": False}, False),
+    ({"MAGIC_EXT_USE_GDS": True}, {"MAGIC_EXT_USE_GDS": False}, {}, True),
+    ({"MAGIC_EXT_USE_GDS": False}, {"MAGIC_EXT_USE_GDS": True}, {}, True),
+    ({"MAGIC_EXT_USE_GDS": "true"}, {}, {}, True),
+    ({}, {"MAGIC_EXT_USE_GDS": False}, {"MAGIC_EXT_USE_GDS": False}, False),
+    ({"MAGIC_EXT_USE_GDS": True, "UNRELATED_TEST_OPTION": "stream"},
+     {"UNRELATED_TEST_OPTION": "fill"}, {"MAGIC_EXT_USE_GDS": True, "UNRELATED_TEST_OPTION": "fill"}, False),
+])
+def test_final_macro_current_stream_native_options(tmp_path, monkeypatch, stream_options, fill_options, expected, refuse):
+    from flow_native_adapters import physical_state
+    stream, filled = _finished_states(tmp_path)
+    stream_config = Path(stream).with_name("config.json")
+    stream_config.write_text(json.dumps({"PDK":"native-process", **stream_options}))
+    l9 = tmp_path/"phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    l9.parent.mkdir(parents=True)
+    # Without the inherited explicit opt-out, the validated tie helper would
+    # automatically enable the short-resistor option.
+    if "MAGIC_EXT_SHORT_RESISTOR" in stream_options:
+        l9.write_text(json.dumps({"ties":{"serial":"data"},"ports":[
+            {"name":"serial","direction":"output"},{"name":"data","direction":"output"}]}))
+    config = {"PDK":"native-process", **fill_options}
+    before = dict(config)
+    calls=[]
+    def native(project,directory,tool,route,state,received):
+        calls.append(received)
+        return dict(die._result("native",ran=True),exit_code=1)
+    monkeypatch.setattr(die,"_native",native)
+    commands=SimpleNamespace(result=lambda **kw:{"reports":[],"tool_seconds":0,**kw})
+    tool={"step":"final_physical_verification","steps":["Magic.DRC","Magic.SpiceExtraction","Netgen.LVS"]}
+    result=physical_state(tmp_path,tmp_path,tool,commands,{"delivery_target":"ip_hardmacro"},
+                          state={"gds":filled},config=config)
+    assert config==before
+    if refuse:
+        assert not calls and not result.get("ran")
+    else:
+        assert calls==[{"PDK":"native-process",**expected}]
+        assert result["ran"] and result["exit_code"]==1
+
+
+def test_final_macro_never_reads_foreign_stream_config(tmp_path, monkeypatch):
+    from flow_native_adapters import physical_state
+    stream, filled = _finished_states(tmp_path)
+    foreign = tmp_path.parent / (tmp_path.name+"-foreign-config.json")
+    foreign.write_text('{"MAGIC_EXT_USE_GDS": true}')
+    local = Path(stream).with_name("config.json")
+    local.unlink()
+    local.symlink_to(foreign)
+    calls=[]
+    def native(*args):
+        calls.append(args)
+        return dict(die._result("native",ran=True),exit_code=0)
+    monkeypatch.setattr(die,"_native",native)
+    commands=SimpleNamespace(result=lambda **kw:{"reports":[],"tool_seconds":0,**kw})
+    result=physical_state(tmp_path,tmp_path,{"step":"final_physical_verification","steps":["Magic.SpiceExtraction"]},
+                          commands,{"delivery_target":"ip_hardmacro"},state={"gds":filled},config={"PDK":"native-process"})
+    assert not calls and not result.get("ran")

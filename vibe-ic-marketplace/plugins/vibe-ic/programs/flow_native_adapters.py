@@ -1940,7 +1940,7 @@ def macro_views(project, directory, tool, commands, route=None):
 
 def physical_state(project, directory, tool, commands, route, *, state=None, config=None):
     """Execute native physical steps on the supplied or previously emitted State."""
-    from flow_native_analog_die import _earlier_state, _native
+    from flow_native_analog_die import _earlier_state, _native, extraction_config
 
     try:
         if state is None:
@@ -1968,6 +1968,50 @@ def physical_state(project, directory, tool, commands, route, *, state=None, con
                 return {**commands.result(detail=str(exc)), "ran": False, "exit_code": None}
             if sdc != state.get(DesignFormat.SDC):
                 state = State(state, overrides={DesignFormat.SDC: NativePath(sdc)}, metrics=state.metrics)
+        if tool["step"] == "final_physical_verification":
+            # A selective stream replay can leave an older, still published fill.
+            from flow_native_analog_die import _read_json, state_path_for_rows, owned_state_view
+            stream_state = state_path_for_rows(project, ["stream_out"])
+            fill_state = state_path_for_rows(project, ["metal_density_fill"])
+            stream = _read_json(stream_state).get("gds")
+            filled = _read_json(fill_state).get("gds")
+            # Check actual native Filler input *and output* State from the
+            # generated GDS directory, not a path guessed from the current work.
+            # A retained fill from a different stream, missing native GDS, or
+            # merely inherited unfilled GDS cannot authorize this final row.
+            if (not isinstance(stream, str) or not isinstance(filled, str)
+                    or stream == filled or str(state.get("gds")) != filled
+                    or not owned_state_view(project, "stream_out", stream_state, stream)
+                    or not owned_state_view(project, "metal_density_fill", fill_state, filled)
+                    or not owned_state_view(project, "metal_density_fill", fill_state,
+                                             str(Path(filled).with_name("state_in.json")))
+                    or not owned_state_view(project, "metal_density_fill", fill_state,
+                                             str(Path(filled).with_name("state_out.json")))
+                    or _read_json(Path(filled).with_name("state_in.json")).get("gds") != stream
+                    or _read_json(Path(filled).with_name("state_out.json")).get("gds") != filled):
+                return commands.result(detail="No finished layout from the current stream_out GDS.")
+            # Filler/FillGuidelines publish step-scoped native configs: they
+            # do not own the later Magic input-format or tied-port options.
+            # Carry only an explicitly present bool from the same current
+            # stream's native config. A missing value keeps the existing
+            # default; an explicit false is never upgraded.
+            stream_config_path = Path(stream_state).with_name("config.json")
+            if not owned_state_view(project, "stream_out", stream_state, str(stream_config_path)):
+                return commands.result(detail="No native configuration from the current stream_out.")
+            stream_config = json.loads(stream_config_path.read_text())
+            if not isinstance(stream_config, dict):
+                return commands.result(detail="Invalid current stream_out native configuration.")
+            preserved = {}
+            for key in ("MAGIC_DRC_USE_GDS", "MAGIC_EXT_USE_GDS", "MAGIC_EXT_SHORT_RESISTOR"):
+                if key not in stream_config:
+                    continue
+                value = stream_config[key]
+                if type(value) is not bool or (key in config and
+                        (type(config[key]) is not bool or config[key] != value)):
+                    return commands.result(detail=f"Conflicting or invalid current stream_out native option {key}.")
+                preserved[key] = value
+            config = {**config, **preserved}
+            config = extraction_config(project, tool, route, config)
         result = _native(project, directory, tool, route, state, config)
         preparation = commands.result()
         return {'ran': result['native_ran'], 'exit_code': result.get('exit_code'),

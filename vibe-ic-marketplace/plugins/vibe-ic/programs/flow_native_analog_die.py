@@ -112,6 +112,45 @@ def state_path_for_rows(project, rows, rejected=None):
     return None
 
 
+def owned_state_view(project, row, state_path, view):
+    """Resolve a producer-owned view inside the same native attempt.
+
+    The existing State locator already selects a current-result or live
+    State. A copied/relocated State may nevertheless retain a foreign view
+    pathname. Require the actual view and State to inhabit the same
+    selected producer attempt; no new receipt, digest or verdict.
+    """
+    if state_path is None or not isinstance(view, str) or not Path(view).is_absolute():
+        return False
+    project = Path(project).resolve()
+    try:
+        state = Path(state_path).resolve(strict=True)
+        artifact = Path(view).resolve(strict=True)
+        if not state.is_file() or not artifact.is_file():
+            return False
+        live = (vibeic_temp.current_run() / row).resolve()
+        local = project / "steps" / row
+        native = project / "reports/native"
+        roots = [live, local]
+        if state.is_relative_to(native):
+            relative = state.relative_to(native)
+            if len(relative.parts) >= 3 and relative.parts[1] == row:
+                roots.append(native.joinpath(*relative.parts[:2]))
+        for root in roots:
+            if not state.is_relative_to(root):
+                continue
+            relative = state.relative_to(root)
+            # Native adapters publish under a unique native_* attempt,
+            # with sibling native steps beneath it. Direct retained State
+            # may be at the row's own root.
+            attempt = root / relative.parts[0] if len(relative.parts) > 1 else root
+            if artifact.is_relative_to(attempt):
+                return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 def state_identity(path, state):
     """Which layout a row reports on: the State file and its die/core boxes
     (read from the State file, as A18 reads it)."""
@@ -133,6 +172,31 @@ def _earlier_state(project, name, rejected=None):
         from librelane.state import State
         return State.load(json.loads(path.read_text())), json.loads(path.with_name("config.json").read_text())
     return None, {}
+
+
+def extraction_config(project, tool, route, config):
+    """Use the same validated declared output ties at every native extraction owner."""
+    if route.get("delivery_target") == "ip_hardmacro" and "Magic.SpiceExtraction" in tool["steps"]:
+        # Magic otherwise discards all but one label on a shared boundary net.
+        l9 = _read_json(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json")
+        ports = l9.get("ports")
+        if ("MAGIC_EXT_SHORT_RESISTOR" not in config and l9.get("ties")
+                and isinstance(ports, list)
+                and all(isinstance(p, dict) and isinstance(p.get("name"), str)
+                        and p.get("direction") in ("input", "output", "inout")
+                        and p.get("width", 1) == 1 for p in ports)):
+            from analog_macro_top_gen import resolve_output_ties, identifier, Refusal
+            try:
+                port_dirs = {identifier(p["name"], "L9.ports.name"): p["direction"] for p in ports}
+                declared_rails = [config.get(key) or [] for key in ("VDD_NETS", "GND_NETS")]
+                rails = {identifier(n, "declared rail") for names in declared_rails
+                         if isinstance(names, (list, tuple)) for n in names}
+                ties = resolve_output_ties(l9["ties"], port_dirs, rails) if len(port_dirs) == len(ports) else {}
+            except Refusal:
+                ties = {}
+            if ties:
+                config = {"MAGIC_EXT_SHORT_RESISTOR": True, **config}
+    return config
 
 
 def _native(project, directory, tool, route, state, config):
@@ -346,26 +410,7 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
     tool = NATIVE[name]
-    if route["delivery_target"] == "ip_hardmacro" and "Magic.SpiceExtraction" in tool["steps"]:
-        # Magic otherwise discards all but one label on a shared boundary net.
-        l9 = _read_json(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json")
-        ports = l9.get("ports")
-        if ("MAGIC_EXT_SHORT_RESISTOR" not in config and l9.get("ties")
-                and isinstance(ports, list)
-                and all(isinstance(p, dict) and isinstance(p.get("name"), str)
-                        and p.get("direction") in ("input", "output", "inout")
-                        and p.get("width", 1) == 1 for p in ports)):
-            from analog_macro_top_gen import resolve_output_ties, identifier, Refusal
-            try:
-                port_dirs = {identifier(p["name"], "L9.ports.name"): p["direction"] for p in ports}
-                declared_rails = [config.get(key) or [] for key in ("VDD_NETS", "GND_NETS")]
-                rails = {identifier(n, "declared rail") for names in declared_rails
-                         if isinstance(names, (list, tuple)) for n in names}
-                ties = resolve_output_ties(l9["ties"], port_dirs, rails) if len(port_dirs) == len(ports) else {}
-            except Refusal:
-                ties = {}
-            if ties:
-                config = {"MAGIC_EXT_SHORT_RESISTOR": True, **config}
+    config = extraction_config(project, tool, route, config)
     if name == "antenna_checks" and DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring":
         if (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
             tool = {"steps": [*tool["steps"], "KLayout.Antenna", "Checker.KLayoutAntenna"]}
