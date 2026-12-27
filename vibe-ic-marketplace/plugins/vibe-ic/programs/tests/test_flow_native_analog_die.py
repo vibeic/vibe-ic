@@ -33,8 +33,14 @@ def test_each_native_connection_uses_captured_state_and_preserves_result(tmp_pat
     calls = []
     def native(project, directory, tool, route, captured, settings):
         calls.append((tool, captured, settings))
-        return die._result('native report', status=status, ran=status != 'NOT_MEASURED',
-                           metrics={'native_errors': 2 if status == 'FAIL' else 0})
+        result = die._result('native report', status=status, ran=status != 'NOT_MEASURED',
+                             metrics={'native_errors': 2 if status == 'FAIL' else 0})
+        if name == "routed_candidate_physical_checks":
+            result["metrics"]["design__disconnected_pin__count"] = 0
+            result["native_steps"] = [{"name": "Odb.ReportDisconnectedPins", "ran": True,
+                                       "exit_code": 0, "status": "PASS"}]
+        return result
+    monkeypatch.setattr(die, "_current_a18_route_owner", lambda *args: True)
     monkeypatch.setattr(die, '_native', native)
     result = die.execute(name, tmp_path, tmp_path / 'work', None, state=state, config=config,
                          route={'delivery_target': 'ip_hardmacro'})
@@ -480,12 +486,21 @@ def test_routed_analog_checks_ignore_unpublished_nested_digital_state(
     _result(tmp_path, "PASS", [str(candidate / "config.json")])
 
     def native(project, directory, tool, route, state, config):
-        return {"odb": state["odb"]}
+        if consumer == "routed_candidate_physical_checks":
+            from flow109_route_check import STEPS
+            assert tool["steps"][:len(STEPS)] == STEPS
+            assert "KLayout.DRC" in tool["steps"] and "Netgen.LVS" in tool["steps"]
+        return {"odb": state["odb"], "status": "PASS", "detail": "Native report", "metrics": {},
+                "native_steps": []}
 
     monkeypatch.setattr(die, "_native", native)
     result = die.execute(consumer, tmp_path, tmp_path / "work", None,
                          route={"delivery_target": "ip_hardmacro"})
     assert result["odb"] == ("old_digital.odb" if published else "current_analog")
+    if consumer == "routed_candidate_physical_checks":
+        # The selected State is still passed to the native tools, but this
+        # fixture has no current A18 producer record granting required-pin scope.
+        assert result["status"] == "NOT_MEASURED"
 
 
 @pytest.mark.parametrize("has_digital", [False, True])
@@ -596,9 +611,8 @@ def test_macro_extraction_preserves_tied_boundary_ports(tmp_path, monkeypatch, t
     if override is not None:
         config["MAGIC_EXT_SHORT_RESISTOR"] = override
     original = dict(config)
-    monkeypatch.setattr(die, "_native", lambda *args: args[-1])
-    result = die.execute("routed_candidate_physical_checks", tmp_path, tmp_path, None,
-                         state=SimpleNamespace(metrics={}), config=config, route={"delivery_target": target})
+    result = die.extraction_config(tmp_path, die.NATIVE["routed_candidate_physical_checks"],
+                                   {"delivery_target": target}, config)
     assert result.get("MAGIC_EXT_SHORT_RESISTOR") is expected
     assert config == original
 
@@ -877,3 +891,121 @@ def test_final_macro_never_reads_foreign_stream_config(tmp_path, monkeypatch):
     result=physical_state(tmp_path,tmp_path,{"step":"final_physical_verification","steps":["Magic.SpiceExtraction"]},
                           commands,{"delivery_target":"ip_hardmacro"},state={"gds":filled},config={"PDK":"native-process"})
     assert not calls and not result.get("ran")
+
+
+@pytest.mark.parametrize("owner,count,critical,reporter,expected", [
+    (True, 0, 0, True, "PASS"),
+    (True, 1, 0, True, "FAIL"),  # actual native passive/PG disconnect observations
+    (True, 2, 1, True, "FAIL"),
+    (True, None, 0, True, "NOT_MEASURED"),
+    (True, 0, 0, False, "NOT_MEASURED"),
+    (False, 0, 0, True, "NOT_MEASURED"),
+    (False, 1, 0, True, "NOT_MEASURED"),
+])
+def test_late_a18_required_disconnect_authority(owner, count, critical, reporter, expected):
+    metrics = {"design__critical_disconnected_pin__count": critical}
+    if count is not None:
+        metrics["design__disconnected_pin__count"] = count
+    result = {"status": "PASS", "detail": "Native result.", "metrics": metrics, "exit_code": 0,
+              "native_steps": [{"name": "Odb.ReportDisconnectedPins", "ran": reporter,
+                                "exit_code": 0 if reporter else None,
+                                "status": "PASS" if reporter else "NOT_MEASURED"},
+                               {"name": "Checker.DisconnectedPins", "ran": True,
+                                "exit_code": 0, "status": "PASS"}]}
+    judged = die._a18_required_disconnections(result, owner)
+    assert judged["status"] == expected
+    assert judged["native_steps"] == result["native_steps"]
+    assert judged["metrics"] == metrics and judged["exit_code"] == 0
+
+
+def test_late_a18_native_failure_is_not_overwritten_by_missing_authority():
+    result = {"status": "FAIL", "detail": "Existing native failure.",
+              "metrics": {}, "exit_code": 1, "native_steps": []}
+    assert die._a18_required_disconnections(result, False) == result
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_late_a18_owner_is_current_actual_state_and_generator(tmp_path, monkeypatch, live):
+    project = tmp_path / "project"
+    execution = tmp_path / "live-execution" if live else project / "reports/native/actual-execution"
+    monkeypatch.setattr(die.vibeic_temp, "current_run", lambda *a: execution if live else tmp_path / "unused-run")
+    native_run = execution / "macro_top/run-actual"
+    native_run.mkdir(parents=True)
+    odb = native_run / "10-odb-reportdisconnectedpins/native.odb"
+    odb.parent.mkdir()
+    odb.write_bytes(b"neutral exact native view identity")
+    marker = native_run / "check-final-pdn.log"
+    marker.write_text("native existing final PDN result")
+    row = project / "steps/die_floorplan_and_macros"
+    attempt = row / "actual-attempt"
+    attempt.mkdir(parents=True)
+    p = attempt / "state_out.json"
+    raw = {"odb": str(odb)}
+    p.write_text(json.dumps(raw))
+    (attempt / "config.json").write_text(json.dumps({"PDK": "neutral"}))
+    final = project / "phase3/analog_top/final_state.json"
+    final.parent.mkdir(parents=True)
+    final.write_text(json.dumps(raw))
+    gen = attempt / "analog_macro_top.json"
+    gen.write_text(json.dumps({"producer": "analog_macro_top_gen", "verdict": "WROTE",
+                               "deliverable": "HARDMACRO", "stand_in": False}))
+    receipt = {"producer": "analog_macro_top_run", "stand_in": False,
+               "component_status": "PASS", "run_dir": str(native_run),
+               "outputs": [str(final), str(marker)]}
+    receipt_path = attempt / "analog_macro_top_run.json"
+    receipt_path.write_text(json.dumps(receipt))
+    result = row / "result.json"
+    result.write_text(json.dumps({"reports": [str(p), str(marker)]}))
+    route = {"delivery_target": "ip_hardmacro"}
+    assert die._current_a18_route_owner(project, {"odb": str(odb)}, route)
+    assert not die._current_a18_route_owner(project, {"odb": str(tmp_path / "foreign.odb")}, route)
+    assert not die._current_a18_route_owner(project, {"odb": str(odb)}, {"delivery_target": "gds"})
+    receipt["stand_in"] = True
+    receipt_path.write_text(json.dumps(receipt))
+    assert not die._current_a18_route_owner(project, {"odb": str(odb)}, route)
+    receipt["stand_in"] = False
+    receipt_path.write_text(json.dumps(receipt))
+    result.write_text(json.dumps({"reports": [str(p)]}))
+    assert not die._current_a18_route_owner(project, {"odb": str(odb)}, route)
+    result.write_text(json.dumps({"reports": [str(p), str(marker)]}))
+    final.write_text(json.dumps({"odb": str(tmp_path / "foreign.odb")}))
+    assert not die._current_a18_route_owner(project, {"odb": str(odb)}, route)
+    final.write_text(json.dumps(raw))
+    # Even a matching copied companion, foreign live-looking native run,
+    # current result path, and final state do not authorize other-project data.
+    foreign = tmp_path / "other-project/reports/native/execution/macro_top/run-foreign"
+    foreign.mkdir(parents=True)
+    fodb = foreign / "foreign.odb"
+    fodb.write_bytes(b"foreign native identity")
+    fmarker = foreign / "check-final-pdn.log"
+    fmarker.write_text("foreign result")
+    for path in (p, final):
+        path.write_text(json.dumps({"odb": str(fodb)}))
+    receipt.update(run_dir=str(foreign), outputs=[str(final), str(fmarker)])
+    receipt_path.write_text(json.dumps(receipt))
+    result.write_text(json.dumps({"reports": [str(p), str(fmarker)]}))
+    assert not die._current_a18_route_owner(project, {"odb": str(fodb)}, route)
+
+
+def test_late_a18_entry_removes_stale_disconnect_counts_and_preserves_native_rc(tmp_path, monkeypatch):
+    captured = AntennaState({"odb": "actual-selected"}, metrics={
+        "design__disconnected_pin__count": 0,
+        "design__critical_disconnected_pin__count": 0, "other": 1})
+    monkeypatch.setattr(die, "_earlier_state", lambda *args: (captured, {"PDK": "native-process"}))
+    monkeypatch.setattr(die, "_current_a18_route_owner", lambda *args: True)
+    def native(project, directory, tool, route, state, config):
+        assert state.metrics == {"other": 1}
+        assert state["odb"] == "actual-selected"
+        return {"status": "PASS", "detail": "native actual", "exit_code": 0,
+                "metrics": {"design__disconnected_pin__count": 1,
+                            "design__critical_disconnected_pin__count": 0},
+                "native_steps": [{"name": "Odb.ReportDisconnectedPins", "ran": True,
+                                  "exit_code": 0, "status": "PASS"},
+                                 {"name": "Checker.DisconnectedPins", "ran": True,
+                                  "exit_code": 0, "status": "PASS"}]}
+    monkeypatch.setattr(die, "_native", native)
+    result = die.execute("routed_candidate_physical_checks", tmp_path, tmp_path, None,
+                         route={"delivery_target": "ip_hardmacro"})
+    assert result["status"] == "FAIL" and result["exit_code"] == 0
+    assert result["native_steps"][-1]["status"] == "PASS"
+    assert captured.metrics["design__disconnected_pin__count"] == 0

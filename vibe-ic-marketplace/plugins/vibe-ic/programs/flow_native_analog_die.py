@@ -7,13 +7,15 @@ from pathlib import Path
 import json
 from types import SimpleNamespace
 import vibeic_temp
+from flow109_route_check import STEPS as ROUTE_CHECKS
 
 
 NATIVE = {
     "die_floorplan_and_macros": {"steps": ["OpenROAD.Floorplan", "Odb.ManualMacroPlacement"]},
     "io_pad_ring_and_power_distribution": {"steps": ["OpenROAD.PadRing", "OpenROAD.GeneratePDN"]},
-    "routed_candidate_physical_checks": {"steps": ["KLayout.DRC", "Checker.KLayoutDRC", "Magic.SpiceExtraction",
-                                                 "Checker.IllegalOverlap", "Netgen.LVS", "Checker.LVS"]},
+    "routed_candidate_physical_checks": {"steps": [*ROUTE_CHECKS, "KLayout.DRC", "Checker.KLayoutDRC",
+                                                 "Magic.SpiceExtraction", "Checker.IllegalOverlap",
+                                                 "Netgen.LVS", "Checker.LVS"]},
     "antenna_checks": {"steps": ["OpenROAD.CheckAntennas"]},
     "candidate_parasitic_extraction": {"steps": ["Magic.RCX"]},
     "candidate_electromigration": {"steps": ["VibeIC.EMCorners"], "imports": ["flow_em_corners"]},
@@ -377,6 +379,113 @@ def state_build(path):
     return "hard macro" if record.get("deliverable") == "HARDMACRO" else "die with pad ring"
 
 
+_DISCONNECTED = "design__disconnected_pin__count"
+_CRITICAL_DISCONNECTED = "design__critical_disconnected_pin__count"
+
+
+def _a18_owns_native_odb(project, path, receipt, owned):
+    """Use A18's existing published final State and native run outputs.
+
+    The selected row's State can live in steps/ while the ODB lives under
+    the current macro_top run, either still live or published in this
+    project's reports/native. A copied foreign path is not such a run.
+    """
+    from analog_macro_top_gen import DEST
+
+    try:
+        project = Path(project).resolve()
+        run = Path(receipt["run_dir"]).resolve(strict=True)
+        native_root = run.parent.parent
+        live = vibeic_temp.current_run().resolve()
+        published = project / "reports/native"
+        if (run.parent.name != "macro_top" or not run.name.startswith("run-")
+                or not run.is_dir() or not owned.is_relative_to(run)
+                or (native_root != live and
+                    (not native_root.is_relative_to(published)
+                     or len(native_root.relative_to(published).parts) != 1))):
+            return False
+        final = (project / DEST / "final_state.json").resolve(strict=True)
+        marker = (run / "check-final-pdn.log").resolve(strict=True)
+        if (not final.is_file() or not final.is_relative_to(project)
+                or not marker.is_file() or marker.parent != run
+                or Path(_read_json(final)["odb"]).resolve(strict=True) != owned):
+            return False
+        outputs = receipt.get("outputs")
+        if not isinstance(outputs, list):
+            return False
+
+        def references(items):
+            return {(project / item).resolve() for item in items if isinstance(item, str)}
+
+        if not {final, marker} <= references(outputs):
+            return False
+        # The existing current row result must own the actual run artifact,
+        # not merely the copied companion State/receipt.
+        row = _state_row(project, path)
+        current = _read_json(project / "steps" / row / "result.json")
+        return any(isinstance(current.get(key), list) and marker in references(current[key])
+                   for key in ("reports", "outputs"))
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+
+
+def _current_a18_route_owner(project, state, route):
+    """The current macro-top producer owns every declared instance pin.
+
+    Do not infer that ownership from an arbitrary supplied State, a stale
+    report, or a delivery label. The existing A18 State locator selects its
+    own current result and the generator declares all macro connections.
+    """
+    try:
+        implementation = this_run_implementation(project, consumer="routed_candidate_physical_checks")
+    except (OSError, ValueError, TypeError):
+        return False
+    if implementation is None or not hasattr(state, "get"):
+        return False
+    path, receipt = implementation
+    if not isinstance(receipt, dict):
+        return False
+    generator = _read_json(path.with_name("analog_macro_top.json"))
+    if (receipt.get("producer") != "analog_macro_top_run"
+            or receipt.get("stand_in") is not False
+            or receipt.get("component_status") not in {"PASS", "FAIL"}
+            or generator.get("producer") != "analog_macro_top_gen"
+            or generator.get("verdict") != "WROTE"
+            or generator.get("stand_in") is not False
+            or generator.get("deliverable") not in {"HARDMACRO", "DIE"}
+            or state_build(path) != DELIVERABLE_BUILD.get(route.get("delivery_target"))):
+        return False
+    try:
+        owned = Path(_read_json(path)["odb"]).resolve(strict=True)
+        selected = Path(state.get("odb")).resolve(strict=True)
+        return (owned.is_file() and selected == owned
+                and _a18_owns_native_odb(project, path, receipt, owned))
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+
+
+def _a18_required_disconnections(result, owner):
+    # Preserve every native failure, including the native critical checker.
+    # A18 independently owns all declared macro connections (including
+    # passive SIGNAL/INOUT and the supply pins), not just native critical ones.
+    if result["status"] == "FAIL":
+        return result
+    reporter = [step for step in result.get("native_steps", [])
+                if step.get("name") == "Odb.ReportDisconnectedPins"]
+    fresh = (len(reporter) == 1 and reporter[0].get("ran") is True
+             and type(reporter[0].get("exit_code")) is int and reporter[0]["exit_code"] == 0
+             and reporter[0].get("status") == "PASS")
+    if not owner or not fresh:
+        return {**result, "status": "NOT_MEASURED",
+                "detail": result["detail"] + " Current A18 ownership or fresh native disconnected-pin report is unavailable."}
+    from analog_macro_top_run import _connectivity_verdict
+    status, reason = _connectivity_verdict(result.get("metrics", {}), (_DISCONNECTED,))
+    if status != "PASS":
+        return {**result, "status": status,
+                "detail": result["detail"] + f" A18 required-pin connectivity: {reason}."}
+    return result
+
+
 def execute(name, project, directory, run, *, state=None, config=None, route=None):
     project, directory = Path(project), Path(directory)
     config, route = config or {}, route or {}
@@ -423,6 +532,16 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
         if counts.intersection(state.metrics):
             state = type(state)(state, metrics={key: value for key, value in state.metrics.items()
                                                if key not in counts})
+    if name == "routed_candidate_physical_checks":
+        owner = _current_a18_route_owner(project, state, route)
+        # The native reporter must publish this attempt's count; an inherited
+        # zero or earlier critical classification is not fresh evidence.
+        metrics = getattr(state, "metrics", {})
+        counts = {_DISCONNECTED, _CRITICAL_DISCONNECTED}
+        if counts.intersection(metrics):
+            state = type(state)(state, metrics={key: value for key, value in metrics.items()
+                                               if key not in counts})
+        return _a18_required_disconnections(_native(project, directory, tool, route, state, config), owner)
     return _native(project, directory, tool, route, state, config)
 
 

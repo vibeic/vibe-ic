@@ -34,8 +34,8 @@ CONNECTIVITY_METRICS = (
 )
 
 
-def _connectivity_verdict(metrics):
-    counts = [metrics.get(key) for key in CONNECTIVITY_METRICS]
+def _connectivity_verdict(metrics, required=CONNECTIVITY_METRICS):
+    counts = [metrics.get(key) for key in required]
     if any(type(count) is int and count > 0 for count in counts):
         return "FAIL", "A18_NATIVE_CONNECTIVITY_OR_ROUTE_FAILED"
     if any(type(count) is not int or count < 0 for count in counts):
