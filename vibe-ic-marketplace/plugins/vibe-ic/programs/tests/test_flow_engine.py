@@ -2535,7 +2535,7 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
                                   "nested_view", "wrong_net", "missing_instance",
                                   "parent_hook", "child_hook", "conditional", "disconnected",
                                   "pdn_hook", "child_pdn", "wrong_child", "mode_override",
-                                  "shared_conditional", "shared_constants", "drc_switch"])
+                                  "shared_conditional", "shared_constants", "drc_switch", "shared_flags"])
 def test_parent_slot_native_hierarchy(tmp_path, case):
     import shutil
     if not shutil.which("yosys"):
@@ -2585,6 +2585,14 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
             if conditional else "`ifndef COMMON_H\n`define COMMON_H\n`define ZERO 1'b0\n`endif\n")
         child = rtl / "child.v"
         child.write_text(child.read_text().replace("assign q = 1'b0;", "\n`DRIVE\n" if conditional else "assign q = `ZERO;"))
+    if case == "shared_flags":
+        config = engine.read_json(src / "config.json")
+        config["SLANG_ARGUMENTS"] = ["-DCOMMON_H", "-DZERO=1"]
+        engine.write_json(src / "config.json", config)
+        child = rtl / "child.v"
+        child.write_text(child.read_text().replace("module child(output q); assign q = `ZERO;", (
+            "module child #(parameter integer ENABLE = `ZERO)(output q); "
+            "if (ENABLE) begin : g local_pad p(.PAD(q)); end else begin : h assign q = 1'b0; end")))
     if case == "mode_override":
         top = rtl / "top.v"
         top.write_text("`define USE_POWER_PINS\n" + top.read_text())

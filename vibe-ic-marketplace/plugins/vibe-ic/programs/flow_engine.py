@@ -154,7 +154,9 @@ def select_route(project: Path) -> dict:
 def _changes_parent_source(key: str) -> bool:
     """Native overrides may replace the design/top, executable RTL or physical binding."""
     return (key in {"DESIGN_NAME", "FP_DEF_TEMPLATE", "USE_SLANG", "MACROS", "PDN_CFG"}
-            or key.startswith(("RUN_SCRIPT", "OPENROAD_POST_READ", "VERILOG_", "VHDL_", "RTL_", "SYNTH_", "PAD_", "MACRO_", "EXTRA_"))
+            or key.startswith(("RUN_SCRIPT", "OPENROAD_POST_READ", "VERILOG_", "VHDL_", "RTL_", "SYNTH_",
+                               "PAD_", "MACRO_", "EXTRA_", "SLANG_", "YOSYS_"))
+            or key.endswith(("_ARGUMENTS", "_DEFINES", "_PARAMETERS"))
             or any(part in key.split("_") for part in ("GDS", "LEF", "NETLIST", "BLACKBOX", "TCL", "SCRIPT")))
 
 
