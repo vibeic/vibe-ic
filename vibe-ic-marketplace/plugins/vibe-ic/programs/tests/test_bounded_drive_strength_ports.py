@@ -8,7 +8,7 @@ import pytest
 from _postroute_fanout_fixture import write_fixture
 
 
-@pytest.mark.parametrize("network", ["plain_net", "escaped_net", "hierarchical"])
+@pytest.mark.parametrize("network", ["plain_net", "rounded_net", "escaped_net", "hierarchical"])
 @pytest.mark.parametrize("stale_pin", [False, True])
 def test_native_slew_census_resolves_ports_and_refuses_unresolved_pins(tmp_path, stale_pin, network):
     tool = shutil.which("openroad")
@@ -39,12 +39,14 @@ endmodule
     helper = (Path(__file__).parents[1] / "librelane_plugins/librelane_plugin_vibeic/"
               "bounded_drive_strength.tcl")
     script = tmp_path / "census.tcl"
+    # A 0.001 violation rounds to negative zero in the native report.
+    transition = "0.051" if network == "rounded_net" else "1"
     script.write_text("""set_thread_count 1
 read_lef cells.lef
 read_liberty cells.lib
 """ + load + f"set input_port {port}\n" + """set ::block [ord::get_db_block]
 set ::env(STEP_DIR) [file dirname [info script]]
-set_input_transition 1 [get_ports $input_port]
+set_input_transition """ + transition + """ [get_ports $input_port]
 set_max_transition 0.05 [current_design]
 """ + f"source {{{helper}}}\nset stale_pin {int(stale_pin)}\nset expected_net {{{expected_net}}}\nset input_net {{{input_net}}}\nset driver {{{driver}}}\n" + r'''
 if {$stale_pin} {
@@ -82,15 +84,15 @@ if {$stale_pin} {
 }
 exit
 ''')
-    if network == "plain_net" and not stale_pin:
-        # The default report rounds this real violation to -0.00.
-        script.write_text(script.read_text().replace("set_input_transition 1 ", "set_input_transition 0.051 "))
     result = subprocess.run([tool, "-exit", "-no_splash", str(script)], cwd=tmp_path,
                             capture_output=True, text=True, timeout=60)
     output = result.stdout + result.stderr
     (tmp_path / "native.log").write_text(output)
     assert result.returncode == 0, output
     report = (tmp_path / "bounded_strength_observed.rpt").read_text()
+    if network == "rounded_net":
+        assert any(line.split() and line.split()[0] == port and line.split()[-2:] == ["-0.00", "(VIOLATED)"]
+                   for line in report.splitlines()), report
     assert any(line.split()[0] == port and "(VIOLATED)" in line
                for line in report.splitlines() if line.split()), report
     assert any(line.split()[0] == driver + "/Z" and "(VIOLATED)" in line

@@ -43,7 +43,8 @@ proc vic_slew_violating_nets {tag} {
             || ![string is double -strict $limit] || ![string is double -strict $slack]} {
             error "PRR_BOUNDED_STRENGTH_REPORT_UNPARSEABLE: $row"
         }
-        if {$slack >= $limit * $margin / 100.0} { continue }
+        # Native violators can have printed slack -0.00. Only filter rows marked MET.
+        if {[string first "(VIOLATED)" $row] < 0 && $slack >= $limit * $margin / 100.0} { continue }
         set objects [get_pins -quiet $pin]
         if {[llength $objects] == 0} {
             set objects [lmap port [get_ports -quiet $pin] {sta::get_port_pin $port}]
