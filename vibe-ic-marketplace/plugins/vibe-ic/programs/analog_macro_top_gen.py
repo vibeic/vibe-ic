@@ -367,7 +367,16 @@ def generate(project):
                   PDN_CONNECT_MACROS_TO_GRID=False, PDN_ENABLE_RAILS=False,
                   PDN_CORE_RING=True, PDN_CORE_RING_CONNECT_TO_PADS=True,
                   PNR_SDC_FILE=str(sdc), SIGNOFF_SDC_FILE=str(sdc))
-    spacing = pad_spacing(config, order, {p["name"]: sizes[p["master"]][0] for p in pads}, pad_lefs)
+    if "pad_spacing_multiple_um" in settings:
+        spacing = settings["pad_spacing_multiple_um"]
+        try:
+            valid_spacing = type(spacing) in (int, float) and math.isfinite(spacing) and spacing > 0
+        except OverflowError:
+            valid_spacing = False
+        require(valid_spacing, "A18_PAD_SPACING_INVALID",
+                "pad_spacing_multiple_um must be a positive finite number")
+    else:
+        spacing = pad_spacing(config, order, {p["name"]: sizes[p["master"]][0] for p in pads}, pad_lefs)
     if spacing is not None:
         config["PAD_SPACING_MULTIPLE"] = spacing
     # Explicit process/tool selection is execution input, never a circuit guess.
