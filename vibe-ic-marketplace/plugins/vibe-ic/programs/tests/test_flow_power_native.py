@@ -189,3 +189,16 @@ def test_implemented_upf_read_preserves_measurement_gaps(tmp_path, monkeypatch, 
     assert native.metrics == {}
     measured = engine.measure(row["checks"], native.metrics, {}, {"has_power_intent": True, "physical": True})
     assert engine.evaluate(native, measured) == expected
+
+
+def test_upf_preserves_each_declared_ground():
+    fields = {"power_domains": [
+        {"name": "core", "power_net": "supply", "ground_net": "vss", "retention": True},
+        {"name": "io", "power_net": "io_supply", "ground_net": "io_return"},
+    ]}
+    lines = emitter.render_upf(fields, "top", "intent.json").splitlines()
+    for domain, ground in (("core", "vss"), ("io", "io_return")):
+        assert any(line.startswith(f"create_supply_net {ground} -domain PD_{domain} ") for line in lines)
+        assert any(line.startswith(f"set_domain_supply_net PD_{domain} ") and
+                   line.endswith(f"-primary_ground_net {ground}") for line in lines)
+    assert any(line.endswith("-retention_ground_net vss") for line in lines)
