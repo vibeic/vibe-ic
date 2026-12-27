@@ -113,6 +113,7 @@ def lef_all_pins(lef_text: str, *, include_direction: bool = False) -> List[Dict
     out: List[Dict[str, Any]] = []
     if not lef_text:
         return out
+    lef_text = re.sub(r"(?<!\S)#[^\n]*", "", lef_text)
     # Segment by MACRO so each pin is attributed to its own master.
     bounds = [(m.start(), m.group(1)) for m in _MACRO_RE.finditer(lef_text)]
     if not bounds:
