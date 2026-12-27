@@ -891,3 +891,4 @@ def test_hardmacro_constraint_can_name_a_literal_internal_net(tmp_path):
         {"limits": {"core__sample": {"max": 500}}})
     record = top.generate(tmp_path)
     assert "wire core__sample;" in Path(record["netlist"]).read_text()
+    assert record["deliverable"] == "HARDMACRO"
