@@ -2656,7 +2656,11 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                     "literal, so it is rejected; write one $display per "
                     "marker with the marker spelled out"),
                 "constraints": [
-                    "derive assertions only from prompt_path",
+                    ("derive assertions only from prompt_path. The ordinary functional FAIL requirement "
+                     "above retains the existing bound interface/compile alternatives. For a declared "
+                     "structural-only semantic FAIL with structural_verification, the functional challenge "
+                     "must PASS and the native structural proof must FAIL with a measured "
+                     "STRUCTURAL_CONTRACT_VIOLATION; all structural_verification prerequisites still apply."),
                     "self-contained: no include/readmem/file/system/DPI access",
                     "compile with the candidate RTL using iverilog -g2012",
                     "exit zero and print the pass marker only when assertions pass",
