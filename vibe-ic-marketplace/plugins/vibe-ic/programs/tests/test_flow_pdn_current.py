@@ -319,3 +319,52 @@ def test_grid_is_sized_for_the_derated_limit_at_the_hottest_corner(tmp_path, mon
     assert sized_widths(native, .002, VIA_LEF)["PDN_VWIDTH"] == 3.2
     monkeypatch.setattr(em, "em_temperature_derating", lambda pdk, design=None: None)
     assert em_derating(native, VIA_LEF) == 1.0  # no law: the row stays unjudged, not sized
+
+
+@pytest.mark.parametrize("views", [
+    {},
+    {"CELL_LIBS": {"different*": ["unmatched.lib"]}},
+    {"CELL_LIBS": {"other*": ["unmatched.lib"]}, "LIB": {"nom*": ["stale.lib"]}},
+    {"CELL_LIBS": "malformed", "LIB": {"nom*": ["stale.lib"]}},
+    {"CELL_LIBS": {"nom*": ["current.lib"]}, "LIB": {"nom*": ["different.lib"]}},
+])
+def test_core_current_refuses_missing_conflicting_native_corner_authority(views):
+    native = {**views, "VDD_NETS": ["supply"], "GND_NETS": ["ground"]}
+    current, samples = estimated_current(native, {"power__total__corner:nom_corner": .009})
+    assert current is None and len(samples) == 1
+    assert samples[0]["current_a"] is None and samples[0]["voltage_v"] is None
+    assert samples[0]["reason"]
+
+
+@pytest.mark.parametrize("native_key", ["CELL_LIBS", "LIB", "same", "legacy_empty_native"])
+def test_core_native_library_selection_matches_the_actual_corner(tmp_path, native_key):
+    slow = tmp_path / "slow.lib"
+    fast = tmp_path / "fast.lib"
+    slow.write_text("library (slow) { nom_voltage : 1.6; }")
+    fast.write_text("library (fast) { nom_voltage : 1.9; }")
+    mapping = {"slow*": [str(slow)], "fast*": [str(fast)]}
+    if native_key == "same":
+        native = {"CELL_LIBS": mapping, "LIB": dict(mapping)}
+    elif native_key == "legacy_empty_native":
+        native = {"CELL_LIBS": {}, "LIB": mapping}
+    else:
+        native = {native_key: mapping}
+    libraries, reason = flow_pdn_current._core_libraries(native, "slow_corner")
+    assert libraries == [slow] and reason is None
+    libraries, reason = flow_pdn_current._core_libraries(native, "fast_corner")
+    assert libraries == [fast] and reason is None
+
+
+@pytest.mark.parametrize("native_key", ["CELL_LIBS", "LIB"])
+def test_native_current_abi_actual_liberty_maximum_and_corner_semantics(tmp_path, native_key):
+    pytest.importorskip("libparse")
+    slow = tmp_path / "slow.lib"
+    fast = tmp_path / "fast.lib"
+    slow.write_text("library (slow) { nom_voltage : 1.6; }")
+    fast.write_text("library (fast) { nom_voltage : 1.9; }")
+    native = {native_key: {"slow*": [str(slow)], "fast*": [str(fast)]},
+              "VDD_NETS": ["supply"], "GND_NETS": ["ground"]}
+    current, samples = estimated_current(native, {"power__total__corner:slow_one": .016,
+                                                  "power__total__corner:fast_one": .019})
+    assert current == pytest.approx(.01) and len(samples) == 2
+    assert [sample["voltage_v"] for sample in samples] == [1.6, 1.9]

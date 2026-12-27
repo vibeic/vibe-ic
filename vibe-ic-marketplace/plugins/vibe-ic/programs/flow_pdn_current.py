@@ -25,6 +25,32 @@ def matching(views, corner):
             for path in paths(value)]
 
 
+def _core_libraries(config, corner):
+    """Select the current native corner's core Liberty authority.
+
+    CELL_LIBS is LibreLane's current name, LIB its legacy spelling. A
+    populated second spelling must identify the same files for this corner;
+    neither substitutes a guessed voltage for unavailable/conflicting input.
+    """
+    selected = []
+    for key in ("CELL_LIBS", "LIB"):
+        mapping = config.get(key)
+        if mapping is None or mapping == {}:
+            continue
+        if not isinstance(mapping, dict) or any(not isinstance(k, str) for k in mapping):
+            return [], f"Invalid native {key} corner mapping."
+        libraries = list(dict.fromkeys(matching(mapping, corner)))
+        if not libraries:
+            return [], f"No native {key} library matched this corner."
+        if selected and set(selected) != set(libraries):
+            return [], "Native CELL_LIBS and LIB disagree for this corner."
+        if not selected:
+            selected = libraries
+    if not selected or any(not library.is_file() for library in selected):
+        return [], "The native core cell libraries for this corner are unavailable."
+    return selected, None
+
+
 def estimated_current(config, metrics):
     samples = []
     if len(config.get("VDD_NETS") or []) != 1 or len(config.get("GND_NETS") or []) != 1:
@@ -37,7 +63,13 @@ def estimated_current(config, metrics):
         # The one core supply net's voltage is the core cells' own. Pads, extra libraries and
         # macros may add other rails to the aggregate power; that power is nonnegative, so the
         # aggregate over the core voltage bounds the core-rail current from above.
-        for library in dict.fromkeys(matching(config["LIB"], corner)):
+        libraries, unavailable = _core_libraries(config, corner)
+        if unavailable:
+            samples.append({"corner": corner, "power_w": power, "voltage_v": None,
+                            "current_a": None, "supply_voltages_v": [],
+                            "reason": unavailable})
+            return None, samples
+        for library in libraries:
             from libparse import LibertyParser
             if library.suffix == ".gz":
                 from vibeic_temp import TemporaryFile
