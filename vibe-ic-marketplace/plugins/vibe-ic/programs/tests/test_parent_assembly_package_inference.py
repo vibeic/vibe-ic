@@ -13,6 +13,10 @@ import phase1_doc_one_shot_runner as runner
     ("- Parent assembly package only: BGA.\n- Local package: BGA.", "BGA"),
     ("- Parent assembly package only: BGA, also used here.", "BGA"),
     ("- Parent assembly package only: BGA.", "BGA"),
+    ("- Local package: none.\n## Next variant\n- Parent assembly package only: BGA.\n"
+     "- Local package: same as parent.", "BGA"),
+    ("- Local package: none.\n- Parent assembly package only: BGA.\n"
+     "- Local package: same as parent.", "BGA"),
     ("- Package: BGA.\n- Local package: none.", "BGA"),
     ("- Parent and local package: BGA.\n- Local package: none.", "BGA"),
 ])
