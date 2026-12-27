@@ -696,7 +696,7 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
     odb_path = tmp_path / "unit.odb"
     odb_path.write_bytes(b"odb")
     def_path = tmp_path / "unit.def"
-    def_path.write_text("DESIGN unit ;\n")
+    def_path.write_text("DESIGN unit ;\nUNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 100 200 ) ( 81000 78000 ) ;\n")
     state = State({DesignFormat.GDS: state[DesignFormat.GDS], DesignFormat.ODB: NativePath(str(odb_path)),
                    DesignFormat.DEF: NativePath(str(def_path))},
                   metrics={density.MAGIC_METRIC: 2})
@@ -732,6 +732,7 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
     assert seen["mfg_grid_um"] == 0.005
     (layer,) = seen["layers"]
     assert layer["name"] == "met2" and layer["tiles"] == [[1, 0]]
+    assert layer["die_um"] == [0.1, 0.2, 81, 78]
     assert layer["keepout_boxes_um"] == [[0, 0, 1, 1]]
     assert "MET2 Density < 35%" in (Path(step.step_dir) / "density.log").read_text()
     assert (Path(step.step_dir) / "topup/density.log").is_file()

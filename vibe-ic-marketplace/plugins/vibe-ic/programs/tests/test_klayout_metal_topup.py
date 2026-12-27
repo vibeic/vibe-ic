@@ -29,6 +29,8 @@ def test_fill_is_legal_at_minimum_rules_and_keeps_wide_metal_clearance(tmp_path,
     layout = pya.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("unit")
+    # An unrelated shape below the die must not move the density windows.
+    top.shapes(layout.layer(100, 0)).insert(pya.Box(0, -10000, 100, -9900))
     drawn = layout.layer(69, 20)
     old_fill = layout.layer(69, 99)
     for y in range(0, 60000, 1000):                      # narrow routes, 0.14um wide
@@ -38,7 +40,7 @@ def test_fill_is_legal_at_minimum_rules_and_keeps_wide_metal_clearance(tmp_path,
     config = {"mfg_grid_um": 0.005, "layers": [{
         "name": "met2", "layer": [69, 20], "fill_datatype": 99, "width_um": 0.14,
         "area_um2": 0.0676, "space_um": 0.14, "wide_spacing_um": [[3.0, 0.28]],
-        "tiles": [[0, 0]], "window_um": [70, 70], "step_um": 7,
+        "die_um": [0, 0, 60, 60], "tiles": [[0, 0]], "window_um": [70, 70], "step_um": 7,
         "keepout_boxes_um": [[40, 40, 50, 50]]}]}
     paths = {name: tmp_path / name for name in ("in.gds", "cfg.json", "out.gds", "report.json")}
     layout.write(str(paths["in.gds"]))
@@ -58,6 +60,7 @@ def test_fill_is_legal_at_minimum_rules_and_keeps_wide_metal_clearance(tmp_path,
     circuit = region(20)
     added = region(99) - pya.Region(pya.Box(5000, 5300, 7000, 5700))
     existing = region(99) & pya.Region(pya.Box(5000, 5300, 7000, 5700))
+    assert not added.is_empty() and added.bbox().bottom >= 0
     assert added.width_check(140).is_empty()
     assert added.space_check(140).is_empty()
     assert all(polygon.area() >= 67600 for polygon in added.each())
