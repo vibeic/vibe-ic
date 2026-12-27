@@ -88,6 +88,35 @@ def native_tools():
         pytest.skip("Native Icarus and OpenSTA executables are required")
 
 
+def test_native_core_port_connectivity_uses_internal_terminal(activity_case):
+    """A Port is rejected by get_nets; the exact top Pin's Term owns its net."""
+    if not shutil.which("sta"):
+        pytest.skip("Native OpenSTA executable is required")
+    import subprocess
+
+    project, state, config, _ = activity_case
+    script = project / "port_terminal.tcl"
+    script.write_text("\n".join([
+        "read_liberty " + flow_activity._word(config["LIB"]["nominal"][0]),
+        "read_verilog " + flow_activity._word(state["nl"]), "link_design unit",
+        "set port [lindex [get_ports a] 0]",
+        'puts "DIRECT_PORT_REJECTED: [catch {get_nets -of_objects $port} error]"',
+        "set pin [[sta::top_instance] find_pin [get_name $port]]",
+        'puts "EXTERNAL_PIN_NET: [$pin net]"',
+        "set term [$pin term]", "set net [$term net]",
+        'foreach sink [get_pins -quiet -of_objects $net -filter "direction!=output"] {',
+        '  puts "CORE_SINK: [get_full_name $sink]"',
+        "}",
+        'puts "MISSING_PIN: [[sta::top_instance] find_pin not_a_port]"',
+    ]) + "\n")
+    completed = subprocess.run(["sta", "-no_init", "-exit", str(script)], capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "DIRECT_PORT_REJECTED: 1" in completed.stdout
+    assert "EXTERNAL_PIN_NET: NULL" in completed.stdout
+    assert "CORE_SINK: buffer0/A" in completed.stdout
+    assert "MISSING_PIN: NULL" in completed.stdout
+
+
 @pytest.mark.parametrize("binding", [".MODE(0)", "0"])
 def test_native_activity_replays_realized_parameterized_case(activity_case, binding):
     native_tools()
@@ -563,7 +592,7 @@ def test_native_captured_environment_uses_the_native_deprecated_sdc_reader(activ
 
 
 @pytest.mark.parametrize("instance", ["compute_stage", "signal_core"])
-@pytest.mark.parametrize("flattened", [False, True, "yosys", "renamed"])
+@pytest.mark.parametrize("flattened", [False, True, "yosys", "renamed", "boundary", "fully_flattened"])
 def test_native_core_scenario_annotates_the_wrapper_core(activity_case, monkeypatch, instance, flattened):
     native_tools()
     from flow_native_adapters import Commands
@@ -585,7 +614,26 @@ def test_native_core_scenario_annotates_the_wrapper_core(activity_case, monkeypa
     wrapper = f"module package_unit(input [1:0] pad_a, output [1:0] pad_y); unit {instance}(.a(pad_a), .y(pad_y)); endmodule\n"
     (chip / "wrapper.v").write_text(wrapper)
     mapped = project / "chip.v"
-    if flattened in ("yosys", "renamed"):
+    if flattened == "fully_flattened":
+        # Neither input nor output retains a core net name. The exact driver pin
+        # still has the core instance prefix, which the native linked design can prove.
+        wrapper = (f"module package_unit(input [1:0] pad_a, output [1:0] pad_y); wire [1:0] link;\n"
+                   f"unit {instance}(.a(pad_a), .y(link)); assign pad_y = link; endmodule\n")
+        (chip / "wrapper.v").write_text(wrapper)
+        mapped.write_text("module package_unit(input [1:0] pad_a, output [1:0] pad_y);\n"
+            "wire [1:0] link; plain r0(.A(link[0]), .Y(pad_y[0])); plain r1(.A(link[1]), .Y(pad_y[1]));\n"
+            f"plain \\{instance}.buffer0 (.A(pad_a[0]), .Y(link[0])); "
+            f"plain \\{instance}.buffer1 (.A(pad_a[1]), .Y(link[1])); endmodule\n")
+    elif flattened == "boundary":
+        # Only the input retains core scope. Both output bits need the wrapper connection.
+        wrapper = (f"module package_unit(input [1:0] pad_a, output [1:0] pad_y); wire [1:0] link;\n"
+                   f"unit {instance}(.a(pad_a), .y(link)); assign pad_y = link; endmodule\n")
+        (chip / "wrapper.v").write_text(wrapper)
+        mapped.write_text("module package_unit(input [1:0] pad_a, output [1:0] pad_y);\n"
+            "wire [1:0] link; plain r0(.A(link[0]), .Y(pad_y[0])); plain r1(.A(link[1]), .Y(pad_y[1]));\n"
+            f"wire \\{instance}.a[0] ; plain receiver(.A(pad_a[0]), .Y(\\{instance}.a[0] ));\n"
+            f"plain d0(.A(\\{instance}.a[0] ), .Y(link[0])); plain d1(.A(pad_a[1]), .Y(link[1])); endmodule\n")
+    elif flattened in ("yosys", "renamed"):
         import subprocess
         if not shutil.which("yosys"):
             pytest.skip("Native Yosys is required for flattened naming")
@@ -613,8 +661,12 @@ def test_native_core_scenario_annotates_the_wrapper_core(activity_case, monkeypa
         if argv[0] == "sta" and Path(argv[-1]).name == "power.tcl":
             script = Path(argv[-1])
             script.write_text(script.read_text() + '\nputs "CORE_ACTIVITY: [get_property [get_pins {'
-                + ('rewritten_0/Y' if flattened == "renamed" else instance
-                   + ("." if flattened == "yosys" else "/") + 'buffer0/Y') + '}] activity]"\n')
+                + ('d0/Y' if flattened == 'boundary' else 'rewritten_0/Y' if flattened == "renamed" else instance
+                   + ("." if flattened in ("yosys", "fully_flattened") else "/") + 'buffer0/Y') + '}] activity]"\n')
+            if flattened in ("boundary", "fully_flattened"):
+                with script.open("a") as stream:
+                    pin = "d1/Y" if flattened == "boundary" else f"{instance}.buffer1/Y"
+                    stream.write('puts "QUIET_BIT: [get_property [get_pins {' + pin + '}] activity]"\n')
         return run(self, argv, cwd=cwd)
     monkeypatch.setattr(Commands, "run", probe)
 
@@ -624,12 +676,37 @@ def test_native_core_scenario_annotates_the_wrapper_core(activity_case, monkeypa
     assert result["metrics"]["activity__annotated_pin_count"] > 0
     measured = re.search(r"CORE_ACTIVITY:\s+(\S+)\s+(\S+)\s+user", (project / "result/power.rpt").read_text())
     assert measured and float(measured[1]) > 0
+    if flattened in ("boundary", "fully_flattened"):
+        quiet = re.search(r"QUIET_BIT:\s+(\S+)\s+(\S+)\s+user", (project / "result/power.rpt").read_text())
+        assert quiet and float(quiet[1]) == 0
     assert bench.read_bytes() == original
     assert json.loads((project / "result/activity/activity.json").read_text())["dut_module"] == "unit"
     (chip / "wrapper.v").write_text(wrapper.replace(instance, "absent_core"))
     missing = flow_activity.execute(project, project / "missing_result", tool, {}, state=state, config=config)
     assert evaluate(ToolResult(**missing), []) == "NOT_MEASURED", missing
     assert missing["metrics"] == {}
+    if flattened == "boundary":
+        (chip / "wrapper.v").write_text(wrapper)
+        mapped.write_text(mapped.read_text().replace(f"\\{instance}.a[0] ", "unscoped"))
+        anonymous = flow_activity.execute(project, project / "anonymous", tool, {}, state=state, config=config)
+        assert evaluate(ToolResult(**anonymous), []) == "NOT_MEASURED", anonymous
+        assert anonymous["metrics"] == {}
+    elif flattened == "fully_flattened":
+        monkeypatch.setattr(Commands, "run", run)
+        (chip / "wrapper.v").write_text(wrapper)
+        valid = mapped.read_text()
+        # A similar-looking instance name does not establish driver identity.
+        mapped.write_text(valid.replace(f"{instance}.buffer", f"{instance}_other.buffer"))
+        wrong = flow_activity.execute(project, project / "wrong_driver", tool, {}, state=state, config=config)
+        assert evaluate(ToolResult(**wrong), []) == "NOT_MEASURED", wrong
+        assert wrong["metrics"] == {}
+        # Even an exact surviving driver name is ambiguous when another drives the alias.
+        mapped.write_text(valid.replace("endmodule",
+            "plain extra0(.A(pad_a[0]), .Y(link[0])); "
+            "plain extra1(.A(pad_a[1]), .Y(link[1])); endmodule"))
+        multi = flow_activity.execute(project, project / "multiple_drivers", tool, {}, state=state, config=config)
+        assert evaluate(ToolResult(**multi), []) == "NOT_MEASURED", multi
+        assert multi["metrics"] == {}
 
 
 @pytest.mark.parametrize("missing", ["netlist", "library", "scenario", "models", "sdc", "environment"])
@@ -692,12 +769,55 @@ def test_instance_port_nets_reads_the_core_instance_connections():
     wrapper = ("module chip(inout pa, output py); wire c_a; wire c_y;\n"
                "iopad p0 (.PAD(pa), .IN(c_a)); // unit decoy(.a(x));\n"
                "unit #(.W(2)) u_core (.a(c_a), .y(c_y), .k({c_a, c_y})); endmodule\n")
-    assert flow_activity._instance_port_nets(wrapper, "unit", "u_core") == {"a": "c_a", "y": "c_y"}
-    assert flow_activity._instance_port_nets(wrapper, "unit", "absent") == {}
+    core = "module unit(input a, output y); endmodule"
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u_core", core) == {"a": "c_a", "y": "c_y"}
+    assert flow_activity._instance_port_nets(wrapper, "unit", "absent", core) == {}
+
+
+@pytest.mark.parametrize("core,wrapper", [
+    ("module unit(input a,b, output y); endmodule",
+     "module chip(input p,q, output r); unit u(.a(p), .b(q), .y(r)); endmodule"),
+    ("module unit(a,b,y); input a,b; output y; endmodule",
+     "module chip(p,q,r); input p,q; output r; unit u(.a(p), .b(q), .y(r)); endmodule"),
+])
+def test_wrapper_activity_preserves_grouped_ports(core, wrapper):
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {
+        "a": "p", "b": "q", "y": "r"}
+
+
+@pytest.mark.parametrize("core,wrapper", [
+    ("module unit(input a,b[1:0], output y); endmodule",
+     "module chip(input p,q, output r); unit u(.a(p), .b(q), .y(r)); endmodule"),
+    ("module unit(a,b,y); input a,b[1:0]; output y; endmodule",
+     "module chip(p,q,r); input p,q; output r; unit u(.a(p), .b(q), .y(r)); endmodule"),
+    ("module unit(input a,b, output y); endmodule",
+     "module chip(input p,q[1:0], output r); unit u(.a(p), .b(q), .y(r)); endmodule"),
+    ("module unit(input a,b, output y); endmodule",
+     "module chip(p,q,r); input p,q[1:0]; output r; unit u(.a(p), .b(q), .y(r)); endmodule"),
+])
+def test_wrapper_activity_refuses_unpacked_port_identity(core, wrapper):
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {"a": "p", "y": "r"}
+
+
+def test_wrapper_activity_refuses_ranges_from_another_module():
+    core = "module unit(input a, output [1:0] y); endmodule"
+    wrapper = ("module chip(input a); wire [0:1] link; unit u(.a(a), .y(link)); endmodule\n"
+               "module other(); wire [1:0] link; endmodule")
+    assert "y" not in flow_activity._instance_port_nets(wrapper, "unit", "u", core)
+
+
+@pytest.mark.parametrize("bounds", ["[0:1]", "[2:1]", "[3:0]", "[W:0]", ""])
+def test_wrapper_activity_refuses_unproven_bit_identity(bounds):
+    core = "module unit(input a, output [1:0] y); endmodule"
+    wrapper = f"module chip(input a); wire {bounds} link; unit u(.a(a), .y(link)); endmodule"
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {"a": "a"}
+    same = "module chip(input a); wire [1:0] link; unit u(.a(a), .y(link)); endmodule"
+    assert flow_activity._instance_port_nets(same, "unit", "u", core) == {"a": "a", "y": "link"}
 
 
 @pytest.mark.parametrize("pad", [True, False])
-def test_native_chip_input_port_takes_the_scenario_activity_through_its_pad(activity_case, monkeypatch, pad):
+@pytest.mark.parametrize("fully_flattened", [False, True])
+def test_native_chip_input_port_takes_the_scenario_activity_through_its_pad(activity_case, monkeypatch, pad, fully_flattened):
     """The workload drives the core input; the pad feeding it from a chip port gets the same
     activity instead of OpenSTA's default input activity. Without a pad between them the
     port's load keeps the default."""
@@ -729,6 +849,9 @@ def test_native_chip_input_port_takes_the_scenario_activity_through_its_pad(acti
         + ("iopad p0 (.PAD(pad_a), .IN(c_a));\n" if pad else "")
         + "wire \\u_core/y ; assign pad_y = \\u_core/y ;\n"
         + f"plain \\u_core/buffer0 (.A({'c_a' if pad else 'pad_a'}), .Y(\\u_core/y )); endmodule\n")
+    if fully_flattened:
+        mapped.write_text(mapped.read_text().replace(
+            "wire \\u_core/y ; assign pad_y = \\u_core/y ;\n", "").replace("\\u_core/y ", "pad_y"))
     state["nl"], config["DESIGN_NAME"] = str(mapped), "package_unit"
     capture_environment(mapped.parent, {"DESIGN_NAME": "package_unit"})
     run = Commands.run
@@ -750,6 +873,16 @@ def test_native_chip_input_port_takes_the_scenario_activity_through_its_pad(acti
     assert "CORE_INPUT_PORTS_FROM_VCD: 1" in report.read_text()
     assert f"CHIP_INPUT_PADS_FROM_VCD: {int(pad)}" in report.read_text()
     assert (measured[3] == "user") is pad, measured[0]
+    if pad and fully_flattened:
+        # The input pad and wrapper net still exist, but the claimed core does not.
+        wrapper = chip / "wrapper.v"
+        wrapper.write_text(wrapper.read_text().replace("unit u_core", "unit absent_core"))
+        missing = flow_activity.execute(project, project / "absent_pad_core", tool, {}, state=state, config=config)
+        assert evaluate(ToolResult(**missing), []) == "NOT_MEASURED", missing
+        assert missing["metrics"] == {}
+        missing_report = (project / "absent_pad_core/power.rpt").read_text()
+        assert "CHIP_INPUT_PADS_FROM_VCD: 0" in missing_report
+        assert not re.search(r"PORT_ACTIVITY:\s+\S+\s+\S+\s+user", missing_report)
 
 
 def test_native_input_pad_with_lowercase_terminal_takes_the_scenario_activity(activity_case, monkeypatch):
@@ -898,3 +1031,92 @@ def test_activity_cocotb_does_not_inherit_a_test_filter(tmp_path, monkeypatch, f
 
     result = flow_activity._cocotb_activity([], bench, "unit", tmp_path / "activity", Make())
     assert result["status"] == ("FAIL" if failing_second_case else "PASS")
+
+
+@pytest.mark.parametrize("body", [
+    "wire [0:1] n; wire [1:0] n; unit u(.y(n));",
+    "wire [1:0] n; wire [1:0] m; unit u(.y(n), .y(m));",
+    "wire [1:0] n; unit u(.y(n)); unit u(.y(n));",
+    "wire [1:0] n; unit u(.y(n), .z(n));",
+])
+def test_wrapper_activity_rejects_ambiguous_aliases(body):
+    core = "module unit(output [1:0] y,z); endmodule"
+    wrapper = f"module chip(); {body} endmodule"
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {}
+
+
+def test_wrapper_activity_wire_cannot_override_port_range():
+    wrapper = "module chip(output [0:1] n); wire [1:0] n; unit u(.y(n)); endmodule"
+    core = "module unit(output [1:0] y); endmodule"
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {}
+
+
+def test_activity_transfer_requires_one_known_driver(tmp_path):
+    import subprocess
+
+    if not shutil.which("tclsh"):
+        pytest.skip("Tcl interpreter required")
+    script = tmp_path / "drivers.tcl"
+    script.write_text(flow_activity._ACTIVITY_DRIVER + """
+proc get_pins {quiet of net} {return $net}
+proc get_property {pin property} {return $pin}
+foreach pins {{input output} {tristate input} {output tristate} {output output}
+              {input} {unknown output} {inout output}} {
+    puts "<[activity_driver $pins]>"
+}
+""")
+    run = subprocess.run(["tclsh", str(script)], check=True, capture_output=True, text=True)
+    assert run.stdout.splitlines() == ["<output>", "<tristate>", "<>", "<>", "<>", "<>", "<>"]
+
+
+def test_wrapper_activity_preserves_generated_wires_with_conditional_supplies():
+    wrapper = """module chip(inout wire pad, inout wire supply);
+    wire [1:0] link;
+    (* keep = 1 *)
+    io pad0 (.PAD(pad), .D(link[0])
+`ifdef USE_POWER_PINS
+        , .VPWR(supply)
+`endif
+    );
+    unit u(.y(link));
+    endmodule"""
+    core = "module unit(y); output [1:0] y; wire [1:0] y; endmodule"
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {"y": "link"}
+
+
+@pytest.mark.parametrize("direction", ["input", "inout"])
+def test_wrapper_activity_rejects_conflicting_source_direction(direction):
+    wrapper = "module chip(output n); unit u(.y(n)); endmodule"
+    core = f"module unit({direction} y); endmodule"
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {}
+
+
+def test_wrapper_activity_rejects_conflicting_core_wire():
+    wrapper = "module chip(output [1:0] n); unit u(.y(n)); endmodule"
+    core = "module unit(y); output [1:0] y; wire [0:1] y; endmodule"
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {}
+
+
+@pytest.mark.parametrize("nested", [
+    "generate if (1) begin : other wire [1:0] link; end endgenerate",
+    "if (1) begin : other wire [1:0] link; end",
+    "generate if (1) wire [1:0] link; endgenerate",
+    "function automatic f; wire [1:0] link; endfunction",
+])
+def test_wrapper_activity_refuses_nested_wire_identity(nested):
+    core = "module unit(output [1:0] y); endmodule"
+    wrapper = f"module chip(); {nested} unit u(.y(link)); endmodule"
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {}
+
+
+@pytest.mark.parametrize("declaration_first", [True, False])
+@pytest.mark.parametrize("nested", [
+    "generate if (1) begin : other wire [0:1] link; end endgenerate",
+    "if (1) begin : other wire [0:1] link; end",
+])
+def test_wrapper_activity_preserves_top_level_wire_across_nested_scope(declaration_first, nested):
+    core = "module unit(output [1:0] y); endmodule"
+    wire = "wire [1:0] link;"
+    body = f"{wire} {nested}" if declaration_first else f"{nested} {wire}"
+    wrapper = f"module chip(); {body} unit u(.y(link)); endmodule"
+    assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {"y": "link"}

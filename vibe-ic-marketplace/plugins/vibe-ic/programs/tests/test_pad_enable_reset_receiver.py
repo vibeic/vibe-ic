@@ -17,7 +17,10 @@ import pad_ring_power_up as power_up
 MASTER = "sky130_ef_io__gpiov2_pad"
 RAILS = {"VCCD": "VPWR", "VCCHIB": "VPWR", "VDDA": "VDDIO", "VDDIO": "VDDIO", "VDDIO_Q": "VDDIO_Q",
          "VSSA": "VSSIO", "VSSD": "VGND", "VSSIO": "VSSIO", "VSSIO_Q": "VSSIO_Q", "VSWITCH": "VDDIO"}
-OPTION = power_up.reset_enable_convention()["applies_to"]
+
+
+def _receiver_net():
+    return power_up.reset_enable_convention()["applies_to"]["net"]
 
 
 def _pad(port, direction):
@@ -86,11 +89,11 @@ def test_declared_output_pads_take_their_enable_from_the_receiver_and_nothing_el
     for name in ("u_pad_signal_0", "u_pad_signal_1"):
         assert chosen[name].get("enable_net") is None
         assert {k: v for k, v in chosen[name].items() if k != "receiver_output"} == before[name]
-    assert chosen["u_pad_signal_1"]["receiver_output"] == {"IN_H": OPTION["net"]}
+    assert chosen["u_pad_signal_1"]["receiver_output"] == {"IN_H": _receiver_net()}
     assert "receiver_output" not in chosen["u_pad_signal_0"]
     for name in ("u_pad_signal_2", "u_pad_signal_3"):
         pad, old = chosen[name], before[name]
-        assert pad["enable_net"] == {"ENABLE_H": OPTION["net"]}
+        assert pad["enable_net"] == {"ENABLE_H": _receiver_net()}
         assert "ENABLE_H" not in pad["ties"] and "ENABLE_H" not in pad["local_tie_sources"]
         assert "ENABLE_H" not in pad["tie_reasons"]
         assert pad["ties"] == {k: v for k, v in old["ties"].items() if k != "ENABLE_H"}
@@ -194,7 +197,7 @@ def test_a_ring_with_no_output_pad_to_enable_is_refused():
 
 def test_a_port_that_already_owns_the_reserved_net_name_is_refused():
     chosen = _ring()
-    chosen["u_pad_signal_0"]["port"] = OPTION["net"]
+    chosen["u_pad_signal_0"]["port"] = _receiver_net()
     with pytest.raises(ValueError, match="collides"):
         chip._bind_reset_receiver_enable(chosen, _library(), "run_n")
 
@@ -214,7 +217,7 @@ def test_the_wrapper_connects_the_receiver_to_the_output_enables_only_when_decla
     declared = _ring()
     chip._bind_reset_receiver_enable(declared, _library(), "run_n")
     text = _wrapper(declared, monkeypatch)
-    net = OPTION["net"]
+    net = _receiver_net()
     assert net not in plain
     assert f"wire {net};" in text
     assert text.count(f".IN_H({net})") == 1 and text.count(f".ENABLE_H({net})") == 2
@@ -259,3 +262,58 @@ def test_the_convention_states_what_it_does_not_change():
     text = json.dumps(entry)
     for needle in (":684", "5267", "4876", "high impedance", "Caravel"):
         assert needle in text
+
+
+def test_resize_preserves_only_the_pad_receiver_net():
+    chosen = _ring()
+    config = {}
+    chip._protect_receiver_nets(config, chosen, {})
+    assert config == {}
+    chip._bind_reset_receiver_enable(chosen, _library(), "run_n")
+    net = chosen["u_pad_signal_1"]["receiver_output"]["IN_H"]
+    existing = ["existing"]
+    config = {"RSZ_DONT_TOUCH_LIST": existing}
+    chip._protect_receiver_nets(config, chosen, config)
+    assert config["RSZ_DONT_TOUCH_LIST"] == ["existing", net]
+    assert existing == ["existing"]
+
+
+def test_receiver_protection_uses_resolved_resizer_list():
+    chosen = _ring()
+    chip._bind_reset_receiver_enable(chosen, _library(), "run_n")
+    net = chosen["u_pad_signal_1"]["receiver_output"]["IN_H"]
+    config = {"RSZ_DONT_TOUCH_LIST": "old"}
+    native = {"RSZ_DONT_TOUCH_LIST": ["old"]}
+    chip._protect_receiver_nets(config, chosen, native)
+    assert config["RSZ_DONT_TOUCH_LIST"] == ["old", net]
+    assert native["RSZ_DONT_TOUCH_LIST"] == ["old"]
+
+
+@pytest.mark.parametrize("function", ["!PAD&!INP_DIS", "!INP_DIS", "PAD&!ENABLE_H", "PAD&INP_DIS&!INP_DIS"])
+def test_receiver_requires_unambiguous_positive_pad(function):
+    pins = _library()["cells"][MASTER]
+    reset = _pad("rst_n", "input")
+    assert chip._receiver_refusal(reset, pins, "IN_H", "ENABLE_H") is None
+    pins["IN_H"]["function"] = function
+    assert chip._receiver_refusal(reset, pins, "IN_H", "ENABLE_H")
+
+
+def test_receiver_must_be_distinct_from_core_connection():
+    reset = _pad("rst_n", "input")
+    reset["core_pin"] = "IN_H"
+    assert chip._receiver_refusal(reset, _library()["cells"][MASTER], "IN_H", "ENABLE_H")
+
+
+def test_only_io_receiver_is_protected_from_core_resizing():
+    chosen = {"rx": {"receiver_output": {"high": "io_enable"}, "core_pin": "low"}}
+    config = {}
+    chip._protect_receiver_nets(config, chosen, {"RSZ_DONT_TOUCH_LIST": ["keep"]})
+    assert config == {"RSZ_DONT_TOUCH_LIST": ["keep", "io_enable"]}
+
+
+@pytest.mark.parametrize("condition,drives", [("!ENABLE_H", True), ("ENABLE_H", False), ("control", False)])
+def test_receiver_must_drive_under_declared_ties(condition, drives):
+    pins = _library()["cells"][MASTER]
+    pins["IN_H"]["three_state"] = condition
+    reason = chip._receiver_refusal(_pad("rst_n", "input"), pins, "IN_H", "ENABLE_H")
+    assert (reason is None) is drives

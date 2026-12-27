@@ -889,8 +889,18 @@ def _receiver_refusal(reset: dict, pins: dict, receiver: str, enable: str) -> st
     literals = pads._product_literals((pins.get(receiver) or {}).get("function"))
     if literals is None:
         return f"the Liberty function of {receiver} is not a product of controls, so nothing says when it follows the pad"
-    wanted = {pin: 0 if negated else 1 for negated, pin in literals if pin != reset.get("terminal")}
-    wanted.update({enable: 1, "HLD_H_N": 1})
+    terminal = reset.get("terminal")
+    if reset.get("core_pin") == receiver or (False, terminal) not in literals or (True, terminal) in literals:
+        return f"{receiver} must be a separate, non-inverting receiver of {terminal}"
+    high_z = pins[receiver].get("three_state")
+    if high_z and high_z != "0":
+        terms = pads._product_literals(high_z)
+        if not terms or not any(ties.get(pin) == int(negated) for negated, pin in terms):
+            return f"{receiver} is not proved to drive with three_state={high_z!r}"
+    wanted = {enable: 1, "HLD_H_N": 1, "INP_DIS": 0}
+    for negated, pin in literals:
+        if pin != terminal and wanted.setdefault(pin, int(not negated)) != int(not negated):
+            return f"conflicting requirements for {pin}"
     for pin, level in wanted.items():
         if ties.get(pin) != level:
             return (f"{pin} is {ties.get(pin, 'not tied')} on that pad, but {receiver} follows the pad only with "
@@ -1727,6 +1737,16 @@ def keep_built_ring(record, ports, chosen, ordered, supplies, library):
     return kept, {side: list(instances) for side, instances in record["pad_sides"].items()}, supplies
 
 
+def _protect_receiver_nets(config: dict, chosen: dict, native: dict) -> None:
+    # Pad-to-pad receiver outputs swing to the IO rail. A core buffer would
+    # overdrive its own input and underdrive the pad enables.
+    nets = [net for pad in chosen.values() for net in pad.get("receiver_output", {}).values()]
+    if nets:
+        # Use the list LibreLane compiled, not a possible legacy string override.
+        existing = native.get("RSZ_DONT_TOUCH_LIST") or []
+        config["RSZ_DONT_TOUCH_LIST"] = list(dict.fromkeys([*existing, *nets]))
+
+
 def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_chip_l9=None,
             keep_built_ring_plan: bool = False) -> dict[str, Any]:
     """Return a native Chip config, with all generated inputs under work/flow/chip.
@@ -1820,6 +1840,7 @@ def prepare(project: Path, core_config: dict[str, Any], on_tool_run=None, *, on_
     sdc.write_text(_sdc(project, sdc_config, ports, declared=sdc_declared)
                    + _tap_sdc(project, sdc_config) + _pad_sdc(chosen, library))
     result = dict(core_config)
+    _protect_receiver_nets(result, chosen, native)
     pad_spice = list(dict.fromkeys([*(native.get("PAD_SPICE_MODELS") or []),
                                    *(native.get("PAD_CDLS") or [])]))
     if pad_spice:

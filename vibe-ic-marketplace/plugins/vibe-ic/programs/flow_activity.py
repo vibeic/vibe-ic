@@ -104,16 +104,123 @@ def _read_sdc(path, environment):
 
 
 
-def _instance_port_nets(wrapper_text, module, instance):
+def _instance_port_nets(wrapper_text, module, instance, core_text):
     """{core port: chip net} for the simple named connections of one instance."""
     from _hdl_code_text import strip_hdl_comments_and_strings
     code = strip_hdl_comments_and_strings(wrapper_text)
-    found = re.search(r"\b" + re.escape(module) + r"\s*(?:#\s*\((?:[^()]|\([^()]*\))*\)\s*)?"
-                      + re.escape(instance) + r"\s*\(((?:[^()]|\([^()]*\))*)\)\s*;", code)
-    if not found:
+    # Only the generated single-module wrapper has one unambiguous net scope.
+    if len(re.findall(r"\b(?:module|macromodule)\b", code)) != 1:
         return {}
-    return {port: net for port, net in re.findall(r"\.\s*([A-Za-z_][\w$]*)\s*\(\s*([A-Za-z_][\w$]*)\s*\)",
-                                                   found.group(1))}
+    from collections import Counter
+    from module_port_audit import lexical_mask, parse_modules
+
+    wrappers = parse_modules(wrapper_text, "<activity wrapper>")
+    cores = [entry for entry in parse_modules(core_text, "<activity netlist>") if entry.name == module]
+    if len(wrappers) != 1 or len(cores) != 1:
+        return {}
+    wrapper, core = wrappers[0], cores[0]
+    matches = [entry for entry in wrapper.instances if entry.instance_name == instance]
+    if len(matches) != 1:
+        return {}
+    target = matches[0]
+    if (target.module_name != module or target.malformed_connections or target.is_implicit
+            or target.positional_actuals):
+        return {}
+
+    def module_scope_body(body):
+        # Reuse the port parser's offset-preserving lexical mask. A nested
+        # wire is not evidence for an equally named module-scope net.
+        body = lexical_mask(body, attributes=True)
+        pairs = {"generate": {"endgenerate"}, "begin": {"end"},
+                 "case": {"endcase"}, "casex": {"endcase"}, "casez": {"endcase"},
+                 "function": {"endfunction"}, "task": {"endtask"},
+                 "class": {"endclass"}, "clocking": {"endclocking"},
+                 "covergroup": {"endgroup"}, "property": {"endproperty"},
+                 "sequence": {"endsequence"}, "checker": {"endchecker"},
+                 "fork": {"join", "join_any", "join_none"}}
+        closes = set().union(*pairs.values())
+        tokens = r"\\[^\s]+|\b(?:" + "|".join(sorted(set(pairs) | closes)) + r")\b"
+        out = list(body)
+        stack = []
+        for token in re.finditer(tokens, body):
+            word = token.group()
+            if word.startswith("\\"):
+                continue
+            if word in pairs:
+                # A complete implicit generate/procedural block owns its
+                # header too; don't leave "if (...)" in front of the next
+                # genuine module item after masking its begin/end body.
+                start = token.start()
+                if not stack and word in {"begin", "case", "casex", "casez", "fork"}:
+                    start = body.rfind(";", 0, start) + 1
+                stack.append((word, start))
+            elif not stack or word not in pairs[stack[-1][0]]:
+                return ""
+            else:
+                _, start = stack.pop()
+                if not stack:
+                    end = token.end()
+                    label = re.match(r"\s*:\s*[A-Za-z_][\w$]*", body[end:])
+                    if label:
+                        end += label.end()
+                    out[start:end] = ["\n" if c == "\n" else " " for c in body[start:end]]
+        if stack:
+            return ""
+        # The generated wrapper's conditional supply connections are
+        # preprocessor lines, not lexical generate scopes.
+        return re.sub(r"(?m)^[ \t]*`(?:ifdef|ifndef|elsif|else|endif)\b[^\n]*",
+                      lambda m: " " * len(m.group()), "".join(out))
+
+    def port_ranges(design):
+        result = {}
+        for port in design.ports.values():
+            compact = re.sub(r"\s+", "", port.width_expr)
+            if (port.direction in ("input", "output", "inout") and not port.unpacked_dims
+                    and not port.data_type and (not compact or re.fullmatch(r"\[\d+:\d+\]", compact))):
+                result[port.name] = compact
+        # A wire redeclaration cannot resolve an unknown or conflicting port shape.
+        body = module_scope_body(design.body)
+        for declaration in re.finditer(
+                r"\bwire\s+((?:\[[^;\]]*\]\s*)*)([A-Za-z_][\w$]*)\s*;", body):
+            before = body[:declaration.start()]
+            # Implicit generate branches without begin/end and qualified or
+            # aggregate declarations are not the simple module items we model.
+            if (before.rsplit(";", 1)[-1].strip()
+                    or any(before.count(a) != before.count(b) for a, b in ("()", "[]", "{}"))):
+                continue
+            bounds, name = declaration.groups()
+            width = re.sub(r"\s+", "", bounds)
+            if name in design.ports or name in result:
+                if result.get(name) != width:
+                    result[name] = None
+            elif design is wrapper:
+                result[name] = width
+        return result
+
+    ports, nets = port_ranges(core), port_ranges(wrapper)
+    uses = Counter(conn.wire_expr for conn in target.connections)
+    return {conn.port_name: conn.wire_expr for conn in target.connections
+            if uses[conn.wire_expr] == 1 and ports.get(conn.port_name) is not None
+            and core.ports[conn.port_name].direction in ("input", "output")
+            and (conn.wire_expr not in wrapper.ports or wrapper.ports[conn.wire_expr].direction
+                 in (core.ports[conn.port_name].direction, "inout"))
+            and ports[conn.port_name] == nets.get(conn.wire_expr)}
+
+
+# A three-state output is a potential driver even when currently high-Z.
+_ACTIVITY_DRIVER = """
+proc activity_driver {net} {
+    set driver {}
+    foreach pin [get_pins -quiet -of_objects $net] {
+        set dir [get_property $pin direction]
+        if {$dir eq "input"} {continue}
+        if {$dir ni {output tristate} || $driver ne ""} {return {}}
+        set driver $pin
+    }
+    return $driver
+}
+"""
+
 
 def _cocotb_activity(files, bench, top, directory, commands):
     from flow_native_adapters import cocotb_run
@@ -354,15 +461,14 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         scenarios = [bench for bench in testbenches(project, tool) if bench.is_file()]
         candidates = [bench for bench in scenarios if bench.suffix in {".v", ".sv"}]
         simulation_top, simulation_netlist, simulation_sdc, core_scope = top, netlist, sdc, ""
-        core_port_nets = {}
         benches = [bench for bench in candidates if sim_activity_dump.dut_instance(bench.read_text(), top)]
         sizing = project / "work/flow/chip/sizing.json"
         if not benches and sizing.is_file():
             core = json.loads(sizing.read_text())
-            wrapped = sim_activity_dump.dut_instance((sizing.parent / "wrapper.v").read_text(), core["top"])
+            wrapper = (sizing.parent / "wrapper.v").read_text()
+            wrapped = sim_activity_dump.dut_instance(wrapper, core["top"])
             if wrapped and wrapped[0] == top:
                 simulation_top, core_scope = core["top"], wrapped[1]
-                core_port_nets = _instance_port_nets((sizing.parent / "wrapper.v").read_text(), core["top"], wrapped[1])
                 core_state_path = Path(core["state_out"])
                 core_state = json.loads(core_state_path.read_text())
                 core_config_path = core_state_path.with_name("config.json")
@@ -577,19 +683,45 @@ def execute(project, directory, tool, route, *, state=None, config=None):
             lines += ["read_verilog " + _word(simulation_netlist[0]), "link_design " + _word(simulation_top),
                 *_read_sdc(simulation_sdc[0], core_environment),
                 "read_vcd -scope " + _word(activity["scope"]) + " " + _word(activity["vcd"]),
+                _ACTIVITY_DRIVER,
                 "set core_activity {}",
+                "set core_drivers {}",
+                "set core_sinks {}",
                 "set core_ports {}",
+                "set core_outputs {}",
                 "foreach port [get_ports *] {",
                 "  lassign [get_property $port activity] density duty origin",
-                '  if {$origin eq "vcd" && [get_property $port direction] ne "output"} {',
+                '  if {[get_property $port direction] in {output tristate}} {',
+                "    dict set core_outputs [get_full_name $port] 1",
+                '  } elseif {$origin eq "vcd" && [get_property $port direction] eq "input"} {',
                 "    dict set core_ports [get_full_name $port] [list $density $duty]",
+                # A top-level Port is not a Pin in OpenSTA. The exact top Pin's
+                # terminal connects to the internal net; the pin's own net is NULL.
+                "    set port_pin [[sta::top_instance] find_pin [get_name $port]]",
+                '    if {$port_pin eq "NULL" || $port_pin eq ""} {continue}',
+                "    set term [$port_pin term]",
+                '    if {$term eq "NULL" || $term eq ""} {continue}',
+                "    set net [$term net]",
+                '    if {$net eq "NULL" || $net eq ""} {continue}',
+                '    foreach sink [get_pins -quiet -of_objects $net -filter "direction==input"] {',
+                "      dict lappend core_sinks [get_full_name $port] [get_full_name $sink]",
+                "    }",
                 "  }",
                 "}",
                 "foreach pin [get_pins -hierarchical *] {",
                 "  lassign [get_property $pin activity] density duty origin",
                 '  if {$origin eq "vcd"} {',
                 "    foreach net [get_nets -of_objects $pin] {",
-                "      dict set core_activity [get_full_name $net] [list $density $duty]",
+                "      set name [get_full_name $net]",
+                "      set sample [list $density $duty]",
+                "      if {[dict exists $core_activity $name]} {",
+                # A disagreement invalidates the net even if a later pin agrees.
+                "        if {[dict get $core_activity $name] ne $sample} {dict unset core_drivers $name}",
+                "        continue",
+                "      }",
+                "      dict set core_activity $name $sample",
+                "      set driver [activity_driver $net]",
+                '      if {$driver ne ""} {dict set core_drivers $name [get_full_name $driver]}',
                 "    }",
                 "  }",
                 "}"]
@@ -597,37 +729,82 @@ def execute(project, directory, tool, route, *, state=None, config=None):
                  *_read_sdc(sdc[0], environment),
                  *("read_spef " + _word(path) for path in spef)]
         if core_scope:
+            core_port_nets = _instance_port_nets(wrapper, simulation_top, core_scope, simulation_netlist[0].read_text())
             lines += ["set core_scope " + _word(core_scope),
+                "set port_nets {" + " ".join(f"{_word(port)} {_word(net)}" for port, net in sorted(core_port_nets.items())) + "}",
+                "set linked_core 0",
                 "set chip_nets {}",
                 "foreach net [get_nets -hierarchical *] {dict set chip_nets [get_full_name $net] $net}",
-                "foreach name [dict keys $core_activity] {",
-                "  lassign [dict get $core_activity $name] density duty",
-                '  foreach target [list "$core_scope/$name" "$core_scope.$name"] {',
-                "    if {[dict exists $chip_nets $target]} {",
-                '      set pins [get_pins -of_objects [dict get $chip_nets $target] -filter "direction==output"]',
-                "      set_power_activity -pins $pins -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
-                "    }",
+                # A wrapper connection alone cannot identify the linked core.
+                "foreach name [concat [dict keys $core_drivers] [dict keys $core_ports]] {",
+                '  if {[dict exists $chip_nets "$core_scope/$name"] != [dict exists $chip_nets "$core_scope.$name"]} {',
+                "    set linked_core 1",
+                "    break",
                 "  }",
+                "}",
+                "dict for {name old_driver} $core_drivers {",
+                "  lassign [dict get $core_activity $name] density duty",
+                '  set slash "$core_scope/$name"',
+                '  set dot "$core_scope.$name"',
+                "  if {[dict exists $chip_nets $slash]} {",
+                "    if {[dict exists $chip_nets $dot]} {continue}",
+                "    set target $slash",
+                "  } elseif {[dict exists $chip_nets $dot]} {",
+                "    set target $dot",
+                "  } else {",
+                # Only an output can fall back to its wrapper alias.
+                "    if {![dict exists $core_outputs $name] || ![regexp {^([^\\[]+)(.*)$} $name -> base index]",
+                "        || ![dict exists $port_nets $base]} {continue}",
+                '    set target "[dict get $port_nets $base]$index"',
+                "    if {![dict exists $chip_nets $target]} {continue}",
+                "  }",
+                "  set driver [activity_driver [dict get $chip_nets $target]]",
+                '  if {$driver eq ""} {continue}',
+                # A renamed cell can rely on surviving scope, but a retained
+                # scoped driver contradicting the source cannot.
+                "  set actual [get_full_name $driver]",
+                '  if {(!$linked_core || [string first "$core_scope/" $actual] == 0 || [string first "$core_scope." $actual] == 0)',
+                '      && $actual ne "$core_scope/$old_driver" && $actual ne "$core_scope.$old_driver"} {continue}',
+                "  set_power_activity -pins $driver -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
                 "}",
                 # A chip input pad takes the scenario's activity of the core input it drives
                 # (core port -> wrapper net -> its driving cell -> that cell's pin on a chip-port
                 # net; found by connectivity, not by pin name). Clock pads keep their SDC activity.
                 'puts "CORE_INPUT_PORTS_FROM_VCD: [dict size $core_ports]"',
-                "set port_nets {" + " ".join(f"{_word(port)} {_word(net)}" for port, net in sorted(core_port_nets.items())) + "}",
                 "set chip_input_pads 0",
                 "foreach name [dict keys $core_ports] {",
                 "  lassign [dict get $core_ports $name] density duty",
                 "  if {![regexp {^([^\\[]+)(.*)$} $name -> base index] || ![dict exists $port_nets $base]} {continue}",
-                '  set net [get_nets -quiet "[dict get $port_nets $base]$index"]',
-                "  if {![llength $net]} {continue}",
-                '  foreach driver [get_pins -quiet -of_objects $net -filter "direction==output"] {',
-                '    foreach pad [get_pins -quiet -of_objects [get_cells -of_objects $driver] -filter "direction!=output"] {',
-                "      if {![llength [get_ports -quiet -of_objects [get_nets -quiet -of_objects $pad]]]} {continue}",
-                "      if {[lindex [get_property $pad activity] 2] eq \"clock\"} {continue}",
-                "      set_power_activity -pins $pad -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
-                "      incr chip_input_pads",
+                '  set alias "[dict get $port_nets $base]$index"',
+                "  if {![dict exists $chip_nets $alias]} {continue}",
+                "  set net [dict get $chip_nets $alias]",
+                # A flattened wrapper input alias must still lead to an exact
+                # native core sink if no original scoped net survives.
+                "  if {!$linked_core} {",
+                "    if {![dict exists $core_sinks $name]} {continue}",
+                "    set proven 0",
+                '    foreach sink [get_pins -quiet -of_objects $net -filter "direction==input"] {',
+                "      set actual [get_full_name $sink]",
+                "      foreach expected [dict get $core_sinks $name] {",
+                '        if {$actual eq "$core_scope/$expected" || $actual eq "$core_scope.$expected"} {set proven 1; break}',
+                "      }",
+                "      if {$proven} {break}",
                 "    }",
+                "    if {!$proven} {continue}",
                 "  }",
+                "  set driver [activity_driver $net]",
+                '  if {$driver eq ""} {continue}',
+                "  set pads {}",
+                "  foreach pad [get_pins -quiet -of_objects [get_cells -of_objects $driver]] {",
+                '    if {[get_property $pad direction] ni {input inout bidirect}} {continue}',
+                "    set external [get_ports -quiet -of_objects [get_nets -quiet -of_objects $pad]]",
+                '    if {[llength $external] == 1 && [get_property [lindex $external 0] direction] in {input inout bidirect}} {lappend pads $pad}',
+                "  }",
+                "  if {[llength $pads] != 1} {continue}",
+                "  set pad [lindex $pads 0]",
+                '  if {[lindex [get_property $pad activity] 2] eq "clock"} {continue}',
+                "  set_power_activity -pins $pad -density [expr {$density * [sta::time_ui_sta 1.0]}] -duty $duty",
+                "  incr chip_input_pads",
                 "}",
                 'puts "CHIP_INPUT_PADS_FROM_VCD: $chip_input_pads"']
         else:
