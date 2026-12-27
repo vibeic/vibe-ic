@@ -12692,10 +12692,36 @@ def _carry_explicit_pads(pins, extracted):
 
 
 def _infer_package(extracted: dict) -> str:
-    concat = " ".join(extracted.values()).lower()
-    for pkg in ("qfn", "qfp", "soic", "tsop", "bga", "wlcsp"):
-        if pkg in concat: return pkg.upper()
-    return "see datasheet"
+    # Ignore only adjacent, unambiguous ownership fields in one document.
+    # A second local declaration can refer back to the parent's type.
+    local = r"^[ \t]*-[ \t]+Local[ \t]+package[ \t]*:[ \t]+none\.[ \t]*\r?$"
+    parent = r"^[ \t]*-[ \t]+Parent[ \t]+assembly[ \t]+package[ \t]+only[ \t]*:[ \t]+[a-z0-9]+\.[ \t]*\r?$"
+    pair = rf"(?im)(?:{local}\n{parent}|{parent}\n{local})"
+    original = " ".join(extracted.values()).lower()
+    remaining_texts = list(extracted.values())
+    if len(re.findall(r"\blocal\s+package\b", original)) == 1:
+        remaining_texts = [re.sub(pair, "", text) for text in remaining_texts]
+
+    def package(text):
+        return next((pkg.upper() for pkg in ("qfn", "qfp", "soic", "tsop", "bga", "wlcsp")
+                     if pkg in text), None)
+
+    # An unresolved local package field may refer to the parent's type.
+    # Preserve the original lookup order across conflicting variants, even
+    # when another explicit field already supplies a supported package.
+    label = r"(?:(?:local[ \t]+)?package(?:[ \t]+type)?|packaging)"
+    # Plain field or conventional paired Markdown emphasis around its label,
+    # with the colon either inside or outside the matching markers.
+    field = (rf"(?im)^[ \t]*(?:[-*+][ \t]+)?(?:{label}[ \t]*:|"
+             rf"(?P<em>\*\*|__|\*|_){label}[ \t]*(?::(?P=em)|(?P=em)[ \t]*:))"
+             r"[ \t]*(?P<value>[^\r\n]*)$")
+    for text in remaining_texts:
+        for match in re.finditer(field, text):
+            value = match.group("value").lower()
+            if package(value) is None or re.search(r"\bsame[ \t]+as[ \t]+(?:the[ \t]+)?parent\b", value):
+                return package(original) or "see datasheet"
+    remaining = " ".join(remaining_texts).lower()
+    return package(remaining) or "see datasheet"
 
 
 def _infer_vendor(extracted: dict) -> str:
