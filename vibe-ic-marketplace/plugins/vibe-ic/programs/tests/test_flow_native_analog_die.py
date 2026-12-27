@@ -480,6 +480,10 @@ def test_routed_analog_checks_ignore_unpublished_nested_digital_state(
     _result(tmp_path, "PASS", [str(candidate / "config.json")])
 
     def native(project, directory, tool, route, state, config):
+        if consumer == "routed_candidate_physical_checks":
+            from flow109_route_check import STEPS
+            assert tool["steps"][:len(STEPS)] == STEPS
+            assert "KLayout.DRC" in tool["steps"] and "Netgen.LVS" in tool["steps"]
         return {"odb": state["odb"]}
 
     monkeypatch.setattr(die, "_native", native)
