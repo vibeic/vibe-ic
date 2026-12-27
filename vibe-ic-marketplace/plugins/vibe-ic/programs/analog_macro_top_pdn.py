@@ -44,6 +44,45 @@ def loaded_rails(block, intent):
             if term.getNet() and term.getNet().getName() in intent["rails"]}
 
 
+
+def pad_landing_pairs(terms, core, mesh_layer):
+    """Plan explicit native via links, without inferring hidden pad connectivity.
+
+    A lower landing fully covered by a higher landing of its own terminal can
+    request that single layer-to-layer connection; the higher landing itself
+    still requests a route towards the mesh. This avoids two independent
+    stacks through the same upper cut interfaces. If any entering shape on a
+    layer is not covered, keep that layer's direct mesh connection.
+    """
+    mesh_level = mesh_layer.getRoutingLevel()
+    by_layer = {}
+    levels = {}
+    for term in terms:
+        if term.getMTerm().getSigType() not in ("POWER", "GROUND"):
+            continue
+        entering = [(layer, box(rect)) for layer, rect in geometries(term)
+                    if layer.getRoutingLevel() < mesh_level
+                    and max(rect.xMin(), core[0]) < min(rect.xMax(), core[2])
+                    and max(rect.yMin(), core[1]) < min(rect.yMax(), core[3])]
+        for layer, rect in entering:
+            name = layer.getName()
+            levels[name] = layer.getRoutingLevel()
+            covering = {upper.getName() for upper, over in entering
+                        if upper.getRoutingLevel() > layer.getRoutingLevel()
+                        and over[0] <= rect[0] and over[1] <= rect[1]
+                        and rect[2] <= over[2] and rect[3] <= over[3]}
+            # Only a higher landing on the same terminal can share the lower
+            # layer's explicit native access rule. Intersect over every shape
+            # on that layer, including different terminals of the same pad.
+            if name in by_layer:
+                by_layer[name].intersection_update(covering)
+            else:
+                by_layer[name] = covering
+    return {(lower, min(covering, key=lambda n: (levels[n], n)) if covering
+                      else mesh_layer.getName())
+            for lower, covering in by_layer.items()}
+
+
 def prepare_recipe(odb_path, config, intent, prefix, destination):
     import odb
     db = odb.dbDatabase.create()
@@ -113,18 +152,19 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
                      f"-widths {{{width_v} {width_h}}} "
                      f"-spacings {{{config['PDN_CORE_RING_VSPACING']} {config['PDN_CORE_RING_HSPACING']}}} "
                      + "-core_offsets {" + " ".join(map(str, offsets)) + "} -nets {" + net + "}")
-    # A pad/macro PG pin can be on a lower routing layer than the mesh.
-    pad_access = []
-    mesh_level = min(v_layer.getRoutingLevel(), h_layer.getRoutingLevel())
+    # Pad PG layers keep explicit native access. Chain fully covered
+    # landings on one terminal; keep distinct/uncovered landings direct.
+    # Different pads must not inherit each other's connection recipe.
+    pad_access, pad_groups = [], {}
+    mesh = min((v_layer, h_layer), key=lambda layer: layer.getRoutingLevel())
+    mesh_level = mesh.getRoutingLevel()
     for inst in block.getInsts():
         if not inst.getMaster().isPad() or inst.getName() in intent["core_instances"]:
             continue
-        if any(layer.getRoutingLevel() < mesh_level
-               and max(rect.xMin(), core[0]) < min(rect.xMax(), core[2])
-               and max(rect.yMin(), core[1]) < min(rect.yMax(), core[3])
-               for term in inst.getITerms() if term.getMTerm().getSigType() in ("POWER", "GROUND")
-               for layer, rect in geometries(term)):
+        connections = pad_landing_pairs(inst.getITerms(), core, mesh)
+        if connections:
             pad_access.append(inst.getName())
+            pad_groups.setdefault(tuple(sorted(connections)), []).append(inst.getName())
     pin_layers = {l.getName() for inst in block.getInsts() for t in inst.getITerms()
                   if t.getNet() and t.getNet().getName() in intent["rails"] for l, _ in geometries(t)}
     pin_layers.update(layer.getName() for name in pad_access
@@ -192,14 +232,57 @@ def prepare_recipe(odb_path, config, intent, prefix, destination):
         lines.append("define_pdn_grid -macro -name a18_macros -instances {"
                      + " ".join(normal) + "} -grid_over_boundary -halo {0}")
         grids.append("a18_macros")
-    if pad_access:
-        lines.append("define_pdn_grid -macro -name a18_pad_access -instances {"
-                     + " ".join(pad_access) + "} -grid_over_pg_pins -halo {0}")
-        grids.append("a18_pad_access")
+    pad_connections = {}
+    for index, (connections, pads) in enumerate(sorted(pad_groups.items())):
+        grid = "a18_pad_access" if len(pad_groups) == 1 else f"a18_pad_access_{index}"
+        lines.append(f"define_pdn_grid -macro -name {grid} -instances {{"
+                     + " ".join(sorted(pads)) + "} -grid_over_pg_pins -halo {0}")
+        grids.append(grid)
+        pad_connections[grid] = connections
     for grid in grids:
-        for a, b in sorted(pairs):
+        for a, b in sorted(pad_connections.get(grid, pairs)):
             lines.append(f"add_pdn_connect -grid {grid} -layers {{{a} {b}}}")
     Path(destination).write_text("\n".join(lines)+"\n")
+
+
+def drop_vias_inside_pads(block, rails):
+    """Remove supply vias only where one pad pin repeats a landing on every via metal.
+
+    The pad joins those metals with its own cuts, which its LEF does not show to
+    pdngen; a second set of cuts over them breaks the via size and space rules."""
+    pins = {}
+    for inst in block.getInsts():
+        if not inst.getMaster().isPad():
+            continue
+        for term in inst.getITerms():
+            if term.getNet() and term.getNet().getName() in rails:
+                layers_by_rect = {}
+                for layer, rect in geometries(term):
+                    layers_by_rect.setdefault(box(rect), set()).add(layer.getName())
+                pins.setdefault(term.getNet().getName(), []).append((box(inst.getBBox()), layers_by_rect))
+
+    def shared_landing(layers_by_rect, metals, cut):
+        # Different rectangles can cross at the cut and still need the via.
+        return any(metals <= layers and r[0] <= cut[0] and r[1] <= cut[1]
+                   and cut[2] <= r[2] and cut[3] <= r[3] for r, layers in layers_by_rect.items())
+
+    dropped = 0
+    for rail, terms in pins.items():
+        for wire in block.findNet(rail).getSWires():
+            for shape in list(wire.getWires()):
+                if not shape.isVia():
+                    continue
+                x, y = shape.getViaXY()
+                boxes = (shape.getBlockVia() or shape.getTechVia()).getBoxes()
+                cuts = [q for q in boxes if q.getTechLayer().getRoutingLevel() == 0]
+                metals = {q.getTechLayer().getName() for q in boxes} - {q.getTechLayer().getName() for q in cuts}
+                cut = (x + min(q.xMin() for q in cuts), y + min(q.yMin() for q in cuts),
+                       x + max(q.xMax() for q in cuts), y + max(q.yMax() for q in cuts))
+                if any(b[0] < cut[2] and cut[0] < b[2] and b[1] < cut[3] and cut[1] < b[3]
+                       and shared_landing(layers_by_rect, metals, cut) for b, layers_by_rect in terms):
+                    type(shape).destroy(shape)
+                    dropped += 1
+    return dropped
 
 
 def connect_pad_ties(db, intent, config):
@@ -268,6 +351,7 @@ def finish(odb_path, intent, config, directory):
             bp = odb.dbBPin.create(bt); bp.setPlacementStatus("FIRM")
             odb.dbBox.create(bp,layer,*box(rect))
             odb.dbSBox.create(sw,layer,*box(rect),"STRIPE")
+    drop_vias_inside_pads(block, intent["rails"])
     connect_pad_ties(db,intent,config)
     odb.write_db(db,str(odb_path))
     odb.write_def(block,str(Path(odb_path).with_suffix(".def")))

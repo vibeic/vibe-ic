@@ -193,6 +193,7 @@ def test_a18_generates_two_macro_config_and_both_netlists(tmp_path):
     assert config["VDD_NETS"] == ["supply", "supply_io"]
     assert config["GND_NETS"] == ["VSS", "IOVSS"]
     assert config["PAD_SOUTH"][0] == "bond_sample"
+    assert [Path(p).name for p in config["EXTRA_SPICE_MODELS"]] == ["bond_cell.spice"]
     assert config["PDN_ENABLE_GLOBAL_CONNECTIONS"] is False
     pdn = (tmp_path / "phase3/analog_top/pdn.tcl").read_text()
     assert "-net {supply_io} -inst_pattern {^u_core__second$}" in pdn
@@ -219,6 +220,25 @@ def test_a18_generates_two_macro_config_and_both_netlists(tmp_path):
     mapping = json.loads((tmp_path / "reports/phase3/io_pad_chip_top.json").read_text())
     assert (mapping["core_module"], mapping["chip_top_module"]) == ("neutral_core", "chip_top")
     assert result["measurements"]["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("filler_width,expected", [(1, 2.0), (10, None)])
+def test_a18_declared_pads_close_on_the_pad_site(tmp_path, filler_width, expected):
+    """Eight 10 um pads in 976 um: 99 um between them leaves 101.5 um corner gaps, which LibreLane refuses."""
+    declaration(tmp_path)
+    lef = tmp_path / "views/bond_cell.lef"
+    head, tail = lef.read_text().split("MACRO bond_filler")
+    lef.write_text(head + "MACRO bond_filler" + tail.replace("SIZE 10 BY", f"SIZE {filler_width} BY"))
+    path = tmp_path / "input/submission_template/tapeout_declaration.json"
+    record = json.loads(path.read_text())
+    sides = record["answers"]["pad_order_by_side"]
+    sides["west"] = [sides["south"].pop()]
+    path.write_text(json.dumps(record))
+    import analog_macro_top_gen as top
+
+    top.generate(tmp_path)
+    config = json.loads((tmp_path / "phase3/analog_top/librelane.json").read_text())
+    assert config.get("PAD_SPACING_MULTIPLE") == expected
 
 
 @pytest.mark.parametrize("view", ["gds", "lef", "spice"])
@@ -431,6 +451,7 @@ def test_pad_only_rail_preserves_each_declared_supply_landing(monkeypatch, tmp_p
     monkeypatch.setitem(sys.modules, "odb", odb)
     monkeypatch.setattr(pdn, "loaded_rails", lambda *args: set())
     monkeypatch.setattr(pdn, "connect_pad_ties", lambda *args: None)
+    monkeypatch.setattr(pdn, "drop_vias_inside_pads", lambda *args: 0)
     landings = {"pad_supply_a": (0, 0, 2, 2), "pad_supply_b": (10, 0, 12, 2)}
     monkeypatch.setattr(pdn, "bond_geometry", lambda name, side: ("metal", landings[name]))
     monkeypatch.setattr(pdn, "box", lambda rect: rect)

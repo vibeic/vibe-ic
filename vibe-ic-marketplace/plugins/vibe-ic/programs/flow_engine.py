@@ -1029,6 +1029,12 @@ class NativeChain:
                 if script := filled_pitch_pdn(self.project, config, destination):
                     config = config.copy(PDN_CFG=NativePath(str(script)))
             step = ObservedStep(config, self.state)
+            if name == "KLayout.SealRing":
+                from flow_chip_seal_geometry import outside_frame
+
+                # The step's own configuration names the PDK's ring script.
+                if frame := outside_frame(self.project, step.config.to_raw_dict()):
+                    step = ObservedStep(step.config.copy(DIE_AREA=frame), self.state)
             metric_name = getattr(step, "metric_name", None)
             if (metric_name and any((not item["ran"] or item.get("exit_code"))
                     and not (item.get("native_config_disabled") or item.get("native_no_change"))
@@ -2468,8 +2474,14 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
                     adapter_inputs = {}
                     if tool["adapter"] == "implemented_cdc" and chain.chip_l9 is not None:
                         adapter_inputs["chip_l9"] = chain.chip_l9
-                    native = ToolResult(**execute(project, directory, tool, route, state=chain.state,
-                                                  config=chain.config, **adapter_inputs))
+                    state, config = chain.state, chain.config
+                    if (state is None and tool["adapter"] != "analog"
+                            and features.get("analog_physical") and not features.get("digital_physical")):
+                        # No native chain runs on an analog-only die: its rows publish the State.
+                        from flow_native_analog_die import _earlier_state
+                        state, config = _earlier_state(project, row["name"])
+                    native = ToolResult(**execute(project, directory, tool, route, state=state,
+                                                  config=config, **adapter_inputs))
                 except Stalled as exc:
                     native = stalled_result(exc)
                 if (netlist_digest and any(key.startswith("power__total__corner:") for key in native.metrics)

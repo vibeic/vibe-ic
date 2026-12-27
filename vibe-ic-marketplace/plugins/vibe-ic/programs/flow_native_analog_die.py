@@ -26,8 +26,9 @@ NATIVE = {
                                       "imports": ["flow_ic_checks"]},
     "seal_ring_and_die_identification": {"steps": ["KLayout.SealRing", "VibeIC.DieCornerGuidelines"],
                                          "imports": ["flow_manual_guidelines"]},
-    "metal_density_fill": {"steps": ["KLayout.Filler", "KLayout.Density", "VibeIC.FillGuidelines"],
-                           "imports": ["flow_manual_guidelines"]},
+    "metal_density_fill": {"steps": ["KLayout.Filler", "KLayout.Density", "VibeIC.DenserFill",
+                                     "VibeIC.FillGuidelines"],
+                           "imports": ["flow_density_topup", "flow_manual_guidelines"]},
     "final_physical_verification": {"steps": ["Magic.DRC", "KLayout.DRC", "Checker.MagicDRC", "Checker.KLayoutDRC",
                                               "VibeIC.WellSoftConnections", "Magic.SpiceExtraction",
                                               "Checker.IllegalOverlap", "Netgen.LVS", "Checker.LVS",
@@ -76,7 +77,12 @@ def earlier_state_path(project, name, rejected=None):
         if row["name"] == name:
             break
         preceding.append(row["name"])
-    for previous in reversed(preceding):
+    return state_path_for_rows(project, reversed(preceding), rejected)
+
+
+def state_path_for_rows(project, rows, rejected=None):
+    """Find a live or current-result State in the given producer order."""
+    for previous in rows:
         stored = [*(Path(project) / "reports/native").glob(f"*/{previous}/**/state_out.json"),
                   *(Path(project) / "steps" / previous).glob("**/state_out.json")]
         owned = [path for path in stored if _current_result_owns(project, previous, path)]

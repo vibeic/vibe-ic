@@ -153,6 +153,22 @@ def footprint(project, native, die, destination, on_tool_run=None):
                 "tool_seconds": time.monotonic() - started, "reports": str(destination / "provider")})
 
 
+def outside_frame(project, native):
+    """The frame of a seal ring the design declares outside its die, or None for a ring inside it.
+
+    The die is grown by the depth of the PDK's own ring, measured on an empty layout. The
+    measurement stays out of the step's folder: its State is not a State of the design."""
+    import _seal_ring_frame as frames
+    import vibeic_temp
+
+    if frames.placement(project) != "outside":
+        return None
+    die = frames.declared_die(project)
+    measured = footprint(project, native, die,
+                         Path(vibeic_temp.mkdtemp(prefix="footprint-", dir=vibeic_temp.current_run() / "seal")))
+    return None if measured is None else frames.grow(die, measured["whole_ring_band_um"])
+
+
 def pad_setback(native, chosen, ordered, library, area, placement, pdn, floorplan,
                 measured, explicit=None):
     if explicit is not None:

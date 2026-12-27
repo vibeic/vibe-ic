@@ -121,6 +121,22 @@ def test_uncharacterized_label_does_not_invent_an_unresolved_supply(tmp_path):
                          "VDD_NETS": ["VCORE", "VIO"], "GND_NETS": ["GND"]})
 
 
+def test_regulator_output_takes_the_voltage_the_design_states(tmp_path):
+    core = tmp_path / "core.lib"
+    core.write_text('library(core) {\nnom_voltage : 1.2;\nvoltage_map(VCORE, 1.2);\nvoltage_map(GND, 0);\n}\n')
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "constraints.md").write_text("## Supplies\n| Rail | Voltage |\n|---|---|\n"
+                                         "| VCORE | 1.1 V |\n| VREG | 0.9 V |\n")
+    config = {"LIB": [str(core)], "VDD_NETS": ["VCORE", "VREG"], "GND_NETS": ["GND"], "DESIGN_DIR": str(tmp_path)}
+    result = power_setup("", config).splitlines()
+    assert "VREG power 0.9" in result
+    assert "VCORE power 1.2" in result
+    (docs / "constraints.md").write_text("VREG is the regulator output.\n")
+    with pytest.raises(ValueError, match="for VREG"):
+        power_setup("", config)
+
+
 def rails_fixture(tmp_path):
     core = tmp_path / "core.lib"
     core.write_text('library(core) {\nnom_voltage : 1.8;\nvoltage_map(VPWR, 1.8);\nvoltage_map(VGND, 0);\n}\n')
@@ -411,6 +427,27 @@ def test_native_pdk_io_cell_and_default_resistor_complete_cvc_without_losing_a_l
         assert result["result"] == "PASS" and metrics["cvc_electrical_errors"] == 0
 
 
+@pytest.mark.parametrize("macro_type", [dict, SimpleNamespace])
+def test_macro_circuits_come_from_their_declared_spice_view(tmp_path, macro_type):
+    """A hard macro is a named black box in the die extraction; CVC judges the
+    circuit its own SPICE view holds, bound by port name."""
+    from _cvc_pdk import assemble_cdl
+    view = tmp_path / "block.sp"
+    view.write_text(".lib corners.lib tt\n.subckt block VG VP A\nXm A VP VG VG hv w=2u l=1u\n.ends\n"
+                    ".subckt pair s p g\nXchild g p s block\n.ends\n")
+    source = tmp_path / "die.spice"
+    die = ".subckt die s p g\nXu s p g block\nXp s p g pair\n.ends\n"
+    source.write_text(".subckt block A VP VG\n.ends\n.subckt pair s p g\n.ends\n" + die)
+    config = {"CELL_CDLS": [], "STD_CELL_LIBRARY": "cells",
+              "MACROS": {"block": macro_type(gds=[], lef=[], spice=[str(view)])}}
+    (tmp_path / "libs.ref/cells/cdl").mkdir(parents=True)
+    (tmp_path / "libs.ref/cells/cdl/cells.cdl").write_text("")
+    text = assemble_cdl(die, config, tmp_path, "MN hv Vth=.7\n", source)
+    assert "Xm A VP VG VG hv w=2u l=1u" in text and ".lib" not in text
+    assert "Xu g p s block" in text
+    assert "Xchild g p s block" in text
+
+
 @pytest.mark.parametrize("distinct_unused", [False, True])
 def test_native_cvc_resolves_transitive_companion_spice_from_selected_cdl(tmp_path, distinct_unused):
     pytest.importorskip("librelane")
@@ -466,3 +503,171 @@ def test_internal_core_supplies_share_the_native_cvc_domain_declaration(tmp_path
         assert result.splitlines().count("/CORE power 1.8") == 1
         assert result.splitlines().count("/RETURN power 0.0") == 1
         assert not any(line.startswith(("CORE power ", "RETURN power ")) for line in result.splitlines())
+
+
+@pytest.mark.parametrize("ports", ["vg vp a", "vg vp missing", "vg VG a"])
+@pytest.mark.parametrize("extra", [True, False])
+def test_extracted_ports_require_unambiguous_spice_names(tmp_path, ports, extra):
+    from _cvc_pdk import assemble_cdl
+    source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
+    die = ".subckt die s p g\nXu s p g block m=2\n.ends\n"
+    source.write_text(".subckt block A VP VG\n.ends\n" + die)
+    cells.write_text("")
+    view.write_text(f".subckt block {ports}\nRcore a vg 100\n.ends\n")
+    config = {"CELL_CDLS": [cells]}
+    if extra:
+        config["EXTRA_SPICE_MODELS"] = [view]
+    else:
+        config["MACROS"] = {"block": {"spice": [view]}}
+    if ports == "vg vp a":
+        assert "Xu g p s block m=2" in assemble_cdl(die, config, tmp_path, "", source)
+    else:
+        with pytest.raises(ValueError, match="block"):
+            assemble_cdl(die, config, tmp_path, "", source)
+
+
+def test_selected_macro_overrides_only_its_own_master(tmp_path):
+    from _cvc_pdk import assemble_cdl
+    source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
+    die = ".subckt die s p g\nXu s p g block\nXv s g link\n.ends\n"
+    source.write_text(".subckt block A VP VG\n.ends\n" + die)
+    cells.write_text(".subckt block A VP VG\nRother A VP 200\n.ends\n"
+                     ".subckt link A B\nRlink A B 10\n.ends\n")
+    view.write_text(".subckt block VG VP A\nRcore A VG 100\n.ends\n"
+                    ".subckt link A B\nRother A B 20\n.ends\n")
+    config = {"CELL_CDLS": [cells], "MACROS": {"BLOCK": {"spice": [view]}}}
+    text = assemble_cdl(die, config, tmp_path, "", source)
+    assert "Xu g p s block" in text and "Rcore A VG 100" in text
+    assert "Rlink A B 10" in text and "Rother" not in text
+
+
+@pytest.mark.parametrize("definitions", [0, 2])
+def test_selected_macro_requires_one_definition(tmp_path, definitions):
+    from _cvc_pdk import assemble_cdl
+    source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
+    die = ".subckt die s g\nXu s g block\n.ends\n"
+    source.write_text(".subckt block A G\n.ends\n" + die)
+    cells.write_text(".subckt block A G\nRother A G 200\n.ends\n")
+    view.write_text(".subckt block A G\nRcore A G 100\n.ends\n" * definitions)
+    config = {"CELL_CDLS": [cells], "MACROS": {"block": {"spice": [view]}}}
+    with pytest.raises(ValueError, match="block"):
+        assemble_cdl(die, config, tmp_path, "", source)
+
+
+def test_extracted_ports_drop_only_aliased_nodes(tmp_path):
+    from _cvc_pdk import assemble_cdl
+    source, view = tmp_path / "die.sp", tmp_path / "cells.cdl"
+    die = ".subckt die p g s\nXu p p g block\nXv p s g block\n.ends\n"
+    source.write_text(".subckt block P PAD_ONLY G\n.ends\n" + die)
+    view.write_text(".subckt block g p params: r=2\nR0 p g r\n.ends\n")
+    text = assemble_cdl(die, {"CELL_CDLS": [view]}, tmp_path, "", source)
+    assert "Xu g p block" in text
+    assert "Xv p s g block" in text
+
+
+@pytest.mark.parametrize("definition", ["unique", "duplicate", "missing"])
+def test_selected_pad_views_bind_by_master(tmp_path, definition):
+    from _cvc_pdk import assemble_cdl
+    source, cells, first, second = (tmp_path / n for n in ("die.sp", "cells.cdl", "a.sp", "b.sp"))
+    die = ".subckt die s p g\nXu s p g block\nXv p g supply\n.ends\n"
+    source.write_text(".subckt block A VP VG\n.ends\n.subckt supply VP VG\n.ends\n" + die)
+    cells.write_text(".subckt block A VP VG\nRother A VP 200\n.ends\n")
+    pad = ".subckt block VG VP A\nRpad A VG 100\n.ends\n"
+    first.write_text("" if definition == "missing" else pad)
+    second.write_text(".subckt supply VG VP\nRfeed VG VP 10\n.ends\n"
+                      + (pad.upper() if definition == "duplicate" else ""))
+    config = {"CELL_CDLS": [cells], "PAD_PLACE_IO_TERMINALS": ["SUPPLY/VP", "BLOCK/A"],
+              "EXTRA_SPICE_MODELS": [first, second, first]}
+    if definition != "unique":
+        with pytest.raises(ValueError, match="block"):
+            assemble_cdl(die, config, tmp_path, "", source)
+        return
+    text = assemble_cdl(die, config, tmp_path, "", source)
+    assert "Xu g p s block" in text and "Rpad A VG 100" in text and "Rother" not in text
+    assert "Xv g p supply" in text and "Rfeed VG VP 10" in text
+
+
+@pytest.mark.parametrize("ports", ["G P", "P G"])
+@pytest.mark.parametrize("shared_bridge", [False, True])
+@pytest.mark.parametrize("split", [False, True])
+def test_nested_helper_must_match_the_calling_view(tmp_path, ports, shared_bridge, split):
+    from _cvc_pdk import assemble_cdl
+    source, view, cells = (tmp_path / name for name in ("die.sp", "block.sp", "cells.cdl"))
+    die = ".subckt die P G\nXu P G block\n.ends\n"
+    source.write_text(".subckt block P G\n.ends\n" + die)
+    bridge = ".subckt bridge P G\nXl G P link\n.ends\n" if shared_bridge else ""
+    call = "Xb P G bridge" if shared_bridge else "Xl G P link"
+    cells.write_text(bridge + ".subckt link P G\nD1 P G diode\n.ends\n")
+    leaf = f".subckt link {ports}\nD1 P G diode\n.ends\n"
+    view.write_text(f".subckt block P G\n{call}\n.ends\n{bridge}" + ("" if split else leaf))
+    views = [view]
+    if split:
+        part = tmp_path / "part.sp"
+        part.write_text(leaf)
+        views.append(part)
+    config = {"CELL_CDLS": [cells], "MACROS": {"block": {"spice": views}}}
+    if ports == "G P":
+        with pytest.raises(ValueError, match="link"):
+            assemble_cdl(die, config, tmp_path, "", source)
+    else:
+        text = assemble_cdl(die, config, tmp_path, "", source)
+        assert "Xl G P link" in text
+        assert text.count(".subckt link") == 1
+        assert ".subckt link P G\nD1 P G diode" in text
+
+
+@pytest.mark.parametrize("mode", ["master", "bridge", "split"])
+@pytest.mark.parametrize("ports", ["P G", "G P"])
+def test_retained_definition_matches_reachable_selected_view(tmp_path, mode, ports):
+    from _cvc_pdk import assemble_cdl
+    source, view, part, cells = (tmp_path / n for n in ("die.sp", "block.sp", "part.sp", "cells.cdl"))
+    master = mode == "master"
+    name = "block" if master else "link"
+    leaf = ".subckt " + name + " {}\nD1 P G diode\n.ends\n"
+    bridge = ".subckt bridge P G\nXl G P link\n.ends\n"
+    die = leaf.format("P G") + ".subckt die P G\nXu P G block m=2\n.ends\n"
+    die = ".subckt unused P G\nD1 P G diode\n.ends\n" + die
+    if mode == "bridge":
+        die = bridge + die
+    source.write_text(die)
+    cells.write_text(bridge if mode == "split" else "")
+    view.write_text("" if master else ".subckt block P G\nXb P G bridge\n.ends\n")
+    part.write_text(leaf.format(ports) + ".subckt unused G P\nD1 P G diode\n.ends\n")
+    config = {"CELL_CDLS": [cells], "MACROS": {"block": {"spice": [view, part]}}}
+    if ports == "G P":
+        with pytest.raises(ValueError, match=name):
+            assemble_cdl(die, config, tmp_path, "", source)
+    else:
+        result = assemble_cdl(die, config, tmp_path, "", source)
+        assert result.count(f".subckt {name} ") == 1
+        assert leaf.format("P G") in result
+
+
+@pytest.mark.parametrize("order,keep", [("P G", True), ("G P", False), ("G P", True)])
+def test_shared_bridge_checked_after_extracted_pin_remap(tmp_path, order, keep):
+    from _cvc_pdk import assemble_cdl
+    source, view, part = [tmp_path / n for n in ("die.sp", "macro.sp", "part.sp")]
+    bridge = ".subckt bridge P G\nXl P G link\n.ends\n"
+    view.write_text(".subckt block P G\nXb P G bridge\n.ends\n" + bridge)
+    part.write_text(".subckt link P G\nD1 P G diode\n.ends\n")
+    cfg = {"CELL_CDLS": [part], "MACROS": {"block": {"spice": [view, part]}}}
+    text = (bridge if keep else "") + ".subckt die P G\nXu P G block\nXret P G bridge\n.ends\n"
+    source.write_text(f".subckt block P G\n.ends\n.subckt link {order}\n.ends\n" + text)
+    if keep and order == "G P":
+        with pytest.raises(ValueError, match="Conflicting definitions of bridge"):
+            assemble_cdl(text, cfg, tmp_path, "", source)
+    else:
+        assert "Xl P G link" in assemble_cdl(text, cfg, tmp_path, "", source)
+
+
+def test_explicit_voltage_is_retained_even_when_supply_is_unused(tmp_path):
+    config = {"DESIGN_NAME": "shell", "DESIGN_DIR": str(tmp_path),
+              "VDD_NETS": ["CORE", "SPARE"], "GND_NETS": ["RET"]}
+    docs = tmp_path / "input/docs"
+    docs.mkdir(parents=True)
+    (docs / "constraints.md").write_text("## Supplies\n| Rail | Voltage |\n|---|---|\n"
+                                         "| SPARE | 0.7 V |\n")
+    netlist = (".subckt cell p n\n.ends\n.subckt shell CORE SPARE RET\n"
+               "Xu0 CORE RET cell\n.ends\n")
+    result = power_setup("CORE power 1.8\nRET power 0.0\n", config, netlist)
+    assert "SPARE power 0.7" in result

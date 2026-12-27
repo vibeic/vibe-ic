@@ -1518,28 +1518,48 @@ class IoLibrary:
 
 # ── abutment ────────────────────────────────────────────────────────────────
 def side_spacing(total_width: int, pad_count: int, available: int,
-                 site_width: int, *, units: int = 1000) -> Optional[Tuple[int, int]]:
-    """Return native pad_cfg.tcl's (between, low-coordinate corner gap).
+                 site_width: int, *, units: int = 1000,
+                 multiple: Optional[int] = None) -> Optional[Tuple[int, int]]:
+    """Return native pad_cfg.tcl's (between, corner gap), or None where it refuses.
 
-    The Tcl rounds to a thousandth of a micron, then divides two integers by
-    1000: both gaps are truncated to whole microns. The far corner may differ.
-    The producer, feasible-count guidance and supply allocator share this rule.
+    The Tcl rounds the gap between pads down to PAD_SPACING_MULTIPLE (`multiple`;
+    LibreLane's default is one micron), splits the rest over both ends, and
+    refuses an end that is not a whole number of sites. Distances are kept to a
+    thousandth of a micron. The producer, feasible-count guidance and supply
+    allocator share this rule.
     """
-    if (pad_count <= 0 or site_width <= 0 or units <= 0
+    multiple = units if multiple is None else multiple
+    if (pad_count <= 0 or site_width <= 0 or units <= 0 or multiple <= 0
             or total_width > available or total_width < 0):
         return None
-    free_um = (available - total_width) / units
-    site_um = site_width / units
+    free_um, site_um, multiple_um = ((available - total_width) / units,
+                                     site_width / units, multiple / units)
 
     def native_round(value):
-        # Tcl round() on these nonnegative distances, followed by integer /.
-        return floor(value * 1000 + 0.5) // 1000
+        # Tcl round() on these nonnegative distances.
+        return floor(value * 1000 + 0.5) / 1000
 
-    between_um = native_round(floor(free_um / (pad_count + 1) / site_um) * site_um)
+    between_um = native_round(floor(free_um / (pad_count + 1) / multiple_um) * multiple_um)
     corner_um = native_round((free_um - between_um * (pad_count - 1)) / 2)
     if corner_um != native_round(floor(corner_um / site_um) * site_um):
         return None
     return round(between_um * units), round(corner_um * units)
+
+
+def spacing_multiple(sides: Sequence[Tuple[int, int, int]], quantum: int, *,
+                     units: int = 1000) -> Optional[int]:
+    """Smallest PAD_SPACING_MULTIPLE with which every side closes, else None.
+
+    Each side is (total pad width, pad count, available width). `quantum` is the
+    width the pad fillers can close (the greatest common divisor of theirs).
+    """
+    if not sides:
+        return None
+    # The first multiple above the widest gap abuts every pair of pads.
+    # Larger multiples give the same zero gap.
+    widest = max((available - total) // (count + 1) for total, count, available in sides)
+    return next((value for value in range(quantum, widest + quantum + 1, quantum)
+                 if all(side_spacing(*side, quantum, units=units, multiple=value) for side in sides)), None)
 
 
 def gap_is_fillable(gap: int, filler_widths: Sequence[int]) -> bool:

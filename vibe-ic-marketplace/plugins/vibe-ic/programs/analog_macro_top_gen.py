@@ -16,6 +16,7 @@ import re
 
 import _tapeout_declaration as td
 from _atomic_artefact import write_json
+from _pad_ring import side_spacing, spacing_multiple
 from hardmacro_supply_intent import lef_all_pins, lef_macro_classes
 from librelane_contract import Refusal, declaration_config, DECLARATION_REL
 
@@ -33,6 +34,32 @@ def identifier(value, label):
 def require(condition, code, detail):
     if not condition:
         raise Refusal(code, detail)
+
+
+def lef_size(lef, master):
+    body = re.search(r"(?ms)^\s*MACRO\s+" + re.escape(master) + r"\s+(.*?)^\s*END\s+" + re.escape(master) + r"\s*$", lef)
+    size = re.search(r"\bSIZE\s+([\d.]+)\s+BY\s+([\d.]+)\s*;", body[1]) if body else None
+    require(size is not None, "A18_MACRO_SIZE_ABSENT", master)
+    return tuple(map(float, size.groups()))
+
+
+def pad_spacing(config, order, widths, pad_lefs):
+    """PAD_SPACING_MULTIPLE in um when LibreLane's one micron leaves a side's
+    corner gap off the pad site: the declared pads and die stay as they are."""
+    units = 1000
+    library = "\n".join(Path(path).read_text() for path in pad_lefs)
+    corner = lef_size(library, config["PAD_CORNER"][0])
+    quantum = math.gcd(*(round(lef_size(library, name)[0] * units) for name in config["PAD_FILLERS"]))
+    die, edge, rows = config["DIE_AREA"], float(config["PAD_EDGE_SPACING"]), []
+    for side, names in order.items():
+        axis = 0 if side in ("south", "north") else 1
+        if names:
+            rows.append((round(sum(widths[name] for name in names) * units), len(names),
+                         round((die[axis + 2] - die[axis] - 2 * (edge + corner[axis])) * units)))
+    if all(side_spacing(*row, quantum, units=units) for row in rows):
+        return None
+    value = spacing_multiple(rows, quantum, units=units)
+    return None if value is None else value / units
 
 
 def external_macro_views(project, settings):
@@ -183,10 +210,7 @@ def generate(project):
                 "A18_MACRO_VIEW_PIN_MISMATCH", master)
         interfaces[master] = pin_order
         uses[master] = {p["pin"]: p["use"] for p in pins}
-        body = re.search(r"(?ms)^\s*MACRO\s+" + re.escape(master) + r"\s+(.*?)^\s*END\s+" + re.escape(master) + r"\s*$", lef)
-        size = re.search(r"\bSIZE\s+([\d.]+)\s+BY\s+([\d.]+)\s*;", body[1]) if body else None
-        require(size is not None, "A18_MACRO_SIZE_ABSENT", master)
-        sizes[master] = tuple(map(float, size.groups()))
+        sizes[master] = lef_size(lef, master)
         macros[master] = {**selected, "instances": {}}
 
     # PadRing creates filler/corner instances after netlist import. Their
@@ -195,6 +219,7 @@ def generate(project):
     pad_masters = {p["master"] for p in pads}
     pad_lefs = list(dict.fromkeys(macros[m]["lef"][0] for m in pad_masters))
     pad_gds = list(dict.fromkeys(macros[m]["gds"][0] for m in pad_masters))
+    pad_spice = list(dict.fromkeys(macros[m]["spice"][0] for m in macros if m in pad_masters))
     auxiliary_supplies = {}
     for master in config["PAD_FILLERS"] + config["PAD_CORNER"]:
         identifier(master, "pad auxiliary master")
@@ -333,7 +358,7 @@ def generate(project):
                                  for p in pad_rows]})
     pdn.write_text("\n".join(pdn_lines) + "\n")
     config.update(DESIGN_NAME="chip_top", MACROS={m: v for m, v in macros.items() if m not in pad_masters},
-                  PAD_LEFS=pad_lefs, PAD_GDS=pad_gds,
+                  PAD_LEFS=pad_lefs, PAD_GDS=pad_gds, EXTRA_SPICE_MODELS=pad_spice,
                   PAD_PLACE_IO_TERMINALS=sorted({p["master"] + "/" + p["terminal"] for p in pad_rows}),
                   PAD_BONDPAD_NAME=None,
                   VDD_NETS=[n for n, k in rails.items() if k == "POWER"],
@@ -342,6 +367,9 @@ def generate(project):
                   PDN_CONNECT_MACROS_TO_GRID=False, PDN_ENABLE_RAILS=False,
                   PDN_CORE_RING=True, PDN_CORE_RING_CONNECT_TO_PADS=True,
                   PNR_SDC_FILE=str(sdc), SIGNOFF_SDC_FILE=str(sdc))
+    spacing = pad_spacing(config, order, {p["name"]: sizes[p["master"]][0] for p in pads}, pad_lefs)
+    if spacing is not None:
+        config["PAD_SPACING_MULTIPLE"] = spacing
     # Explicit process/tool selection is execution input, never a circuit guess.
     execution = {k: settings[k] for k in ("pdk", "pdk_root", "scl", "pad") if k in settings}
     cfg_path = destination / "librelane.json"

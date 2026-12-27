@@ -91,3 +91,42 @@ def test_edge_band_ignores_corner_pieces_and_unshared_marker_layers():
     assert edge_band_from_layout(layout,[0,0,1000,1000],{(65,20)})==6
     assert edge_band_from_layout(layout,[0,0,1000,1000],{(65,20),(81,52)})==102
     assert edge_band_from_layout(layout,[0,0,1000,1000],set())==0
+
+
+@pytest.mark.parametrize('placement,expected',[(None,[0,0,1000,800]),('inside',[0,0,1000,800]),('outside',None)])
+def test_the_native_seal_step_honours_the_declared_placement(tmp_path,placement,expected):
+    """A ring declared outside encloses the declared die and does not enter it."""
+    import json
+    pya=pytest.importorskip('pya');pytest.importorskip('librelane')
+    root=os.environ.get('PDK_ROOT')
+    if not root or not (Path(root)/'ihp-sg13g2').is_dir():pytest.skip('native PDK fixture')
+    from librelane.common import Path as NativePath,Toolbox
+    from librelane.config import Config
+    from librelane.state import State,DesignFormat
+    from flow_config import create_native_flow,native_defaults
+    from flow_engine import NativeChain
+    answers={'deliverable':'DIE','die_area_um':[0,0,1000,800]}
+    if placement:answers['seal_ring_placement']=placement
+    path=tmp_path/'input/submission_template/tapeout_declaration.json';path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'schema':'vibe-ic/tapeout_declaration/1','answers':answers,'answer_provenance':{
+        key:{'answered_by':'owner','citation':'synthetic owner declaration'} for key in answers}}))
+    rtl=tmp_path/'unit.v';rtl.write_text('module unit(input clk,output q); assign q=clk; endmodule\n')
+    flow=create_native_flow('Chip',{'DESIGN_NAME':'unit','PDK':'ihp-sg13g2','VERILOG_FILES':[str(rtl)],
+        'CLOCK_PORT':'clk','CLOCK_PERIOD':10,'DIE_AREA':[0,0,1000,800]},design_dir=str(tmp_path),pdk_root=root)
+    layout=pya.Layout();layout.dbu=.001;top=layout.create_cell('unit')
+    top.shapes(layout.layer(8,0)).insert(pya.DBox(150,100,250,200));source=tmp_path/'unit.gds';layout.write(str(source))
+    chain=NativeChain(tmp_path,{'delivery_target':'shippable_gds'})
+    chain.owner=SimpleNamespace(config=native_defaults(flow.config),gating_config_vars={})
+    chain.config=chain.owner.config.to_raw_dict();chain.toolbox=Toolbox(str(tmp_path/'tool_tmp'))
+    chain.state=State({DesignFormat.GDS:NativePath(str(source))})
+    result=chain.execute(tmp_path/'row',{'steps':['KLayout.SealRing']})
+    assert result.metrics['design__seal_ring__verified']==1,result.detail
+    die=json.loads(next((tmp_path/'row').glob('klayout_sealring/seal_ring_verification.json')).read_text())['die_um']
+    if expected:
+        assert die==expected
+        return
+    margin=-die[0]
+    assert margin>0 and die==[-margin,-margin,1000+margin,800+margin]
+    final=pya.Layout();final.read(str(chain.state[DesignFormat.GDS]));cell=final.top_cell()
+    metal=pya.Region(cell.begin_shapes_rec(final.layer(8,0)))&pya.Region(pya.Box(0,0,1000000,800000))
+    assert metal.bbox()==pya.Box(150000,100000,250000,200000)

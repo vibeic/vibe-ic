@@ -14,7 +14,7 @@ import vibeic_temp as tempfile
 from librelane.common import Path as NativePath, get_script_dir
 from librelane.state import DesignFormat, State
 from librelane.steps import Step, StepError, StepException
-from librelane.steps.klayout import Density
+from librelane.steps.klayout import Density, Filler
 from librelane.steps.magic import MagicStep
 
 from metal_fill_config_gen import (_lef_routing_blocks, _lef_statements, build_metal_fill_config,
@@ -528,6 +528,46 @@ def fill_config(config, odb_path):
                    die.xMax() - core.xMax(), die.yMax() - core.yMax()) / dbu
         result["keepout_edge_um"] = max(result.get("keepout_edge_um", 0), edge)
     return result
+
+
+#: Switches a PDK's own fill script documents for a denser device-layer pitch.
+DENSER_FILL_SWITCHES = ("act_gatpoly_dense",)
+
+
+@Step.factory.register()
+class DenserFill(Density):
+    """Fill once more with the PDK script's denser pitch when its default is short.
+
+    The denser layout is adopted only when the PDK density deck counts fewer
+    errors on it; otherwise the default fill and its finding stand."""
+    id = "VibeIC.DenserFill"
+    name = "PDK fill at its denser device pitch"
+    inputs = [DesignFormat.GDS]
+    outputs = [DesignFormat.GDS]
+    config_vars = [*Density.config_vars, *(item for item in Filler.config_vars
+                   if item.name not in {var.name for var in Density.config_vars})]
+
+    def run(self, state_in, **kwargs):
+        count, script = state_in.metrics.get(METRIC), self.config.get("KLAYOUT_FILLER_SCRIPT")
+        # The fill step keeps the State it filled beside the layout it wrote.
+        before = Path(str(state_in[DesignFormat.GDS])).with_name("state_in.json")
+        if not count or not script or not before.is_file():
+            return {}, {}
+        defines = dict(self.config.get("KLAYOUT_FILLER_DEFINES") or {})
+        text = Path(str(script)).read_text()
+        added = {key: "true" for key in DENSER_FILL_SWITCHES if key in text and key not in defines}
+        if not added:
+            return {}, {}
+        root = Path(self.step_dir)
+        filler = Filler(self.config.copy(KLAYOUT_FILLER_DEFINES={**defines, **added}),
+                        State.load(json.loads(before.read_text())))
+        filled = filler.start(toolbox=self.toolbox, step_dir=str(root / "filler"))
+        layout = {DesignFormat.GDS: filled[DesignFormat.GDS]}
+        measured = Density(self.config, State(state_in, overrides=layout)).start(
+            toolbox=self.toolbox, step_dir=str(root / "density")).metrics.get(METRIC)
+        if measured is None:
+            raise StepException("NOT_MEASURED: density rerun left no native count")
+        return (layout, {METRIC: measured}) if measured < count else ({}, {})
 
 
 @Step.factory.register()

@@ -67,9 +67,22 @@ def assemble_cdl(text, config, pdk, models, source):
         f"libs.ref/{config['STD_CELL_LIBRARY']}/cdl/{config['STD_CELL_LIBRARY']}.cdl")]
     # Netgen.LVS lets SPICE_MODELS replace CELL_SPICE_MODELS, then adds extras/pads.
     spices = config.get("SPICE_MODELS") or config.get("CELL_SPICE_MODELS") or []
+    extras = config.get("EXTRA_SPICE_MODELS") or []
     paths = [*cdls, *(config.get("EXTRA_CDLS") or []), *(config.get("PAD_CDLS") or []),
-             *spices, *(config.get("EXTRA_SPICE_MODELS") or []),
+             *spices, *extras,
              *(config.get("PAD_SPICE_MODELS") or [])]
+    selected = {}
+    for master, macro in (config.get("MACROS") or {}).items():
+        views = (macro.get("spice") if isinstance(macro, dict) else macro.spice) or []
+        if views:
+            selected.setdefault(master.casefold(), set()).update(map(str, views))
+            paths.extend(views)
+    # PadRing masters leave MACROS. Their selected views travel together in
+    # EXTRA_SPICE_MODELS, so resolve by subcircuit name, never by list order.
+    if extras:
+        pad_views = set(map(str, extras))
+        for terminal in config.get("PAD_PLACE_IO_TERMINALS") or []:
+            selected.setdefault(terminal.partition("/")[0].casefold(), pad_views)
     # PDK CDL wrappers may call cells in their library's companion SPICE view.
     for cdl in [*cdls, *(config.get("EXTRA_CDLS") or []), *(config.get("PAD_CDLS") or [])]:
         paths.extend(sorted((Path(cdl).parent.parent / "spice").glob("*.spice")))
@@ -89,6 +102,7 @@ def assemble_cdl(text, config, pdk, models, source):
             if active is not None:
                 headers[active] = words[2:]
     circuits, bindings = {}, {}
+    local_blocks = {}
     block_pattern = r"(?ims)^[ \t]*\.subckt[ \t]+(\S+)[^\n]*\n.*?^[ \t]*\.ends\b[^\n]*"
     for path in dict.fromkeys(map(str, paths)):
         if path.endswith(".gz"):
@@ -97,7 +111,15 @@ def assemble_cdl(text, config, pdk, models, source):
         else:
             library = Path(path).read_text()
         for block in re.finditer(block_pattern, library):
-            circuits.setdefault(block[1].casefold(), (block[0], path))
+            name = block[1].casefold()
+            definition = block[0]
+            local_blocks.setdefault((path, name), []).append(definition)
+            if name in selected:
+                if path not in selected[name]:
+                    continue
+                if name in circuits:
+                    raise ValueError(f"Multiple definitions of {name} in selected SPICE views")
+            circuits.setdefault(name, (definition, path))
 
     def references(source):
         result = set()
@@ -108,21 +130,50 @@ def assemble_cdl(text, config, pdk, models, source):
             result.add((line[:head.start()] if head else line).split()[-1].casefold())
         return result
 
+    retained = {block[1].casefold(): (block[0], source)
+                for block in re.finditer(block_pattern, text)}
     defined = {name.casefold() for name in re.findall(r"(?im)^\s*\.subckt\s+(\S+)", text)}
     defined.update(model_definitions(models))
+    views = []
+    checked = set()
+    comparisons = []
+    # Selected masters still need validation when extraction supplied the body.
+    defined.difference_update(retained.keys() & selected.keys())
     pending = references(text) - defined
     while pending:
         name = min(pending)
         pending.remove(name)
+        if name in selected and name not in circuits:
+            raise ValueError(f"Missing {name} in selected SPICE views")
         if name in defined or name not in circuits:
             continue  # CVC reports a genuinely unresolved cell; never invent a model.
         block, path = circuits[name]
-        text += f"\n* PDK subcircuit from {path}\n{block}\n"
         defined.add(name)
-        target = logical_lines(block)[0].split()[2:]
-        if name in headers:
-            bindings[name] = (headers[name], target)
-        pending.update(references(block) - defined)
+        if name not in retained:
+            views.extend(logical_lines(f"\n* PDK subcircuit from {path}\n{block}"))
+        if name not in retained and name in headers:
+            header = logical_lines(block)[0].split(";", 1)[0]
+            target = re.split(r"(?i)\s+params:|\s+\w+\s*=", header, maxsplit=1)[0].split()[2:]
+            bindings[name] = ([pin.casefold() for pin in headers[name]],
+                              [pin.casefold() for pin in target])
+        # Identical wrappers can call different local helpers. Follow each
+        # reachable definition in its calling view, even after output deduplication.
+        children = references(block)
+        library = frozenset(selected.get(name, (path,)))
+        todo = {name} if name in retained else children.copy()
+        while todo:
+            child = todo.pop()
+            # A retained helper wins over every library, including for nested calls.
+            resolved = retained.get(child) or circuits.get(child)
+            if not resolved or (library, child) in checked:
+                continue
+            checked.add((library, child))
+            chosen, origin = resolved
+            for view in library:
+                for local in local_blocks.get((view, child), ()):
+                    comparisons.append((child, local, view, chosen, origin))
+            todo.update(references(chosen))
+        pending.update(children - defined)
     output = []
     for line in logical_lines(text):
         if line[:1].casefold() == "x":
@@ -134,7 +185,7 @@ def assemble_cdl(text, config, pdk, models, source):
                 nodes = [node for node in words[1:-1] if node != "/"]
                 named = dict(zip(original, nodes))
                 if (len(nodes) == len(original) == len(named)
-                        and all(pin in named for pin in target)):
+                        and len(set(target)) == len(target) and all(pin in named for pin in target)):
                     mapped = [named[pin] for pin in target]
                     # A missing physical terminal may be omitted only when its
                     # node already occurs on the native model's retained ports.
@@ -142,7 +193,19 @@ def assemble_cdl(text, config, pdk, models, source):
                         line = " ".join([words[0], *mapped, words[-1]])
                         if head:
                             line += " " + head.string[head.start():]
+                elif len(nodes) == len(target):
+                    # CVC can detect a count mismatch, but not a silent permutation.
+                    raise ValueError(f"Cannot bind {master} terminals {original} to {target}")
         output.append(line)
+    # A retained wrapper can change when its extracted calls are rebound.
+    # Compare the actual output body with each reachable library definition.
+    emitted = {block[1].casefold(): block[0]
+               for block in re.finditer(block_pattern, "\n".join(output))}
+    for child, local, view, chosen, origin in comparisons:
+        if logical_lines(local) != logical_lines(emitted.get(child, chosen)):
+            raise ValueError(f"Conflicting definitions of {child} in {view} and {origin}")
+    # Only extracted calls use Magic pin order. Library calls already use their view order.
+    output.extend(views)
     return "\n".join(output) + "\n"
 
 
@@ -375,6 +438,15 @@ def pad_power_setup(netlist, config, views):
     return result, inputs
 
 
+def stated_rail_voltage(config, rail):
+    """The voltage the design's own rail table states for `rail`, or None."""
+    if not config.get("DESIGN_DIR"):
+        return None
+    from l21_doc_supply_rail_synth import derive
+    return next((row["voltage_v"] for row in derive(Path(config["DESIGN_DIR"]))["rails"]
+                 if str(row["rail"]).casefold() == rail.casefold()), None)
+
+
 def unconnected_ports(netlist, top):
     """Top ports with neither a local connection nor an explicit global declaration."""
     lines = logical_lines(netlist or "")
@@ -440,8 +512,11 @@ def power_setup(text, config, netlist=None):
         value = voltages.get(name, nominal if name == supplies[0] else None)
         if value is None:
             value = original.get(name)
+        if value is None:
+            # No library characterizes an on-chip regulator's output; the design states it.
+            value = stated_rail_voltage(config, name)
         if value is None and name in unused:
-            continue  # CVC has no device to judge on this rail, so no voltage is invented for it.
+            continue  # No declared voltage and no connected device: do not invent a voltage.
         if value is None:
             raise ValueError(f"No PDK Liberty voltage or CVC power declaration for {name}")
         name = "/" + name if "/" + name in domains else name
