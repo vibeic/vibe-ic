@@ -65,22 +65,23 @@ def render_upf(fields: dict, top: str, source_rel: str) -> str:
             missing.append(name)
             continue
         supply = str(_s)
+        ground = d.get("ground_net") or "VSS"
         elements = d.get("elements")
         scope = "-elements {" + " ".join(elements) + "}" if elements else "-include_scope"
         lines += [
             f"create_power_domain PD_{name} {scope}",
             f"create_supply_net {supply} -domain PD_{name}",
-            f"create_supply_net VSS -domain PD_{name} -reuse",
+            f"create_supply_net {ground} -domain PD_{name} -reuse",
             f"create_supply_port {supply}_port -domain PD_{name}",
             f"connect_supply_net {supply} -ports {supply}_port",
             f"set_domain_supply_net PD_{name} "
-            f"-primary_power_net {supply} -primary_ground_net VSS",
+            f"-primary_power_net {supply} -primary_ground_net {ground}",
         ]
         if d.get("retention"):
             lines.append(
                 f"set_retention RET_{name} -domain PD_{name} "
                 f"-retention_power_net {supply} "
-                f"-retention_ground_net VSS")
+                f"-retention_ground_net {ground}")
         lines.append("")
     for iso in (fields.get("isolation_cells") or []):
         if not isinstance(iso, dict):
