@@ -2265,6 +2265,7 @@ def execute(project, directory, tool, route, *, state=None, config=None, chip_l9
             lefs.extend(_paths(macro.get("lef") if isinstance(macro, dict) else macro.lef))
         started = time.perf_counter()
         result = flow109_package_ready.execute(project,
+            spice_path=state.get("spice") if state is not None else None,
             def_path=state.get("def") if state is not None else None,
             odb_path=state.get("odb") if state is not None else None,
             tech_lef=tech[0] if len(tech) == 1 else None, io_lefs=config.get("PAD_LEFS"),

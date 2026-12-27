@@ -157,7 +157,7 @@ def _bond_pads(project, def_path, odb_path, tech_lef, lefs, gds, config, directo
 
 
 def execute(project, context=None, *, def_path=None, tech_lef=None, io_lefs=None,
-            odb_path=None, cell_lefs=(), gds_path=None, config=None, directory=None):
+            odb_path=None, cell_lefs=(), gds_path=None, config=None, directory=None, spice_path=None):
     """Measure pad-side and signal bond-terminal geometry from native views."""
     project = Path(project).resolve()
     checks, notes = [], observations(project, config or {})
@@ -169,7 +169,8 @@ def execute(project, context=None, *, def_path=None, tech_lef=None, io_lefs=None
         rc, pads = pad_bterm_coincidence_check.run(
             Path(def_path), Path(tech_lef) if tech_lef else None,
             list(map(Path, io_lefs or [])), odb_path=odb_path,
-            cell_lefs=list(map(Path, cell_lefs)))
+            cell_lefs=list(map(Path, cell_lefs)), project=project, spice=spice_path, gds=gds_path,
+            bonds=(config or {}).get("PAD_PLACE_IO_TERMINALS"))
         pad_status = ("FAIL" if pads.get("not_connected_nets") else "NOT_MEASURED"
                       if rc or pads.get("undecided_nets") or not pads.get("connected_nets") else "PASS")
         checks.append(_check("pad_bterm_coincidence_check", pad_status, pads))

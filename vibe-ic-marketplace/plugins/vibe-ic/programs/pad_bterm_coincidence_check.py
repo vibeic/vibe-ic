@@ -68,6 +68,7 @@ if _os.path.dirname(_os.path.abspath(__file__)) not in _sys.path:
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -122,8 +123,66 @@ def decide(pin_rec: Dict[str, Any], term_layer: str, term_rect: List[int],
             f"at or above that layer's minimum width {min_width}", ov)
 
 
+def generated_supply(project, spice, gds, net, terminals, bonds):
+    """Match a regulator output and the actual bond in one Magic conductor.
+
+    Only extraction merges join nodes. Neither a device, a resistor nor a
+    protected terminal in the same instance establishes a direct metal path.
+    """
+    if not (project and spice and gds and bonds):
+        return None
+    project, spice = Path(project), Path(spice)
+    try:
+        state = json.loads((spice.parent / "state_in.json").read_text())
+        if state.get("gds") != str(gds) or not spice.is_file() or not Path(gds).is_file():
+            return None
+        design = json.loads((project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").read_text())
+        ext = spice.parent / "extraction" / (spice.stem + ".ext")
+        text = ext.read_text()
+        if not re.search(r'^port "' + re.escape(net) + r'"\s', text, re.M):
+            return None
+        masters = {inst: master for master, inst in re.findall(r"^use (\S+) (\S+) ", text, re.M)}
+        graph = {}
+        for left, right in re.findall(r'^merge "([^"]+)" "([^"]+)"', text, re.M):
+            graph.setdefault(left, set()).add(right)
+            graph.setdefault(right, set()).add(left)
+        metal, todo = {net}, [net]
+        while todo:
+            new = graph.get(todo.pop(), set()) - metal
+            metal.update(new)
+            todo.extend(new)
+
+        def present(inst, master, pin):
+            return (masters.get(inst) == master and (inst, master, pin) in terminals
+                    and f"{inst}/{pin}" in metal)
+
+        for pad in design.get("pad_instances", []):
+            name, master, pin = pad["name"], pad["master"], pad["terminal"]
+            if (f"{master}/{pin}" not in bonds or pad["connections"].get(pin) != net
+                    or not present(name, master, pin)):
+                continue
+            for source in design.get("instances", []):
+                if source.get("block_type") != "ldo":
+                    continue
+                block = source["master"]
+                topology = json.loads((project / "phase3/analog" / block / "topology.json").read_text())
+                if topology.get("block_type") != source["block_type"]:
+                    continue
+                instance = "u_core__" + source["name"]
+                for port in topology.get("interface_pins", []):
+                    out = port["name"]
+                    if (port.get("direction") == "output" and source["connections"].get(out) == net
+                            and present(instance, block, out)):
+                        return {"instance": name, "terminal": pin, "master": master,
+                                "source": f"{instance}/{out}", "extraction": str(ext)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return None
+
+
 def run(def_path: Path, tech_lef: Path, io_lefs: List[Path], *,
-        odb_path: Optional[Path] = None, cell_lefs: List[Path] = ()
+        odb_path: Optional[Path] = None, cell_lefs: List[Path] = (), project=None,
+        spice=None, gds=None, bonds=()
         ) -> Tuple[int, Dict[str, Any]]:
     port_sources, size_sources, class_sources, role_sources = [], [], [], []
     for lef in io_lefs:
@@ -229,6 +288,13 @@ def run(def_path: Path, tech_lef: Path, io_lefs: List[Path], *,
                             and pin_roles.get(master, {}).get(tpin, ("", ""))[1] == use):
                         supply_pad_terminals.append({"instance": component.getName(),
                                                      "terminal": tpin, "master": master})
+                if use == "POWER" and not supply_pad_terminals and spice and Path(spice).stem == block.getName():
+                    terminals = {(it.getInst().getName(), it.getInst().getMaster().getName(), it.getMTerm().getName())
+                                 for it in candidates}
+                    direct = generated_supply(project, spice, gds, net_name, terminals, bonds)
+                    if (direct and direct["master"] not in conflicting_classes
+                            and classes.get(direct["master"], "").partition(" ")[0] == "PAD"):
+                        supply_pad_terminals.append(direct)
                 routed_supply_pins.append({
                     "pin": pin_name, "net": net_name, "use": use,
                     "source": "DEF PINS USE" if pin_use in ("POWER", "GROUND") else "DEF net USE",
@@ -275,7 +341,7 @@ def run(def_path: Path, tech_lef: Path, io_lefs: List[Path], *,
             "consumer_contract": (
                 "This check measures signal bond-terminal coincidence. Declared "
                 "POWER/GROUND pins list their DEF-connected, LEF-declared supply "
-                "pad terminals in routed_supply_pins without a geometry verdict. "
+                "pad terminals or an extracted direct bond to a declared regulator output in routed_supply_pins. "
                 "Physical grid connectivity is outside this check. "
                 "A consumer may exclude a net from signal routing ONLY if it "
                 "appears in `connected_nets`. `not_connected_nets` and "
