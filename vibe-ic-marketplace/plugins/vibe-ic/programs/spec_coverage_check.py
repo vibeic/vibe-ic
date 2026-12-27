@@ -3595,6 +3595,21 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
     block, end = _SRC._extract_block(scope, initial.end())
     body = re.sub(r"^begin\b|\bend$", "", block).strip()
     outside = scope[:initial.start()] + scope[end:]
+    # One canonical periodic clock has a deterministically known edge schedule.
+    # Admit only the same bound net, a literal positive half-period, and no
+    # additional procedural drivers. Other clock processes remain unsupported.
+    periodic = [m for m in re.finditer(
+        r"(?:(?<=;)|^)\s*(always\s*#\s*(\d+)\s+"
+        r"(?P<net>[A-Za-z_]\w*)\s*=\s*~\s*(?P=net)\s*;)", outside)
+        if m['net'].lower() == clock]
+    if len(periodic) > 1:
+        return False, False
+    half_period = None
+    if periodic:
+        half_period = int(periodic[0][2])
+        if half_period <= 0:
+            return False, False
+        outside = outside[:periodic[0].start(1)] + outside[periodic[0].end(1):]
     if re.search(r"\b(?:always|always_comb|always_ff|force|task|function|"
                  r"generate|if|for)\b", outside, re.I):
         return False, False
@@ -3614,9 +3629,63 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
            for signal in outputs):
         return False, False
     formal = [p.name for p in ports if roles.get(p.name.lower()) == clock]
+    clock_id = clock
+    if half_period is not None:
+        # The historical role dictionary is case-folded. The new clock proof
+        # must bind an actual case-sensitive Verilog net, not a case-fold alias.
+        instances = [i for i in drivers[1] if i.module_name == top]
+        if len(instances) != 1 or len(formal) != 1:
+            return False, False
+        instance = instances[0]
+        if instance.is_implicit or instance.has_mixed_connections or instance.malformed_connections:
+            return False, False
+        names = {p.name for p in ports}
+        if len({name.lower() for name in names}) != len(names):
+            return False, False
+        namespace = scope
+        if instance.connections:
+            binding = {c.port_name: c.wire_expr.strip() for c in instance.connections}
+            if len(binding) != len(instance.connections) or not set(binding) <= names:
+                return False, False
+            # Formal tokens belong to the instantiated module, not the TB
+            # local namespace. Locate the unique parsed instance and confirm
+            # its exact simple named binding before masking formal spans only.
+            from module_port_audit import extract_balanced
+            heads = list(re.finditer(
+                rf"\b{re.escape(top)}\s*(?:#\s*\(.*?\)\s*)?"
+                rf"{re.escape(instance.instance_name)}\s*\(", scope, re.S))
+            if len(heads) != 1:
+                return False, False
+            arg_start = heads[0].end()
+            balanced = extract_balanced(scope, arg_start - 1)
+            if balanced is None:
+                return False, False
+            conns = list(_NAMED_CONN_RE.finditer(balanced[0]))
+            if len(conns) != len(binding) or {m[1]: m[2] for m in conns} != binding:
+                return False, False
+            local_text = list(scope)
+            for connection in conns:
+                start, finish = connection.span(1)
+                local_text[arg_start + start:arg_start + finish] = " " * (finish - start)
+            namespace = "".join(local_text)
+        else:
+            if len(instance.positional_actuals) != len(ports):
+                return False, False
+            binding = {p.name: actual.strip() for p, actual in zip(ports, instance.positional_actuals)}
+        clock_id = periodic[0]['net']
+        if binding.get(formal[0]) != clock_id:
+            return False, False
+        # Other case-folded DUT locals must also be unambiguous; do not allow
+        # a distinct TB identifier to masquerade as a bound input/output.
+        for actual in binding.values():
+            if not re.fullmatch(r"[A-Za-z_]\w*", actual):
+                return False, False
+            spellings = {m.group(0) for m in re.finditer(rf"\b{re.escape(actual)}\b", namespace, re.I)}
+            if spellings != {actual}:
+                return False, False
     edges = {edge for name in formal for edge in re.findall(
         rf"\b(posedge|negedge)\s+{re.escape(name)}\b",
-        _HDL.strip_hdl_comments_and_strings(rtl_text), re.I)}
+        _HDL.strip_hdl_comments_and_strings(rtl_text), 0 if half_period is not None else re.I)}
     if len(edges) != 1:
         return False, False
     active = 1 if next(iter(edges)).lower() == "posedge" else 0
@@ -3624,7 +3693,8 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
     for declaration in re.finditer(r"\b(?:reg|logic|bit)\s+([^;]+);", outside, re.I):
         for scalar in _split_top_level_args(declaration.group(1)):
             match = re.fullmatch(
-                rf"{re.escape(clock)}\s*=\s*({_HDL_INT})", scalar, re.I)
+                rf"{re.escape(clock_id)}\s*=\s*({_HDL_INT})", scalar,
+                0 if half_period is not None else re.I)
             if match:
                 declarations.append(match)
     if len(_assigned_expressions(outside, clock)) != len(declarations) or len(declarations) > 1:
@@ -3632,12 +3702,28 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
     level = _parse_hdl_int(declarations[0].group(1)) if declarations else None
     if level is not None and level != 1 - active:
         return False, False  # X -> active at time zero already clocks the DUT
+    if half_period is not None and level != 1 - active:
+        return False, False  # periodic clock needs an explicit inactive start
     time, edge_time, count = 0.0, 0.0, 0
+    if half_period is not None:
+        time = edge_time = 0
+
+    def advance(new_time):
+        nonlocal time, level, count, edge_time
+        time = new_time
+        if half_period is not None:
+            toggles = time // half_period
+            level = active if toggles % 2 else 1 - active
+            count = (toggles + 1) // 2
+            edge_time = (2 * count - 1) * half_period if count else 0
+
     before, after = False, False
     checked = {}
+    preclock_outputs = set()
     driven, samples = {}, {}
     delay_pattern = re.compile(r"#\s*(\d+(?:\.\d+)?)\s*;?")
     assignment_pattern = re.compile(r"(\w+)\s*=(?!=)\s*([^;]+);")
+    event_pattern = re.compile(rf"@\s*\(\s*(posedge|negedge)\s+{re.escape(clock_id)}\s*\)\s*;")
     output_expression = r"(?:\w+|\{\s*\w+(?:\s*,\s*\w+)+\s*\})"
     check_pattern = re.compile(rf"if\s*\(\s*({output_expression})\s*!==\s*({_HDL_INT})\s*\)", re.I)
     system_pattern = re.compile(r"\$(display|finish)\b\s*(?:\([^;]*\))?\s*;", re.I)
@@ -3645,12 +3731,31 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
     while cursor < len(body):
         delay = delay_pattern.match(body, cursor)
         assignment = assignment_pattern.match(body, cursor)
+        event = event_pattern.match(body, cursor) if half_period is not None else None
         check = check_pattern.match(body, cursor)
         system = system_pattern.match(body, cursor)
         if delay:
-            time += float(delay.group(1))
+            if half_period is not None:
+                if not delay.group(1).isdigit():
+                    return False, False  # no rounding assumptions about simulator time precision
+                new_time = time + int(delay.group(1))
+                if new_time and new_time % half_period == 0:
+                    return False, False  # delay/clock scheduling race at a toggle
+                advance(new_time)
+            else:
+                advance(time + float(delay.group(1)))
             consumed = delay.end()
+        elif event:
+            # A wait sees the next matching edge, never the current time slot.
+            next_toggle = time // half_period + 1
+            wanted_active = (event.group(1).lower() == ("posedge" if active else "negedge"))
+            if (next_toggle % 2 == 1) != wanted_active:
+                next_toggle += 1
+            advance(next_toggle * half_period)
+            consumed = event.end()
         elif assignment:
+            if half_period is not None and count and time == edge_time:
+                return False, False  # drive at active edge is a race, not a witness
             signal, expression = assignment.groups()
             if re.search(r"[()#@]", expression):
                 return False, False
@@ -3666,6 +3771,8 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
             if driven.get(signal.lower(), (None, None))[1] != literal:
                 driven[signal.lower()] = (time, literal)
             if signal.lower() == clock:
+                if half_period is not None:
+                    return False, False  # cannot mix periodic and procedural drives
                 value = _parse_hdl_int(expression)
                 if value not in (0, 1) or (level is None and value != 1 - active):
                     return False, False
@@ -3681,6 +3788,8 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
             observed = re.findall(r"\w+", check.group(1).lower())
             if observed and set(observed) <= outputs and level is not None:
                 before |= count == 0 and time > 0
+                if count == 0 and time > 0:
+                    preclock_outputs.update(observed)
                 after |= count > 0 and time > edge_time
                 value = _parse_hdl_int(check.group(2))
                 if count > 0 and time > edge_time and len(observed) == 1 and value is not None:
@@ -3695,12 +3804,21 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
                         _tb_has_other_clock_driver(rtl_text, tb_code, scope, net, context=drivers) for net in inputs)
                     safe = (safe and module and len(outputs) == len(re.findall(r"\balways(?:_ff)?\b", module[1])) == 1
                             and not re.search(r"\b(?:generate|task|function)\b|\bif\b(?=[\s\S]*\balways)", module[1]))
+                    # For the new periodic path, source RTL identifiers and
+                    # equality backreferences must match the exact public
+                    # formal binding, never a case-folded internal signal.
+                    source_flags = 0 if half_period is not None else re.I
+                    def source_local(name):
+                        if half_period is not None:
+                            actual = binding.get(name)
+                            return actual.lower() if actual is not None else None
+                        return roles.get(name.lower())
                     pattern = (rf"\balways(?:_ff)?\s*@\(\s*(?:posedge|negedge)\s+{re.escape(formal[0])}\s*\)"
                                rf"\s*(?:begin\s*)?if\s*\(([^)]+)\)\s*(?:begin\s*)?(\w+)\s*<=\s*({_HDL_INT})\s*;"
                                r"\s*(?:end\s*)?else\s*(?:begin\s*)?\2\s*<=\s*(\w+)\s*;")
-                    for match in re.finditer(pattern, module[1] if module and safe else "", re.I):
+                    for match in re.finditer(pattern, module[1] if module and safe else "", source_flags):
                         control, polarity = _SRC._classify_polarity(match[1])
-                        local, output, data = (roles.get(name.lower())
+                        local, output, data = (source_local(name)
                                                for name in (control or "", match[2], match[4]))
                         if (local not in inputs or output not in outputs or data not in inputs - {local}
                                 or not any(p.name == control and p.width == 1 for p in ports)
@@ -3730,12 +3848,12 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
                         r"(?:or|,)\s*(posedge|negedge)\s+(\w+)\s*\)"
                         rf"\s*(?:begin\s*)?if\s*\(([^)]+)\)\s*(?:begin\s*)?(\w+)\s*<=\s*({_HDL_INT})\s*;"
                         r"\s*(?:end\s*)?else\s*(?:begin\s*)?\4\s*<=\s*(\w+)\s*;")
-                    for m in re.finditer(pattern_async, module[1] if module and safe else "", re.I):
+                    for m in re.finditer(pattern_async, module[1] if module and safe else "", source_flags):
                         control, polarity = _SRC._classify_polarity(m[3])
                         if (not control or control != m[2] or polarity not in {"active-high", "active-low"}
                                 or m[1].lower() != ("posedge" if polarity == "active-high" else "negedge")):
                             continue
-                        local, output, data = (roles.get(name.lower()) for name in (control, m[4], m[6]))
+                        local, output, data = (source_local(name) for name in (control, m[4], m[6]))
                         if (local not in inputs or output not in outputs or data not in inputs - {local}
                                 or not any(p.name == control and p.direction == "input" and p.width == 1 for p in ports)
                                 or len(_assigned_expressions(module[1], m[4])) != 2
@@ -3775,10 +3893,24 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
                                             for a, b, c in zip(values, values[1:], values[2:]))
                                         for limit in (0, maximum))):
                             endpoint_checks.add(signal)
+                if half_period is not None:
+                    # The new preclock path cannot credit an unrelated subset
+                    # of outputs or an asynchronous event as power-up state.
+                    rtl_code = _HDL.strip_hdl_comments_and_strings(rtl_text)
+                    edge_tokens = re.findall(r"\b(?:posedge|negedge)\b", rtl_code)
+                    # Exact source identifiers; an internal CLK is not the
+                    # external clk. Unsupported edge expressions are not
+                    # silently ignored when attributing preclock state.
+                    edge_names = re.findall(
+                        r"\b(?:posedge|negedge)\s+([A-Za-z_]\w*)\s*(?=or\b|,|\))", rtl_code)
+                    before = (before and preclock_outputs == outputs and
+                              len(outputs) == sum(p.direction == "output" for p in ports) and
+                              len(edge_tokens) == len(edge_names) and
+                              set(edge_names) == set(formal))
                 return before, after
             consumed = system.end()
         else:
-            return before, False
+            return (False, False) if half_period is not None else (before, False)
         cursor = consumed
         while cursor < len(body) and body[cursor].isspace():
             cursor += 1
