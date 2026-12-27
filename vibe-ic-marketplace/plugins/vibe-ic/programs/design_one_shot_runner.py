@@ -1303,14 +1303,35 @@ def _phase1_declared_module_name(spec_text: str) -> Optional[str]:
     SKIP (never guess ``chip_top``).
     """
     candidates = set()
-    patterns = (
-        r"(?im)^\s*module\s+([A-Za-z_]\w*)\s*(?:#\s*\(|\()",
+    # HDL comments are lexical whitespace; quoted tokens are not. Discover
+    # declarations on the shared offset-preserving HDL mask, retaining only
+    # the quote boundaries so a string cannot bridge a header's tokens.
+    masked = _hdl_code_text.strip_hdl_comments_and_strings(spec_text)
+    header_text = list(masked)
+    json_text = list(masked)
+    strings = set()
+    for span in _hdl_code_text.HDL_NONCODE_RE.finditer(spec_text):
+        if span.group(0).startswith('"'):
+            header_text[span.start()] = header_text[span.end() - 1] = '"'
+            json_text[span.start():span.end()] = span.group(0)
+            strings.add(span.span())
+    header_text = "".join(header_text)
+    candidates.update(m.group(1) for m in re.finditer(
+        r"(?im)^\s*module\s+([A-Za-z_]\w*)\s*(?:#\s*\(|\()", header_text))
+    # The prose forms use the same lexical boundaries. JSON's explicit
+    # quoted field names/values must remain readable, but a lookalike in a
+    # larger string is not a pair of actual key/value tokens.
+    for pattern in (
         r"(?i)\bmodule\s+(?:is\s+)?named\s+([A-Za-z_]\w*)\b",
         r"(?im)^\s*module\s+name\s*:\s*(?:\n\s*)?([A-Za-z_]\w*)\b",
-        r'(?i)"(?:top_module|module_name)"\s*:\s*"([A-Za-z_]\w*)"',
-    )
-    for pattern in patterns:
-        candidates.update(m.group(1) for m in re.finditer(pattern, spec_text))
+    ):
+        candidates.update(m.group(1) for m in re.finditer(pattern, header_text))
+    for match in re.finditer(
+        r'(?i)("(?:top_module|module_name)")\s*:\s*("([A-Za-z_]\w*)")',
+        "".join(json_text),
+    ):
+        if match.span(1) in strings and match.span(2) in strings:
+            candidates.add(match.group(3))
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
