@@ -154,7 +154,7 @@ def select_route(project: Path) -> dict:
 def _changes_parent_source(key: str) -> bool:
     """Native overrides may replace the design/top, executable RTL or physical binding."""
     return (key in {"DESIGN_NAME", "FP_DEF_TEMPLATE", "USE_SLANG", "MACROS"}
-            or key.startswith(("VERILOG_", "VHDL_", "RTL_", "SYNTH_", "PAD_", "MACRO_", "EXTRA_"))
+            or key.startswith(("RUN_SCRIPT", "OPENROAD_POST_READ", "VERILOG_", "VHDL_", "RTL_", "SYNTH_", "PAD_", "MACRO_", "EXTRA_"))
             or any(part in key.split("_") for part in ("GDS", "LEF", "NETLIST", "BLACKBOX")))
 
 
@@ -175,6 +175,7 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
     """Prove a closed digital netlist for a slot with locally hardened children."""
     from def_gds_port_power_restore import parse_pins
     from flow_macro_views import supplied_configs, paths
+    from module_port_audit import lexical_mask
     from reused_ip_rtl_consume import discover_provided_build_rtl
 
     configs = supplied_configs(project)
@@ -203,12 +204,12 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
             if key.startswith(("pdk::", "scl::")):
                 if changes_binding(value, ()):
                     return True
-            elif key not in allowed and key not in ("SYNTH_ABC_BUFFERING", "SYNTH_MAX_FANOUT") and (
-                    _changes_parent_source(key) or key.startswith(("RUN_SCRIPT", "OPENROAD_POST_READ"))):
+            elif (_changes_parent_source(key) and key not in allowed
+                  and key not in ("SYNTH_ABC_BUFFERING", "SYNTH_MAX_FANOUT")):
                 return True
         return False
 
-    files = []
+    files, units = [], []
     inventory = {f.resolve(strict=True) for f in discover_provided_build_rtl(project)}
     for name in [top, *macros]:
         path, raw = configs[name]
@@ -217,6 +218,7 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
             allowed.update(("MACROS", "FP_DEF_TEMPLATE"))
         if changes_binding(raw, allowed) or not raw.get("VERILOG_FILES"):
             return False
+        unit = []
         for entry in raw["VERILOG_FILES"]:
             if not entry.startswith("dir::"):
                 return False
@@ -225,6 +227,8 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
                 return False
             if source not in files:
                 files.append(source)
+            unit.append(f"rtl{files.index(source)}.v")
+        units.append(" ".join(unit))
     originals = {p.read_bytes() for p in files}
     if any(f.read_bytes() not in originals for f in (project / "phase2/stage1/rtl").rglob("*") if f.is_file()):
         return False
@@ -238,11 +242,15 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
             text = source.read_text()
             if re.search(r"`(?:include|elsif)|`ifdef\s+(?!USE_POWER_PINS\b)|translate_off", text):
                 return False
+            if "`ifndef" in text and (re.search(r"\bmodule\b", lexical_mask(text)) or not all(
+                    f"rtl{i}.v" in unit.split() for unit in units)):
+                return False
             (work / f"rtl{i}.v").write_text(text)
-        names = " ".join(f"rtl{i}.v" for i in range(len(files)))
+        # Separate compilation units keep the parent's defines out of the child.
         for define in ("", "-D USE_POWER_PINS"):
-            script = (f"read_verilog -sv -defer {define} {names}; hierarchy -simcheck -top {top}; "
-                      "proc; write_json hierarchy.json; flatten; write_json flat.json")
+            reads = "".join(f"read_verilog -sv -defer {define} {unit}; " for unit in units)
+            script = (reads + f"hierarchy -simcheck -top {top}; proc; write_json hierarchy.json; "
+                      "flatten; check -assert; write_json flat.json")
             if subprocess.run(["yosys", "-q", "-p", script], cwd=work, capture_output=True).returncode:
                 return False
             modules = json.loads((work / "hierarchy.json").read_text())["modules"]

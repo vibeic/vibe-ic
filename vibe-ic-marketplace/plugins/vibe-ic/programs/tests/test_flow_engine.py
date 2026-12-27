@@ -2532,7 +2532,8 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
 
 
 @pytest.mark.parametrize("case", ["logic", "pad", "array", "esd", "blackbox", "missing_pin", "extra_view",
-                                  "nested_view", "wrong_net", "missing_instance"])
+                                  "nested_view", "wrong_net", "missing_instance",
+                                  "parent_hook", "child_hook", "conditional", "disconnected"])
 def test_parent_slot_native_hierarchy(tmp_path, case):
     import shutil
     if not shutil.which("yosys"):
@@ -2560,6 +2561,16 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
         "module local_pad(output PAD); assign PAD = 1'b0; endmodule\n"
         "module esd_clamp(output out); assign out = 1'b0; endmodule\n"
         "(* blackbox *) module opaque(output out); endmodule\n")
+    if case in ("parent_hook", "child_hook"):
+        root = tmp_path if case == "parent_hook" else tmp_path / "work/flow/children/child"
+        engine.write_json(root / "work/flow/native_overrides.json", {"OPENROAD_POST_READ_TCL_FILE": "local.tcl"})
+    if case == "conditional":
+        (rtl / "top.v").write_text("`define WRAPPER_BUILD\n" + (rtl / "top.v").read_text())
+        source = rtl / "child.v"
+        source.write_text(source.read_text().replace("assign q = 1'b0;", (
+            "\n`ifndef WRAPPER_BUILD\nlocal_pad p(.PAD(q));\n`else\nassign q = 1'b0;\n`endif\n")))
+    if case == "disconnected":
+        (rtl / "top.v").write_text("module top(output io); child u(.q()); endmodule\n")
     if case == "nested_view":
         raw = engine.read_json(src / "block/config.json")
         raw["pdk::*"] = {"EXTRA_GDS_FILES": ["dir::pads.gds"]}
