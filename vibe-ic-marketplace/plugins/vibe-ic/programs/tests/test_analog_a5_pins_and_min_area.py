@@ -364,3 +364,26 @@ def test_an_anchor_label_takes_its_nets_declared_port_index():
     lines = A5E.layout_tcl("b", plan, "/o").splitlines()
     made = [line for line in lines if line.startswith("port make")]
     assert made == ["port make 1", "port make 4", "port make 1", "port make 2", "port make 4"]
+
+
+def test_supply_label_keeps_full_width_across_native_same_net_cut():
+    # Actual neutral A5 pin: label covered a same-net upper via and Magic
+    # clipped 1.92um to a 0.19um strip. Leave the conductor unchanged.
+    proposed = (3206, 466, 3398, 2615)
+    cut = {"net": "neutral_supply", "layer": "via6", "box": (3225, 2185, 3415, 2375)}
+    before = dict(cut)
+    got = A5E._pure_supply_label(proposed, 6, [cut], 40)
+    assert got == (3206, 466, 3398, 2145)
+    assert cut == before and got[2] - got[0] == proposed[2] - proposed[0]
+
+
+def test_supply_label_only_excludes_actual_adjacent_intersecting_cuts():
+    proposed = (10, 0, 30, 100)
+    harmless = [{"layer": "via4", "box": (15, 20, 25, 80)},
+                {"layer": "via6", "box": (35, 20, 40, 80)}]
+    assert A5E._pure_supply_label(proposed, 6, harmless, 2) == proposed
+    cuts = [{"layer": "via5", "box": (15, 20, 25, 40)},
+            {"layer": "via6", "box": (15, 35, 25, 65)}]
+    assert A5E._pure_supply_label(proposed, 6, cuts, 2) == (10, 67, 30, 100)
+    assert A5E._pure_supply_label(proposed, 6,
+         [{"layer": "via6", "box": (15, -5, 25, 101)}], 2) is None

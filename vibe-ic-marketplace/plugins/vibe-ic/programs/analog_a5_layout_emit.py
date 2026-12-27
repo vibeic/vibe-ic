@@ -4623,6 +4623,35 @@ def _pin_stack_boxes(x: int, y: int, lo: int, hi: int, geo: "Geo",
     return paint, bars
 
 
+def _pure_supply_label(label, level, shapes, space):
+    """Keep the declared stripe's full-width label on pure metal.
+
+    A native cut shared by the pin's conductor is electrically legal, but
+    Magic represents it as a different tile type. Labeling across that cut
+    can shrink the whole port to a narrow sliver when GDS/LEF is emitted.
+    Choose a contiguous cut-free interval without changing the conductor.
+    """
+    x0, y0, x1, y1 = label
+    intervals = []
+    for row in shapes:
+        if row["layer"] not in (f"via{level - 1}", f"via{level}"):
+            continue
+        a, b, c, d = row["box"]
+        if a < x1 and c > x0 and b - space < y1 and d + space > y0:
+            intervals.append((max(y0, b - space), min(y1, d + space)))
+    gaps, start = [], y0
+    for lo, hi in sorted(intervals):
+        if lo > start:
+            gaps.append((start, lo))
+        start = max(start, hi)
+    if start < y1:
+        gaps.append((start, y1))
+    if not gaps:
+        return None
+    lo, hi = max(gaps, key=lambda pair: (pair[1] - pair[0], pair[1]))
+    return x0, lo, x1, hi
+
+
 def _draw_pins(plan: "Plan", ports: Sequence[str],
                rail_box: Dict[str, Tuple[int, int, int, int]], pin_spec: dict,
                geo: "Geo", sites: "Sites", top_y: int, pitch: int) -> None:
@@ -4761,6 +4790,11 @@ def _draw_pins(plan: "Plan", ports: Sequence[str],
                          f"label is not positive; the label covers the whole "
                          f"strip instead")
             label = strip
+        if spec["rail"]:
+            pure = _pure_supply_label(label, level, plan.shapes + plan.device_shapes, sp)
+            if pure is None:
+                raise Refusal(f"no full-width pure metal{level} label interval for {net}")
+            label = pure
         plan.pins.append({
             "net": net, "index": spec["index"],
             "layer": f"metal{level}", "lef_layer": spec.get("lef_layer"),

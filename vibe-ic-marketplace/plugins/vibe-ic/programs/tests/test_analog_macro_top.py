@@ -711,3 +711,248 @@ def test_invalid_pad_spacing_is_not_silently_replaced(tmp_path, invalid):
     put(tmp_path, "input/analog_flow.json", {"analog_top": {"pad_spacing_multiple_um": invalid}})
     with pytest.raises(producer.Refusal, match="PAD_SPACING"):
         producer.generate(tmp_path)
+
+
+def _hard_macro(root, outline):
+    l9 = declaration(root)
+    path = root / "input/submission_template/tapeout_declaration.json"
+    answers = {"deliverable": "HARDMACRO", "top_cell": l9["top_module"]}
+    if outline is not None:
+        answers.update(macro_area_um=outline, macro_origin_um=outline[:2])
+    put(root, path.relative_to(root), {
+        "schema": "vibe-ic/tapeout_declaration/1", "answers": answers,
+        "answer_provenance": {k: {"answered_by": "owner", "citation": "synthetic owner declaration"}
+                              for k in answers}})
+    return l9
+
+
+def test_hardmacro_owns_only_the_declared_core_and_boundary_pins(tmp_path):
+    from analog_macro_top_gen import generate
+    from analog_macro_top_run import MACRO_STEPS, STEPS
+
+    rectangle = [50, 50, 950, 950]
+    l9 = _hard_macro(tmp_path, rectangle)
+    record = generate(tmp_path)
+    assert record["deliverable"] == "HARDMACRO"
+    config = json.loads(Path(record["config"]).read_text())
+    assert config["DESIGN_NAME"] == record["chip_top_module"] == l9["top_module"]
+    assert config["DIE_AREA"] == config["CORE_AREA"] == rectangle
+    assert not [key for key in config if key.startswith("PAD_")]
+    assert config["PDN_CORE_RING"] is False and config["PDN_CORE_RING_CONNECT_TO_PADS"] is False
+    assert "bond_cell" not in config["MACROS"]
+    assert config["MACROS"]["stage_alpha"]["instances"] == {"first": l9["instances"][0]["placement"]}
+    assert "pad" not in record["execution"]
+    flat = Path(record["netlist"]).read_text()
+    assert flat.startswith("module neutral_core (") and "bond_" not in flat
+    assert "stage_alpha first (.A(sample), .Y(between), .VP(supply), .VG(VSS));" in flat
+    assert "assign serial = VSS;" in flat
+    assert "V_alias_0 serial VSS 0" in Path(record["spice"]).read_text()
+    intent = json.loads((tmp_path / "phase3/analog_top/pdn_intent.json").read_text())
+    assert intent["pads"] == [] and set(intent["core_instances"]) == {i["name"] for i in l9["instances"]}
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_APPLICABLE"
+    assert "OpenROAD.PadRing" in STEPS and "OpenROAD.PadRing" not in MACRO_STEPS
+    assert MACRO_STEPS.index("OpenROAD.AnalogMacroPDN") < MACRO_STEPS.index("OpenROAD.IOPlacement")
+    assert "Odb.ReportDisconnectedPins" in MACRO_STEPS
+
+
+@pytest.mark.parametrize("outline,reason", [
+    (None, "A18_GEOMETRY_ABSENT"), ([0, 0, 80, 80], "A18_MACRO_OUTSIDE_CORE")])
+def test_hardmacro_needs_its_own_outline_and_retains_placement_checks(tmp_path, outline, reason):
+    import analog_macro_top_gen as top
+
+    _hard_macro(tmp_path, outline)
+    with pytest.raises(top.Refusal) as refused:
+        top.generate(tmp_path)
+    assert refused.value.code == reason
+
+
+@pytest.mark.parametrize("delivery", ["DIE", "HARDMACRO"])
+def test_hardmacro_cannot_displace_owner_die_or_slot(tmp_path, delivery):
+    import analog_macro_top_gen as top
+
+    _hard_macro(tmp_path, [50, 50, 950, 950])
+    owner = json.loads((tmp_path / top.DECLARATION_REL).read_text())
+    owner["answers"]["deliverable"] = delivery
+    if delivery == "HARDMACRO":
+        owner["operator_template"] = {"slot": "booked"}
+    put(tmp_path, "input/step_0_5ic_answers.json", owner)
+    with pytest.raises((top.Refusal, top.td.DeliveryRouteContradiction)):
+        top.generate(tmp_path)
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("kind", ["PAD POWER", "RING"])
+def test_hardmacro_cannot_hide_pad_as_core_instance(tmp_path, kind):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    lef = tmp_path / l9["macros"]["stage_alpha"]["lef"]
+    lef.write_text(lef.read_text().replace("CLASS BLOCK", "CLASS " + kind))
+    with pytest.raises(top.Refusal) as refused:
+        top.generate(tmp_path)
+    assert refused.value.code == "A18_MACRO_CLASS_INVALID"
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("missing", ["sample", "VHI"])
+def test_hardmacro_cannot_turn_a_declared_pin_into_an_internal_wire(tmp_path, missing):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    l9["ports"] = [p for p in l9["ports"] if p["name"] != missing]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(ValueError, match="selected interface port rosters disagree"):
+        top.generate(tmp_path)
+    assert native._a18_io_supply(tmp_path)["status"] == "NOT_MEASURED"
+
+
+def test_hardmacro_resolves_real_nets_and_tied_pins_before_wrapper_aliases():
+    from types import SimpleNamespace
+    from analog_macro_top_run import _routed_net
+
+    wires = {name: object() for name in ("sample", "core__sample", "result")}
+    pins = {"serial": "result", "sample": "sample", "result": "result"}
+    block = SimpleNamespace(findNet=wires.get, findBTerm=lambda name:
+                            SimpleNamespace(getNet=lambda: wires[pins[name]]) if name in pins else None)
+    for name in ("sample", "core__sample", "result"):
+        assert _routed_net(block, name, True) is wires[name]
+    for name in ("serial", "core__serial", "core__result"):
+        assert _routed_net(block, name, True) is wires["result"]
+    assert _routed_net(block, "core__serial", False) is None
+    assert _routed_net(block, "core__core__sample", True) is None
+
+
+@pytest.mark.parametrize("pad", [None, "io_cells"])
+def test_hardmacro_rcx_loads_the_same_libraries_as_the_route(tmp_path, monkeypatch, pad):
+    import sys
+    from types import SimpleNamespace
+    from analog_macro_top_rc import extract
+
+    class Selected(Exception):
+        pass
+
+    def load(*args, **kwargs):
+        assert kwargs["pdk"] == "tech" and kwargs["scl"] == "cells"
+        assert ("pad" in kwargs) == (pad is not None)
+        assert kwargs.get("pad") == pad
+        raise Selected
+
+    monkeypatch.setitem(sys.modules, "librelane.config", SimpleNamespace(
+        Config=SimpleNamespace(load=load), universal_flow_config_variables=[]))
+    monkeypatch.setitem(sys.modules, "librelane.steps.openroad", SimpleNamespace(
+        RCX=SimpleNamespace(config_vars=[SimpleNamespace(name="RCX_RULESETS")])))
+    selection = {"pdk": "tech", "scl": "cells"}
+    if pad is not None:
+        selection["pad"] = pad
+    with pytest.raises(Selected):
+        extract(None, tmp_path, None, {"DESIGN_NAME": "top", "PDK_ROOT": tmp_path}, selection, {"result"})
+
+
+def test_hardmacro_place_one_complete_stripe_group_in_a_clear_column():
+    from analog_macro_top_pdn import _stripe_offset
+
+    # Three rails span 14 database units. Two rows of placed blocks cut every
+    # default group. The open column starts at 87, leaving space for all three.
+    blocks = [(12, 87), (16, 83)]
+    assert _stripe_offset(10, 110, blocks, 3, 2, 4, 30, 5) == 22
+    assert _stripe_offset(10, 110, blocks, 3, 2, 4, 30, 23) == 23
+    # Leave the PDK pattern to the tool if no full column fits.
+    assert _stripe_offset(10, 105, blocks, 3, 2, 4, 30, 5) == 5
+
+
+def test_hardmacro_without_pad_views_skips_die_spacing(tmp_path):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    del l9["pad_instances"]
+    del l9["macros"]["bond_cell"]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    record = top.generate(tmp_path)
+    assert not (tmp_path / top.PAD_RECORD).exists()
+    assert not (tmp_path / "phase3/stage3/pnr/pad_assignment.json").exists()
+    assert "PAD_SPACING_MULTIPLE" not in json.loads(Path(record["config"]).read_text())
+
+
+def test_hardmacro_cannot_hide_constrained_terminal_in_all_rosters(tmp_path):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["ports"] = [p for p in l9["ports"] if p["name"] != "sample"]
+    l9["top_ports"] = l9["top_module_pins"] = l9["ports"]
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    put(tmp_path, "requirements/analog_top_route/analog_sensitive_route_constraints.json",
+        {"limits": {"core__sample": {"max": 500}}, "units": {"core__sample": "um"}})
+    with pytest.raises(top.Refusal, match="sample"):
+        top.generate(tmp_path)
+
+
+@pytest.mark.parametrize("comment", ["", "  # DIRECTION INOUT ;\n"])
+def test_hardmacro_cannot_collapse_two_driven_outputs(tmp_path, comment):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["ties"] = {"serial": "result"}
+    l9["instances"][0]["connections"]["Y"] = "serial"
+    l9["instances"][1]["connections"]["A"] = "sample"
+    for master in ("stage_alpha", "stage_beta"):
+        lef = tmp_path / l9["macros"][master]["lef"]
+        prefix = comment if master == "stage_alpha" else ""
+        lef.write_text(lef.read_text().replace("PIN Y\n  DIRECTION INOUT", f"PIN Y\n{prefix}  DIRECTION OUTPUT"))
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    with pytest.raises(top.Refusal, match="serial"):
+        top.generate(tmp_path)
+
+
+@pytest.mark.parametrize("declarations,can_alias", [
+    ("DIRECTION INPUT ;", True),
+    ('PROPERTY NOTE "DIRECTION OUTPUT ; PIN X END Y" ; DIRECTION INPUT ;', True),
+    ('PROPERTY NOTE "quoted # text ; DIRECTION OUTPUT" ; DIRECTION INPUT ;', True),
+    ("# DIRECTION OUTPUT ;\n DIRECTION INPUT ;", True),
+    ('PROPERTY NOTE "DIRECTION INOUT" ; DIRECTION OUTPUT ;', False),
+    ('PROPERTY NOTE "DIRECTION INPUT" ; DIRECTION INOUT ;', False),
+    ('PROPERTY NOTE "DIRECTION INPUT" ;', False),
+    ("DIRECTION INPUT ; DIRECTION OUTPUT ;", False),
+    ("DIRECTION OUTPUT ; DIRECTION INPUT ;", False),
+    ("DIRECTION INPUT ; DIRECTION INPUT ;", False),
+    ("DIRECTION INPUT ; PORT LAYER M1 ; RECT 0 0 1 1 ; END DIRECTION OUTPUT ;", False),
+    ("DIRECTION OUTPUT TRISTATE ;", False),
+    ("DIRECTION INOUT ;", False),
+    ("DIRECTION OUTPUT ;", False),
+    ("DIRECTION FEEDTHRU ;", False),
+    ("", False),
+])
+def test_hardmacro_alias_requires_its_own_authoritative_input_direction(tmp_path, declarations, can_alias):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["ties"] = {"serial": "result"}
+    l9["instances"][0]["connections"]["Y"] = "serial"
+    l9["instances"][1]["connections"]["A"] = "sample"
+    for master, declaration in (("stage_alpha", declarations), ("stage_beta", "DIRECTION OUTPUT ;")):
+        lef = tmp_path / l9["macros"][master]["lef"]
+        original = lef.read_text()
+        original = "PROPERTYDEFINITIONS\n PIN NOTE STRING ;\nEND PROPERTYDEFINITIONS\n" + original
+        lef.write_text(original.replace("PIN Y\n  DIRECTION INOUT ;", f"PIN Y\n  {declaration}"))
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    if can_alias:
+        record = top.generate(tmp_path)
+        assert ".Y(result)" in Path(record["netlist"]).read_text()
+    else:
+        with pytest.raises(top.Refusal, match=r"serial.*first.Y") as refused:
+            top.generate(tmp_path)
+        assert refused.value.code == "A18_TIE_INVALID"
+
+
+def test_hardmacro_constraint_can_name_a_literal_internal_net(tmp_path):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["instances"][0]["connections"]["Y"] = "core__sample"
+    l9["instances"][1]["connections"]["A"] = "core__sample"
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    put(tmp_path, "requirements/analog_top_route/analog_sensitive_route_constraints.json",
+        {"limits": {"core__sample": {"max": 500}}})
+    record = top.generate(tmp_path)
+    assert "wire core__sample;" in Path(record["netlist"]).read_text()
+    assert record["deliverable"] == "HARDMACRO"

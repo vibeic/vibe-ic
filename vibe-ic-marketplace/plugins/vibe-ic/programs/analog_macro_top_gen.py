@@ -96,6 +96,59 @@ def external_macro_views(project, settings):
     return catalog
 
 
+def sensitive_route_nets(declaration):
+    """Take the population from all existing net declarations, including length-only inputs."""
+    return {net for field in ("per_net_derivation", "coupling_limits_fF", "limits", "units")
+            for entries in (declaration.get(field),) if isinstance(entries, dict)
+            for net in entries}
+
+
+def hardmacro_core(project, l9, settings):
+    """The integrating die owns the pads only for a declared, block-only IP."""
+    if td.die_outputs_owed(project):
+        doc, _ = td.load(project / DECLARATION_REL)
+        require(not doc or td.answer(doc, "deliverable") != td.DELIVERABLE_HARDMACRO,
+                "A18_DIE_DECLARATION_REQUIRED", "the current delivery still requires die outputs")
+        return False
+    # A core has no pad map to catch an omitted port before it becomes a wire.
+    from _staged_top_module import selected_interface_ports
+    require(selected_interface_ports(project, l9) == l9.get("ports"),
+            "A18_PORT_INVALID", "L9.ports must match the selected interface")
+    instances = l9.get("instances")
+    require(isinstance(instances, list) and instances and all(isinstance(i, dict) for i in instances),
+            "A18_INSTANCES_ABSENT", "L9.instances")
+    views, catalog = l9.get("macros", {}), settings.get("macros", {})
+    require(isinstance(views, dict) and isinstance(catalog, dict), "A18_MACRO_VIEW_ABSENT", "macro views")
+    for master in {identifier(i.get("master"), "L9 instance master") for i in instances}:
+        view = views.get(master, catalog.get(master))
+        require(master not in catalog or catalog[master] == view, "A18_MACRO_VIEW_CONFLICT", master)
+        lef = view.get("lef") if isinstance(view, dict) else None
+        require(isinstance(lef, str) and (project / lef).is_file(), "A18_MACRO_VIEW_ABSENT", master)
+        require(lef_macro_classes((project / lef).read_text()).get(master) == "BLOCK",
+                "A18_MACRO_CLASS_INVALID", master)
+    return True
+
+
+def _die_pads(declaration, config):
+    require(td.answer(declaration, "deliverable") == td.DELIVERABLE_DIE,
+            "A18_DIE_DECLARATION_REQUIRED", "macro-only chip top requires a DIE declaration")
+    require(config.get("FP_SIZING") == "absolute" and all(k in config for k in ("DIE_AREA", "CORE_AREA")),
+            "A18_GEOMETRY_ABSENT", "declare absolute die_area_um and core_area_um")
+    order = td.answer(declaration, "pad_order_by_side")
+    signal_map = td.answer(declaration, "pad_signal_map")
+    require(isinstance(order, dict) and set(order) == {"south", "east", "north", "west"}
+            and all(isinstance(v, list) for v in order.values()),
+            "A18_PAD_ORDER_ABSENT", "0.5ic pad_order_by_side")
+    pad_names = [identifier(n, "pad_order_by_side") for side in order.values() for n in side]
+    require(pad_names and len(set(pad_names)) == len(pad_names)
+            and isinstance(signal_map, dict) and set(signal_map) == set(pad_names),
+            "A18_PAD_MAP_INVALID", "pad order and pad_signal_map must name the same unique instances")
+    for key in ("PAD_SITE_NAME", "PAD_CORNER_SITE_NAME", "PAD_CORNER", "PAD_FILLERS",
+                "PAD_EDGE_SPACING", "PAD_ROTATION_HORIZONTAL", "PAD_ROTATION_VERTICAL", "PAD_ROTATION_CORNER"):
+        require(key in config, "A18_PAD_DECLARATION_ABSENT", key)
+    return order, signal_map, pad_names
+
+
 def generate(project):
     project = Path(project).resolve()
     inputs = []
@@ -119,22 +172,16 @@ def generate(project):
     core = identifier(l9.get("top_module"), "L9.top_module")
     require(config.get("DESIGN_NAME") == core and core != "chip_top",
             "A18_CORE_TOP_MISMATCH", "0.5ic top_cell must name L9.top_module, not chip_top")
-    require(td.answer(declaration, "deliverable") == td.DELIVERABLE_DIE,
-            "A18_DIE_DECLARATION_REQUIRED", "macro-only chip top requires a DIE declaration")
-    require(config.get("FP_SIZING") == "absolute" and all(k in config for k in ("DIE_AREA", "CORE_AREA")),
-            "A18_GEOMETRY_ABSENT", "declare absolute die_area_um and core_area_um")
-    order = td.answer(declaration, "pad_order_by_side")
-    signal_map = td.answer(declaration, "pad_signal_map")
-    require(isinstance(order, dict) and set(order) == {"south", "east", "north", "west"}
-            and all(isinstance(v, list) for v in order.values()),
-            "A18_PAD_ORDER_ABSENT", "0.5ic pad_order_by_side")
-    pad_names = [identifier(n, "pad_order_by_side") for side in order.values() for n in side]
-    require(pad_names and len(set(pad_names)) == len(pad_names)
-            and isinstance(signal_map, dict) and set(signal_map) == set(pad_names),
-            "A18_PAD_MAP_INVALID", "pad order and pad_signal_map must name the same unique instances")
-    for key in ("PAD_SITE_NAME", "PAD_CORNER_SITE_NAME", "PAD_CORNER", "PAD_FILLERS",
-                "PAD_EDGE_SPACING", "PAD_ROTATION_HORIZONTAL", "PAD_ROTATION_VERTICAL", "PAD_ROTATION_CORNER"):
-        require(key in config, "A18_PAD_DECLARATION_ABSENT", key)
+    hardmacro = hardmacro_core(project, l9, settings)
+    if hardmacro:
+        # declaration_config reads a hard macro's outline only from macro_area_um.
+        require(config.get("FP_SIZING") == "absolute" and "DIE_AREA" in config,
+                "A18_GEOMETRY_ABSENT", "declare an absolute macro_area_um")
+        config["CORE_AREA"] = config["DIE_AREA"]
+        sources["CORE_AREA"] = sources["DIE_AREA"]
+        order, signal_map, pad_names = {}, {}, []
+    else:
+        order, signal_map, pad_names = _die_pads(declaration, config)
 
     ports = l9.get("ports")
     require(isinstance(ports, list) and ports and all(isinstance(p, dict) for p in ports),
@@ -146,7 +193,7 @@ def generate(project):
         require(name not in port_dirs and direction in ("input", "output", "inout")
                 and port.get("width", 1) == 1, "A18_PORT_INVALID", name)
         port_dirs[name] = direction
-    require(set(signal_map.values()) == set(port_dirs), "A18_PAD_PORT_COVERAGE",
+    require(hardmacro or set(signal_map.values()) == set(port_dirs), "A18_PAD_PORT_COVERAGE",
             "every L9 port must reach a declared pad; no extra pad ports")
 
     fields = l21.get("fields", {})
@@ -178,7 +225,7 @@ def generate(project):
                 "A18_MACRO_VIEW_CONFLICT", master)
     macro_declarations = {**macro_declarations, **catalog}
     instances = l9.get("instances")
-    pads = l9.get("pad_instances")
+    pads = [] if hardmacro else l9.get("pad_instances")
     require(isinstance(instances, list) and instances and isinstance(pads, list)
             and all(isinstance(i, dict) for i in instances + pads)
             and isinstance(macro_declarations, dict), "A18_INSTANCES_ABSENT",
@@ -186,6 +233,7 @@ def generate(project):
     require({p.get("name") for p in pads} == set(pad_names) and len(pads) == len(pad_names),
             "A18_PAD_INSTANCE_MISMATCH", "L9.pad_instances vs 0.5ic pad order")
     macros, interfaces, uses, sizes = {}, {}, {}, {}
+    alias_input_pins = {}
     all_rows = instances + pads
     for master in dict.fromkeys(identifier(i.get("master"), "L9 instance master") for i in all_rows):
         views = macro_declarations.get(master, {})
@@ -202,7 +250,9 @@ def generate(project):
         lef = Path(selected["lef"][0]).read_text()
         require(lef_macro_classes(lef).get(master) in ("BLOCK", "PAD", "RING"),
                 "A18_MACRO_CLASS_INVALID", master)
-        pins = [p for p in lef_all_pins(lef) if p["master"] == master]
+        pins = [p for p in lef_all_pins(lef, include_direction=True) if p["master"] == master]
+        alias_input_pins[master] = {p["pin"] for p in pins if p["direction"] == "INPUT"
+                                    and sum(q["pin"] == p["pin"] for q in pins) == 1}
         require(pins and all(p["use"] in ("POWER", "GROUND", "SIGNAL", "CLOCK", "ANALOG") for p in pins),
                 "A18_MACRO_PIN_USE_ABSENT", master)
         spice = re.sub(r"\n\s*\+", " ", Path(selected["spice"][0]).read_text())
@@ -226,7 +276,7 @@ def generate(project):
     pad_gds = list(dict.fromkeys(macros[m]["gds"][0] for m in pad_masters))
     pad_spice = list(dict.fromkeys(macros[m]["spice"][0] for m in macros if m in pad_masters))
     auxiliary_supplies = {}
-    for master in config["PAD_FILLERS"] + config["PAD_CORNER"]:
+    for master in ([] if hardmacro else config["PAD_FILLERS"] + config["PAD_CORNER"]):
         identifier(master, "pad auxiliary master")
         libraries = [Path(p).read_text() for p in pad_lefs]
         require(any(master in lef_macro_classes(s) for s in libraries),
@@ -255,11 +305,13 @@ def generate(project):
                     "A18_CONNECTIVITY_INCOMPLETE", f"{name} ({master})")
             connections = {pin: identifier(net, f"{name}.{pin}") for pin, net in connections.items()}
             for pin, net in connections.items():
+                require(is_pad or net not in ties or pin in alias_input_pins[master],
+                        "A18_TIE_INVALID", f"{net} may be driven by {name}.{pin}; alias requires explicit INPUT")
                 kind = uses[master][pin]
                 if kind in ("POWER", "GROUND"):
                     require(rails.get(ties.get(net, net)) == kind,
                             "A18_SUPPLY_UNDECLARED", f"{name}.{pin}: {net} ({kind})")
-            target = name if is_pad else "u_core__" + name
+            target = name if is_pad or hardmacro else "u_core__" + name
             item = {"name": target, "master": master,
                     "connections": {p: ties.get(n, n) for p, n in connections.items()}}
             physical.append(item)
@@ -289,10 +341,20 @@ def generate(project):
     # External bond nets and internal core nets must be different nodes except
     # for explicit supplies/ties. A pad's other terminals name L9 nets directly.
     connected_ports = {n for r in instances for n in r["connections"].values()}
+    constraints = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
+    if hardmacro and constraints.is_file():
+        # A literal net takes precedence over a wrapper alias, as in _routed_net.
+        inputs.append(str(constraints))
+        route_constraints = json.loads(constraints.read_text())
+        for net in sensitive_route_nets(route_constraints) if isinstance(route_constraints, dict) else ():
+            if net.startswith("core__") and net not in connected_ports and net not in port_dirs:
+                terminal = net.removeprefix("core__")
+                require(terminal not in connected_ports or terminal in port_dirs,
+                        "A18_PORT_INVALID", f"{net} requires the missing terminal {terminal}")
     connected_ports.update(ties)
     require(set(port_dirs) - set(rails) <= connected_ports,
             "A18_CORE_PORT_UNCONNECTED", repr(sorted(set(port_dirs) - set(rails) - connected_ports)))
-    internal_map = {n: (n if n in rails else "core__" + n) for n in port_dirs}
+    internal_map = {} if hardmacro else {n: (n if n in rails else "core__" + n) for n in port_dirs}
     core_internal = {n for r in core_rows for n in r["connections"].values()} - set(port_dirs) - set(rails)
     require(not (set(internal_map.values()) - set(rails)) & (set(port_dirs) | core_internal),
             "A18_NET_NAMESPACE_COLLISION", "core__ prefix collides with a declared net")
@@ -323,18 +385,23 @@ def generate(project):
             lines.append(f"  {row['master']} {row['name']} ({conns});")
         return "\n".join(lines + ["endmodule", ""])
 
-    wrapper_rows = [{"master": core, "name": "u_core", "connections": internal_map}]
-    wrapper_rows += physical[len(instances):]
-    logical.write_text(verilog_module(core, port_dirs, core_rows, ties) + "\n"
-                       + verilog_module("chip_top", port_dirs, wrapper_rows))
-    flat.write_text(verilog_module("chip_top", port_dirs, physical))
+    top = core if hardmacro else "chip_top"
+    logical_netlist = verilog_module(core, port_dirs, core_rows, ties)
+    if not hardmacro:
+        wrapper = [{"master": core, "name": "u_core", "connections": internal_map}]
+        logical_netlist += "\n" + verilog_module(top, port_dirs, wrapper + physical[len(instances):])
+    logical.write_text(logical_netlist)
+    flat.write_text(verilog_module(top, port_dirs, physical, ties if hardmacro else None))
     spice_lines = ["* A18 declared logical connectivity; physical verification is separate."]
     spice_lines += [f'.include "{p}"' for p in dict.fromkeys(m["spice"][0] for m in macros.values())]
-    spice_lines += [".subckt chip_top " + " ".join(port_dirs)]
+    spice_lines += [f".subckt {top} " + " ".join(port_dirs)]
     for row in physical:
         spice_lines.append("X" + row["name"] + " " + " ".join(
             row["connections"][p] for p in interfaces[row["master"]]) + " " + row["master"])
-    spice_lines.append(".ends chip_top")
+    if hardmacro:
+        # The two external terminals of a tied output share one potential.
+        spice_lines += [f"V_alias_{i} {a} {b} 0" for i, (a, b) in enumerate(ties.items())]
+    spice_lines.append(f".ends {top}")
     spice.write_text("\n".join(spice_lines) + "\n")
     sdc.write_text("# Pure analog macro interconnect: no synthesized clock tree or digital timing target.\n")
     # Preserve every PG connection, including multiple rails on one macro.
@@ -362,43 +429,50 @@ def generate(project):
                                   "side": next(side for side, names in order.items() if p["name"] in names)}
                                  for p in pad_rows]})
     pdn.write_text("\n".join(pdn_lines) + "\n")
-    config.update(DESIGN_NAME="chip_top", MACROS={m: v for m, v in macros.items() if m not in pad_masters},
-                  PAD_LEFS=pad_lefs, PAD_GDS=pad_gds, EXTRA_SPICE_MODELS=pad_spice,
-                  PAD_PLACE_IO_TERMINALS=sorted({p["master"] + "/" + p["terminal"] for p in pad_rows}),
-                  PAD_BONDPAD_NAME=None,
+    config.update(DESIGN_NAME=top, MACROS={m: v for m, v in macros.items() if m not in pad_masters},
                   VDD_NETS=[n for n, k in rails.items() if k == "POWER"],
                   GND_NETS=[n for n, k in rails.items() if k == "GROUND"],
                   PDN_CFG=str(pdn), PDN_ENABLE_GLOBAL_CONNECTIONS=False,
                   PDN_CONNECT_MACROS_TO_GRID=False, PDN_ENABLE_RAILS=False,
-                  PDN_CORE_RING=True, PDN_CORE_RING_CONNECT_TO_PADS=True,
+                  PDN_CORE_RING=not hardmacro, PDN_CORE_RING_CONNECT_TO_PADS=not hardmacro,
                   PNR_SDC_FILE=str(sdc), SIGNOFF_SDC_FILE=str(sdc))
-    if "pad_spacing_multiple_um" in settings:
-        spacing = settings["pad_spacing_multiple_um"]
-        try:
-            valid_spacing = type(spacing) in (int, float) and math.isfinite(spacing) and spacing > 0
-        except OverflowError:
-            valid_spacing = False
-        require(valid_spacing, "A18_PAD_SPACING_INVALID",
-                "pad_spacing_multiple_um must be a positive finite number")
-    else:
-        spacing = pad_spacing(config, order, {p["name"]: sizes[p["master"]][0] for p in pads}, pad_lefs)
-    if spacing is not None:
-        config["PAD_SPACING_MULTIPLE"] = spacing
     # Explicit process/tool selection is execution input, never a circuit guess.
     execution = {k: settings[k] for k in ("pdk", "pdk_root", "scl", "pad") if k in settings}
     cfg_path = destination / "librelane.json"
+    outputs = [cfg_path, logical, flat, spice, pdn, sdc, intent]
+    if hardmacro:
+        execution.pop("pad", None)
+        for key in [k for k in config if k.startswith("PAD_")]:
+            config.pop(key)
+            sources.pop(key, None)
+    else:
+        config.update(PAD_LEFS=pad_lefs, PAD_GDS=pad_gds, EXTRA_SPICE_MODELS=pad_spice,
+                      PAD_PLACE_IO_TERMINALS=sorted({p["master"] + "/" + p["terminal"] for p in pad_rows}),
+                      PAD_BONDPAD_NAME=None)
+        if "pad_spacing_multiple_um" in settings:
+            spacing = settings["pad_spacing_multiple_um"]
+            try:
+                valid_spacing = type(spacing) in (int, float) and math.isfinite(spacing) and spacing > 0
+            except OverflowError:
+                valid_spacing = False
+            require(valid_spacing, "A18_PAD_SPACING_INVALID",
+                    "pad_spacing_multiple_um must be a positive finite number")
+        else:
+            spacing = pad_spacing(config, order, {p["name"]: sizes[p["master"]][0] for p in pads}, pad_lefs)
+        if spacing is not None:
+            config["PAD_SPACING_MULTIPLE"] = spacing
+        pad_record = {"producer": "analog_macro_top_gen", "verdict": "WROTE",
+                      "core_module": core, "chip_top_module": "chip_top",
+                      "chip_top_verilog": str(logical.relative_to(project)),
+                      "pad_instances": {p["name"]: {k: p[k] for k in ("master", "port", "terminal")} for p in pad_rows}}
+        write_json(project / PAD_RECORD, pad_record)
+        write_json(project / "phase3/stage3/pnr/pad_assignment.json",
+                   {**{k: v for k, v in config.items() if k.startswith("PAD_")}, "SIGNAL_MAP": signal_map})
+        outputs += [project / PAD_RECORD, project / "phase3/stage3/pnr/pad_assignment.json"]
     write_json(cfg_path, config)
-    pad_record = {"producer": "analog_macro_top_gen", "verdict": "WROTE",
-                  "core_module": core, "chip_top_module": "chip_top",
-                  "chip_top_verilog": str(logical.relative_to(project)),
-                  "pad_instances": {p["name"]: {k: p[k] for k in ("master", "port", "terminal")} for p in pad_rows}}
-    write_json(project / PAD_RECORD, pad_record)
-    write_json(project / "phase3/stage3/pnr/pad_assignment.json",
-               {**{k: v for k, v in config.items() if k.startswith("PAD_")}, "SIGNAL_MAP": signal_map})
-    outputs = [cfg_path, logical, flat, spice, pdn, sdc, intent, project / PAD_RECORD,
-               project / "phase3/stage3/pnr/pad_assignment.json"]
     record = {"producer": "analog_macro_top_gen", "verdict": "WROTE",
-              "core_module": core, "chip_top_module": "chip_top", "execution": execution,
+              "core_module": core, "chip_top_module": top, "execution": execution,
+              "deliverable": td.answer(declaration, "deliverable"),
               "config": str(cfg_path), "netlist": str(flat), "spice": str(spice),
               "inputs": inputs, "outputs": [str(p) for p in outputs],
               "declaration_sources": sources, "stand_in": settings.get("stand_in", False),

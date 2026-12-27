@@ -85,16 +85,42 @@ _PIN_BLOCK_RE = re.compile(
 _ANY_USE_RE = re.compile(r"\bUSE\s+([A-Za-z]+)\s*;", re.IGNORECASE)
 _MACRO_RE = re.compile(r"\bMACRO\s+([A-Za-z_][\w\.$]*)", re.IGNORECASE)
 
+# Direction is an authority for collapsing electrically connected nets. A
+# quoted property value or comment is data, never an electrical declaration.
+# Keep a placeholder for strings so a property cannot become a new statement.
+_LEF_DATA_RE = re.compile(r'"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*', re.S)
+_DIRECTION_PIN_RE = re.compile(
+    r"(?i:\bPIN\s+)(?P<name>[A-Za-z_][\w\[\]\.$<>]*)(?![\w\[\]\.$<>])"
+    r"(?P<body>.*?)(?i:\bEND\s+)(?P=name)(?![\w\[\]\.$<>])", re.S)
+_DIRECTION_STATEMENT_RE = re.compile(
+    r"(?:\A|(?<=;))\s*(?:END\s+)?DIRECTION\b([^;]*);", re.I)
+_PORT_STATEMENT_RE = re.compile(r"(?:\A|(?<=;))\s*PORT\b", re.I)
+
+
+def _pin_direction(body: str) -> Optional[str]:
+    declarations = list(_DIRECTION_STATEMENT_RE.finditer(body))
+    if len(declarations) != 1:
+        return None
+    declaration = declarations[0]
+    port = _PORT_STATEMENT_RE.search(body)
+    if port and declaration.start() >= port.start():
+        return None
+    value = " ".join(declaration.group(1).upper().split())
+    if value == "OUTPUT TRISTATE":
+        return "OUTPUT"
+    return value if value in ("INPUT", "OUTPUT", "INOUT", "FEEDTHRU") else None
+
+
 ACCOUNTED = {"declared_rail", "declared_gap", "rail_name_match"}
 
 
-def lef_all_pins(lef_text: str) -> List[Dict[str, Any]]:
+def lef_all_pins(lef_text: str, *, include_direction: bool = False) -> List[Dict[str, Any]]:
     """EVERY pin a LEF declares — typed or not — with the MACRO it belongs to.
 
     Returns ``[{"master", "pin", "use", "uses"}]`` where ``uses`` is every
     ``USE`` record found in the pin body (upper-cased, in file order) and
     ``use`` is the first of them, or ``""`` when the abstract types the pin
-    with none.
+    with none. Request direction explicitly for signal driver checks.
 
     WHY THIS IS THE PRIMITIVE AND `lef_pg_pins` IS THE FILTER (vibe-ic#774)
     ----------------------------------------------------------------------
@@ -113,16 +139,23 @@ def lef_all_pins(lef_text: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if not lef_text:
         return out
+    if include_direction:
+        lef_text = _LEF_DATA_RE.sub(lambda m: ' "__LEF_STRING__" ' if m[0].startswith('"') else "", lef_text)
+    else:
+        lef_text = re.sub(r"(?<!\S)#[^\n]*", "", lef_text)
     # Segment by MACRO so each pin is attributed to its own master.
     bounds = [(m.start(), m.group(1)) for m in _MACRO_RE.finditer(lef_text)]
     if not bounds:
         bounds = [(0, "")]
     for i, (start, master) in enumerate(bounds):
         end = bounds[i + 1][0] if i + 1 < len(bounds) else len(lef_text)
-        for pm in _PIN_BLOCK_RE.finditer(lef_text[start:end]):
+        pin_pattern = _DIRECTION_PIN_RE if include_direction else _PIN_BLOCK_RE
+        for pm in pin_pattern.finditer(lef_text[start:end]):
             uses = [u.upper() for u in _ANY_USE_RE.findall(pm.group("body") or "")]
             out.append({"master": master, "pin": pm.group("name"),
                         "use": uses[0] if uses else "", "uses": uses})
+            if include_direction:
+                out[-1]["direction"] = _pin_direction(pm.group("body"))
     return out
 
 
