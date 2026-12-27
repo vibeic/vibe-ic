@@ -423,6 +423,48 @@ def _spacing(adopted, passes, only_failing=False):
     return base, edits, spent
 
 
+class EarlySpacing:
+    """Try spacing before tier 2, only in a window that can rebuild the route.
+    Replay the best request on a tie, a regression or a failed extraction.
+    The regular measured loop owns every pass after the first full check.
+    """
+
+    def __init__(self, project):
+        self.active = not (project / REQUEST_REL).exists()
+        self.best = self.pending = None
+        self.count = None
+
+    def restore(self):
+        self.active = False
+        self.pending = self.best
+        return self.pending is not None
+
+    def rank(self, peaks, metrics=None):
+        if not self.active:
+            return False
+        guards = glitch.declared_guards()
+        metrics = metrics or {}
+        if (not guards or peaks["nets_not_measured"] or peaks["unannotated"]
+                or metrics.get(EDIT_ERRORS) or self.count is not None and not metrics.get(CHANGED, 1)):
+            return self.restore()
+        near = {r["net"]: 0 for r in peaks["peaks"]
+                if r["peak_v"] * (1 + guards["g_screen"]) + glitch._screen_offset(guards, r["margin_v"])
+                > r["margin_v"]}
+        print(f"Before glitch simulation: {len(near)} nets inside or above the screen guard", flush=True)
+        if self.count is not None and len(near) >= self.count:
+            return self.restore()
+        self.best, self.count = self.pending or {}, len(near)
+        current = {"edits": self.best.get("edits", []), "excess_v": near,
+                   "spacing_dropped": metrics.get(SPACING_DROPPED, [])}
+        base, edits, _ = _spacing(current, [current])
+        if edits == base:
+            self.active = False
+            self.pending = None
+            return False
+        self.pending = {"victims": {}, "edits": edits}
+        return True
+
+
 def _next_request(ledger, now, adopted=None):
     """The next request from the adopted pass (or from the pass whose spacing edits are kept, see
     _partial_progress), never one already measured.
