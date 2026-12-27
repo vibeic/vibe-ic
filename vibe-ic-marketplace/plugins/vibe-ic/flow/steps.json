@@ -64,6 +64,9 @@
     "trim_analog_loop": [
       "analog_trim"
     ],
+    "package_declared": [
+      "package_interface"
+    ],
     "package_model_required": [
       "package_interface",
       "physical"
@@ -4937,7 +4940,8 @@
     {
       "name": "seal_ring_and_die_identification",
       "title": "Seal ring and die identification",
-      "when": "ic and owner_die",
+      "when": "ic and owner_die and not parent_finishes_die",
+      "applicability_reason": "A seal ring surrounds the finished die. Not selected when the declared shuttle publishes that it adds the ring around the assembled chip and that chip fixes this top's pins.",
       "tool": {
         "kind": "profiles",
         "profiles": [
@@ -5042,7 +5046,8 @@
     {
       "name": "metal_density_fill",
       "title": "Metal density fill",
-      "when": "physical",
+      "when": "physical and not parent_finishes_die",
+      "applicability_reason": "Metal fill is generated once on the finished die. Not selected when the declared shuttle publishes that it fills the assembled chip and that chip fixes this top's pins; the shuttle's own precheck then measures the maximum density of this layout at the Tapeout precheck row.",
       "tool": {
         "kind": "profiles",
         "profiles": [
@@ -5173,6 +5178,24 @@
           },
           "unit": "count",
           "tool_gap": "KLayout XOR of pre/post-finishing geometry with native difference count; wire the report/input adapter without population emitters or requirement traces."
+        }
+      ],
+      "observations": [
+        {
+          "metric": "seal_core_clearance",
+          "native_metrics": [],
+          "source": {
+            "file": "flow/flow109.json",
+            "line": 14664
+          },
+          "reason": "The declared parent adds the ring; an explicit clearance bound still requires native distance evidence. Stream XOR alone cannot measure it.",
+          "declared_limit_from": {
+            "kind": "design_or_pdk",
+            "metric": "seal_core_clearance"
+          },
+          "operator": "within_declared_bounds",
+          "limit": null,
+          "when": "ic and owner_die and parent_finishes_die"
         }
       ],
       "legacy_id": {
@@ -5401,7 +5424,7 @@
       "name": "final_perc_esd_and_latch_up",
       "title": "Final PERC ESD and latch-up",
       "when": "physical and requires_perc",
-      "applicability_reason": "Chip pad-ring delivery requires native CVC electrical checks and native PDK latch-up rules. The GF180 KLayout profile checks DRM LU.1 through LU.5 and IO.1 through IO.4 on the final GDS with physical connectivity and declared supply potentials. SKY130A measures native Magic LU.2, LU.2.1 and LU.3 plus native KLayout chipint.1 and chipint.2 using the public PDK rules. IHP SG13G2 measures only the six existing native LU.a, LU.b, LU.c, LU.c1, LU.d and LU.d1 rules; section 7.2.1 IO text guidance is outside this declared scope. Unspecified public guidance and private foundry rules are outside this declared scope. This layout-rule scope does not claim dynamic HBM/CDM stress qualification. Native KLayout ESD topology uses the selected IO-library transistor netlist and documented pad/supply roles to check primary protection, pad-to-supply discharge paths, rail clamps, supply-domain paths and directly connected HBM-only pads. Supply-domain connectivity and clamp topology are measured; physical supply-pad presence/count, bondability, pad current capacity, path resistance/current density and dynamic HBM/CDM stress are unmeasured.",
+      "applicability_reason": "Chip pad-ring delivery requires native CVC electrical checks and native PDK latch-up rules. The GF180 KLayout profile checks DRM LU.1 through LU.5 and IO.1 through IO.4 on the final GDS with physical connectivity and declared supply potentials. SKY130A measures native Magic LU.2, LU.2.1 and LU.3 plus native KLayout chipint.1 and chipint.2 using the public PDK rules. IHP SG13G2 measures only the six existing native LU.a, LU.b, LU.c, LU.c1, LU.d and LU.d1 rules; section 7.2.1 IO text guidance is outside this declared scope. Unspecified public guidance and private foundry rules are outside this declared scope. This layout-rule scope does not claim dynamic HBM/CDM stress qualification. Native KLayout ESD topology uses the selected IO-library transistor netlist and documented pad/supply roles to check primary protection, pad-to-supply discharge paths, rail clamps, supply-domain paths and directly connected HBM-only pads. Supply-domain connectivity and clamp topology are measured; physical supply-pad presence/count, bondability, pad current capacity, path resistance/current density and dynamic HBM/CDM stress are unmeasured. A fixed pin template alone does not transfer ESD responsibility. Absent an explicit local obligation, a pin-only top in its declared parent assembly slot leaves pad topology to the parent and retains electrical, tap and latch-up checks.",
       "tool": {
         "kind": "profiles",
         "profiles": [
@@ -5411,6 +5434,20 @@
               "kind": "adapter",
               "adapter": "analog",
               "step": "final_perc_esd_and_latch_up"
+            }
+          },
+          {
+            "when": "parent_checks_pad_esd",
+            "tool": {
+              "kind": "librelane",
+              "imports": [
+                "flow_ic_checks"
+              ],
+              "steps": [
+                "VibeIC.ElectricalRules",
+                "VibeIC.PercGeometry",
+                "VibeIC.LatchupRules"
+              ]
             }
           },
           {
@@ -5468,7 +5505,7 @@
           "operator": "==",
           "limit": 0,
           "unit": "count",
-          "when": "ic",
+          "when": "ic and not parent_checks_pad_esd",
           "source": {
             "file": "programs/flow_ic_checks.py",
             "note": "KLayout fork perc-esd/esd_topology.py reports violations of the selected IO library protection topology; acceptance is zero violations. Supply-pad current capacity and HBM/CDM stress are not measured."

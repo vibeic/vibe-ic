@@ -151,6 +151,89 @@ def select_route(project: Path) -> dict:
         text, nature=proposal["entry_nature"], delivery_target=target)
 
 
+def _changes_parent_source(key: str) -> bool:
+    """Native overrides may replace the design/top, executable RTL or physical binding."""
+    return (key in {"DESIGN_NAME", "FP_DEF_TEMPLATE", "USE_SLANG", "MACROS"}
+            or key.startswith(("VERILOG_", "VHDL_", "RTL_", "SYNTH_", "PAD_", "MACRO_", "EXTRA_"))
+            or any(part in key.split("_") for part in ("GDS", "LEF", "NETLIST", "BLACKBOX")))
+
+
+def _has_parent_source_overrides(project: Path) -> bool:
+    path = project / "work/flow/native_overrides.json"
+    try:
+        overrides = json.loads(path.read_text())
+        # The flat native update uses a different path/config context than
+        # the original declaration. Do not assume equality of source bindings.
+        return not isinstance(overrides, dict) or any(_changes_parent_source(key) for key in overrides)
+    except FileNotFoundError:
+        return path.is_symlink()
+    except (OSError, ValueError):
+        return True
+
+
+def _rtl_may_have_pads(project: Path, top: str, config_path: Path) -> bool:
+    """Only a complete, unambiguous supplied RTL inventory can prove a padless top."""
+    from module_port_audit import lexical_mask, module_regions, parse_modules
+    from reused_ip_rtl_consume import discover_provided_build_rtl
+
+    try:
+        config = json.loads(config_path.read_text())
+        declared = config.get("VERILOG_FILES")
+        if config.get("DESIGN_NAME") != top or not isinstance(declared, list) or not declared:
+            return True
+        if any(key.startswith("PAD_") or (
+                _changes_parent_source(key) and key not in {"VERILOG_FILES", "DESIGN_NAME", "FP_DEF_TEMPLATE"}
+                and value) for key, value in config.items()):
+            return True
+        paths = []
+        for entry in declared:
+            if not isinstance(entry, str) or not entry.startswith("dir::"):
+                return True
+            path = (config_path.parent / entry.removeprefix("dir::")).resolve(strict=True)
+            if path.suffix.lower() not in {".v", ".sv"} or not path.is_file():
+                return True
+            paths.append(path)
+        if len(paths) != len(set(paths)) or set(paths) != {
+                f.resolve(strict=True) for f in discover_provided_build_rtl(project)}:
+            return True
+        # A staged source must not silently supersede the declared inventory.
+        originals = {f.read_bytes() for f in paths}
+        staged = project / "phase2/stage1/rtl"
+        for f in staged.rglob("*"):
+            if f.suffix.lower() in {".v", ".sv", ".vh", ".svh"}:
+                if not f.resolve(strict=True).is_relative_to(staged.resolve(strict=True)) or f.read_bytes() not in originals:
+                    return True
+        modules = {}
+        for path in paths:
+            src = path.read_text()
+            if "`" in src:  # Do not infer the elaborated source from a preprocessor-blind scan.
+                return True
+            mask = lexical_mask(src, attributes=True)
+            issues = []
+            regions = list(module_regions(src, issues))
+            parsed = parse_modules(src, str(path))
+            if issues or not parsed or len(regions) != len(parsed):
+                return True
+            cursor = 0
+            for region, mod in zip(regions, parsed):
+                name, start, _, end = region
+                if mask[cursor:start].strip() or mod.name != name or name in modules or mod.discovery_issues:
+                    return True
+                modules[name] = mod
+                cursor = end + len("endmodule")
+            if mask[cursor:].strip():  # e.g. external bind or unsupported declaration.
+                return True
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return True
+    module = modules.get(top)
+    if module is None or module.instances or any(port.upper() == "PAD" for port in module.ports):
+        return True
+    # The existing parser is an audit, not an elaborator: it can omit legal
+    # instantiations. Prove only a simple leaf whose entire body consists of
+    # continuous assignments. All other bodies retain local verification.
+    return bool(re.sub(r"\bassign\s+[^;]+;", "", module.body).strip())
+
+
 def design_features(project: Path, route: dict, table: dict, *, sources: dict | None = None,
                     decisions: dict | None = None) -> dict:
     names = set()
@@ -176,6 +259,7 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                     ("ic", "hard_ip", "soft_ip", "model_ip", "rtl_only")})
     sources.update(always="Step-table constant", has_digital="Digital task entry; pure-analog classification can disable it.")
     explicit, layers = set(), {}
+    local_perc = None
     for path in sorted(docs.glob("L*.json")):
         document = read_json(path)
         layers.setdefault(path.stem.split("_", 1)[0],
@@ -191,6 +275,8 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
             features.update(declared)
             explicit.update(declared)
             sources.update({key: str(path.relative_to(project)) + "#/" + prefix + key for key in declared})
+            if declared.get("requires_perc"):
+                local_perc = sources["requires_perc"]
 
     def present(value):
         return (value is True or isinstance(value, (list, dict)) and bool(value)
@@ -277,14 +363,58 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                     features["fixed_pinout_wrapper"] = True
                     features["fixed_pinout_template"] = str(path)
                     sources["fixed_pinout_wrapper"] = source
+    provider = read_json(project / "input/submission_template/provider_target.json")
+    features["provider_deck_declared"] = isinstance(provider, dict) and present(provider.get("provider"))
+    sources["provider_deck_declared"] = "input/submission_template/provider_target.json#/provider"
+    # Only the declared shuttle's own published assembly can take the die edge and its fill off this layout.
+    from handoff_lint import RULES, provider_key
+    key = provider_key(provider.get("provider")) if isinstance(provider, dict) else None
+    finishing = read_json(RULES)["providers"].get(key, {}).get("parent_finishing")
+    target_info = provider.get("technical_target") if isinstance(provider, dict) else None
+    features["parent_finishes_die"] = bool(
+        features["fixed_pinout_wrapper"] and finishing and isinstance(target_info, dict)
+        and target_info.get("slot") == top and not _has_parent_source_overrides(project))
+    sources["parent_finishes_die"] = (
+        f"{finishing['text']} {' '.join(finishing['sources'])}; the parent fixes this top's pins: "
+        f"{sources['fixed_pinout_wrapper']}" if features["parent_finishes_die"] else
+        "No matching shuttle slot declares that it adds the seal ring and metal fill around this top.")
+    # A fixed pin location alone says nothing about who bonds the pad.
+    # Only a named slot on the assembling parent can delegate it. A populated
+    # template may already contain pads, even without a request to build a ring.
+    parent_pads = False
+    if features["parent_finishes_die"] and features["has_digital"]:
+        parent_pads = not (
+            re.search(r"(?i)\bCOMPONENTS\s+0*[1-9]", re.sub(r"#.*", "", path.read_text()))
+            or _rtl_may_have_pads(project, top, project / source))
+    pad_source = (f"input/submission_template/provider_target.json#/technical_target/slot names {top} "
+                  f"in the parent assembly: {source}" if parent_pads else
+                  "No matching parent slot with a pin-only template and no indication of local pads.")
     observe("multidie", "L18", "dies", "chiplets")
     observe("package_model_required", "L1", "package_model")
     package = layers.get("L1", ({}, ""))[0].get("package_info")
-    if isinstance(package, dict) and present(package.get("package_type")):
-        observe("package_declared", "L1", "package_info")
-        observe("package_interface", "L1", "package_info")
-        observe("package_model_required", "L1", "package_info")
     from flow109_package_electrical import BOUNDS
+    # Neither the delivery target nor parent-slot geometry establishes that
+    # an L1 package declaration belongs to a different design.
+    l1_fields = layers.get("L1", ({}, ""))[0]
+    from die_finishing_gen import design_declares_no_package
+    if isinstance(package, dict) and present(package.get("package_type")):
+        # A nonempty package type contradicts a companion false flag. Preserve
+        # obligations and cite the conflicting declaration instead of waiving.
+        for name in ("package_declared", "package_interface", "package_model_required"):
+            conflict = name in explicit and not features.get(name)
+            prior = sources.get(name, "")
+            features[name] = True
+            sources[name] = layers["L1"][1] + "#/" + layers["L1"][2] + "package_info" + (
+                f" (retains obligation despite conflicting {prior}=false)" if conflict else "")
+    elif "package_info" in l1_fields and not design_declares_no_package(project):
+        # Malformed or unknown type is not proof that another die owns the package.
+        # An explicit no-package type remains meaningful, unlike UNKNOWN.
+        kind = package.get("package_type") if isinstance(package, dict) else None
+        explicit_absent = isinstance(kind, str) and kind.strip().upper() in {"NONE", "N/A", "NOT_APPLICABLE"}
+        if not explicit_absent:
+            for name in ("package_declared", "package_interface", "package_model_required"):
+                features[name] = True
+                sources[name] = "L1 package_info is present but package ownership/type is unresolved."
     try:
         consumed = json.loads((project / BOUNDS).read_text())
     except OSError:
@@ -312,6 +442,27 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
         name = {"aging": "requires_aging", "EM": "requires_em", "ESD": "requires_perc"}.get(item.get("subject"))
         if name:
             observe(name, "L25", "unmeasured_obligations")
+        if name == "requires_perc":
+            _, path, prefix = layers["L25"]
+            local_perc = path + "#/" + prefix + "unmeasured_obligations"
+    if local_perc:
+        # A contradicted affirmative obligation remains unmeasured locally;
+        # a later false feature flag must not delegate it to the parent.
+        prior = sources.get("requires_perc", "")
+        conflict = "requires_perc" in explicit and not features.get("requires_perc")
+        features["requires_perc"] = True
+        sources["requires_perc"] = local_perc + (
+            f" (retains obligation despite conflicting {prior}=false)" if conflict else "")
+    # Keep an explicit PERC or ESD obligation even on a parent-owned interface.
+    local_package = (any(features.get(name) for name in
+                         ("package_declared", "package_model_required", "multidie"))
+                     or ("package_interface" in explicit and features.get("package_interface"))
+                     or (project / BOUNDS).is_file())
+    features["parent_checks_pad_esd"] = parent_pads and not local_package and not features.get("requires_perc", False)
+    sources["parent_checks_pad_esd"] = (
+        sources["requires_perc"] if parent_pads and features.get("requires_perc") else
+        "Local package or die assembly obligation is declared; retain ESD checks." if parent_pads and local_package else
+        pad_source)
     features.update(ic=target in {"gds", "shippable_gds", "foundry_handoff"},
                     hard_ip=target == "ip_hardmacro", rtl_only=target == "rtl")
     if "requires_cts" not in explicit:
@@ -355,6 +506,11 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
                 if features[key] != default["value"]:
                     sources[key] = "Native tool default: " + json.dumps(default.get("source", {}))
                 features[key] = default["value"]
+    if (parent_pads and not local_package and "package_interface" not in explicit
+            and not any(features.get(name) for name in ("package_declared", "package_model_required", "multidie"))):
+        # Without a package or model of its own, such a top has no pad to escape or bond.
+        features["package_interface"] = False
+        sources["package_interface"] = "The parent chip owns the pads and the package: " + pad_source
     # Safety applies to a declared ASIL, never a default ASIL D. A generic
     # safety flag or an empty/unknown target is not an ASIL declaration.
     declared_asil = [(payload.get(key), path + "#/" + prefix + key)
@@ -373,10 +529,8 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     # remove the delivery's ESD/latch-up obligation when no deck exists.
     if features["ic"]:
         features["requires_perc"] = True
-        sources["requires_perc"] = "Chip pad-ring delivery requires ESD and latch-up electrical checks"
-    provider = read_json(project / "input/submission_template/provider_target.json")
-    features["provider_deck_declared"] = isinstance(provider, dict) and present(provider.get("provider"))
-    sources["provider_deck_declared"] = "input/submission_template/provider_target.json#/provider"
+        if not local_perc:
+            sources["requires_perc"] = "Chip pad-ring delivery requires ESD and latch-up electrical checks"
     return features
 
 

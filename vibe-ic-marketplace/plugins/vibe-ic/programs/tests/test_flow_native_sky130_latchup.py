@@ -147,7 +147,7 @@ def test_step90_declares_exact_public_scope_and_retains_electrical_limits():
     from flow_engine import TABLE, choose_tool, read_json
     row = next(r for r in read_json(TABLE)["steps"] if r["name"] == "final_perc_esd_and_latch_up")
     # The chip (digital or mixed die) profile; an analog-only die runs the same steps via the analog adapter.
-    tool = choose_tool(row["tool"], {"ic": True, "analog_physical": False, "digital_physical": True})
+    tool = choose_tool(row["tool"], {"ic": True, "analog_physical": False, "digital_physical": True, "parent_checks_pad_esd": False})
     assert "VibeIC.ElectricalRules" in tool["steps"]
     for rule in ("LU.2", "LU.2.1", "LU.3", "chipint.1", "chipint.2"):
         assert rule in row["applicability_reason"]

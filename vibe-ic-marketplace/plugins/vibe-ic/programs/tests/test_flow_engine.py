@@ -1880,11 +1880,315 @@ def test_floorplan_uses_the_chip_ring_unless_the_parent_fixes_the_top_pins(
     assert ("OpenROAD.PadRing" in engine.choose_tool(tool, features)["steps"]) == (not uses_parent_pins)
 
 
+def _parent_slot(project, slot="top"):
+    engine.write_json(project / "input/submission_template/provider_target.json",
+                      {"provider": "ChipFoundry", "technical_target": {"slot": slot}})
+
+
+@pytest.mark.parametrize("package", [{}, {"package_type": "QFN"}])
+def test_hard_macro_own_package_keeps_interface_and_declared_model(tmp_path, package):
+    engine.write_json(tmp_path / "phase1/generated_docs/L1_DATASHEET.json",
+                      {"package_declared": True, "package_info": package})
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, {"delivery_target": "ip_hardmacro"}, table)
+    selected = {row["name"] for row in table["steps"] if engine.predicate(row["when"], features)}
+    assert {"package_load_and_test_interface_feasibility", "package_and_test_readiness"} <= selected
+    assert "package_and_external_load_electrical_models" in selected
+
+
+@pytest.mark.parametrize("own", [None, "ring", "package_declared", "package_interface", "package_model_required", "package_model", "bounds", "malformed_bounds", "local_type"])
+def test_the_parent_chip_owns_the_package_of_a_top_with_fixed_pins(tmp_path, own):
+    """A proven parent interface delegates only when the top has no local package obligation."""
+    from _tapeout_declaration import SELF_TAPEOUT_REL
+    from flow109_package_electrical import BOUNDS
+
+    inputs = tmp_path / "input/design_src"
+    engine.write_json(inputs / "config.json", {"DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def", "VERILOG_FILES": ["dir::rtl/top.v"]})
+    (inputs / "rtl").mkdir()
+    (inputs / "rtl/top.v").write_text("module top(output pin); assign pin = 1'b0; endmodule\n")
+    (inputs / "fixed.def").write_text(
+        f"VERSION 5.8 ;\nDESIGN top ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    _parent_slot(tmp_path)
+    layer = {"package_info": None, "no_package_in_input": True}
+    if own in ("ring", "package_declared", "local_type"):
+        layer = {"package_info": {"package_type": "WLCSP"}}
+    if own in ("package_declared", "package_interface", "package_model_required"):
+        layer[own] = True
+    elif own == "package_model":
+        layer[own] = {"model": "package.sp"}
+    elif own == "bounds":
+        engine.write_json(tmp_path / BOUNDS, {
+            "top": "top", "approval": {"status": "APPROVED", "authority": "requirements_owner"},
+            "scope": {"basis": "provided_lumped_rlc", "thermal_required": False,
+                      "full_wave_required": False, "other_signal_requirements": []},
+            "cases": [{"id": "lead", "limits": {"Rseries": {"min": 9, "max": 11}},
+                       "units": {"Rseries": "ohm"}}]})
+    elif own == "malformed_bounds":
+        target = tmp_path / BOUNDS
+        target.parent.mkdir(parents=True)
+        target.write_text("not JSON")
+    elif own == "ring":
+        declaration = tmp_path / SELF_TAPEOUT_REL
+        declaration.parent.mkdir(parents=True, exist_ok=True)
+        declaration.write_text("Self tapeout\n")
+    engine.write_json(tmp_path / "phase1/generated_docs/L1_DATASHEET.json", layer)
+    table = engine.read_json(engine.TABLE)
+    sources = {}
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"},
+                                      table, sources=sources)
+    assert features["fixed_pinout_wrapper"] is (own != "ring")
+    selected = {row["name"] for row in table["steps"] if engine.predicate(row["when"], features)}
+    pads = {"package_load_and_test_interface_feasibility", "package_and_test_readiness"}
+    model = "package_and_external_load_electrical_models"
+    assert pads & selected == (pads if own else set())
+    assert (model in selected) is (own in ("ring", "package_declared", "package_model_required", "package_model", "malformed_bounds", "local_type"))
+    assert features["parent_checks_pad_esd"] is (own is None)
+    assert {"final_physical_verification", "final_perc_esd_and_latch_up", "tapeout_precheck"} <= selected
+    if not own:
+        assert "input/design_src/config.json" in sources["package_interface"]
+
+
+@pytest.mark.parametrize("fixed,provider,slot,finished", [
+    (True, "ChipFoundry", "other", False), (True, "ChipFoundry", None, False),
+    (True, "ChipFoundry", "top", True),       # the shuttle's own chip assembly adds the ring and the fill
+    (True, "ihp", "top", False),              # this shuttle's checklist leaves both to the submitter
+    (True, "wafer.space", "top", False), (True, None, "top", False),
+    (False, "ChipFoundry", "top", False),     # a chip with its own pins owns its die edge
+])
+def test_the_ring_and_fill_leave_a_fixed_top_only_when_the_shuttle_adds_them(tmp_path, fixed, provider, slot, finished):
+    inputs = tmp_path / "input/design_src"
+    engine.write_json(inputs / "config.json", {"DESIGN_NAME": "top", **(
+        {"FP_DEF_TEMPLATE": "dir::fixed.def"} if fixed else {})})
+    (inputs / "fixed.def").write_text(
+        f"VERSION 5.8 ;\nDESIGN top ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    if provider:
+        engine.write_json(tmp_path / "input/submission_template/provider_target.json",
+                          {"provider": provider, "technical_target": {"slot": slot}})
+    table, sources = engine.read_json(engine.TABLE), {}
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"},
+                                      table, sources=sources)
+    assert features["fixed_pinout_wrapper"] is fixed
+    selected = {row["name"] for row in table["steps"] if engine.predicate(row["when"], features)}
+    finishing = {"seal_ring_and_die_identification", "metal_density_fill"}
+    assert finishing & selected == (set() if finished else finishing)
+    assert {"finishing_geometry_fidelity", "final_physical_verification", "tapeout_precheck"} <= selected
+    if finished:  # the reason names both contracts: who adds them, and that the top's edge is the parent's
+        assert "scripts/compositor.py" in sources["parent_finishes_die"]
+        assert "scripts/generate_fill.py" in sources["parent_finishes_die"]
+        assert "input/design_src/config.json" in sources["parent_finishes_die"]
+
+
+@pytest.mark.parametrize("obligation", ["perc", "esd", "pad_config", "pad_libs"])
+def test_parent_slot_does_not_remove_local_esd_obligations(tmp_path, obligation):
+    _parent_slot(tmp_path)
+    inputs = tmp_path / "input/design_src"
+    config = {"DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def"}
+    if obligation == "pad_config":
+        config["PAD_SOUTH"] = ["u_io"]
+    if obligation == "pad_libs":
+        engine.write_json(tmp_path / "work/flow/native_overrides.json", {"PAD_LIBS": {"*": ["io.lib"]}})
+    engine.write_json(inputs / "config.json", config)
+    (inputs / "fixed.def").write_text(f"DESIGN top ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    if obligation in ("perc", "esd"):
+        engine.write_json(tmp_path / "phase1/generated_docs/L25_RELIABILITY.json",
+                          {"requires_perc": True} if obligation == "perc" else
+                          {"unmeasured_obligations": [{"subject": "ESD"}]})
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"}, table)
+    row = next(row for row in table["steps"] if row["name"] == "final_perc_esd_and_latch_up")
+    assert "VibeIC.EsdTopology" in engine.choose_tool(row["tool"], features)["steps"]
+    assert "final_esd_topology_errors" in {m["metric"] for m in engine.measure(row["checks"], {}, {}, features)}
+    if obligation.startswith("pad_"):
+        assert features["package_interface"]
+
+
+@pytest.mark.parametrize("local_package", [False, True])
+@pytest.mark.parametrize("fixed,slot,pads,parent", [
+    (False, None, False, False), (True, None, True, False),
+    (True, None, False, False), (True, "other", False, False),
+    (True, "top", True, False), (True, "top", False, False),
+    (True, "top", "rtl", False), (True, "top", "core", True),
+    (True, "top", "array", False), (True, "top", "indexed", False),
+    (True, "top", "nested", False), (True, "top", "external", False),
+    (True, "top", "preprocessor", False), (True, "top", "missing", False),
+    (True, "top", "omitted", False), (True, "top", "duplicate", False),
+    (True, "top", "malformed", False),
+])
+def test_final_perc_checks_pad_protection_only_where_the_top_has_pads(tmp_path, fixed, slot, pads, parent, local_package):
+    inputs = tmp_path / "input/design_src"
+    config = {"DESIGN_NAME": "top"}
+    if fixed:
+        config["FP_DEF_TEMPLATE"] = "dir::fixed.def"
+    if isinstance(pads, str):
+        config["VERILOG_FILES"] = ["dir::rtl/top.v"]
+        (inputs / "rtl").mkdir(parents=True)
+        logic = {
+            "core": "assign pin = 1'b0;",
+            "rtl": "IO_PAD u_io (.PAD(pin));",
+            "array": "IO_PAD u_io [1:0] (.PAD({pin, pin}));",
+            "indexed": "localparam [1:0] MASK = 2; IO_PAD u_io [MASK[1]:0] (.PAD({pin, pin}));",
+            "nested": "child u_child (.out(pin));",
+            "external": "unknown_cell u_io (pin);",
+            "preprocessor": "`include \"pads.vh\"\nassign pin = 1'b0;",
+            "missing": "assign pin = 1'b0;",
+            "omitted": "IO_PAD a(pin), b(pin);",
+            "duplicate": "assign pin = 1'b0;",
+            "malformed": "assign pin = 1'b0;",
+        }[pads]
+        (inputs / "rtl/top.v").write_text(
+            f"module top(output pin); {logic} endmodule\n"
+            "module child(output out); IO_PAD u_io (out); endmodule\n"
+            "module IO_PAD(inout PAD); endmodule\n")
+        if pads == "missing":
+            config["VERILOG_FILES"].append("dir::rtl/missing.v")
+        if pads in ("duplicate", "malformed"):
+            config["VERILOG_FILES"].append("dir::rtl/extra.v")
+            (inputs / "rtl/extra.v").write_text(
+                "module top(output pin); IO_PAD x(pin); endmodule" if pads == "duplicate" else "module broken(")
+    engine.write_json(inputs / "config.json", config)
+    components = "COMPONENTS 1 ;\n- u_pad IO_PAD + FIXED ( 0 0 ) N ;\nEND COMPONENTS\n" if pads is True else ""
+    (inputs / "fixed.def").write_text(
+        f"VERSION 5.8 ;\nDESIGN top ;\n{components}PINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    if slot:
+        _parent_slot(tmp_path, slot)
+    if local_package:
+        engine.write_json(tmp_path / "phase1/generated_docs/L1_DATASHEET.json",
+                          {"package_info": {"package_type": "QFN"}})
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"}, table)
+    row = next(row for row in table["steps"] if row["name"] == "final_perc_esd_and_latch_up")
+    inherited = parent and not local_package
+    assert engine.predicate(row["when"], features)
+    steps = engine.choose_tool(row["tool"], features)["steps"]
+    assert steps[:3] == ["VibeIC.ElectricalRules", "VibeIC.PercGeometry", "VibeIC.LatchupRules"]
+    assert ("VibeIC.EsdTopology" in steps) is (not inherited)
+    judged = {item["metric"]: item["status"] for item in engine.measure(row["checks"], {}, {}, features)}
+    assert ("final_esd_topology_errors" in judged) is (not inherited)
+    # Everything else the row judges stays, and stays unmeasured without its native report.
+    assert {"final_perc_latchup_errors", "cvc_electrical_errors",
+            "cvc_overvoltage_errors_at_declared_max_supply"} <= judged.keys()
+    assert set(judged.values()) == {"NOT_MEASURED"}
+    selected = {row["name"] for row in table["steps"] if engine.predicate(row["when"], features)}
+    package = {"package_load_and_test_interface_feasibility", "package_and_test_readiness",
+               "package_and_external_load_electrical_models"}
+    if local_package:
+        assert selected & package == package
+    elif inherited:
+        assert not selected & package
+    else:
+        assert "package_load_and_test_interface_feasibility" in selected
+
+
+@pytest.mark.parametrize('overrides,delegates', [
+    ({}, True), ({"CLOCK_PERIOD": 10}, True),
+    ({"DESIGN_NAME": "other"}, False), ({"VERILOG_FILES": ["elsewhere.v"]}, False),
+    ({"VERILOG_INCLUDE_DIRS": ["elsewhere"]}, False), ({"FP_DEF_TEMPLATE": "different.def"}, False),
+    ({"MACROS": {"io": {"gds": ["io.gds"]}}}, False),
+    ({"EXTRA_GDS_FILES": ["io.gds"]}, False), ({"EXTRA_LEFS": ["io.lef"]}, False),
+    ({"SYNTH_PARAMETERS": ["PAD=1"]}, False),
+])
+def test_parent_slot_native_source_overrides_do_not_waive_local_verification(tmp_path, overrides, delegates):
+    _parent_slot(tmp_path)
+    inputs = tmp_path / "input/design_src"
+    engine.write_json(inputs / "config.json", {
+        "DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def", "VERILOG_FILES": ["dir::rtl/top.v"]})
+    (inputs / "fixed.def").write_text(f"DESIGN top ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    (inputs / "rtl").mkdir()
+    (inputs / "rtl/top.v").write_text("module top(output pin); assign pin = 1'b0; endmodule\n")
+    engine.write_json(tmp_path / "work/flow/native_overrides.json", overrides)
+    engine.write_json(tmp_path / "phase1/generated_docs/L1_DATASHEET.json",
+                      {"fields": {"package_info": None, "no_package_in_input": True}})
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"}, table)
+    assert features["parent_checks_pad_esd"] is delegates
+    assert features["parent_finishes_die"] is delegates
+    row = next(row for row in table["steps"] if row["name"] == "final_perc_esd_and_latch_up")
+    assert ("VibeIC.EsdTopology" in engine.choose_tool(row["tool"], features)["steps"]) is not delegates
+
+
+@pytest.mark.parametrize("case,delegates", [
+    ("pin_only", True), ("explicit_zero_components", True),
+    ("inline_components", False), ("pad_other_field", False),
+    ("esd_explicit_false", False), ("earlier_perc_true", False), ("non_digital", False),
+])
+def test_parent_slot_preserves_local_physical_indications(tmp_path, case, delegates):
+    _parent_slot(tmp_path)
+    inputs = tmp_path / "input/design_src"
+    config = {"DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def",
+              "VERILOG_FILES": ["dir::rtl/top.v"]}
+    if case == "pad_other_field":
+        # A declared pad-specific field beyond the former hardcoded list.
+        config["PAD_BONDPAD_NAME"] = None
+    engine.write_json(inputs / "config.json", config)
+    (inputs / "rtl").mkdir()
+    (inputs / "rtl/top.v").write_text("module top(output pin); assign pin = 1'b0; endmodule\n")
+    components = (" COMPONENTS 1 ;\n- u_pad IO_PAD + FIXED ( 0 0 ) N ;\nEND COMPONENTS"
+                  if case == "inline_components" else
+                  " COMPONENTS 0 ;\nEND COMPONENTS" if case == "explicit_zero_components" else "")
+    (inputs / "fixed.def").write_text(
+        f"DESIGN top ;{components}\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    if case == "esd_explicit_false":
+        engine.write_json(tmp_path / "phase1/generated_docs/L25_RELIABILITY.json",
+                          {"requires_perc": False, "unmeasured_obligations": [{"subject": "ESD"}]})
+    elif case == "non_digital":
+        engine.write_json(tmp_path / "phase1/generated_docs/L9_RTL.json", {"has_digital": False})
+    elif case == "earlier_perc_true":
+        engine.write_json(tmp_path / "phase1/generated_docs/L24_SIGNOFF.json", {"requires_perc": True})
+        engine.write_json(tmp_path / "phase1/generated_docs/L25_RELIABILITY.json", {"requires_perc": False})
+    table = engine.read_json(engine.TABLE)
+    sources = {}
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"},
+                                      table, sources=sources)
+    assert features["parent_finishes_die"]
+    assert features["requires_perc"]
+    assert features["parent_checks_pad_esd"] is delegates
+    row = next(r for r in table["steps"] if r["name"] == "final_perc_esd_and_latch_up")
+    assert ("VibeIC.EsdTopology" in engine.choose_tool(row["tool"], features)["steps"]) is not delegates
+    judgments = {m["metric"]: m for m in engine.measure(row["checks"], {}, {}, features)}
+    assert judgments["final_perc_latchup_errors"]["status"] == "NOT_MEASURED"
+    if not delegates:
+        assert judgments["final_esd_topology_errors"]["status"] == "NOT_MEASURED"
+    if case in {"esd_explicit_false", "earlier_perc_true"}:
+        assert "L25_RELIABILITY.json" in sources["parent_checks_pad_esd"] or "L24_SIGNOFF.json" in sources["parent_checks_pad_esd"]
+
+
+def test_parent_finishing_does_not_erase_declared_seal_clearance(tmp_path):
+    engine.write_json(tmp_path / "phase1/generated_docs/L9_PHYSICAL.json",
+                      {"seal_core_clearance": {"min": 7.0}})
+    features = {"ic": True, "physical": True, "owner_die": True, "parent_finishes_die": True}
+    row = next(r for r in engine.read_json(engine.TABLE)["steps"] if r["name"] == "finishing_geometry_fidelity")
+    native = engine.ToolResult(True, 0, {"unexplained_stream_xor": 0})
+    observations, declared = engine.report_observations(row, tmp_path, native, {}, features, tmp_path)
+    bound, = [o for o in observations if o["metric"] == "seal_core_clearance"]
+    assert bound["status"] == "NOT_MEASURED" and bound["limit"] == {"min": 7.0}
+    check, = engine.measure(declared, native.metrics, {}, features, tmp_path)
+    assert check["metric"] == "seal_core_clearance" and check["status"] == "NOT_MEASURED"
+    assert engine.measure(row["checks"], native.metrics, {}, features, tmp_path)[0]["status"] == "PASS"
+
+
+def test_parent_slot_with_explicit_local_package_interface_keeps_esd(tmp_path):
+    _parent_slot(tmp_path)
+    inputs = tmp_path / "input/design_src"
+    engine.write_json(inputs / "config.json", {
+        "DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def", "VERILOG_FILES": ["dir::rtl/top.v"]})
+    (inputs / "fixed.def").write_text(f"DESIGN top ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    (inputs / "rtl").mkdir()
+    (inputs / "rtl/top.v").write_text("module top(output pin); assign pin = 1'b0; endmodule\n")
+    engine.write_json(tmp_path / "phase1/generated_docs/L1_DATASHEET.json", {"package_interface": True})
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"}, table)
+    assert features["package_interface"]
+    assert not features["parent_checks_pad_esd"]
+
+
 def test_fixed_wrapper_floorplan_does_not_measure_die_pad_placement(tmp_path, monkeypatch):
     declare_signoff_inputs(tmp_path)
     inputs = tmp_path / "input/design_src"
     engine.write_json(inputs / "config.json", {"DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def"})
     (inputs / "fixed.def").write_text(f"DESIGN top ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    # A pin-only parent slot still owes an explicitly declared package interface.
+    _parent_slot(tmp_path)
+    engine.write_json(tmp_path / "phase1/generated_docs/L1_DATASHEET.json", {"package_interface": True})
     package = "package_load_and_test_interface_feasibility"
     producer = "die_floorplan_and_macros"
     select = engine.select_steps

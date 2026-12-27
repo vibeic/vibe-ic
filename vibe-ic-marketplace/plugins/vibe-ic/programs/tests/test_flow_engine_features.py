@@ -92,15 +92,41 @@ def test_module_or_memory_presence_does_not_claim_hard_macros(tmp_path, table, m
     assert features(tmp_path, table)['uses_macros'] is expected
 
 
-@pytest.mark.parametrize('package,expected', [(None, False), ({'pdk': 'process'}, False),
-                                            ({'package_type': 'NOT_DETERMINED'}, False),
+@pytest.mark.parametrize('package,expected', [(None, True), ({'pdk': 'process'}, True),
+                                            ({'package_type': 'NOT_DETERMINED'}, True),
+                                            ({'package_type': 'UNKNOWN'}, True), ('unknown', True),
+                                            ({'package_type': 'NOT_APPLICABLE'}, False),
                                             ({'package_type': 'QFN'}, True)])
 def test_package_requires_an_actual_package_type(tmp_path, table, package, expected):
     layer(tmp_path, 'L1', {'package_info': package}, wrapped=False)
+    chip = features(tmp_path, table, 'shippable_gds')
+    assert chip['package_declared'] is expected
+    assert chip['package_model_required'] is expected
+    macro = features(tmp_path, table)
+    assert macro['package_declared'] is expected
+    assert macro['package_model_required'] is expected
+    if expected:
+        assert macro['package_interface']
+    layer(tmp_path, 'L1', {'package_info': package, 'package_interface': True}, wrapped=False)
+    assert features(tmp_path, table)['package_interface']
+
+
+@pytest.mark.parametrize('wrapped', [False, True])
+@pytest.mark.parametrize('target', ['ip_hardmacro', 'rtl'])
+def test_canonical_absent_package_retains_ordinary_ip_and_rtl_scope(tmp_path, table, wrapped, target):
+    path = layer(tmp_path, 'L1', {'package_info': None, 'no_package_in_input': True}, wrapped=wrapped)
+    path.rename(path.with_name('L1_DATASHEET.json'))
+    actual = features(tmp_path, table, target)
+    assert not any(actual[name] for name in ('package_declared', 'package_interface', 'package_model_required'))
+
+
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_named_package_is_not_waived_by_contradictory_false_flags(tmp_path, table, wrapped):
+    layer(tmp_path, 'L1', {'package_info': {'package_type': 'QFN'}, 'no_package_in_input': True,
+                           'package_declared': False, 'package_interface': False,
+                           'package_model_required': False}, wrapped=wrapped)
     actual = features(tmp_path, table)
-    assert actual['package_declared'] is expected
-    assert actual['package_interface'] is expected
-    assert actual['package_model_required'] is expected
+    assert all(actual[name] for name in ('package_declared', 'package_interface', 'package_model_required'))
 
 
 def test_empty_and_unstated_fields_are_not_obligations(tmp_path, table):
