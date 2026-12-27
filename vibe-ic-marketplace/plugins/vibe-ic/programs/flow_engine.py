@@ -243,8 +243,13 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
             text = source.read_text()
             if re.search(r"`(?:include|elsif)|`ifdef\s+(?!USE_POWER_PINS\b)|translate_off", text):
                 return False
-            if "`ifndef" in text and (re.search(r"\bmodule\b", lexical_mask(text)) or not all(
-                    f"rtl{i}.v" in unit.split() for unit in units)):
+            # The power mode is selected by the native invocation. A source
+            # definition could hide a local cell only in the combined read.
+            masked = lexical_mask(text)
+            if re.search(r"`(?:define|undef)\s+USE_POWER_PINS\b|`undefineall", masked):
+                return False
+            if re.search(r"`(?:ifndef|define|undef)\b", masked) and (
+                    re.search(r"\bmodule\b", masked) or not all(f"rtl{i}.v" == unit.split()[0] for unit in units)):
                 return False
             (work / f"rtl{i}.v").write_text(text)
         # Separate compilation units keep the parent's defines out of the child.

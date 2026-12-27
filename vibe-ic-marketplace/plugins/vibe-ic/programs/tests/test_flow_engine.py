@@ -2534,7 +2534,7 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
 @pytest.mark.parametrize("case", ["logic", "pad", "array", "esd", "blackbox", "missing_pin", "extra_view",
                                   "nested_view", "wrong_net", "missing_instance",
                                   "parent_hook", "child_hook", "conditional", "disconnected",
-                                  "pdn_hook", "child_pdn", "wrong_child"])
+                                  "pdn_hook", "child_pdn", "wrong_child", "mode_override"])
 def test_parent_slot_native_hierarchy(tmp_path, case):
     import shutil
     if not shutil.which("yosys"):
@@ -2568,6 +2568,12 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
     if case in ("pdn_hook", "child_pdn"):
         root = tmp_path if case == "pdn_hook" else tmp_path / "work/flow/children/child"
         engine.write_json(root / "work/flow/native_overrides.json", {"PDN_CFG": "local.tcl"})
+    if case == "mode_override":
+        top = rtl / "top.v"
+        top.write_text("`define USE_POWER_PINS\n" + top.read_text())
+        child = rtl / "child.v"
+        child.write_text(child.read_text().replace("assign q = 1'b0;", (
+            "\n`ifdef USE_POWER_PINS\nassign q = 1'b0;\n`else\nlocal_pad p(.PAD(q));\n`endif\n")))
     if case == "wrong_child":
         source = rtl / "top.v"
         source.write_text(source.read_text() + "module child(output q); assign q = 1'b0; endmodule\n")
