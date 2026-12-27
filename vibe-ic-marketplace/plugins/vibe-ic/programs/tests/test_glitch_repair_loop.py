@@ -1078,3 +1078,69 @@ def test_every_later_request_keeps_the_route_flag(tmp_path):
     path.write_text(json.dumps({"victims": {}, "keep_route": True}))
     assert loop.request_for_reentry(tmp_path, results(tmp_path, [("n1", 1.455)]), [loop.CHECK]) is True
     assert request(tmp_path)["keep_route"] is True
+
+
+def linear(*levels):
+    return {"peaks": [{"net": name, "peak_v": peak, "margin_v": margin}
+                      for name, peak, margin in levels], "nets_not_measured": 0, "unannotated": {}}
+
+
+def test_early_spacing_uses_each_margin_and_restores_on_a_tie(tmp_path, monkeypatch):
+    monkeypatch.setattr(glitch, "declared_guards", lambda: {"g_screen": 0, "a_screen_margin_fraction": .15})
+    plan = loop.EarlySpacing(tmp_path)
+    assert plan.rank(linear(("a", .86, 1), ("b", .43, .5), ("c", .85, 1)))
+    assert [e["target"] for e in plan.pending["edits"]] == ["a", "b"]
+    first = plan.pending
+    assert plan.rank(linear(("a", .87, 1)))
+    assert {e["target"]: e["attempt"] for e in plan.pending["edits"]} == {"a": 2, "b": 1}
+    assert plan.rank(linear(("new", .92, 1)))
+    assert plan.pending == first
+    assert not plan.rank(linear(("a", .87, 1)))
+
+
+def test_early_spacing_does_not_treat_missing_peaks_as_improvement(tmp_path):
+    plan = loop.EarlySpacing(tmp_path)
+    assert plan.rank(linear(("a", 2, 1)))
+    assert plan.rank({**linear(), "nets_not_measured": 1})
+    assert plan.pending == {}
+    assert not plan.rank(linear(("a", 2, 1)))
+
+
+def test_early_spacing_stops_when_clear_and_respects_explicit_requests(tmp_path):
+    plan = loop.EarlySpacing(tmp_path)
+    assert plan.rank(linear(("a", 2, 1)))
+    assert not plan.rank(linear(("a", 0, 1)))
+    assert plan.pending is None
+    loop._write(tmp_path / loop.REQUEST_REL, {"victims": {"x": 1}})
+    assert not loop.EarlySpacing(tmp_path).rank(linear(("a", 2, 1)))
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_engine_replays_early_spacing_before_simulation(tmp_path, monkeypatch, failed):
+    import flow_native_adapters
+    monkeypatch.setattr(engine.NativeChain, "initialize", lambda self: None)
+    monkeypatch.setattr(engine.NativeChain, "restore", lambda self, path: None)
+    trials, simulated = [], []
+
+    def execute(project, directory, tool, route, **kwargs):
+        edits = loop._read(project / loop.REQUEST_REL).get("edits", [])
+        trials.append(len(edits))
+        if failed and edits:
+            return {"detail": "preparation failed"}
+        if "early_spacing" in tool and tool["early_spacing"](linear(("a", 2 if not edits else 0, 1))):
+            return {"detail": "rerouting"}
+        simulated.append(len(edits))
+        return {"metrics": {"errors": 0}, "ran": True, "exit_code": 0}
+
+    monkeypatch.setattr(flow_native_adapters, "execute", execute)
+    routing = script_row(tmp_path, "routing_and_cell_filler",
+                         "import pathlib,sys; pathlib.Path(sys.argv[1], 'state_out.json').write_text('{}')")
+    check = script_row(tmp_path, loop.CHECK, "")
+    check["tool"] = {"kind": "adapter", "adapter": "physical_state"}
+    producer = PRODUCER_SCRIPT.replace('["victims"]', '["edits"]')
+    rows = [routing, script_row(tmp_path, loop.PRODUCER, producer), check]
+    route = {"entry_step": rows[0]["name"], "verify_through": rows[-1]["name"],
+             "delivery_target": "rtl", "input_contract": "original"}
+    engine.run(tmp_path, table={"steps": rows}, route=route)
+    assert trials == ([0, 1, 0] if failed else [0, 1])
+    assert simulated == ([0] if failed else [1])

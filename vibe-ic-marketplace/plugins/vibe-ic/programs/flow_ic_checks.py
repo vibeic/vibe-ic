@@ -584,7 +584,8 @@ class GlitchNoise(Step):
             shards = GlitchShards(shard_directory)
         # The stock, single-container repair loop keeps its existing scoped cache.
         deck_cache = glitch_deck_cache.for_project(self.config.get("DESIGN_DIR")) if shards is None and not shadow_rcx else None
-        if shards is not None and (complete_missing or shards.prepared.is_file()):
+        loaded = shards is not None and (complete_missing or shards.prepared.is_file())
+        if loaded:
             prepared = shards.load()
         else:
             # Cell measurements do not depend on the route: the loop's cache, else the folder the user names.
@@ -597,8 +598,6 @@ class GlitchNoise(Step):
                     prepared = GlitchNoise.prepare(self, state_in, root, decks, deck_run)
                     prepared["report"]["cell_decks_discarded"] = True
                 prepared["report"]["cell_decks"] = cell_cache.summary(root)
-            if shards is not None:
-                shards.save(prepared)
 
         analysed, report, extra = (prepared[name] for name in ("analysed", "report", "extra"))
         default, spef_paths = prepared["default"], prepared["spef_paths"]
@@ -612,6 +611,12 @@ class GlitchNoise(Step):
         print(f"Linear glitch peaks (observation): {peaks['nets_above_margin']} of {peaks['nets']} nets above "
               f"their margin, {peaks['nets_not_measured']} not measured; by net in glitch_linear_peaks.json",
               flush=True)
+        if not shadow_rcx and not judgement_shadow and not loaded:
+            rank = getattr(self, "early_spacing", None)
+            if rank and rank(peaks):
+                raise StepException("NOT_MEASURED: rerouting before glitch simulation")
+        if shards is not None and not loaded:
+            shards.save(prepared)
         tier2_run = deck_cache.runner(deck_run) if deck_cache else deck_run
         metrics = {}
 

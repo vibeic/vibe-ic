@@ -1183,6 +1183,8 @@ class NativeChain:
                 if script := filled_pitch_pdn(self.project, config, destination):
                     config = config.copy(PDN_CFG=NativePath(str(script)))
             step = ObservedStep(config, self.state)
+            if name == "VibeIC.GlitchNoise" and "early_spacing" in tool:
+                step.early_spacing = tool["early_spacing"]
             if name == "KLayout.SealRing":
                 from flow_chip_seal_geometry import outside_frame
 
@@ -2551,6 +2553,7 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     names = [row["name"] for row in selected]
     repair_rows = (names[names.index(glitch_loop.PRODUCER):names.index(glitch_loop.CHECK) + 1]
                    if {glitch_loop.PRODUCER, glitch_loop.CHECK} <= set(names) else [])
+    early = glitch_loop.EarlySpacing(project)
     queue = [*selected, *replayed_aggregates]
     position = 0
     while position < len(queue):
@@ -2573,6 +2576,19 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             restore_directory = None
         directory = step_root / row["name"]
         tool = tools.get(row["name"]) or choose_tool(row["tool"], features)
+        retry = False
+        previous_spacing = early.pending
+        if row["name"] == glitch_loop.CHECK and repair_rows:
+            producer_input = next((step_root / item["name"] for item in reversed(
+                table["steps"][:positions[glitch_loop.PRODUCER] - 1])
+                if (step_root / item["name"] / "state_out.json").is_file()), None)
+            if producer_input is not None and early.active and not diagnostic:
+                metrics = results.get(glitch_loop.PRODUCER, {}).get("native_metrics") or {}
+                if any(results.get(name, {}).get("status") not in glitch_loop.PASSING
+                       for name in repair_rows[:-1]):
+                    retry = early.restore()
+                else:
+                    tool = {**tool, "early_spacing": lambda peaks: early.rank(peaks, metrics)}
         kind = tool["kind"]
         refresh_author = tool.get("function") == "step_rtl_gen"
         if refresh_author:
@@ -2593,7 +2609,9 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
             if kind == "aggregate" or tool["from"] in selected_names and tool["from"] not in results:
                 deferred.append(context)
                 continue
-        if diagnostic and tool.get("adapter") == "design_release":
+        if retry:
+            native = ToolResult()
+        elif diagnostic and tool.get("adapter") == "design_release":
             native = ToolResult(detail="A diagnostic run does not export a release package.")
         elif row["name"] in prepared:
             native = prepared[row["name"]][0]
@@ -2646,26 +2664,34 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
         else:
             native = ToolResult(detail=tool.get("gap", "Native adapter is not available"))
         context.update(config=chain.config, elapsed=time.perf_counter() - beginning + prepared.get(row["name"], (None, 0))[1])
-        status, registered_failure = publish(context, native)
-        if refresh_author and status != "PASS" and not registered_failure:
-            print(native.detail, flush=True)
-            return write_summary()
-        if row["name"] == glitch_loop.CHECK and not repair_rows and not registered_failure:
-            # A window without the producer (re-entry at the check, sharded merge) cannot repair in place:
-            # leave the request a run from the producer applies.
-            glitch_loop.request_for_reentry(project, results, names)
-        if row["name"] == glitch_loop.CHECK and repair_rows and not registered_failure:
-            # The check named victims to repair (or an adopted design to regenerate): re-run
-            # the producer from its own routed input and every selected row up to the check.
-            producer_input = next((step_root / item["name"] for item in reversed(
-                table["steps"][:positions[glitch_loop.PRODUCER] - 1])
-                if (step_root / item["name"] / "state_out.json").is_file()), None)
-            if producer_input is not None and glitch_loop.after_check(project, results, repair_rows):
-                position = next(i for i, item in enumerate(queue) if item["name"] == glitch_loop.PRODUCER)
-                for name in repair_rows:
-                    results.pop(name, None)
-                deferred[:] = [context for context in deferred if context["row"]["name"] not in repair_rows]
-                restore_directory = producer_input
+        if row["name"] == glitch_loop.CHECK and repair_rows and early.pending is not None:
+            # A failed preparation can return without calling the ranker.
+            if early.active and early.pending is previous_spacing:
+                early.restore()
+            if early.pending:
+                write_json(project / glitch_loop.REQUEST_REL, early.pending)
+            else:
+                (project / glitch_loop.REQUEST_REL).unlink(missing_ok=True)
+            retry = True
+            if not early.active:
+                early.pending = None
+        else:
+            status, registered_failure = publish(context, native)
+            if refresh_author and status != "PASS" and not registered_failure:
+                print(native.detail, flush=True)
+                return write_summary()
+            if row["name"] == glitch_loop.CHECK and not registered_failure:
+                early.active = False
+                if not repair_rows:
+                    glitch_loop.request_for_reentry(project, results, names)
+                elif producer_input is not None:
+                    retry = glitch_loop.after_check(project, results, repair_rows)
+        if retry:
+            position = next(i for i, item in enumerate(queue) if item["name"] == glitch_loop.PRODUCER)
+            for name in repair_rows:
+                results.pop(name, None)
+            deferred[:] = [context for context in deferred if context["row"]["name"] not in repair_rows]
+            restore_directory = producer_input
     ready_reports()
     return write_summary()
 
