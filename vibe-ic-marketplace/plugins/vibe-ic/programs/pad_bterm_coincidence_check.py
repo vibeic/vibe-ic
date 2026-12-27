@@ -156,9 +156,19 @@ def generated_supply(project, spice, gds, net, terminals, bonds):
             return (masters.get(inst) == master and (inst, master, pin) in terminals
                     and f"{inst}/{pin}" in metal)
 
+        from io_pad_chip_top_gen import merge_liberty_pad_cells, Refusal
+        config = json.loads((spice.parent / "config.json").read_text())
+        libraries = {Path(path) for paths in config["PAD_LIBS"].values() for path in paths}
+        if not libraries or not all(path.is_file() for path in libraries):
+            return None
+        try:
+            roles, _ = merge_liberty_pad_cells(sorted(libraries))
+        except Refusal:
+            return None
         for pad in design.get("pad_instances", []):
             name, master, pin = pad["name"], pad["master"], pad["terminal"]
-            if (f"{master}/{pin}" not in bonds or pad["connections"].get(pin) != net
+            marked = [p for p, attrs in roles.get(master, {}).items() if attrs.get("is_pad") == "true"]
+            if (marked != [pin] or f"{master}/{pin}" not in bonds or pad["connections"].get(pin) != net
                     or not present(name, master, pin)):
                 continue
             for source in design.get("instances", []):
@@ -168,10 +178,15 @@ def generated_supply(project, spice, gds, net, terminals, bonds):
                 topology = json.loads((project / "phase3/analog" / block / "topology.json").read_text())
                 if topology.get("block_type") != source["block_type"]:
                     continue
+                binding = topology.get("port_binding", {})
+                if binding.get("refusal") or "vout" not in binding.get("library_ports", []):
+                    continue
+                regulated = binding.get("renamed", {}).get("vout", "vout")
                 instance = "u_core__" + source["name"]
                 for port in topology.get("interface_pins", []):
                     out = port["name"]
-                    if (port.get("direction") == "output" and source["connections"].get(out) == net
+                    if (out == regulated and port.get("direction") == "output"
+                            and source["connections"].get(out) == net
                             and present(instance, block, out)):
                         return {"instance": name, "terminal": pin, "master": master,
                                 "source": f"{instance}/{out}", "extraction": str(ext)}
