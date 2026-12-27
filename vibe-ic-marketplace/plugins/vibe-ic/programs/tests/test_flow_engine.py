@@ -2533,7 +2533,8 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
 
 @pytest.mark.parametrize("case", ["logic", "pad", "array", "esd", "blackbox", "missing_pin", "extra_view",
                                   "nested_view", "wrong_net", "missing_instance",
-                                  "parent_hook", "child_hook", "conditional", "disconnected"])
+                                  "parent_hook", "child_hook", "conditional", "disconnected",
+                                  "pdn_hook", "child_pdn", "wrong_child"])
 def test_parent_slot_native_hierarchy(tmp_path, case):
     import shutil
     if not shutil.which("yosys"):
@@ -2564,6 +2565,13 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
     if case in ("parent_hook", "child_hook"):
         root = tmp_path if case == "parent_hook" else tmp_path / "work/flow/children/child"
         engine.write_json(root / "work/flow/native_overrides.json", {"OPENROAD_POST_READ_TCL_FILE": "local.tcl"})
+    if case in ("pdn_hook", "child_pdn"):
+        root = tmp_path if case == "pdn_hook" else tmp_path / "work/flow/children/child"
+        engine.write_json(root / "work/flow/native_overrides.json", {"PDN_CFG": "local.tcl"})
+    if case == "wrong_child":
+        source = rtl / "top.v"
+        source.write_text(source.read_text() + "module child(output q); assign q = 1'b0; endmodule\n")
+        (rtl / "child.v").write_text("module other(output q); assign q = 1'b0; endmodule\n")
     if case == "conditional":
         (rtl / "top.v").write_text("`define WRAPPER_BUILD\n" + (rtl / "top.v").read_text())
         source = rtl / "child.v"

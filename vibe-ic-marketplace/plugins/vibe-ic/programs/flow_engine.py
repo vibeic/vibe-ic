@@ -153,9 +153,9 @@ def select_route(project: Path) -> dict:
 
 def _changes_parent_source(key: str) -> bool:
     """Native overrides may replace the design/top, executable RTL or physical binding."""
-    return (key in {"DESIGN_NAME", "FP_DEF_TEMPLATE", "USE_SLANG", "MACROS"}
+    return (key in {"DESIGN_NAME", "FP_DEF_TEMPLATE", "USE_SLANG", "MACROS", "PDN_CFG"}
             or key.startswith(("RUN_SCRIPT", "OPENROAD_POST_READ", "VERILOG_", "VHDL_", "RTL_", "SYNTH_", "PAD_", "MACRO_", "EXTRA_"))
-            or any(part in key.split("_") for part in ("GDS", "LEF", "NETLIST", "BLACKBOX")))
+            or any(part in key.split("_") for part in ("GDS", "LEF", "NETLIST", "BLACKBOX", "TCL", "SCRIPT")))
 
 
 def _has_parent_source_overrides(project: Path) -> bool:
@@ -190,7 +190,8 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
         return False
     # A physical black box cannot be proved padless by elaborating a behavioural model.
     for name, macro in macros.items():
-        if name not in configs or _has_parent_source_overrides(project / "work/flow/children" / name):
+        if (not re.fullmatch(r"[a-zA-Z_]\w*", name) or name not in configs
+                or _has_parent_source_overrides(project / "work/flow/children" / name)):
             return False
         for kind, values in macro.items():
             if kind == "instances":
@@ -248,8 +249,11 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
             (work / f"rtl{i}.v").write_text(text)
         # Separate compilation units keep the parent's defines out of the child.
         for define in ("", "-D USE_POWER_PINS"):
-            reads = "".join(f"read_verilog -sv -defer {define} {unit}; " for unit in units)
-            script = (reads + f"hierarchy -simcheck -top {top}; proc; write_json hierarchy.json; "
+            # A definition supplied only by the wrapper cannot stand in for a missing child.
+            reads = [f"read_verilog -sv -defer {define} {unit}; " for unit in units]
+            children = "".join(read + f"hierarchy -simcheck -top {child}; design -reset; "
+                               for read, child in zip(reads[1:], macros))
+            script = (children + "".join(reads) + f"hierarchy -simcheck -top {top}; proc; write_json hierarchy.json; "
                       "flatten; check -assert; write_json flat.json")
             if subprocess.run(["yosys", "-q", "-p", script], cwd=work, capture_output=True).returncode:
                 return False
