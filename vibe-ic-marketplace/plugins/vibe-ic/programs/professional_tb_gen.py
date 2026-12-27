@@ -221,7 +221,8 @@ def _load_clock_reset(project: Path, ports: List[dict]) -> Dict[str, Any]:
     from _reset_input_semantics import admit_reset_phases
     phases = admit_reset_phases(project, [l9, l8], set(names.values()))
     f8 = l8.get("fields", l8)
-    for c in (f8.get("clocks") or f8.get("clock_domains") or []):
+    # A port-only clock can coexist with its timed domain in the same document.
+    for c in (*(f8.get("clocks") or []), *(f8.get("clock_domains") or [])):
         if not isinstance(c, dict) or not c.get("name"):
             continue
         declared = str(c.get("source_pin") or c["name"])
@@ -233,6 +234,8 @@ def _load_clock_reset(project: Path, ports: List[dict]) -> Dict[str, Any]:
                     period_ns = float(c["period_ns"])
                 elif c.get("freq_hz"):
                     period_ns = 1.0e9 / float(c["freq_hz"])
+                else:
+                    continue
             except (TypeError, ValueError, ZeroDivisionError):
                 pass
             break
