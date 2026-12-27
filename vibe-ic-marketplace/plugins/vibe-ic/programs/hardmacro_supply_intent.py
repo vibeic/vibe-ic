@@ -124,7 +124,7 @@ def lef_all_pins(lef_text: str, *, include_direction: bool = False) -> List[Dict
             out.append({"master": master, "pin": pm.group("name"),
                         "use": uses[0] if uses else "", "uses": uses})
             if include_direction:
-                direction = re.search(r"DIRECTION\s+(\w+)", pm.group("body"), re.I)
+                direction = re.search(r"\bDIRECTION\s+(\w+)", pm.group("body"), re.I)
                 out[-1]["direction"] = direction[1].upper() if direction else None
     return out
 
