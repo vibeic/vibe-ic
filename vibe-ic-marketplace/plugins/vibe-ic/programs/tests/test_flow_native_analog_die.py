@@ -592,3 +592,40 @@ def test_macro_extraction_preserves_tied_boundary_ports(tmp_path, monkeypatch, t
                          state=SimpleNamespace(metrics={}), config=config, route={"delivery_target": target})
     assert result.get("MAGIC_EXT_SHORT_RESISTOR") is expected
     assert config == original
+
+
+@pytest.mark.parametrize("name", ["metal_density_fill", "final_physical_verification"])
+def test_analog_macro_finishes_on_produced_state(tmp_path, monkeypatch, name):
+    import flow_engine as engine
+    from flow_native_adapters import physical_state
+
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == name)
+    features = dict(analog_physical=True, digital_physical=False, hard_ip=True,
+                    package_interface=False, ic=False, assembly_only=False)
+    tool = engine.choose_tool(row["tool"], features)
+    assert (tool["kind"], tool.get("adapter"), tool.get("step")) == ("adapter", "physical_state", name)
+    assert engine.choose_tool(row["tool"], dict(features, ic=True, hard_ip=False))["adapter"] == "analog"
+    digital = engine.choose_tool(row["tool"], dict(features, digital_physical=True, analog_physical=False))
+    assert digital["kind"] == ("native_report" if name == "metal_density_fill" else "librelane")
+    if name == "metal_density_fill":
+        assert tool["steps"] == ["KLayout.Filler", "VibeIC.FillGuidelines"]
+        assert tool["imports"] == ["flow_manual_guidelines"]
+    else:
+        assert tool["steps"] == digital["steps"]
+        assert tool["imports"] == digital["imports"]
+
+    config = {"PDK": "native-process"}
+    state = {"gds": "stream.gds"}
+    monkeypatch.setattr(die, "_earlier_state", lambda project, step: (state, config))
+    monkeypatch.setattr(die, "_read_json", lambda path: {"ties": [["a", "b"]]})
+
+    def native(project, directory, selected, route, previous, settings):
+        assert previous is state and selected == tool
+        assert settings.get("MAGIC_EXT_SHORT_RESISTOR") is (True if name == "final_physical_verification" else None)
+        return dict(die._result("native", ran=True), exit_code=1)
+
+    monkeypatch.setattr(die, "_native", native)
+    commands = SimpleNamespace(result=lambda: {"reports": [], "tool_seconds": 0})
+    result = physical_state(tmp_path, tmp_path, tool, commands, {"delivery_target": "ip_hardmacro"})
+    assert result["ran"] and result["exit_code"] == 1
+    assert config == {"PDK": "native-process"}
