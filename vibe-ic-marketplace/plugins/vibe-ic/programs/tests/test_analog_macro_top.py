@@ -689,3 +689,21 @@ def test_pg_pins_on_a_rail_of_another_name_are_listed_by_the_final_check():
                          ("core", "POWER", "vdd")])
     assert pdn.supply_pin_ties(block, ["core", "vss"]) == [
         {"pin": "iovss", "rail": "vss", "count": 2}, {"pin": "vdd", "rail": "core", "count": 1}]
+
+
+def test_analog_top_forwards_native_pad_spacing(tmp_path):
+    import analog_macro_top_gen as producer
+    declaration(tmp_path)
+    put(tmp_path, "input/analog_flow.json", {"analog_top": {"pad_spacing_multiple_um": 8}})
+    producer.generate(tmp_path)
+    config = json.loads((tmp_path / "phase3/analog_top/librelane.json").read_text())
+    assert config["PAD_SPACING_MULTIPLE"] == 8
+
+
+@pytest.mark.parametrize("invalid", [0, -1, True, "4"])
+def test_invalid_pad_spacing_is_not_silently_replaced(tmp_path, invalid):
+    import analog_macro_top_gen as producer
+    declaration(tmp_path)
+    put(tmp_path, "input/analog_flow.json", {"analog_top": {"pad_spacing_multiple_um": invalid}})
+    with pytest.raises(producer.Refusal, match="PAD_SPACING"):
+        producer.generate(tmp_path)
