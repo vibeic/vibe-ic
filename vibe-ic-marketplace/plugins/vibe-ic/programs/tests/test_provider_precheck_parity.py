@@ -190,3 +190,104 @@ def test_declared_chipfoundry_never_passes_a_stream_it_refuses(cf_tool, tmp_path
     assert lint_record.exists() and provider["handoff_lint"]["status"] == "PASS"
     assert provider["ran"] and provider["status"] == "FAIL"
     assert engine.evaluate(engine.ToolResult(**raw), []) == "FAIL"
+
+
+@pytest.mark.parametrize("boundary,expected", [(None,None),((0,0,100,201),"FAIL"),
+                                               ((0,0,100,200),[-10,-20,110,220])])
+def test_golden_wrapper_extent_is_native_prboundary(monkeypatch,tmp_path,boundary,expected):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    die=(0,0,100,200)
+    layout=Mock();cell=layout.top_cell.return_value
+    cell.name="user_project_wrapper"
+    layout.top_cells.return_value=[cell]
+    cell.dbbox.return_value=SimpleNamespace(left=-10,bottom=-20,right=110,top=220)
+    layout.find_layer.return_value = 1 if boundary is not None else None
+    class Box(tuple):
+        def empty(self):
+            return len(self)==0
+    cell.dbbox_per_layer.return_value=Box(boundary or ())
+    db=SimpleNamespace(Layout=lambda:layout,DBox=lambda *coords:Box(coords))
+    monkeypatch.setitem(sys.modules,"klayout",SimpleNamespace(db=db))
+    monkeypatch.setitem(sys.modules,"klayout.db",db)
+    monkeypatch.setenv("GOLDEN_CARAVEL",str(tmp_path))
+    if expected=="FAIL":
+        with pytest.raises(ValueError,match="prBoundary"):
+            native.wrapper_frame("ChipFoundry","user_project_wrapper",die)
+    else:
+        frame=native.wrapper_frame("ChipFoundry","user_project_wrapper",die)
+        assert (frame[0] if frame else None)==expected
+    assert native.wrapper_frame("IHP","user_project_wrapper",die) is None
+
+
+@pytest.mark.parametrize("bbox,origin,frame,expected",[
+    ([-10,-20,110,220],[0,0],([-10,-20,110,220],"golden.gds"),"PASS"),
+    ([-10,-20,111,220],[0,0],([-10,-20,110,220],"golden.gds"),"FAIL"),
+    ([-10,-20,110,220],[1,0],([-10,-20,110,220],"golden.gds"),"FAIL"),
+    ([-10,-20,110,220],[0,0],None,"NOT_MEASURED"),
+])
+def test_wrapper_size_only_does_not_change_provider_verdict(monkeypatch,tmp_path,bbox,origin,frame,expected):
+    import tapeout_precheck as precheck
+    project=tmp_path/"project";profile=project/"input/submission_template/provider_target.json"
+    profile.parent.mkdir(parents=True)
+    profile.write_text(json.dumps({"provider":"ChipFoundry","technical_target":{}}))
+    monkeypatch.setattr(declaration,"measure_final",lambda *a,**kw:{
+        "verdict":"PASS","exit_code":0,"declared_contract":{"answers":{"die_area_um":[0,0,100,200],
+        "die_origin_um":origin,"deliverable":"DIE","top_cell":"user_project_wrapper"}},
+        "measurement":{"top_cell":"user_project_wrapper","database_unit_um":.001,"bbox_um":bbox,
+                       "width_um":bbox[2]-bbox[0],"height_um":bbox[3]-bbox[1]}})
+    monkeypatch.setattr(native,"wrapper_frame",lambda *a:frame)
+    monkeypatch.setattr(precheck,"_provider_precheck",lambda *a,**kw:{
+        "check":"operator_precheck","status":"FAIL","exit_code":2,"ran":True})
+    result=precheck.execute(project)
+    size=next(r for r in result["checks"] if r["check"]=="die_origin_and_size")
+    assert size["status"]==expected
+    assert result["verdict"]=="FAIL"
+    assert result["native_steps"][-1]["exit_code"]==2
+
+
+@pytest.mark.parametrize("outer,inside_outside,expected", [
+    (([-10,-20,110,220],"golden.gds"),[], "PASS"),
+    (([-10,-20,110,220],"golden.gds"),[{"cell":"stray","bbox_um":[200,0,201,1]}],"FAIL"),
+    (None,[{"cell":"stray","bbox_um":[200,0,201,1]}],"FAIL"),
+    (None,[], "NOT_DETERMINED")])
+def test_wrapper_size_retains_independent_inside_seal(monkeypatch,tmp_path,outer,inside_outside,expected):
+    import tapeout_precheck as precheck
+    import general_precheck as ours
+    frame={"frame_um":[0,0,100,200],"ring_layers":[],"report":"seal.json",
+           "generator_cells":[],"generator_basis":"","generator_bbox_um":None,
+           "design_bbox_um":[0,0,100,200],"outside_count":len(inside_outside),"outside":inside_outside}
+    monkeypatch.setattr(precheck,"_seal_frame",lambda *_:{"seal_frame":frame})
+    monkeypatch.setattr(precheck,"_wrapper_frame",lambda *_:dict(zip(("finished_frame","expected_source"),outer)) if outer else None)
+    evidence=ours.StepEvidence("size","size",0,"KLayout","NOT_DETERMINED","original contract")
+    geometry={"top_cell":"user_project_wrapper","bbox_complete":True,"dbu_um":.001,
+              "bbox_um":[-10,-20,110,220],"width_um":120,"height_um":240}
+    precheck._size_geometry(evidence,tmp_path,geometry,None,"DIE",[0,0],[0,0,100,200],{})
+    assert evidence.verdict==expected
+    if inside_outside:
+        assert evidence.measured["outside_die_frame_count"]==1
+    elif outer:
+        assert evidence.measured["independent_inside_seal"]["verdict"]=="PASS"
+
+
+@pytest.mark.parametrize("names", [[],["wrong_wrapper"],["user_project_wrapper","other_top"]])
+def test_golden_wrapper_wrong_or_missing_native_top_refuses(monkeypatch,tmp_path,names):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    layout=Mock()
+    cells=[Mock(name=name) for name in names]
+    for cell,name in zip(cells,names):
+        cell.name=name
+        cell.dbbox.return_value=SimpleNamespace(left=-10,bottom=-20,right=110,top=220)
+        cell.dbbox_per_layer.return_value=(0,0,100,200)
+    layout.top_cell.return_value=cells[0] if cells else None
+    layout.top_cells.return_value=cells
+    layout.find_layer.return_value=1
+    class Box(tuple):
+        def empty(self):return False
+    for cell in cells:cell.dbbox_per_layer.return_value=Box((0,0,100,200))
+    db=SimpleNamespace(Layout=lambda:layout,DBox=lambda *coords:Box(coords))
+    monkeypatch.setitem(sys.modules,"klayout",SimpleNamespace(db=db))
+    monkeypatch.setitem(sys.modules,"klayout.db",db)
+    monkeypatch.setenv("GOLDEN_CARAVEL",str(tmp_path))
+    assert native.wrapper_frame("ChipFoundry","user_project_wrapper",[0,0,100,200]) is None

@@ -75,6 +75,46 @@ CHIPFOUNDRY_WRAPPERS = ("user_project_wrapper", "user_analog_project_wrapper",
                         "double_wide_openframe_project_wrapper")
 
 
+def wrapper_frame(provider, top, die):
+    """Read the declared wrapper's golden prBoundary and outer geometry.
+    This is size authority only; it does not run or replace provider precheck.
+    """
+    if handoff_lint.provider_key(provider) != "chipfoundry" or top not in CHIPFOUNDRY_WRAPPERS:
+        return None
+    command = shutil.which("cf-precheck")
+    golden = os.environ.get("GOLDEN_CARAVEL")
+    if golden is None and command is not None:
+        golden = str(Path(command).resolve().parent.parent / "share/cf-precheck/caravel")
+    if not golden:
+        return None
+    import math
+    if (not isinstance(die, (tuple, list)) or len(die) != 4
+            or any(type(x) not in (int, float) or not math.isfinite(x) for x in die)
+            or die[0] >= die[2] or die[1] >= die[3]):
+        return None
+    try:
+        import klayout.db as kdb
+        layout = kdb.Layout()
+        source = Path(golden) / f"gds/{top}_empty.gds"
+        layout.read(str(source))
+        tops = layout.top_cells()
+        if len(tops) != 1 or tops[0].name != top:
+            return None
+        cell = tops[0]
+        boundary = layout.find_layer(235, 4)  # SKY130 native prBoundary
+        if boundary is None or boundary < 0:
+            return None
+        offered = cell.dbbox_per_layer(boundary)
+        if offered.empty():
+            return None
+        if offered != kdb.DBox(*map(float, die)):
+            raise ValueError(f"die_area_um {die} disagrees with prBoundary {offered} in {source}")
+        box = cell.dbbox()
+    except (ImportError, OSError, RuntimeError):
+        return None
+    return [box.left, box.bottom, box.right, box.top], str(source)
+
+
 def _chipfoundry_top(gds, design):
     try:
         import klayout.db as kdb

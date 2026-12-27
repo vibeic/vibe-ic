@@ -1137,6 +1137,65 @@ def _seal_frame(project: Path, gds, geometry: dict, deliverable) -> dict:
     return {"seal_frame": frame} if frame else {}
 
 
+def _wrapper_frame(project: Path, top, area):
+    """A recognized ChipFoundry wrapper has independent golden size authority.
+    Empty dict means not applicable; None means required geometry unavailable.
+    """
+    import provider_native_precheck as provider
+    from die_finishing_gen import provider_declaration
+    try:
+        declared = provider_declaration(project) or {}
+    except (OSError, ValueError):
+        return {}
+    if (provider.handoff_lint.provider_key(declared.get("provider")) != "chipfoundry"
+            or top not in provider.CHIPFOUNDRY_WRAPPERS):
+        return {}
+    frame = provider.wrapper_frame(declared["provider"], top, area)
+    return dict(zip(("finished_frame", "expected_source"), frame)) if frame else None
+
+
+def _size_geometry(evidence, project, geometry, gds, deliverable, origin, area, answers):
+    """Apply the existing size reducer to each independent applicable frame."""
+    seal = _seal_frame(project, gds, geometry, deliverable)
+    missing = _decl.NOT_DETERMINED
+    args = (geometry, deliverable, origin if origin is not None else missing, area,
+            answers.get("macro_origin_um", missing), answers.get("macro_area_um", missing))
+    try:
+        wrapper = (_wrapper_frame(project, geometry["top_cell"], area)
+                   if deliverable == _decl.DELIVERABLE_DIE else {})
+    except ValueError as exc:
+        evidence.verdict, evidence.evidence = FAIL, str(exc)
+        return
+    if wrapper == {}:
+        _ours._step_size(evidence, *args, **seal)
+        return
+    # A declared origin describes the inner die, not the harness ring.
+    from math import isfinite
+    def coordinates(value, length):
+        return (isinstance(value, (tuple, list)) and len(value) == length
+                and all(type(v) in (int, float) and isfinite(v) for v in value))
+    if not coordinates(origin, 2) or not coordinates(area, 4):
+        evidence.evidence = "Original die coordinates are unavailable for golden wrapper comparison"
+        return
+    if not all(_ours._close(origin[i], area[i], geometry["dbu_um"]) for i in (0, 1)):
+        evidence.verdict = FAIL
+        evidence.evidence = f"die_origin_um {origin} disagrees with die_area_um lower-left {area[:2]}"
+        return
+    inside = None
+    if seal:
+        _ours._step_size(evidence, *args, **seal)
+        if evidence.verdict != PASS:
+            return
+        inside = evidence.as_dict()
+    if wrapper is None:
+        evidence.verdict = NOT_DETERMINED
+        evidence.evidence = "Recognized wrapper's golden prBoundary/outer frame is unavailable"
+        return
+    _ours._step_size(evidence, *args, **wrapper)
+    if inside is not None:
+        evidence.measured["independent_inside_seal"] = inside
+
+
 def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dict:
     import shutil
     import vibeic_temp as tempfile
@@ -1249,12 +1308,8 @@ def execute(project: Path, context: Optional[dict] = None, *,
                 _ours._step_top_level(evidence, geometry, top,
                                      _ours._recorded_physical_top(project))
             else:
-                _ours._step_size(evidence, geometry, deliverable,
-                                 origin if origin is not None else missing, area,
-                                 answers.get("macro_origin_um", missing),
-                                 answers.get("macro_area_um", missing),
-                                 **_seal_frame(project, measured.get("gds") or gds,
-                                               geometry, deliverable))
+                _size_geometry(evidence, project, geometry, measured.get("gds") or gds,
+                               deliverable, origin, area, answers)
             checks.append({"check": name,
                            "status": "NOT_MEASURED" if evidence.verdict == NOT_DETERMINED else evidence.verdict,
                            "detail": evidence.as_dict()})
