@@ -889,6 +889,79 @@ def synthesis_fsm_encoding(project, netlist):
     return str(reports[0]) if len(reports) == 1 else None
 
 
+def eqy_register_cut(directory, top, source, commands, booth=False):
+    """The EQY script that cuts every matched register, or "" when it does not apply.
+
+    Native Yosys prepares both sides exactly as that script will, and the public
+    register names both sides kept become the cut points."""
+    from librelane_eqy import (SET_FLOP_MAP, prove_booth, register_correspondence, register_cut_lines,
+                               register_cut_script)
+    from flow_native_adapters import _word
+    reads, body = eqy_probe_scripts(source)
+    declock = ["formalff -declockgate", "opt_clean"] if "formalff -declockgate\n" in source else []
+    reports, modules, outputs = [], {}, None
+    for side in ("gate", "gold"):
+        prepared, probe = directory / f"registers_{side}.json", directory / f"registers_{side}.ys"
+        lines = [*reads[side], *body[side], *declock]
+        if outputs is None:
+            interface = directory / "registers_interface.json"
+            lines += ["design -save prepared", "select -set logic c:*", "delete @logic",
+                      f"write_json {_word(interface)}", "design -load prepared"]
+            probe.write_text("\n".join(lines) + "\n")
+            completed = commands.run(["yosys", "-q", "-s", probe])
+            if completed is None or completed.returncode or not interface.is_file():
+                return "", "", reports
+            ports = json.loads(interface.read_text())["modules"].get(top, {}).get("ports", {})
+            outputs = [(name, len(port["bits"])) for name, port in ports.items() if port["direction"] == "output"]
+            if not outputs or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$.]*", name) for name in ports):
+                return "", "", reports
+            lines = lines[:-5]
+        section = None
+        for line in register_cut_lines(top, outputs):
+            if line.startswith("["):
+                section = line.strip("[]")
+            elif section in {"script", side}:
+                lines.append(line)
+        probe.write_text("\n".join([*lines, f"write_json {_word(prepared)}"]) + "\n")
+        reports.append(probe)
+        completed = commands.run(["yosys", "-q", "-s", probe])
+        if completed is None or completed.returncode or not prepared.is_file():
+            return "", "", reports
+        modules[side] = json.loads(prepared.read_text())["modules"].get(top)
+        if not modules[side]:
+            return "", "", reports
+        # Eversion replaces Q with a shared input, losing power-on differences.
+        if any(set(net.get("attributes", {}).get("init", "")) & {"0", "1"}
+               for net in modules[side]["netnames"].values()):
+            return "", "Register cut not tried: explicit initial state.", reports
+    products = [c["parameters"] for c in modules["gold"]["cells"].values() if c["type"] == "$mul"]
+    if booth and products:
+        fields = ("A_WIDTH", "B_WIDTH", "Y_WIDTH", "A_SIGNED", "B_SIGNED")
+        shapes = {tuple(int(p[key], 2) for key in fields) for p in products}
+        for index, (a, b, y, sa, sb) in enumerate(sorted(shapes)):
+            work = directory / f"product_{index}"
+            work.mkdir(exist_ok=True)
+            if sa != sb or not prove_booth(work, commands, (a, b, y, sa)):
+                return "", "Register cut not tried: Booth product not proved.", reports
+    matched, gate_only, gold_only = register_correspondence(modules["gold"], modules["gate"])
+    if not matched:
+        return "", "", reports
+    names = directory / "registers.sel"
+    names.write_text("".join(f"{top}/{name}\n" for name in matched))
+    names.with_suffix(".v").write_text(SET_FLOP_MAP)
+    reports.append(names)
+    note = (f"Register cut: {len(matched)} register bit(s) matched by name; without a partner "
+            f"{len(gate_only)} gate and {len(gold_only)} gold bit(s), kept as state in the proofs.")
+    cut = register_cut_script(source, top, outputs, names)
+    if cut and products:
+        # Match synthesis lowering without assuming or cutting any product output.
+        lowering = ("wreduce t:$mul\nbooth\ntechmap t:$fa\nopt_clean\n" if booth else
+                    "wreduce\npeepopt\nopt_clean\nalumacc\ntechmap\n")
+        boundary = "[script]\ncd " + top + "\n"
+        cut = cut.replace(boundary, lowering + boundary, 1)
+    return cut, note, reports
+
+
 def eqy(project, directory, tool, commands, *, state, config, route=None):
     from librelane_eqy import eqy_script, failed_partition_merges
     from flow_config import design_parameters
@@ -1110,6 +1183,7 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
         return commands.result(reports=[script], detail="The native EQY executable is unavailable.")
     status, count, detail, reports = eqy_partitions(directory / "scratch")
     earlier_reports = []
+    register_cut = False
     refinement = 0
     while True:
         scratch = directory / "scratch"
@@ -1121,6 +1195,32 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
                        and "Only non-x CLK inputs are currently supported"
                        in completed.stdout + completed.stderr
                        and "async2sync\n" in source)
+        if status == "FAIL" and not retry_clock and not register_cut:
+            # Cuts on combinational names give impossible inputs. Before joining
+            # partitions, prove the same outputs and registers cut at the registers only.
+            register_cut = True
+            cut, note, extra = eqy_register_cut(directory, top, source, commands,
+                                                booth=bool(config.get("SYNTH_MUL_BOOTH")))
+            wrapper_detail = (wrapper_detail + " " + note).strip()
+            if cut:
+                named, first = directory / "scratch-name-cuts", (completed, status, count, detail, reports)
+                scratch.rename(named)
+                shutil.copyfile(script, directory / "equivalence.name-cuts.eqy")
+                script.write_text(cut)
+                completed = commands.run(["eqy", "-j", str(jobs), "-f", "-d", scratch, script])
+                if completed is None:
+                    return commands.result(reports=[script, *wrapper_reports],
+                                           detail="The native EQY executable is unavailable.")
+                status, count, detail, reports = eqy_partitions(scratch)
+                earlier_reports.extend([*extra, directory / "equivalence.name-cuts.eqy",
+                                        named / "partition.list", *sorted((named / "strategies").glob("*/*/status"))])
+                if status == "PASS":
+                    break
+                scratch.rename(directory / "scratch-register-cuts")
+                script.replace(directory / "equivalence.register-cuts.eqy")
+                named.rename(scratch)
+                shutil.copyfile(directory / "equivalence.name-cuts.eqy", script)
+                completed, status, count, detail, reports = first
         rules = failed_partition_merges(scratch) if status == "FAIL" and not retry_clock else ""
         if not retry_clock and not rules:
             break

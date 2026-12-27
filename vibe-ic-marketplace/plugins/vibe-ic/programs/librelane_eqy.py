@@ -110,6 +110,175 @@ def eqy_script(top: str, rtl: list[Path], netlist: Path, liberty: str,
         "[strategy bitwuzla]", "use sby", "depth 2", "engine smtbmc bitwuzla", *budget, ""])
 
 
+# Flip-flops as they stand once enables and synchronous resets are plain logic.
+_BIT_FLOPS = "t:$_DFF_* t:$_ALDFF* t:$adff"
+
+# Yosys `expose -evert-dff` reports reset value 0 for the bit cells that reset to 1
+# ($_DFF_PP1_ and its kin) but reads ARST_VALUE of $adff, so those cells become $adff first.
+SET_FLOP_MAP = "".join(
+    f"module \\$_DFF_{clock}{reset}1_ (input D, C, R, output Q); \\$adff #(.WIDTH(1), "
+    f".CLK_POLARITY(1'b{int(clock == 'P')}), .ARST_POLARITY(1'b{int(reset == 'P')}), .ARST_VALUE(1'b1)) "
+    "_TECHMAP_REPLACE_ (.CLK(C), .ARST(R), .D(D), .Q(Q)); endmodule\n" for clock in "PN" for reset in "PN")
+
+
+def booth_script(shape):
+    """Compare the selected Booth array with ordinary Yosys product lowering."""
+    a, b, y, signed = shape
+    sign = "signed " if signed else ""
+    return f"""read_verilog <<END
+module gold(input {sign}[{a-1}:0] a, input {sign}[{b-1}:0] b, output [{y-1}:0] y);
+    assign y = a * b;
+endmodule
+END
+proc
+wreduce t:$mul
+copy gold gate
+booth gate
+select -assert-none gate/t:$mul
+miter -equiv -flatten gold gate comparison
+hierarchy -top comparison
+techmap
+aigmap
+opt_clean
+write_aiger -ascii comparison.aag
+"""
+
+
+def _all_inputs(aag, width):
+    """Evaluate the single combinational AIGER miter output on every input word."""
+    lines = iter(aag.splitlines())
+    tag, *counts = next(lines).split()
+    nodes, inputs, latches, outputs, gates = map(int, counts)
+    if tag != "aag" or (inputs, latches, outputs, nodes) != (width, 0, 1, width + gates):
+        raise ValueError("Expected a combinational product miter")
+    code = ["#include <stdint.h>", "#include <stdio.h>", "typedef uint64_t V __attribute__((vector_size(64)));",
+            "int main(void) {", f"  for (uint64_t base=0; base < (1ULL << {width}); base+=512) {{",
+            "    V x0 = {0};"]
+    for bit in range(width):
+        if int(next(lines)) != 2 * (bit + 1):
+            raise ValueError("Unexpected AIGER input numbering")
+        if bit < 9:
+            words = [sum(((offset + k) >> bit & 1) << k for k in range(64)) for offset in range(0, 512, 64)]
+            value = "{" + ", ".join(f"{word}ULL" for word in words) + "}"
+        else:
+            value = f"(base & (1ULL << {bit})) ? ~x0 : x0"
+        code.append(f"    V x{bit + 1} = {value};")
+
+    def ref(literal):
+        if literal < 0 or literal > 2 * nodes + 1:
+            raise ValueError("Invalid AIGER literal")
+        return ("~" if literal & 1 else "") + f"x{literal // 2}"
+
+    trigger = ref(int(next(lines)))
+    for index in range(width + 1, nodes + 1):
+        lhs, a, b = map(int, next(lines).split())
+        if lhs != 2 * index or max(a, b) >= lhs:
+            raise ValueError("Invalid AIGER node order")
+        code.append(f"    V x{index} = {ref(a)} & {ref(b)};")
+    code += [f"    V bad = {trigger};", "    for (int k=0; k<8; k++) if (bad[k]) {",
+             '      puts("Product mismatch"); return 1;', "    }", "  }",
+             f'  puts("Compared all {1 << width} operand pairs");', "  return 0;", "}"]
+    return "\n".join(code)
+
+
+def prove_booth(directory, commands, shape):
+    width = shape[0] + shape[1]
+    if width >= 64:  # the enumeration index is uint64_t
+        return False
+    (directory / "product.ys").write_text(booth_script(shape))
+    result = commands.run(["yosys", "-s", "product.ys"], cwd=directory)
+    if result is None or result.returncode:
+        return False
+    try:
+        code = _all_inputs((directory / "comparison.aag").read_text(), width)
+    except (OSError, ValueError, StopIteration):
+        return False
+    (directory / "product.c").write_text(code)
+    result = commands.run(["cc", "-O2", "-march=native", "product.c", "-o", "product"], cwd=directory)
+    if result is None or result.returncode:
+        return False
+    result = commands.run(["./product"], cwd=directory)
+    return result is not None and result.returncode == 0
+
+
+def register_cut_lines(top: str, outputs: list[tuple[str, int]]) -> list[str]:
+    """Shared EQY preparation up to the choice of the register cut points.
+
+    Gold first gets the sequential clean-up synthesis also does (constant and
+    duplicate registers), so each Gate register can have one Gold partner. An
+    output port that is also read inside gets a driver of its own on both
+    sides; as a compared port it would otherwise be a free cut for its readers.
+    """
+    lines = ["[gold]", "opt_dff", "opt_merge", "opt -full", "opt_clean", "[script]", f"cd {top}"]
+    for name, width in outputs:
+        lines += [f"rename {name} {name}__driver", f"delete -output w:{name}__driver",
+                  f"add -output {name} {width}", f"connect -set {name} {name}__driver"]
+    return [*lines, "insbuf -buf $_NOT_ A Y o:*", "cd ..", "splitnets", "dffunmap",
+            "simplemap t:$*dff*", "opt_clean"]
+
+
+def register_correspondence(gold: dict, gate: dict) -> tuple[list[str], list[str], list[str]]:
+    """(one shared public name per Gate register, unmatched Gate, unmatched Gold).
+
+    Both arguments are one module of Yosys JSON holding single-bit registers. A
+    name decides which registers are compared, never that they are equal.
+    """
+    def registers(module):
+        names: dict[int, set[str]] = {}
+        for name, net in module["netnames"].items():
+            if net.get("hide_name") or name.startswith("$") or name in module["ports"]:
+                continue
+            for index, bit in enumerate(net["bits"]):
+                names.setdefault(bit, set()).add(name if len(net["bits"]) == 1 else f"{name}[{index}]")
+        return {cell["connections"]["Q"][0]: names.get(cell["connections"]["Q"][0], set())
+                for cell in module["cells"].values()
+                if re.fullmatch(r"\$_(ALDFF|DFF)_\w+_", cell["type"])}
+
+    first, second = registers(gold), registers(gate)
+    partner = {name: bit for bit, names in first.items() for name in names}
+    matched, taken, alone = [], set(), []
+    for bit, names in second.items():
+        shared = sorted(names & partner.keys())
+        targets = {partner[name] for name in shared}
+        if len(targets) != 1 or targets & taken:
+            alone.append(min(names, default=str(bit)))
+            continue
+        taken |= targets
+        matched.append(shared[0])
+    return (matched, alone,
+            [min(names, default=str(bit)) for bit, names in first.items() if bit not in taken])
+
+
+def register_cut_script(source: str, top: str, outputs: list[tuple[str, int]], registers: Path) -> str:
+    """Compare next-state, clock, reset and output functions with every matched register cut.
+
+    `expose -evert-dff` turns each matched register of both sides into an input
+    (its value) and outputs (next value, clock, reset, reset value). EQY then
+    proves combinational functions for every register state, so neither an
+    initial state nor a bound enters the proof. A register without a partner
+    stays a register and has to be proven inside the cones that read it.
+    """
+    head, _, rest = source.partition("async2sync\n")
+    _, marker, tail = rest.partition("[match *]\n")
+    if not marker or "clk2fflogic\n" in head:
+        return ""
+    lines = [line for line in head.splitlines() if not line.startswith("sim ")]
+    lines += register_cut_lines(top, outputs)
+    lines += [f"select -read {registers}", "select -set vibeic_registers %", "select -clear",
+              "rename -hide w:* @vibeic_registers %d",
+              f"techmap -map {registers.with_suffix('.v')}",
+              f"expose -evert-dff @vibeic_registers {_BIT_FLOPS} %u %u %u", "opt_clean", "async2sync", "splitnets -ports",
+              "rename -hide w:* i:* o:* %u %d", "simplemap t:$not t:$mux", "opt_clean", ""]
+    # Keep each reset value with the reset inputs. A constant-only miter
+    # has no input witness for the AIGER trace converter.
+    groups = ["", "[collect *]", r"group /(.+)\[[0-9]*0\]\.d/ /\1\[[0-9]+\]\.d/",
+              *(rf"group /.+\.{kind}/" for kind in ("q", "c", "[rv]")), ""]
+    match, strategy, engines = tail.partition("[strategy ")
+    fraig = ("[strategy fraig]\nuse sby\nengine abc &get -n; &fraig -x -C 100000; &put; pdr -rfi\n"
+             "option aigsmt bitwuzla\n\n")
+    return "\n".join(lines) + marker + match.rstrip() + "\n" + "\n".join(groups) + "\n" + fraig + strategy + engines
+
+
 def partition_status(scratch: Path) -> Optional[dict[str, dict[str, str]]]:
     """{partition: {strategy: status}} from EQY's status files; None if absent."""
     root = scratch / "strategies"

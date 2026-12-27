@@ -296,3 +296,33 @@ equivalence comparison. Exercise the actual adapter with identical logic and
 then a wrong constant behind the same functional master whose name resembles a
 physical-only cell. Require the native comparison to distinguish them
 (`bd790db4`).
+
+## Captured rule — cut at registers and ports, not at combinational names
+
+EQY cuts every name both sides kept. A combinational name then becomes a free
+input whose value can contradict the inputs it is computed from, so an
+equivalent netlist fails, and joining all producers of the failed partitions
+can rebuild one whole-core proof. When the first EQY run fails, the adapter
+proves the same netlist once more with only the matched registers and the ports
+as cut points, before it joins any partition:
+
+- Gold first gets the sequential clean-up synthesis also does (`opt_dff`,
+  `opt_merge`, `opt -full`), so constant and duplicate registers do not leave a
+  Gold register without a partner. This is Yosys on Gold, like `prep`: trusted,
+  not proven by the row.
+- An output port that is also read inside gets its own driver on both sides.
+- `expose -evert-dff` turns each matched register into an input and into the
+  outputs next value, clock, reset and reset value. Every partition is then
+  combinational and holds for every register state; no initial state enters.
+- A register without a partner stays state in the proof. It is never dropped.
+
+Yosys `expose -evert-dff` reports reset value 0 for bit cells that reset to 1
+(`$_DFF_PN1_`); a netlist with a wrong reset value passed until those cells
+were mapped to `$adff` first. Keep the changed-reset-value control.
+
+A multiplier mapped with `booth` needs its own proof that the array equals the
+product: SAT does not finish even with most operand bits fixed, while an
+exhaustive bit-parallel evaluation of all 2^34 inputs of a 17x17 array takes
+well under a minute. The register retry compares each product shape with standard Yosys lowering
+using an exhaustive combinational miter. If that comparison cannot finish
+successfully, keep the original proof path.
