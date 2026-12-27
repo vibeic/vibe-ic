@@ -540,3 +540,5 @@ def test_antecedent_covers_read_interned_source_locations():
     assert N.antecedent_covers(model.replace('"@2101"', '"@9999"'), src)[0] is None
     assert N.antecedent_covers(model.replace('root 2100 "chk.sv"', 'root 2100 "alt.sv"'), src)[0] is None
     assert N.antecedent_covers(model.replace(f'  # {src}', ''), src)[0]
+    duplicate = model.replace('  twines\n', '  twines\n    root 2100 "alt.sv"\n')
+    assert N.antecedent_covers(duplicate, src)[0] is None
