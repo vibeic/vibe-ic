@@ -383,3 +383,30 @@ def test_large_screen_batches_unique_saves_before_one_ordered_write(tmp_path, mo
     vectors = [f"v({name})" for name in names]
     assert [v for batch in saves for v in batch] == list(dict.fromkeys(vectors))
     assert [line.split()[2:] for line in after.splitlines() if line.startswith("wrdata ")] == [vectors]
+
+
+@pytest.mark.parametrize("peak", [0.8499, 0.91])
+def test_large_screen_keeps_combined_responses_for_legal_search(tmp_path, monkeypatch, peak):
+    case, spef, libs, ports, _, elements = _setup(tmp_path)
+    case["receivers"][0]["margin_v"] = 1.0
+    chords = {"aggr": {"low": 40.0, "high": 30.0}}
+    nodes = {n for res, _, _ in elements["nets"] for _, a, b, _ in res for n in (a, b)}
+    calls, responses = [], []
+    monkeypatch.setattr(glitch, "SCREEN_SPLIT_COPIES", 2)
+    monkeypatch.setattr(glitch, "SCREEN_LARGE_NODES", 2 * len(nodes))
+
+    def waves(path, columns, start, dt, count, end):
+        value = 0.8501 if path.name == "screen.txt" else peak
+        return np.full((columns, count), value / 2)
+
+    monkeypatch.setattr(glitch, "_read_screen_wave", waves)
+    result, cleared = glitch._liberty_screen(case, spef, libs, ports, chords, tmp_path, _fake_ngspice(calls),
+                                              {}, None, GUARDS, 3.0, responses)
+    assert not cleared
+    assert len(calls) == 3
+    assert ".option method=gear klu\n" in calls[-1][1]
+    assert all(".option method=gear\n" in deck for _, deck in calls[:-1])
+    assert len(responses) == 1 and list(responses[0][0]) == ["aggr", "padnet"]
+    assert result["U_all_v"]["u_rcv:A"] == 0.8501
+    assert responses[0][0]["aggr"]["u_rcv:A"][0] == 0.8501 / 2
+    assert set(result["offsets_all_s"]) == {"aggr", "padnet"}

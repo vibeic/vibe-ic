@@ -127,7 +127,8 @@ def _check_io_case(tmp_path, monkeypatch, fault, suffix, voltage, temperature):
     assert glitch.screen_value(result, "u_rcv:A") == (0.6 if cleared else 0.2)
 
 
-@pytest.mark.parametrize("scenario", ["far", "close", "window_only", "root", "error", "missing", "bad", "small", "io"])
+@pytest.mark.parametrize("scenario", [
+    "far", "close", "window_only", "root", "error", "missing", "bad", "small", "io", "large_refusal", "large_close"])
 def test_measured_split_uses_all_alignments_or_the_original_deck(tmp_path, monkeypatch, scenario):
     case, spef, libs, ports, _, _ = _setup(tmp_path)
     count = glitch.MEASURED_SPLIT_COPIES - (scenario == "small")
@@ -156,19 +157,22 @@ def test_measured_split_uses_all_alignments_or_the_original_deck(tmp_path, monke
             return {"error": "ngspice did not finish"}
         # The low window value must never be a basis for measured clearance.
         values = {root: 0.97 if scenario == "root" else 0.1,
-                  "u_rcv:A": {"window_only": 0.9, "close": 0.75}.get(scenario, 0.4)}
+                  "u_rcv:A": {"window_only": 0.9, "close": 0.75,
+                              "large_refusal": 0.9, "large_close": 0.75}.get(scenario, 0.4)}
         if scenario == "bad":
             values["u_rcv:A"] = None
         if scenario == "missing":
             del values["u_rcv:A"]
         return {"U_all_v": values, "U_win_v": {root: 0.1, "u_rcv:A": 0.1},
+                **({"screen_decks": "one per aggressor"} if scenario.startswith("large_") else {}),
                 "offsets_all_s": {"aggr": 5e-9}}
 
     monkeypatch.setattr(glitch, "full_network_screen", measure)
     result, cleared = glitch.screen_tier(case, spef, libs, ports, {}, tmp_path, None, {"_measured": {"Y": (1, 1)}},
                                          None, {"g_screen": 0, "a_screen_margin_fraction": 0.15}, 1.0)
     assert cleared is (scenario == "far")
-    assert calls == ([True] if cleared else [False] if scenario in ("small", "io") else [True, False])
+    assert calls == ([True] if cleared or scenario == "large_refusal" else
+                     [False] if scenario in ("small", "io") else [True, False])
     assert result["offsets_all_s"] == stock["offsets_all_s"]
     assert result["measured_screen"]["U_all_v"]["u_rcv:A"] == (0.4 if cleared else 0.9)
 

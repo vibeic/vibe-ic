@@ -4649,12 +4649,14 @@ SCREEN_STEPS = 3000
 #: 1.3x to 9x. Below SCREEN_SPLIT_COPIES copies the process start costs as much as it saves.
 SCREEN_DECK_COPIES = 1
 SCREEN_SPLIT_COPIES = 10
+#: At this many resistive nodes the combined matrix dominates both time and memory.
+SCREEN_LARGE_NODES = 38000
 #: On measured receiver loads the process overhead still dominates at ten copies.
 MEASURED_SPLIT_COPIES = 15
 #: A split screen stands in for the one-deck screen only where it clears every receiver with this relative distance to
 #: spare (every U raised by it still clears the declared guards): the two integrate the same circuit, and ngspice
 #: chooses its steps per deck, so their values differ in the last digits to a few parts per thousand (parity
-#: record). Everything else, and every case with an error, takes the one-deck screen exactly as before.
+#: record). Possible clearances inside the band and errors still take the combined deck.
 SCREEN_SPLIT_BAND = 0.05
 
 
@@ -4887,6 +4889,10 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
     count = int(round((end - start) / dt))
     copies = len(setup["aggs"])
     size = SCREEN_DECK_COPIES if split and copies >= SCREEN_SPLIT_COPIES else copies
+    resistive = {n for res, _, _ in elements["nets"] for _, a, b, _ in res for n in (a, b)}
+    large = copies * len(resistive) >= SCREEN_LARGE_NODES
+    # Keep the shared adaptive time grid for offsets and legal search on combined decks.
+    solver = " klu" if large and size == copies else ""
     tables = []
     for first in range(0, copies, size):
         lines, columns = _screen_deck_lines(setup, elements, None if size >= copies else range(first, first + size))
@@ -4898,7 +4904,7 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
         # Successive saves accumulate. Only wrdata needs repeated columns.
         unique = list(dict.fromkeys(vectors))
         saves = "".join("save " + " ".join(unique[i:i + 128]) + "\n" for i in range(0, len(unique), 128))
-        deck_path.write_text("\n".join(lines) + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=8\n"
+        deck_path.write_text("\n".join(lines) + f"\n.option method=gear{solver}\n.control\nset wr_singlescale\nset numdgt=8\n"
                              f"{saves}tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
                              f"wrdata {wave} " + " ".join(vectors) + "\n.endc\n.end\n")
         if timing is not None:
@@ -4929,8 +4935,10 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
     lag = {net: setup["tau"][net] * math.log(2) for net in setup["tau"]}
     if responses is not None:
         responses.append((h, dt, lag))
-    return _screen_values(case, spef, slews, h, dt, lag, setup["root"],
-                          _screen_facts(setup, _screen_element_count(setup, elements), copies * nodes))
+    facts = _screen_facts(setup, _screen_element_count(setup, elements), copies * nodes)
+    if large and size < copies:
+        facts["screen_decks"] = "one per aggressor"
+    return _screen_values(case, spef, slews, h, dt, lag, setup["root"], facts)
 
 
 def _read_screen_wave(path, columns, start, dt, count, end):
@@ -5263,7 +5271,7 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     measured_dir = Path(folder) / "measured"
     # The measured pass has independent copies too. Only core loads can use the split
     # screen. Always test U_all, even when U_win would be cheaper to clear. A close
-    # result or a failed split must still run the original one-deck measurement.
+    # possible clearance or a failed split still needs the combined measurement.
     if not io and len(case["aggressors"]) >= MEASURED_SPLIT_COPIES:
         quick = full_network_screen(measured_case, spef, libs, ports, chords, measured_dir / "split",
                                     run, slews, timing, split=True)
@@ -5274,6 +5282,8 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
             if _all_within_limits(case, {**quick, "U_all_v": raised}, spef, guards, reach):
                 measured = {**quick, "screen_decks": "one per aggressor", "split_band": SCREEN_SPLIT_BAND}
                 return {**screen, "measured_screen": measured}, True
+            if quick.get("screen_decks") and not _all_within_limits(case, quick, spef, guards, reach):
+                return {**screen, "measured_screen": quick}, False
     measured = full_network_screen(measured_case, spef, libs, ports, chords, measured_dir, run, slews, timing)
     # Changing RC also moves peaks, so window alignment is diagnostic only for this second test.
     if io:
