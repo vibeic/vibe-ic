@@ -700,3 +700,20 @@ def test_selected_pad_uses_its_own_nested_helper_before_fallback_pad_cdl(tmp_pat
         result = assemble_cdl(die, config, tmp_path, "", source)
         assert result.count(".subckt clamp ") == 1
         assert ".subckt clamp P G\nD1 P G diode" in result
+
+
+def test_explicit_macro_view_precedes_unselected_pad_helpers(tmp_path):
+    from _cvc_pdk import assemble_cdl
+    source, view, pads, explicit = (tmp_path / n for n in ("die.sp", "pad.sp", "pads.cdl", "explicit.sp"))
+    die = ".subckt die P G\nXu P G pad\n.ends\n"
+    source.write_text(".subckt pad P G\n.ends\n" + die)
+    pads.write_text(".subckt clamp G P\nD1 P G diode\n.ends\n")
+    explicit.write_text(".subckt pad P G\nXh G P clamp\n.ends\n")
+    view.write_text(".subckt pad P G\nXh P G clamp\n.ends\n.subckt clamp P G\nD1 P G diode\n.ends\n")
+    cells = tmp_path / "cells.cdl"
+    cells.write_text("")
+    config = {"CELL_CDLS": [cells], "PAD_CDLS": [pads], "EXTRA_SPICE_MODELS": [view],
+              "PAD_PLACE_IO_TERMINALS": ["pad/P"], "MACROS": {"pad": {"spice": [explicit]}}}
+    result = assemble_cdl(die, config, tmp_path, "", source)
+    assert "Xh G P clamp" in result
+    assert ".subckt clamp G P\nD1 P G diode" in result
