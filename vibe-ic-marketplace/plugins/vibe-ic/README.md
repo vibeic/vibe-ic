@@ -1,14 +1,14 @@
-# vibe-ic — AI-Native IC Design plugin (**v1.53.30**)
+# vibe-ic — AI-Native IC Design plugin (**v1.53.31**)
 
 **Design rules: [CHARTER.md](CHARTER.md).** Fixed by the owner: use the tools, judge on their native results, add no self-imposed gates.
 
 **A deterministic program layer with AI-backup skills, driving spec → RTL → GDS.**
 
-The plugin is no longer "compliance regexes over agent prose". It is **885 top-level Python
-programs** (770 of them catalogued in [`programs/INDEX.md`](programs/INDEX.md); the other
+The plugin is no longer "compliance regexes over agent prose". It is **886 top-level Python
+programs** (771 of them catalogued in [`programs/INDEX.md`](programs/INDEX.md); the other
 115 are helper modules and shims) that run the flow, **71 skills** that back the programs up
 where judgment is genuinely required, **8 slash commands**, **9 agents**, and
-**3348 test files**. Programs decide; skills only fill the holes the programs
+**3349 test files**. Programs decide; skills only fill the holes the programs
 deliberately leave.
 
 ## Local design work
@@ -56,6 +56,23 @@ Other public options include `--pdk`, `--ic-name`, `--top-name`, `--container`,
 `--mode`, `--execution-mode default`, `--skip-phase1`, `--skip-phase2`,
 `--skip-phase3`, `--skip-analog`, `--skip-hardware`, and `--no-dashboard`.
 Use `python3 programs/vibe_ic_one_shot_runner.py --help` for the full parser.
+
+### Keep recorded physical release views locally
+
+After the native physical release row is accepted, run
+`python3 programs/release_record.py PROJECT` to copy its already-bound native
+views as gzip files into a new sibling `PROJECT-record/` folder. The original
+native row is copied for local reference. `--copy-project` additionally keeps
+an explicit local project copy with symlinks preserved; external link targets
+are separate. A missing or changed bound file prevents the copy, never changes
+native verdicts, and cannot turn an incomplete flow into an accepted release.
+
+For a separate local folder containing only selected raw native views, use
+`--public --output PATH --share-file RELATIVE_PATH` (repeat `--share-file` for
+each desired view). Only the existing native release views are eligible;
+linked, unbound, arbitrary source, runtime logs and other private files are not
+exported. A project marked `input/confidential` cannot use this mode. Neither
+mode uploads or grants sharing permission. Inspect the files before sharing.
 
 ### Execution and review
 
@@ -194,13 +211,13 @@ the native physical-design adapters), so setting only `VIBEIC_EDA_THREADS` will 
 1. The Router selects the task's delivery endpoint and bounded work.
 2. The engine evaluates the step table's applicability predicates and runs the
    corresponding native command or adapter.
-3. **885 top-level deterministic programs** verify actual engineering results
+3. **886 top-level deterministic programs** verify actual engineering results
    and provide the design work that the tools do not supply.
 4. AI reads every result, fixes problems and resumes the affected work.
 
 ## Layout
 
-At 885 top-level programs, a hand-maintained per-bucket listing is not meaningful — the catalog is
+At 886 top-level programs, a hand-maintained per-bucket listing is not meaningful — the catalog is
 generated instead. `programs/INDEX.md` is produced by `tools/gen_programs_index.py`, and a
 CI freshness test diffs the regenerated index against the committed one and FAILs on drift.
 
@@ -217,7 +234,7 @@ plugins/vibe-ic/
 │   ├── bootstrap_compliance.py    — regenerates all compliance.yaml
 │   ├── gen_compliance_tests.py    — regenerates all test_compliance.py
 │   └── add_compliance_gate.py     — adds gate section to SKILL.md files
-├── programs/                      — 885 top-level *.py (770 catalogued)
+├── programs/                      — 886 top-level *.py (771 catalogued)
 │   ├── INDEX.md                   — AUTO-GENERATED catalog; CI-checked for drift
 │   ├── vibe_ic_one_shot_runner.py — THE front door
 │   ├── flow_engine_frontend.py    — shared public CLI and Router selection
@@ -228,7 +245,7 @@ plugins/vibe-ic/
 │   ├── l_doc_taxonomy.py          — L1..L27 layer definitions
 │   ├── _commercial_pdk.py         — config-driven commercial-PDK resolution
 │   ├── gds_antenna/, metal_fill/  — sub-packages
-│   └── tests/                     — 3348 test files
+│   └── tests/                     — 3349 test files
 ├── skills/                        — 71 skills, each with SKILL.md
 │   └── <skill>/tests/             — 81 per-skill compliance regression files
 ├── commands/                      — 8 slash commands + _anti_fabrication_rules.md
@@ -242,7 +259,7 @@ plugins/vibe-ic/
 
 ## Test suite
 
-**3348 test files** under `programs/tests/`, plus **81** per-skill compliance regressions
+**3349 test files** under `programs/tests/`, plus **81** per-skill compliance regressions
 under `skills/*/tests/`.
 
 Run tests from the plugin root:
@@ -318,7 +335,7 @@ architecture (v0.40).
 Everything since has come from the same loop, run continuously: drive real ICs and open
 benchmarks through the flow, find where an AI judgment call rescued a run, and absorb
 that judgment back into a deterministic program with a regression test. That is why the
-program count moved from 41 at v0.40 to 885 top-level programs today — and how
+program count moved from 41 at v0.40 to 886 top-level programs today — and how
 real runs have shaped the implementation. Current execution follows the owner's
 design charter and uses native tool results against original limits.
 

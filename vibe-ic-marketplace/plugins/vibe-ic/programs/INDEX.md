@@ -6,8 +6,8 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 
 ## Stats
 
-- **Total programs (excluding helpers / shims):** 770
-- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 770)
+- **Total programs (excluding helpers / shims):** 771
+- **Programs with explicit `_APPLICABLE_CLASSES`:** 1 (of 771)
 
 ### Per-class applicability counts
 
@@ -19,7 +19,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `pure_analog` | 0 |
 | `bare_fpga` | 0 |
 | `unknown` | 0 |
-| `any` | 769 |
+| `any` | 770 |
 
 ## Alphabetical listing
 
@@ -613,6 +613,7 @@ Auto-generated catalog of every `*.py` under `vibe-ic-marketplace/plugins/vibe-i
 | `register_bus_driver_gen` | any | — | drive a known-answer vector over the bus the design SAYS it is driven over. |
 | `regmap_table_extractor` | any | — | Extract register-table rows from extracted PDF/text docs. |
 | `release_docs_check` | any | — | the gate over a release document set. |
+| `release_record` | any | — | Explicit local copy of existing native release views; never a release gate. |
 | `renamed_interface_derive` | any | — | the pad side of a reused IP's renamed ports. |
 | `reset_clock_variant_alias` | any | — | Reset/clock spelling proposals and explicit public-interface adaptation. |
 | `reset_invariant_oracle_tb_gen` | any | — | RESET-INVARIANT oracle TBs — the family beside the boot-latency one. |
@@ -822,7 +823,7 @@ _(no programs in this group)_
 
 _(no programs in this group)_
 
-### `any` (769 programs)
+### `any` (770 programs)
 
 - `a2b_protocol_synth` — Automotive Audio Bus (A2B) protocol synth helper.
 - `accumulate_synth` — Emit supported streamed arithmetic with explicit reset facts.
@@ -1411,6 +1412,7 @@ _(no programs in this group)_
 - `register_bus_driver_gen` — drive a known-answer vector over the bus the design SAYS it is driven over.
 - `regmap_table_extractor` — Extract register-table rows from extracted PDF/text docs.
 - `release_docs_check` — the gate over a release document set.
+- `release_record` — Explicit local copy of existing native release views; never a release gate.
 - `renamed_interface_derive` — the pad side of a reused IP's renamed ports.
 - `reset_clock_variant_alias` — Reset/clock spelling proposals and explicit public-interface adaptation.
 - `reset_invariant_oracle_tb_gen` — RESET-INVARIANT oracle TBs — the family beside the boot-latency one.

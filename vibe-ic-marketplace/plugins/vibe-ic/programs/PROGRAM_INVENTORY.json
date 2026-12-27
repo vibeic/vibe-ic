@@ -5,23 +5,23 @@
   "populations": {
     "programs_top_level": {
       "definition": "Every *.py directly in plugins/vibe-ic/programs/ (top level, NOT recursive). Helpers (_*.py), DEPRECATED_* and *_shim.py ARE included. This is the population the shell glob `programs/*.py` expands to. NOTE: the git pathspec `programs/*.py` is NOT the same thing \u2014 git's `*` crosses `/`, so `git ls-files 'programs/*.py'` returns the RECURSIVE population instead.",
-      "count": 885,
-      "sha256_of_sorted_paths": "8d2a8a8ef75a8ed01426d1e81560f4804f79493f631ac501899d1e409df00ebb"
+      "count": 886,
+      "sha256_of_sorted_paths": "83af39c67c54949b422cd7658fb67a46071bf1e4a08d45dc53671f67f32a12d0"
     },
     "programs_catalogued": {
       "definition": "programs_top_level minus helpers and deprecation shims (_*.py, DEPRECATED_*, *_shim.py, and any file whose first 2000 chars contain 'DEPRECATION SHIM'). This is the population catalogued in programs/INDEX.md by tools/gen_programs_index.py.",
-      "count": 770,
-      "sha256_of_sorted_paths": "5beff7aa4a8d8a562c08bc66770f671eddda821f772822efd7685ef9399e6086"
+      "count": 771,
+      "sha256_of_sorted_paths": "3b52bef4a9b7890b43b1d07439880a40f679088e25b2f370262db9b165fd7257"
     },
     "programs_tree_all_py": {
       "definition": "Every *.py at ANY depth under plugins/vibe-ic/programs/, including programs/tests/ and the sub-packages. Roughly programs_top_level + test_files + sub-package modules.",
-      "count": 4381,
-      "sha256_of_sorted_paths": "f4282aab4fe9704805fad2c81b5a9758d881a6ca242d1ce6b34dafb616529626"
+      "count": 4383,
+      "sha256_of_sorted_paths": "e7bcff11b0830e8f7d3e410b20450eab357a1b64e6fe5cfdd8b12ef24b22a3ab"
     },
     "test_files": {
       "definition": "Every test_*.py at any depth under plugins/vibe-ic/programs/tests/.",
-      "count": 3348,
-      "sha256_of_sorted_paths": "920ee720f2de9238bfd3c92a3338fe94a65b901936839ce9dcea16ababc790ef"
+      "count": 3349,
+      "sha256_of_sorted_paths": "693f5acddf70fc553a6e3c6bb42dfb23da43f94c725f4a1de1a8bfd515c1b295"
     },
     "mcp_eda_test_files": {
       "definition": "Every test_*.py directly under plugins/vibe-ic/mcp-eda/test/.",
