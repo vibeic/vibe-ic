@@ -21,7 +21,9 @@ import copy
 import importlib.util
 import json
 import math
+import os
 import re
+import shlex
 import sys
 import uuid
 from collections import Counter, defaultdict
@@ -199,13 +201,50 @@ def run_step(step_id: str, project: Path, block: dict, options: dict,
             # pointers to the child, not a new pre-layout execution request.
             cfg["_pre_result"] = {key: current[key] for key in
                 ("status", "metrics", "input_views", "native_inputs", "executions") if key in current}
+    if step_id in ("A11", "A12"):
+        # Derive the layout technology even for a standalone PV invocation.
+        layout = cfg if step_id == "A11" else _settings(options, "A11", name)
+        root = layout.get("pdk_root")
+        if root is None:
+            root = (options.get("native_config") or {}).get("PDK_ROOT")
+        if cfg.get("pdk_root") is None and root is not None:
+            cfg["pdk_root"] = root
+        container = str(options.get("container") or "")
+        native = str((options.get("native_config") or {}).get("PDK") or "").strip()
+        project_pdk = str((options.get("config") or {}).get("pdk") or "").strip()
+        selected = str(options.get("pdk") or "")
+        if native.lower() not in ("", "auto"):
+            selected = native
+        # A document can omit the vendor prefix. Only expand a unique registered
+        # suffix, and never replace an explicit project PDK or an exact directory.
+        elif selected and project_pdk.lower() in ("", "auto"):
+            import pdk_family_identity as identity
+
+            names = identity.registry_names()
+            token = identity.normalise(selected)
+            aliases = [name for name in names if token and identity.normalise(name.partition("-")[2]) == token]
+            if selected not in names and len(aliases) == 1:
+                from analog_hardmacro_gds_emit import Stage
+
+                # Match the emitter's runtime and use its environment only for an omitted root.
+                stage = Stage(container, work)
+                if not root:
+                    rc, declared, _ = stage.sh('printf "%s" "${PDK_ROOT:-}"', timeout=120)
+                    root = declared.strip() if rc == 0 else ""
+                source = shlex.quote(str(root))
+                cwd = "" if stage.in_container else f"cd -- {shlex.quote(str(project.resolve()))} && "
+                rc, _, _ = stage.sh(
+                    f'{cwd}root={source} && test -n "$root" && '
+                    f'test ! -d "$root"/{shlex.quote(selected)} && '
+                    f'test -d "$root"/{shlex.quote(aliases[0])}', timeout=120)
+                if rc == 0:
+                    selected = aliases[0]
+        if step_id == "A12":
+            options = {**options, "pdk": selected}
     if step_id == "A11":
-        if cfg.get("pdk_root") is None:
-            cfg = {**cfg, "pdk_root": (options.get("native_config") or {}).get("PDK_ROOT")}
         report = work / f"A11-{uuid.uuid4().hex}.json"
-        argv = [str(project), "--block", name,
-                "--container", str(options.get("container") or ""),
-                "--family", str(options.get("pdk") or ""), "--json", str(report)]
+        argv = [str(project), "--block", name, "--container", container,
+                "--family", selected, "--json", str(report)]
         for key in ("magicrc", "pdk_root", "gencell_tcl", "drc_tech", "magic_tech",
                     "tech_lef", "wire_width_um", "via_pad_half_um", "max_row_width_um"):
             if cfg.get(key) is not None:
@@ -271,10 +310,26 @@ def _pv(project: Path, name: str, container: str, image: str, pdk: str,
         container = "host"
 
     bdir, _ = _paths(project, name)
-    root = (cfg.get("pdk_root") if container == "host" else None)
+    root = cfg.get("pdk_root")
+    runtime = None if container == "host" else container
+    pdks_root = str(root or availability.DEFAULT_PDKS_ROOT)
+    if not root and runtime is None:
+        declared = os.environ.get("PDK_ROOT", "")
+        if declared != declared.strip() and declared.strip():
+            pdks_root = declared.strip()
+
+    lister = None
+    if root and pdk:
+        # A configured layout directory is literal. Limit the resolver's
+        # fuzzy family search to that entry, leaving deck discovery intact.
+        entries = availability._docker_lister(runtime) if runtime else availability._local_lister
+
+        def lister(path):
+            names = entries(path)
+            return [name for name in names if name == pdk] if path == pdks_root else names
+
     resolved = availability.resolve_pdk(pdk or None, project=None if root else str(project),
-                                        pdks_root=str(root or availability.DEFAULT_PDKS_ROOT),
-                                        container=None if container == "host" else container)
+                                        pdks_root=pdks_root, container=runtime, lister=lister)
     if not resolved.get("available"):
         return _result("NOT_MEASURED", resolved.get("reason", "native PDK unavailable"))
     if not (bdir / f"{name}.gds").is_file():
