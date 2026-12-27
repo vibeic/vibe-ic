@@ -2535,7 +2535,7 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
                                   "nested_view", "wrong_net", "missing_instance",
                                   "parent_hook", "child_hook", "conditional", "disconnected",
                                   "pdn_hook", "child_pdn", "wrong_child", "mode_override",
-                                  "shared_conditional", "shared_constants"])
+                                  "shared_conditional", "shared_constants", "drc_switch"])
 def test_parent_slot_native_hierarchy(tmp_path, case):
     import shutil
     if not shutil.which("yosys"):
@@ -2569,6 +2569,11 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
     if case in ("pdn_hook", "child_pdn"):
         root = tmp_path if case == "pdn_hook" else tmp_path / "work/flow/children/child"
         engine.write_json(root / "work/flow/native_overrides.json", {"PDN_CFG": "local.tcl"})
+    if case == "drc_switch":
+        for path in (src / "config.json", src / "block/config.json"):
+            config = engine.read_json(path)
+            config["MAGIC_DRC_USE_GDS"] = True
+            engine.write_json(path, config)
     if case.startswith("shared_"):
         for path, prefix in ((src / "config.json", "dir::rtl/"), (src / "block/config.json", "dir::../rtl/")):
             config = engine.read_json(path)
@@ -2613,6 +2618,6 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
     row = next(row for row in table["steps"] if row["name"] == "final_perc_esd_and_latch_up")
     steps = engine.choose_tool(row["tool"], features)["steps"]
     assert "VibeIC.LatchupRules" in steps and "VibeIC.ElectricalRules" in steps
-    delegates = case in ("logic", "shared_constants")
+    delegates = case in ("logic", "shared_constants", "drc_switch")
     assert features["parent_checks_pad_esd"] is delegates
     assert ("VibeIC.EsdTopology" in steps) is not delegates

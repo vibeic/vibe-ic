@@ -205,6 +205,8 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
             if key.startswith(("pdk::", "scl::")):
                 if changes_binding(value, ()):
                     return True
+            elif key == "MAGIC_DRC_USE_GDS" and isinstance(value, bool):
+                continue  # Selects the DRC input format, never a physical view.
             elif (_changes_parent_source(key) and key not in allowed
                   and key not in ("SYNTH_ABC_BUFFERING", "SYNTH_MAX_FANOUT")):
                 return True
