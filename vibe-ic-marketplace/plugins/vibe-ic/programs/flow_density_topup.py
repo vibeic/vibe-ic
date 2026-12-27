@@ -669,11 +669,15 @@ class DensityTopUp(Density):
         die = _def_die_area(Path(str(streamed_def)))
         if die is None:
             raise StepException("Density top-up needs the stream-out DEF die area.")
-        for layer in layers:
-            layer["die_um"] = die
-            layer["keepout_boxes_um"] = boxes
         work = Path(self.step_dir) / "topup"
         work.mkdir(exist_ok=True)
+        extent = die
+        if self.config.get("PDK") == "sky130A" and any("tiles" in layer for layer in layers):
+            extent = sky130_density_extent(self, filled, work, environment, **kwargs)
+        for layer in layers:
+            layer["extent_um"] = extent
+            layer["die_um"] = die
+            layer["keepout_boxes_um"] = boxes
         name = self.config["DESIGN_NAME"]
         config_path, output, fill_report = work / "config.json", work / f"{name}.gds", work / "fill_report.json"
         config_path.write_text(json.dumps({"mfg_grid_um": grid, "layers": layers}, indent=2) + "\n")
