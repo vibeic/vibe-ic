@@ -126,6 +126,130 @@ def _clock_edge(prompt: str) -> Optional[str]:
     return None         # unstated -> SKIP (caller decides)
 
 
+# Source-stated four-state startup for a named output. The closed clause
+# accepts an affirmative temporal observation, not a bare waveform X (which
+# can mean don't-care), permission, hypothetical text, or a different signal.
+_UNKNOWN_VALUE = r"(?i:unknown|x)"
+_UNKNOWN_VERB = r"(?i:must\s+(?:be|remain)|shall\s+(?:be|remain)|is|remains)"
+_FIRST_EDGE = (r"(?i:(?:the\s+)?first\s+(?:(?:rising|positive|falling|negative)\s+"
+               r"(?:clock\s+)?edge|posedge|negedge|clock\s+edge))"
+               r"(?:\s+(?:(?i:of)\s+)?(?P<clock>[A-Za-z_]\w*))?")
+_TEMPORAL_START = r"(?i:before|until|prior\s+to|at|upon|during)"
+# Explicit startup-state language, including verbal power-on/start/begin, is
+# source authority even when it does not identify a provable first trigger.
+_STARTUP_CONTEXT = (r"(?i:initial(?:ly|ization)?|startup|start(?:s|ing)?|"
+                    r"begin(?:s|ning)?|power(?:s|ing)?[ -]?(?:on|up)|"
+                    r"time\s+(?:zero|0))")
+_SOURCE_SENTENCE = re.compile(r"(?:^|(?<=[.!?;])\s*|(?<=\n))([^.!?;\n]+)[.!?;]?(?=\s|$)")
+
+
+def declared_unknown_startup(prompt: str) -> dict:
+    """Return exact named-output clauses; unsupported forms remain for authoring."""
+    _, outs = _parse_ports(prompt)
+    result = {}
+    for name, _width in outs:
+        signal = r"(?i:(?:the\s+)?(?:output(?:\s+signal)?|register)\s+)?`?" + re.escape(name) + r"`?"
+        affirmative = signal + r"\s+" + _UNKNOWN_VERB + r"\s+" + _UNKNOWN_VALUE
+        patterns = [
+            affirmative + r"\s+(?i:before|until|prior\s+to)\s+" + _FIRST_EDGE,
+            r"(?i:before|until|prior\s+to)\s+" + _FIRST_EDGE + r"\s*,\s*" + affirmative,
+        ]
+        # An affirmative named temporal unknown may use an unsupported trigger
+        # expression. It cannot authorize a zero default: retain that clause
+        # as unresolved, with no invented clock/edge.
+        possible = [
+            affirmative + r"\s+" + _TEMPORAL_START + r"\b.*",
+            _TEMPORAL_START + r"\b[^,]+,\s*" + affirmative + r"(?:\s+.*)?",
+            affirmative + r"\s+(?i:on)\s+" + _STARTUP_CONTEXT + r"\b.*",
+            signal + r"\s+" + _UNKNOWN_VERB + r"\s+" + _STARTUP_CONTEXT + r"\s+" + _UNKNOWN_VALUE + r"\b.*",
+            _STARTUP_CONTEXT + r"\s*,?\s+" + affirmative + r"(?:\s+.*)?",
+            signal + r"\s+(?i:(?:(?:must|shall)\s+)?(?:starts?|begins?|powers?\s+(?:on|up)))"
+                     r"\s+(?i:as\s+)?" + _UNKNOWN_VALUE + r"\b.*",
+        ]
+        found = []
+        for match in _SOURCE_SENTENCE.finditer(prompt):
+            if match.group(0).rstrip().endswith("?"):
+                continue  # question is not an affirmative source declaration
+            clause = match.group(1).strip()
+            for pattern in patterns:
+                parsed = re.fullmatch(pattern, clause)
+                if parsed:
+                    found.append((clause, parsed.group("clock")))
+                    break
+            else:
+                if any(re.fullmatch(pattern, clause) for pattern in possible):
+                    found.append((clause, "<unresolved-trigger>"))
+        if found:
+            result[name] = found
+    return result
+
+
+def verified_unknown_startup(prompt: str, top: str, rtl: str, declarations: dict) -> dict:
+    """Bind only the plain DFF emitter's single actual owned output and trigger.
+
+    Other producers, extra state/output, async reset or ambiguous claims use
+    the existing author fallback, not a guessed exception to the default.
+    """
+    ins, outs = _parse_ports(prompt)
+    if len(outs) != 1 or len(declarations) != 1:
+        return {}
+    name, width = outs[0]
+    if name not in declarations:
+        return {}
+    clk = _find(ins, "clk", "clock")
+    if not clk or clk[1] != 1:
+        return {}
+    clk = clk[0]
+    edge = _clock_edge(prompt)
+    reset = _detect_reset(prompt, ins)
+    if edge is None or reset == _AMBIG or (isinstance(reset, tuple) and reset[2]):
+        return {}
+    reset_name = reset[0] if isinstance(reset, tuple) else None
+    other = [(n, w) for n,w in ins if n not in (clk,reset_name)]
+    if len(other) != 1 or other[0][1] != width:
+        return {}
+    # Exact current emitter shape proves no extra state, initializer or driver.
+    expected = _synth_dff(prompt, top, ins, outs, clk)
+    if not expected or rtl != expected:
+        return {}
+    if reset is None:
+        direct = _emit_header(top, ins, outs) + "\n" + (
+            f"  always @({edge} {clk})\n    {name} <= {other[0][0]};\n") + "\nendmodule\n"
+        if rtl != direct:
+            return {}
+    for clause, specified_clock in declarations[name]:
+        if specified_clock is not None and specified_clock != clk:
+            return {}
+        positive = bool(re.search(r"\brising\b|\bpositive\b|\bposedge\b", clause, re.I))
+        negative = bool(re.search(r"\bfalling\b|\bnegative\b|\bnegedge\b", clause, re.I))
+        if (positive and edge != "posedge") or (negative and edge != "negedge"):
+            return {}
+    if unknown_startup_conflict(prompt, name, {clause for clause,_ in declarations[name]}):
+        return {}
+    return {name: {"register": name, "value": "unknown", "mechanism": "no_initial_assignment",
+                   "source": declarations[name][0][0], "clock": clk, "edge": edge}}
+
+
+def unknown_startup_conflict(prompt, name, accepted):
+    """Shared existing startup refusal plus competing temporal source clauses.
+
+    Only exact approved clauses may be excluded; no semantic rewriting of
+    unrecognized declarations or inferred ownership.
+    """
+    for match in _SOURCE_SENTENCE.finditer(prompt):
+        clause = match.group(1).strip()
+        if clause in accepted:
+            continue
+        if re.search(r"\binitial\w*|\bstart(?:up|s)?\b|\bpower[ -]?up|\bt\s*=\s*0", clause, re.I):
+            return True
+        if (re.search(r"(?<![A-Za-z0-9_$])" + re.escape(name) + r"(?![A-Za-z0-9_$])", clause)
+                and (re.search(r"\b(?:before|until|prior\s+to|upon|whenever|when|while|during|always|"
+                               r"as\s+long\s+as)\b", clause, re.I)
+                     or re.search(r"\b" + _STARTUP_CONTEXT + r"\b", clause))):
+            return True
+    return False
+
+
 # --------------------------------------------------------------------------- #
 # module emit
 # --------------------------------------------------------------------------- #

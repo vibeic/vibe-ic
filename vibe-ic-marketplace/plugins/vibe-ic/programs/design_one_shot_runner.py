@@ -2905,16 +2905,27 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                 kind, rtl = "canonical_primitive_synth", primitive.emit_rtl(shape, text)
                 top = primitive.module_of_shape(shape, text)
         if rtl:
+            from dff_edge_synth import declared_unknown_startup, verified_unknown_startup
+            unknown_startup = declared_unknown_startup(text)
+            preserve_unknown = (verified_unknown_startup(text, top, rtl, unknown_startup)
+                                if kind == "dff_edge" and unknown_startup else {})
+            if kind == "sequential_waveform_multibit":
+                from sequential_waveform_synth import waveform_unknown_startup
+                unknown_startup, preserve_unknown = waveform_unknown_startup(text, top, rtl, unknown_startup)
             rtl, _, extras = _emit_states_declared_timescale(project, rtl)
             rtl_dir.mkdir(parents=True, exist_ok=True)
             path = rtl_dir / (top + ".sv")
             path.write_text(rtl)
             from rtl_hygiene_lint import autofix_uninit_registered_output
-            _, defaults = autofix_uninit_registered_output(path)
+            if preserve_unknown:
+                _, defaults = autofix_uninit_registered_output(path, preserve_uninitialized=preserve_unknown)
+            else:
+                _, defaults = autofix_uninit_registered_output(path)
             # Apply only an unstated convention. A startup request that this
             # producer did not implement belongs to the existing author path;
             # do not replace it by zero or grow another value parser here.
-            if defaults and re.search(r"\binitial\w*|\bstart(?:up|s)?\b|\bpower[ -]?up|\bt\s*=\s*0", text, re.I):
+            if (set(unknown_startup) != set(preserve_unknown)
+                    or (defaults and re.search(r"\binitial\w*|\bstart(?:up|s)?\b|\bpower[ -]?up|\bt\s*=\s*0", text, re.I))):
                 path.unlink()
                 rejected.append((str(kind), ["Input startup semantics require the author; zero default not applied."]))
             else:
@@ -2923,6 +2934,7 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                                   extras={"deterministic_generator": kind, "program_first": True,
                                           "startup_defaults": [{"register": name, "value": 0,
                                                                 "mechanism": "initial", "source": "zero"} for name in defaults],
+                                          **({"startup_explicit_unknown": list(preserve_unknown.values())} if preserve_unknown else {}),
                                           **extras})
         generator = config.get("rtl_gen")
         if generator:
