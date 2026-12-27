@@ -346,6 +346,9 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
     tool = NATIVE[name]
+    if name == "routed_candidate_physical_checks":
+        from flow109_route_check import STEPS
+        tool = {"steps": [*STEPS, *tool["steps"]]}
     if name == "antenna_checks" and DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring":
         if (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
             tool = {"steps": [*tool["steps"], "KLayout.Antenna", "Checker.KLayoutAntenna"]}
