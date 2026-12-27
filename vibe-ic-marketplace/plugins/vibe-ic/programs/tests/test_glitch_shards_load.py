@@ -247,6 +247,12 @@ STORED = {
 
 
 def _rounds(tmp_path, monkeypatch, *, change=lambda name, case: case, slews=None):
+    # The neutral view fixture must not inherit the test host's simulator startup.
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.delenv("SPICE_USERINIT_DIR", raising=False)
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    import glitch_deck_cache
+    monkeypatch.setattr(glitch_deck_cache, "simulator_id", lambda: "neutral simulator")
     monkeypatch.setattr(glitch_shards.glitch, "declared_guards", lambda: GUARDS)
     monkeypatch.setattr(glitch_shards.glitch, "holding_chords", lambda cases: {})
     monkeypatch.setattr(glitch_shards.glitch, "_receiver_screen_caps", lambda *a: {})
@@ -271,10 +277,12 @@ def _rounds(tmp_path, monkeypatch, *, change=lambda name, case: case, slews=None
         (shards.root / "tier2/cases.json").write_text(json.dumps([[[i, 100 + i] for i in range(len(cases))]]))
         rounds.append((shards, cases))
     old, new = rounds
+    identity = old[0]._corner_inputs(old[0].load(), 0)[1][5]
+    assert identity is not None
     for i, (result, *_) in enumerate(STORED.values()):
         if result is not None:
             (old[0].root / f"tier2/results/{i}.json").write_text(
-                json.dumps(["tier2", 0, i, i + 1, 4, [[100 + i, result, 1.0, 0.0]]]))
+                json.dumps(["tier2", 0, i, i + 1, 4, [[100 + i, {**result, "native_view_identity": identity}, 1.0, 0.0]]]))
     return old, new
 
 
@@ -998,3 +1006,136 @@ def test_duplicate_case_record_cannot_poison_empty_prepared_round(tmp_path):
     with pytest.raises(glitch_shards.IncompleteRound, match='duplicate prepared'):
         shards.publish_result('tier2', source, results / '0-0-2.json')
     assert source.read_bytes() == raw and not list(results.glob('*.json'))
+
+
+@pytest.mark.parametrize("view,old_value,new_value", [
+    ("candidate_models.sp", "old reduced model\n", "new reduced model\n"),
+    ("candidate_models.sp", None, "new reduced model\n"),
+    (".spiceinit", "set num_threads=1\n", "set num_threads=2\n"),
+    ("candidate_models.sp", "same reduced model\n", "same reduced model\n"),
+    (".spiceinit", "set num_threads=1\n", "set num_threads=1\n"),
+])
+def test_rejudge_binds_actual_reduced_model_and_startup(tmp_path, monkeypatch, view, old_value, new_value):
+    (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
+    for shards, value in ((old, old_value), (new, new_value)):
+        if value is not None:
+            (shards.root / "views/0" / view).write_text(value)
+    _bind_neutral_native_view(old)
+    taken, left = new.rejudge(old.root)
+    if old_value == new_value:
+        assert taken and "clear" not in {case["net"] for case in left}
+    else:
+        assert taken == 0
+        assert {case["why"] for case in left} == {"the corner's inputs differ"}
+        assert not any((new.root / "tier2/results").iterdir())
+
+
+def test_rejudge_refuses_unbound_startup_or_model_include(tmp_path, monkeypatch):
+    for label, name, content in (
+        ("startup", ".spiceinit", "source missing.rc\n"),
+        ("include", "candidate_models.sp", ".include missing.sp\n"),
+    ):
+        (old, _), (new, _) = _rounds(tmp_path / label, monkeypatch)
+        for shards in (old, new):
+            (shards.root / "views/0" / name).write_text(content)
+        taken, left = new.rejudge(old.root)
+        assert taken == 0 and {case["why"] for case in left} == {"the corner's inputs differ"}
+        assert not any((new.root / "tier2/results").iterdir())
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_rejudge_binds_materialized_model_include_bytes(tmp_path, monkeypatch, changed):
+    (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
+    for shards, model in ((old, "old"), (new, "new" if changed else "old")):
+        view = shards.root / "views/0"
+        (view / "candidate_models.sp").write_text(".include child.sp\n")
+        (view / "child.sp").write_text(model + "\n")
+    _bind_neutral_native_view(old)
+    taken, left = new.rejudge(old.root)
+    assert bool(taken) is not changed
+    if changed:
+        assert {case["why"] for case in left} == {"the corner's inputs differ"}
+        assert not any((new.root / "tier2/results").iterdir())
+
+
+def _bind_neutral_native_view(shards):
+    """Record the neutral fixture's simulated execution-time inputs, not at readmission."""
+    identity = shards._corner_inputs(shards.load(), 0)[1][5]
+    assert identity is not None
+    for path in (shards.root / "tier2/results").glob("*.json"):
+        data = json.loads(path.read_text())
+        for record in data[5]:
+            record[1]["native_view_identity"] = identity
+        path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("kind", ["home_startup", "shadowed_home_startup", "absolute_include", "legacy"])
+@pytest.mark.parametrize("changed", [False, True])
+def test_rejudge_requires_historical_native_identity(tmp_path, monkeypatch, kind, changed):
+    (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
+    if kind in ("home_startup", "shadowed_home_startup"):
+        shared = tmp_path / "empty-home/.spiceinit"
+        shared.parent.mkdir()
+        shared.write_text("set num_threads=1\n")
+        if kind == "shadowed_home_startup":
+            for shards in (old, new):
+                (shards.root / "views/0/.spiceinit").write_text("set num_threads=3\n")
+    elif kind == "absolute_include":
+        shared = tmp_path / "shared-model.sp"
+        shared.write_text("* original model\n")
+        for shards in (old, new):
+            (shards.root / "views/0/candidate_models.sp").write_text(f".include {shared}\n")
+    else:
+        for path in (old.root / "tier2/results").glob("*.json"):
+            raw = json.loads(path.read_text())
+            for record in raw[5]:
+                record[1].pop("native_view_identity")
+            path.write_text(json.dumps(raw))
+    if kind != "legacy":
+        _bind_neutral_native_view(old)
+        if changed:
+            shared.write_text("set num_threads=2\n" if kind.endswith("home_startup") else "* changed model\n")
+    # Both old and current paths resolve to the SAME current input, so the
+    # historical recorded identity is the only thing that can prevent reuse.
+    assert old._corner_inputs(old.load(), 0)[1][5] == new._corner_inputs(new.load(), 0)[1][5]
+    taken, left = new.rejudge(old.root)
+    if changed or kind == "legacy":
+        assert taken == 0 and "clear" in {c["net"] for c in left}
+        assert not list((new.root / "tier2/results").glob("*.json"))
+        assert {c["why"] for c in left} <= {"the record lacks matching native view identity", "no stored result"}
+    else:
+        assert taken and "clear" not in {c["net"] for c in left}
+
+
+@pytest.mark.parametrize("changed, external_journal", [(False, False), (True, False), (False, True)])
+def test_run_range_records_only_stable_native_identity(tmp_path, monkeypatch, changed, external_journal):
+    (old, _), _ = _rounds(tmp_path, monkeypatch)
+    import flow_native_adapters
+    import flow_ppa_record
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda **kwargs: 2)
+    monkeypatch.setattr(flow_ppa_record, "plugin_version", lambda: "neutral")
+    monkeypatch.setattr(glitch_shards.gc, "freeze", lambda: None)
+    startup = tmp_path / "empty-home/.spiceinit"
+    startup.parent.mkdir(exist_ok=True)
+    startup.write_text("set num_threads=1\n")
+    identity = old._corner_inputs(old.load(), 0)[1][5]
+
+    def settled(pending, *, collect_records, **kwargs):
+        assert len(pending) == 1
+        if changed:
+            startup.write_text("set num_threads=2\n")
+        collect_records([(0, {"native_value": 0.4}, 1.0, 0.0)])
+
+    monkeypatch.setattr(glitch_shards.glitch, "settle", settled)
+    output = tmp_path / "actual"
+    old.run_range("tier2", 0, 0, 1, output, journal=tmp_path / "old-journal" if external_journal else None)
+    native = json.loads((output / "result.json").read_text())[5][0][1]
+    assert native["native_value"] == 0.4
+    assert native["native_view_identity"] == (None if changed or external_journal else identity)
+
+
+def test_relative_ngspice_startup_search_refuses_cross_round_reuse(tmp_path, monkeypatch):
+    (old, _), (new, _) = _rounds(tmp_path, monkeypatch)
+    monkeypatch.setenv("SPICE_USERINIT_DIR", "../uncertain")
+    taken, left = new.rejudge(old.root)
+    assert taken == 0 and {case["why"] for case in left} == {"the corner's inputs differ"}
