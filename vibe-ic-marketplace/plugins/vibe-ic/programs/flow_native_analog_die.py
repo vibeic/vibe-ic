@@ -135,6 +135,14 @@ def _earlier_state(project, name, rejected=None):
     return None, {}
 
 
+def extraction_config(project, tool, route, config):
+    if route.get("delivery_target") == "ip_hardmacro" and "Magic.SpiceExtraction" in tool["steps"]:
+        # Magic otherwise discards all but one label on a shared boundary net.
+        if _read_json(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").get("ties"):
+            return {"MAGIC_EXT_SHORT_RESISTOR": True, **config}
+    return config
+
+
 def _native(project, directory, tool, route, state, config):
     from librelane.common import Toolbox
     from librelane.config import Config
@@ -346,10 +354,7 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
     tool = NATIVE[name]
-    if route["delivery_target"] == "ip_hardmacro" and "Magic.SpiceExtraction" in tool["steps"]:
-        # Magic otherwise discards all but one label on a shared boundary net.
-        if _read_json(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").get("ties"):
-            config = {"MAGIC_EXT_SHORT_RESISTOR": True, **config}
+    config = extraction_config(project, tool, route, config)
     if name == "antenna_checks" and DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring":
         if (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
             tool = {"steps": [*tool["steps"], "KLayout.Antenna", "Checker.KLayoutAntenna"]}

@@ -1940,7 +1940,7 @@ def macro_views(project, directory, tool, commands, route=None):
 
 def physical_state(project, directory, tool, commands, route, *, state=None, config=None):
     """Execute native physical steps on the supplied or previously emitted State."""
-    from flow_native_analog_die import _earlier_state, _native
+    from flow_native_analog_die import _earlier_state, _native, extraction_config
 
     try:
         if state is None:
@@ -1968,6 +1968,8 @@ def physical_state(project, directory, tool, commands, route, *, state=None, con
                 return {**commands.result(detail=str(exc)), "ran": False, "exit_code": None}
             if sdc != state.get(DesignFormat.SDC):
                 state = State(state, overrides={DesignFormat.SDC: NativePath(sdc)}, metrics=state.metrics)
+        if tool["step"] == "final_physical_verification":
+            config = extraction_config(project, tool, route, config)
         result = _native(project, directory, tool, route, state, config)
         preparation = commands.result()
         return {'ran': result['native_ran'], 'exit_code': result.get('exit_code'),
