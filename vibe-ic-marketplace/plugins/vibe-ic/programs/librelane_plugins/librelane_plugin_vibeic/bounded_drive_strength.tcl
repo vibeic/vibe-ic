@@ -39,12 +39,12 @@ proc vic_slew_violating_nets {tag} {
     set out [dict create]
     foreach row $rows {
         if {![regexp {\((VIOLATED|MET)\)\s*$} $row]} { continue }
-        if {![regexp {^\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\((?:VIOLATED|MET)\)\s*$} $row -> pin limit slew slack]
+        if {![regexp {^\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\((VIOLATED|MET)\)\s*$} $row -> pin limit slew slack status]
             || ![string is double -strict $limit] || ![string is double -strict $slack]} {
             error "PRR_BOUNDED_STRENGTH_REPORT_UNPARSEABLE: $row"
         }
         # Native violators can have printed slack -0.00. Only filter rows marked MET.
-        if {[string first "(VIOLATED)" $row] < 0 && $slack >= $limit * $margin / 100.0} { continue }
+        if {$status eq "MET" && $slack >= $limit * $margin / 100.0} { continue }
         set objects [get_pins -quiet $pin]
         if {[llength $objects] == 0} {
             set objects [lmap port [get_ports -quiet $pin] {sta::get_port_pin $port}]
