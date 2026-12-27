@@ -294,6 +294,53 @@ endmodule
 
 
 @_NEEDS_SIMULATOR
+@pytest.mark.parametrize("value, kind", [
+    ("PASS", "str"), (["PASS"], "list"), (7, "int"), (True, "bool"),
+    ("", "str"), ([], "list"), (0, "int"),
+])
+def test_a_semantic_review_that_is_not_an_object_is_refused(tmp_path, value, kind):
+    _, task, _ = _task(tmp_path)
+    review = _valid_review(task)
+    review["semantic_review"] = value
+    _write_review(task, review)
+
+    verdict = bd._validate_ai_review(task)
+
+    assert verdict["status"] == "REJECTED", verdict
+    assert f"semantic_review must be an object, not {kind}" in verdict["reasons"]
+
+
+@pytest.mark.parametrize("field", ["reviewer", "blind", "routing", "override"])
+def test_another_review_section_that_is_not_an_object_is_refused(tmp_path, field):
+    _, task, _ = _task(tmp_path)
+    review = _valid_review(task)
+    review[field] = "not-an-object"
+    _write_review(task, review)
+
+    verdict = bd._validate_ai_review(task)
+
+    assert verdict["status"] == "REJECTED", verdict
+    assert f"{field} must be an object, not str" in verdict["reasons"]
+
+
+def test_object_sections_keep_their_existing_requirements(tmp_path):
+    _, task, _ = _task(tmp_path)
+    good = _valid_review(task)
+    outcomes = {}
+    for name, change in {"valid": {}, "no semantic_review": {"semantic_review": None},
+                         "empty semantic_review": {"semantic_review": {}},
+                         "empty override": {"override": {}}}.items():
+        _write_review(task, {**good, **change})
+        outcomes[name] = bd._validate_ai_review(task)
+
+    for name in ("valid", "empty override"):
+        assert outcomes[name]["status"] == "ACCEPTED", outcomes[name]
+    for name in ("no semantic_review", "empty semantic_review"):
+        assert outcomes[name]["status"] == "REJECTED", outcomes[name]
+        assert any("semantic_review verdict must be" in r for r in outcomes[name]["reasons"])
+        assert not any("must be an object" in r for r in outcomes[name]["reasons"])
+
+
 @pytest.mark.parametrize("program_pass", [False, True])
 def test_semantic_pass_cannot_leave_a_structural_prompt_obligation_uncovered(
         tmp_path, program_pass):

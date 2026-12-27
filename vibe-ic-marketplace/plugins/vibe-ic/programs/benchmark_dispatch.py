@@ -4927,6 +4927,12 @@ def _validate_ai_review(task: dict, *,
     if not isinstance(review, dict):
         reasons.append("AI review is not a JSON object")
         review = {}
+    # Refuse a malformed section here: ``or {}`` lets a string, list or number reach ``.get()``.
+    for field in ("semantic_review", "reviewer", "blind", "routing", "override"):
+        value = review.get(field)
+        if not isinstance(value, dict) and (value or field == "semantic_review" and value is not None):
+            reasons.append(f"{field} must be an object, not {type(value).__name__}")
+            review = {**review, field: {}}
     if review.get("schema") != _AI_REVIEW_SCHEMA:
         reasons.append(f"schema must be {_AI_REVIEW_SCHEMA!r}")
     if str(review.get("id")) != str(task.get("id")):
