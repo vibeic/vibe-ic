@@ -4649,6 +4649,8 @@ SCREEN_STEPS = 3000
 #: 1.3x to 9x. Below SCREEN_SPLIT_COPIES copies the process start costs as much as it saves.
 SCREEN_DECK_COPIES = 1
 SCREEN_SPLIT_COPIES = 10
+#: Large combined KLU is an explicit engineering option, not a portable speed claim.
+SCREEN_LARGE_NODES = 38000
 #: On measured receiver loads the process overhead still dominates at ten copies.
 MEASURED_SPLIT_COPIES = 15
 #: A split screen stands in for the one-deck screen only where it clears every receiver with this relative distance to
@@ -4711,13 +4713,16 @@ def _pin_capacitance(libs, sink):
 
 
 def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None, *, split=False,
-                        responses=None):
+                        responses=None, large_combined_solver="sparse"):
     """The screen tier's linear worst case (see _full_network_screen). Missing or malformed network data is a screen
     error (the case then takes the decision tier), never an exception that stops the step. `split` runs the copies
     one per ngspice deck (see SCREEN_DECK_COPIES) instead of all in one deck. A `responses` list receives the linear
     responses themselves, (h {aggressor: {node: samples}}, dt, lag), for glitch_legal_search.starts()."""
     try:
-        return _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing, split, responses)
+        if large_combined_solver not in ("sparse", "klu"):
+            raise ValueError("unknown large combined screen solver")
+        return _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing, split, responses,
+                                    large_combined_solver)
     except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError) as exc:
         return {"error": f"screen: {type(exc).__name__}: {exc}"}
 
@@ -4860,7 +4865,7 @@ def _screen_deck_lines(setup, elements, copies=None):
 
 
 def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None, split=False,
-                         responses=None):
+                         responses=None, large_combined_solver="sparse"):
     """The screen tier's linear worst case (calibration lane definition U_lin, v1 2026-12-09).
 
     One linear ngspice deck with one copy per aggressor j: the victim and every non-stepped
@@ -4887,6 +4892,13 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
     count = int(round((end - start) / dt))
     copies = len(setup["aggs"])
     size = SCREEN_DECK_COPIES if split and copies >= SCREEN_SPLIT_COPIES else copies
+    # Node count alone does not establish KLU speedup. Preserve original
+    # default path and its cost. Opt-in keeps the shared combined time grid.
+    solver = ""
+    if large_combined_solver == "klu" and size == copies:
+        resistive = {n for res, _, _ in elements["nets"] for _, a, b, _ in res for n in (a, b)}
+        if copies * len(resistive) >= SCREEN_LARGE_NODES:
+            solver = " klu"
     tables = []
     for first in range(0, copies, size):
         lines, columns = _screen_deck_lines(setup, elements, None if size >= copies else range(first, first + size))
@@ -4898,7 +4910,7 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
         # Successive saves accumulate. Only wrdata needs repeated columns.
         unique = list(dict.fromkeys(vectors))
         saves = "".join("save " + " ".join(unique[i:i + 128]) + "\n" for i in range(0, len(unique), 128))
-        deck_path.write_text("\n".join(lines) + "\n.option method=gear\n.control\nset wr_singlescale\nset numdgt=8\n"
+        deck_path.write_text("\n".join(lines) + f"\n.option method=gear{solver}\n.control\nset wr_singlescale\nset numdgt=8\n"
                              f"{saves}tran {dt:.6g} {end:.9g} 0 {dt:.6g}\n"
                              f"wrdata {wave} " + " ".join(vectors) + "\n.endc\n.end\n")
         if timing is not None:
@@ -4929,8 +4941,10 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
     lag = {net: setup["tau"][net] * math.log(2) for net in setup["tau"]}
     if responses is not None:
         responses.append((h, dt, lag))
-    return _screen_values(case, spef, slews, h, dt, lag, setup["root"],
-                          _screen_facts(setup, _screen_element_count(setup, elements), copies * nodes))
+    facts = _screen_facts(setup, _screen_element_count(setup, elements), copies * nodes)
+    if solver:
+        facts["screen_solver_requested"] = "KLU"  # not a solver attestation
+    return _screen_values(case, spef, slews, h, dt, lag, setup["root"], facts)
 
 
 def _read_screen_wave(path, columns, start, dt, count, end):
@@ -5236,16 +5250,20 @@ def _split_io_screen(case, spef, libs, ports, chords, folder, run, slews, timing
             "measured_screen": measured_screen}
 
 
-def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None):
+def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None, *,
+                large_combined_solver="sparse"):
     """Keep the Liberty screen and its decision offsets. Measured receivers add a second necessary test. A `responses`
     list receives the linear responses of the one-deck Liberty screen where that ran."""
+    if large_combined_solver not in ("sparse", "klu"):
+        raise ValueError("unknown large combined screen solver")
+    solver_options = {"large_combined_solver": large_combined_solver} if large_combined_solver != "sparse" else {}
     if case.get("pad_sink_nets") and len(case["aggressors"]) >= IO_SPLIT_COPIES:
         with suppress(KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
             quick = _split_io_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach)
             if quick is not None:
                 return quick, True
     screen, cleared = _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach,
-                                      *([responses] if responses is not None else []))
+                                      *([responses] if responses is not None else []), **solver_options)
     io = screen.get("io_sink_nets")
     if io:
         if (not _qualified_io_aggressors(case, spef, libs, slews or {}, screen)
@@ -5264,6 +5282,8 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     # The measured pass has independent copies too. Only core loads can use the split
     # screen. Always test U_all, even when U_win would be cheaper to clear. A close
     # result or a failed split must still run the original one-deck measurement.
+    # The existing split band authorizes only a widened clearance, not a
+    # reverse numerical bound proving that a split refusal remains a refusal.
     if not io and len(case["aggressors"]) >= MEASURED_SPLIT_COPIES:
         quick = full_network_screen(measured_case, spef, libs, ports, chords, measured_dir / "split",
                                     run, slews, timing, split=True)
@@ -5274,7 +5294,8 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
             if _all_within_limits(case, {**quick, "U_all_v": raised}, spef, guards, reach):
                 measured = {**quick, "screen_decks": "one per aggressor", "split_band": SCREEN_SPLIT_BAND}
                 return {**screen, "measured_screen": measured}, True
-    measured = full_network_screen(measured_case, spef, libs, ports, chords, measured_dir, run, slews, timing)
+    measured = full_network_screen(measured_case, spef, libs, ports, chords, measured_dir, run, slews, timing,
+                                   **solver_options)
     # Changing RC also moves peaks, so window alignment is diagnostic only for this second test.
     if io:
         if (measured.get("io_sink_nets") != io or not _all_within_limits(case, measured, spef, guards, reach)
@@ -5288,7 +5309,8 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     return {**screen, "measured_screen": measured}, cleared
 
 
-def _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None):
+def _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None, *,
+                    large_combined_solver="sparse"):
     """(screen, cleared) of the screen tier: a case with many aggressors first runs its copies one per ngspice deck
     (SCREEN_DECK_COPIES), which costs a fraction of the one-deck screen; where that clears the guarded limit by
     SCREEN_SPLIT_BAND it is the screen. Otherwise the one-deck screen decides and feeds the decision tier, as before."""
@@ -5305,7 +5327,9 @@ def _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing,
             if screen_clears(case, {**quick, **widened}, guards, reach):
                 return {**quick, "screen_decks": "one per aggressor", "split_band": SCREEN_SPLIT_BAND}, True
     screen = full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing,
-                                 **({"responses": responses} if responses is not None else {}))
+                                 **({"responses": responses} if responses is not None else {}),
+                                 **({"large_combined_solver": large_combined_solver}
+                                    if large_combined_solver != "sparse" else {}))
     return screen, screen_clears(case, screen, guards, reach)
 
 
@@ -6109,7 +6133,7 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
 def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, seconds, workers,
            two_stage=None, on_settled=None, prepared_views=None, collect_records=None,
            batch_candidates=False, judgement_shadow=None, near_step_error_fraction=None, shadow_run=None,
-           shadow_folder=None, holding_chords=None, legal_journal=None):
+           shadow_folder=None, holding_chords=None, legal_journal=None, large_combined_solver="sparse"):
     """Tier 2 over (case, (key, spef, libs, slews)) pairs: decks on the corner's own cell
     views, `workers` side by side; every victim's decks (all-aligned, window linear, window)
     are stopped `seconds` after that victim starts (its own budget, never a shared deadline).
@@ -6122,6 +6146,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
     import threading
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    if large_combined_solver not in ("sparse", "klu"):
+        raise ValueError("unknown large combined screen solver")
+    solver_options = {"large_combined_solver": large_combined_solver} if large_combined_solver != "sparse" else {}
     unbounded_run = run
     guards = declared_guards()
     views, lock, numbers = {}, threading.Lock(), itertools.count()
@@ -6289,7 +6316,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         screen, screen_responses = None, []
         if guards is not None and distributed and len(case["aggressors"]) > 1:
             screen, cleared = screen_tier(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
-                                          deck_dir / "screen", run, slews, timing, guards, reach, screen_responses)
+                                          deck_dir / "screen", run, slews, timing, guards, reach, screen_responses,
+                                          **solver_options)
             if cleared:
                 return {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": guards,
                                        "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(screen, r["node"])
@@ -6428,7 +6456,8 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 responses, linear = screen_responses, screen
                 if spans is not None and not responses:  # the one-deck screen is this very deck: run it once
                     linear = full_network_screen(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
-                                                 root / "legal_screen", run, slews, timing, responses=responses)
+                                                 root / "legal_screen", run, slews, timing, responses=responses,
+                                                 **solver_options)
                     why = linear.get("error")
                 if why:
                     return {"verdict": "NOT_MEASURED", "why": why, "retried": 0, "violation": False}
@@ -6764,6 +6793,8 @@ def main(argv=None):
                         help="record next-baseline diagnostics without changing the verdict")
     parser.add_argument("--shadow-near-step-base-error-fraction", type=float,
                         help="measured BASE/REF-B maximum relative error for the input PDK")
+    parser.add_argument("--large-combined-screen-solver", choices=("sparse", "klu"), default="sparse",
+                        help="explicit large combined linear screen backend (default: original solver; KLU is opt-in, not a speed guarantee)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     if args.shadow_near_step_base_error_fraction is not None and not args.judgement_shadow:
@@ -6792,7 +6823,8 @@ def main(argv=None):
                        ground=args.ground, folder=out / "tier2", run=subprocess_runner,
                        seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
                        near_step_error_fraction=args.shadow_near_step_base_error_fraction,
-                       holding_chords={id(spef): holding_chords(cases)})
+                       holding_chords={id(spef): holding_chords(cases)},
+                       large_combined_solver=args.large_combined_screen_solver)
         result = {**summary(cases, core_supply(libs)), "tier2": tier2}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads",
                            "zero_couplings", "linear"):
@@ -6817,7 +6849,8 @@ def main(argv=None):
                tech_dir=args.tech_dir, power=args.power, ground=args.ground, folder=out / f"tier2_reopen_{len(done)}",
                run=subprocess_runner, seconds=args.seconds, workers=args.workers, judgement_shadow=shadow_replays,
                near_step_error_fraction=args.shadow_near_step_base_error_fraction,
-               holding_chords={id(spef): holding_chords(cases)})
+               holding_chords={id(spef): holding_chords(cases)},
+               large_combined_solver=args.large_combined_screen_solver)
         first = result
         result = {**summary(cases, core_supply(libs)), "tier2": first.get("tier2")}
         for key in ("characterization", "aggressor_edges", "annotation", "non_receiver_loads", "zero_couplings", "linear"):
@@ -6833,6 +6866,8 @@ def main(argv=None):
     count, reasons = row_verdict([result], report.get("spice_correlation"))
     report["verdict"] = {"margin_violation_count": count, "unresolved_by_reason": reasons,
                          "status": "FAIL" if count else "PASS" if count == 0 else "NOT_MEASURED"}
+    if args.large_combined_screen_solver != "sparse":
+        report["large_combined_screen_solver_requested"] = args.large_combined_screen_solver
     (out / "glitch_noise.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
     (out / "glitch_cases.json").write_text(json.dumps(cases, indent=1, default=str) + "\n")
     print(json.dumps({**{k: report.get(k) for k in ("victims", "judged", "observed", "safe_by_bound", "simulated",

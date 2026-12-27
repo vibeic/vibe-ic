@@ -383,3 +383,91 @@ def test_large_screen_batches_unique_saves_before_one_ordered_write(tmp_path, mo
     vectors = [f"v({name})" for name in names]
     assert [v for batch in saves for v in batch] == list(dict.fromkeys(vectors))
     assert [line.split()[2:] for line in after.splitlines() if line.startswith("wrdata ")] == [vectors]
+
+
+@pytest.mark.parametrize("peak", [0.8499, 0.91])
+@pytest.mark.parametrize("solver", ["sparse", "klu"])
+def test_large_screen_keeps_combined_responses_for_legal_search(tmp_path, monkeypatch, peak, solver):
+    case, spef, libs, ports, _, elements = _setup(tmp_path)
+    case["receivers"][0]["margin_v"] = 1.0
+    chords = {"aggr": {"low": 40.0, "high": 30.0}}
+    nodes = {n for res, _, _ in elements["nets"] for _, a, b, _ in res for n in (a, b)}
+    calls, responses = [], []
+    monkeypatch.setattr(glitch, "SCREEN_SPLIT_COPIES", 2)
+    monkeypatch.setattr(glitch, "SCREEN_LARGE_NODES", 2 * len(nodes))
+
+    def waves(path, columns, start, dt, count, end):
+        value = 0.8501 if path.name == "screen.txt" else peak
+        return np.full((columns, count), value / 2)
+
+    monkeypatch.setattr(glitch, "_read_screen_wave", waves)
+    result, cleared = glitch._liberty_screen(case, spef, libs, ports, chords, tmp_path, _fake_ngspice(calls),
+                                              {}, None, GUARDS, 3.0, responses, large_combined_solver=solver)
+    assert not cleared
+    assert len(calls) == 3
+    expected = ".option method=gear klu\n" if solver == "klu" else ".option method=gear\n"
+    assert expected in calls[-1][1]
+    assert result.get("screen_solver_requested") == ("KLU" if solver == "klu" else None)
+    assert all(".option method=gear\n" in deck for _, deck in calls[:-1])
+    assert len(responses) == 1 and list(responses[0][0]) == ["aggr", "padnet"]
+    assert result["U_all_v"]["u_rcv:A"] == 0.8501
+    assert responses[0][0]["aggr"]["u_rcv:A"][0] == 0.8501 / 2
+    assert set(result["offsets_all_s"]) == {"aggr", "padnet"}
+
+
+@pytest.mark.parametrize("choice,large,split,expected", [
+    ({}, True, False, False),
+    ({"large_combined_solver": "sparse"}, True, False, False),
+    ({"large_combined_solver": "klu"}, True, False, True),
+    ({"large_combined_solver": "klu"}, False, False, False),
+    ({"large_combined_solver": "klu"}, True, True, False),
+])
+def test_explicit_klu_only_large_combined(tmp_path, monkeypatch, choice, large, split, expected):
+    case, spef, libs, ports, _, elements = _setup(tmp_path)
+    chords = {"aggr": {"low": 40.0, "high": 30.0}}
+    nodes = {n for res, _, _ in elements["nets"] for _, a, b, _ in res for n in (a, b)}
+    monkeypatch.setattr(glitch, "SCREEN_SPLIT_COPIES", 2)
+    monkeypatch.setattr(glitch, "SCREEN_LARGE_NODES", 2 * len(nodes) + (not large))
+    calls = []
+    result = glitch.full_network_screen(case, spef, libs, ports, chords, tmp_path, _fake_ngspice(calls), {},
+                                        split=split, **choice)
+    assert not result.get("error")
+    assert len(calls) == (2 if split else 1)
+    assert all((".option method=gear klu\n" in deck) is expected for _, deck in calls)
+    assert result.get("screen_solver_requested") == ("KLU" if expected else None)
+
+
+def test_unknown_solver_refused_before_native(tmp_path):
+    case, spef, libs, ports, _, _ = _setup(tmp_path)
+    calls = []
+    result = glitch.full_network_screen(case, spef, libs, ports, {}, tmp_path, _fake_ngspice(calls), {},
+                                        large_combined_solver="unknown")
+    assert "unknown large combined screen solver" in result["error"]
+    assert not calls
+
+
+@pytest.mark.parametrize("choice", [None, "sparse", "klu"])
+def test_standalone_cli_solver_choice_reaches_initial_and_reopened_settle(tmp_path, monkeypatch, choice):
+    dummy_libs = [{"path": "neutral.lib", "cells": {}, "time_s": 1e-9}]
+    cases = [{"reason": "pending"}]
+    received, reopening = [], [cases, []]
+    monkeypatch.setattr(glitch, "read_liberty", lambda _: dummy_libs[0])
+    monkeypatch.setattr(glitch, "analyze_corner", lambda *a, **kw: ({}, cases, {}))
+    monkeypatch.setattr(glitch, "holding_chords", lambda _: {})
+    monkeypatch.setattr(glitch, "settle", lambda *a, **kw: received.append(kw["large_combined_solver"]) or {})
+    monkeypatch.setattr(glitch, "summary", lambda *a: {})
+    monkeypatch.setattr(glitch, "core_supply", lambda *a: 1.8)
+    monkeypatch.setattr(glitch, "correlate", lambda *a, **kw: {})
+    monkeypatch.setattr(glitch, "contradicted_nets", lambda *a: {"neutral"})
+    monkeypatch.setattr(glitch, "reopen_bound_passes", lambda *a: reopening.pop(0))
+    monkeypatch.setattr(glitch, "row_verdict", lambda *a: (None, {}))
+    out = tmp_path / "output"
+    args = ["--spef", "neutral.spef", "--lib", "neutral.lib", "--cell-spice", "neutral.sp",
+            "--tech-dir", str(tmp_path), "--workers", "1", "--out", str(out)]
+    if choice is not None:
+        args += ["--large-combined-screen-solver", choice]
+    assert glitch.main(args) == 0
+    assert received == [choice or "sparse"] * 2
+    import json
+    report = json.loads((out / "glitch_noise.json").read_text())
+    assert report.get("large_combined_screen_solver_requested") == ("klu" if choice == "klu" else None)
