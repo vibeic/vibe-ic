@@ -1969,6 +1969,13 @@ def physical_state(project, directory, tool, commands, route, *, state=None, con
             if sdc != state.get(DesignFormat.SDC):
                 state = State(state, overrides={DesignFormat.SDC: NativePath(sdc)}, metrics=state.metrics)
         if tool["step"] == "final_physical_verification":
+            # A selective stream replay can leave an older, still published fill.
+            from flow_native_analog_die import _read_json, state_path_for_rows
+            stream = _read_json(state_path_for_rows(project, ["stream_out"])).get("gds")
+            filled = _read_json(state_path_for_rows(project, ["metal_density_fill"])).get("gds")
+            if (not stream or not filled or filled != state.get("gds")
+                    or _read_json(Path(filled).with_name("state_in.json")).get("gds") != stream):
+                return commands.result(detail="No finished layout from the current stream_out GDS.")
             config = extraction_config(project, tool, route, config)
         result = _native(project, directory, tool, route, state, config)
         preparation = commands.result()

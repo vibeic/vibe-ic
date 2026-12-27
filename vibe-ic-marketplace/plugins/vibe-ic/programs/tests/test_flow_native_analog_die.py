@@ -617,7 +617,8 @@ def test_analog_macro_finishes_on_produced_state(tmp_path, monkeypatch, name):
     config = {"PDK": "native-process"}
     state = {"gds": "stream.gds"}
     monkeypatch.setattr(die, "_earlier_state", lambda project, step: (state, config))
-    monkeypatch.setattr(die, "_read_json", lambda path: {"ties": [["a", "b"]]})
+    monkeypatch.setattr(die, "state_path_for_rows", lambda project, rows: rows[0])
+    monkeypatch.setattr(die, "_read_json", lambda path: {"ties": [["a", "b"]], "gds": state["gds"]})
 
     def native(project, directory, selected, route, previous, settings):
         assert previous is state and selected == tool
