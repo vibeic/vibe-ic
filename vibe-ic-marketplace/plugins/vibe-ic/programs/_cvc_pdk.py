@@ -140,27 +140,36 @@ def assemble_cdl(text, config, pdk, models, source):
     # Selected masters still need validation when extraction supplied the body.
     defined.difference_update(retained.keys() & selected.keys())
     pending = references(text) - defined
-    # A selected pad can bring its own helpers, with a different pin order
-    # from the fallback pad CDL. Resolve that hierarchy before emitting any
-    # calls. The comparisons below still reject incompatible shared helpers.
+    # Only helpers private to selected pad views can displace a fallback
+    # pad CDL. Preserve the full reachable closure of every other caller,
+    # including callers whose definitions are split across library files.
     fallback = set(map(str, config.get("PAD_CDLS") or []))
-    for terminal in config.get("PAD_PLACE_IO_TERMINALS") or []:
-        master = terminal.partition("/")[0].casefold()
-        if master not in pending or not fallback or not extras:
-            continue
-        todo = [master]
-        seen = set()
+    if extras and fallback:
+        pads = {t.partition("/")[0].casefold() for t in config.get("PAD_PLACE_IO_TERMINALS") or []}
+        local = {}
+        todo = list((pending & pads) - retained.keys())
+        external = pending - set(todo)
         while todo:
-            child = todo.pop()
-            if child in seen or child in retained or child not in circuits:
+            name = todo.pop()
+            if name in local:
                 continue
-            seen.add(child)
-            if circuits[child][1] in fallback and child not in selected and child not in pending:
-                for view in sorted(pad_views):
-                    if (view, child) in local_blocks:
-                        circuits[child] = (local_blocks[view, child][0], view)
-                        break
-            todo.extend(references(circuits[child][0]))
+            for view in sorted(pad_views):
+                if (view, name) in local_blocks:
+                    local[name] = (local_blocks[view, name][0], view)
+                    todo.extend(references(local[name][0]) - retained.keys())
+                    break
+            else:
+                external.add(name)
+        todo = list(external)
+        while todo:
+            name = todo.pop()
+            if name in circuits:
+                children = references(circuits[name][0]) - external
+                external.update(children)
+                todo.extend(children)
+        for name in local.keys() - external - selected.keys() - defined:
+            if name in circuits and circuits[name][1] in fallback:
+                circuits[name] = local[name]
     while pending:
         name = min(pending)
         pending.remove(name)
