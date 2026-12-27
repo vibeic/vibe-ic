@@ -1604,7 +1604,7 @@ def evaluate(expr, values):
     return alternative()
 
 
-def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
+def drive_plan(cell, pin_name, target, *, toggle, fixed=None, also=()):
     """Input levels so that `pin_name` reaches `target` (and, for a toggle, starts at the
     opposite value).  Returns {"static": {pin: v}, "before": {pin: v}, "after": {pin: v},
     "clock": (pin, inactive, active) or None} or None when the cell is not modelled.
@@ -1617,6 +1617,22 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
                     and p != pin_name)
     tied = {p: v for p, v in fixed.items() if p in inputs}
     free_inputs = [p for p in inputs if p not in tied]
+    if (toggle and not also and cell["state"] == {"_unsupported": "statetable"}
+            and len(inputs) == 2 and not pin.get("function") and not pin.get("three_state")
+            and pin["direction"] == "output"
+            and all(cell["pins"][p]["direction"] == "input" for p in inputs)):
+        # Try an enabled clock edge on the actual subcircuit. The timing arcs identify
+        # the stimulus, not a Boolean function: require the requested output crossing.
+        clocks = [p for p in inputs if cell["pins"][p].get("clock")]
+        if len(clocks) == 1:
+            clock, = clocks
+            enable, = set(inputs) - {clock}
+            arcs = {a.get("type") for a in cell["pins"][enable].get("arcs", ()) if a.get("related") == clock}
+            if (clock not in tied and tied.get(enable, 1) and {"setup_rising", "hold_rising"} <= arcs
+                    and any(a.get("related") == clock and a.get("type") == "combinational"
+                            for a in pin.get("arcs", ()))):
+                return {"before": {clock: 1 - target, enable: 1}, "after": {clock: target, enable: 1},
+                        "clock": None, "precharge": None if target else clock}
     if cell["state"].get("_unsupported") or len(free_inputs) > 8 or not pin.get("function"):
         return None
     flops = [s for k, s in cell["state"].items() if k != "_names" and isinstance(s, dict)
@@ -1624,6 +1640,22 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None):
     if any(isinstance(s, dict) and s.get("kind") == "latch" for s in cell["state"].values()):
         return None
     names = cell["state"].get("_names", [[]])
+    if also:
+        outputs = [cell["pins"][p] for p in (pin_name, *also)]
+        if (not toggle or cell["state"] or any(p["direction"] != "output" or p.get("three_state")
+                                                or not p.get("function") for p in outputs)):
+            return None
+        # One physical instance needs a common pair of input vectors. A single
+        # input flip need not exist even when both output transitions are possible.
+        levels = {}
+        for vector in itertools.product((0, 1), repeat=len(free_inputs)):
+            values = {**tied, **dict(zip(free_inputs, vector))}
+            bits = {evaluate(p["function"], values) for p in outputs}
+            if len(bits) == 1:
+                levels.setdefault(bits.pop(), values)
+            if len(levels) == 2:
+                return {"before": levels[1 - target], "after": levels[target], "clock": None}
+        return None
     if not flops:
         for vector in itertools.product((0, 1), repeat=len(free_inputs)):
             values = {**tied, **dict(zip(free_inputs, vector))}
@@ -1945,6 +1977,16 @@ def tied_value(spef, libs, inst, port):
     return int(function) if function in ("0", "1") else None
 
 
+def _shared_aggressors(case, spef):
+    groups = {}
+    if case.get("endpoint_gaps"):
+        for agg in case["aggressors"]:
+            driver = _switching(spef["nets"][agg["net"]]["driver"])
+            if driver.get("inst"):
+                groups.setdefault(driver["inst"], {})[agg["net"]] = driver
+    return {inst: group for inst, group in groups.items() if len(group) > 1}
+
+
 def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_switch, shifts,
          slews=None, ideal=False, offsets=None, near_step=frozenset()):
     """A transient deck: real cells for the victim driver and its receivers, the full SPEF RC
@@ -2076,7 +2118,11 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                             tied_value(spef, libs, inst, port) if tie_ok else None) or 0
                         lines.append(source(f"{name}_{port}", 0, value, None, rail=rail(port)))
                     continue
-                if plan.get("clock") and port == plan["clock"][0]:
+                if port == plan.get("precharge"):
+                    # Start low so the latch sees its enable before a falling test edge.
+                    lines.append(f"VS_{name}_{port} {name}_{port} 0 PWL(0 0 0.5n 0 "
+                                 f"{0.5e-9 + edge:.9g} {rail(port)} {at:.9g} {rail(port)} {at + ramp:.9g} 0)")
+                elif plan.get("clock") and port == plan["clock"][0]:
                     _, inactive, active = plan["clock"]
                     lines.append(f"VS_{name}_{port} {name}_{port} 0 PWL(0 {inactive * vdd} 0.5n {inactive * vdd} "
                                  f"{0.5e-9 + edge:.9g} {active * vdd} 1.5n {active * vdd} {1.5e-9 + edge:.9g} {inactive * vdd} "
@@ -2168,13 +2214,21 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
     if not full_loads:
         for k, sink in enumerate(_deck_sinks(victim)):
             instance(f"vrcv{k}", sink["cell"], {sink["pin"]: _node(sink["node"])}, None, None, sink.get("inst"))
+    shared = _shared_aggressors(case, spef) if full_loads else {}
     for k, agg in enumerate(case["aggressors"]):
         entry = nets[agg["net"]]
         adrv = _switching(entry["driver"])
         at = t_switch - shifts.get(agg["net"], 0.0) + (offsets or {}).get(agg["net"], 0.0)
         if agg["net"] not in sourced:
             alib, acell = _cell(libs, adrv["cell"])
-            aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True, fixed=ties(adrv))
+            group = shared.get(adrv.get("inst"), {})
+            if group and agg["net"] != next(iter(group)):
+                continue
+            others = [d for n, d in group.items() if n != agg["net"]]
+            aplan = drive_plan(acell, adrv["pin"], int(target_low), toggle=True, fixed=ties(adrv),
+                               also=[d["pin"] for d in others])
+            if aplan is None and (group or acell["state"].get("_unsupported")):
+                raise ValueError("no joint or clock stimulus")
             if aplan is None:
                 aplan = drive_plan(acell, adrv["pin"], 1 if target_low else 0, toggle=True)
                 lines.append(f"* tie_conflict {adrv.get('inst')}: {sorted(ties(adrv))}")
@@ -2190,7 +2244,9 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                 lines.append(f"* driver_inputs {adrv.get('inst')} (aggressor): {'real' if akept else 'split'} "
                              f"{','.join(on_victim)}: on the victim net, "
                              f"{'the plan holds it at the held value' if akept else 'the plan sets it otherwise'}")
-            instance(f"adrv{k}", adrv["cell"], driver_connections(adrv, akept), aplan, at, adrv.get("inst"))
+            connections = driver_connections(adrv, akept)
+            connections.update({d["pin"]: _node(d["node"]) for d in others})
+            instance(f"adrv{k}", adrv["cell"], connections, aplan, at, adrv.get("inst"))
         else:
             v0, v1 = (0.0, vdd) if target_low else (vdd, 0.0)
             # An aggressor without a PDK cell (an IO pad) is a step: for a linear victim network
@@ -2248,7 +2304,7 @@ def subckt_names(paths):
     return names
 
 
-def _modelled(driver, libs, ports, target, *, toggle, ties=None):
+def _modelled(driver, libs, ports, target, *, toggle, ties=None, endpoint_gaps=False):
     """The driver is a library cell with a drive plan and (when `ports` is given) a PDK subcircuit.
     `ties`: the netlist's constant inputs of the driver instance; the plan is looked for with them fixed, then
     without (the deck does the same and notes a tie conflict)."""
@@ -2259,8 +2315,11 @@ def _modelled(driver, libs, ports, target, *, toggle, ties=None):
         return False
     if ports is not None and driver["cell"].lower() not in ports:
         return False
+    if not endpoint_gaps and cell["state"].get("_unsupported") == "statetable":
+        return False  # Keep the near step outside the full endpoint deck.
     return (drive_plan(cell, driver["pin"], target, toggle=toggle, fixed=ties) is not None
-            or drive_plan(cell, driver["pin"], target, toggle=toggle) is not None)
+            or (not cell["state"].get("_unsupported")
+                and drive_plan(cell, driver["pin"], target, toggle=toggle) is not None))
 
 
 def _ties_of(spef, libs, driver):
@@ -2278,6 +2337,7 @@ def stepped_aggressors(case, spef, libs, ports):
     target = 1 if case["state"] == "low" else 0
     return {a["net"] for a in case.get("aggressors", ())
             if not _modelled(_switching(spef["nets"][a["net"]]["driver"]), libs, ports, target, toggle=True,
+                             endpoint_gaps=case.get("endpoint_gaps"),
                              ties=_ties_of(spef, libs, _switching(spef["nets"][a["net"]]["driver"])))}
 
 
@@ -2339,13 +2399,13 @@ def deck_gap(case, spef, libs, ports=None):
             if not entry.get("complete"):
                 return f"{net} has no complete extracted SPEF block"
             if switching and not _modelled(driver, libs, ports, int(case["state"] == "low"), toggle=True,
-                                           ties=_ties_of(spef, libs, driver)):
+                                           endpoint_gaps=True, ties=_ties_of(spef, libs, driver)):
                 return f"aggressor {net} has no transistor driver or drive plan"
             pins = list(_deck_sinks(entry))
             if not driver.get("declared_ohm"):
                 pins.append(driver)
                 inst = _instance(driver)
-                if inst in drivers:
+                if inst in drivers and (not driver.get("inst") or inst == _instance(victim["driver"])):
                     return f"instance {inst} has multiple driven outputs in the native circuit"
                 drivers.add(inst)
                 if ports is not None:
@@ -2368,6 +2428,12 @@ def deck_gap(case, spef, libs, ports=None):
             disconnected = required - _driver_component(entry)
             if disconnected:
                 return f"{net} has disconnected nodes: {', '.join(sorted(disconnected))}"
+        for inst, group in _shared_aggressors(case, spef).items():
+            first, *others = group.values()
+            _, cell = _cell(libs, first["cell"])
+            if drive_plan(cell, first["pin"], int(case["state"] == "low"), toggle=True,
+                          fixed=_ties_of(spef, libs, first), also=[d["pin"] for d in others]) is None:
+                return f"instance {inst} has no common drive plan for its outputs"
     return None
 
 
@@ -2856,12 +2922,35 @@ class _CandidateBatch:
         return self.run(argv, cwd)
 
 
-def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate, rising=None):
+def _aggressor_crossings(rows, case, watch, vdd, earliest, *, interpolate, rising=None, strict=()):
     midpoint = vdd / 2
     crossing = {}
     # _read_wrdata checked time order. Only the right endpoint must be after earliest.
     first = max(1, bisect_right(rows, earliest, key=lambda row: row[0]))
     for column, agg in enumerate(case["aggressors"], len(watch)):
+        net = agg["net"]
+        if net in strict:
+            # A midpoint touch is not an edge. Require one unambiguous transition
+            # from the initial side to the requested side, including the final sample.
+            sign = 1 if rising else -1
+            if (first >= len(rows) or sign * (rows[first - 1][1][column] - midpoint) >= 0
+                    or sign * (rows[-1][1][column] - midpoint) <= 0):
+                continue
+            hit = None
+            for i in range(first, len(rows)):
+                t0, previous = rows[i - 1]
+                t, current = rows[i]
+                a, b = previous[column], current[column]
+                if sign * (b - midpoint) < 0:
+                    if net in crossing:
+                        del crossing[net]
+                        break
+                    hit = None
+                elif hit is None:
+                    hit = t0 + (t - t0) * (midpoint - a) / (b - a) if interpolate else t
+                if sign * (b - midpoint) > 0:
+                    crossing[net] = hit
+            continue
         for i in range(first, len(rows)):
             t0, previous = rows[i - 1]
             t, current = rows[i]
@@ -3077,6 +3166,31 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
     reuse = shifts is not None
     shifts = dict(shifts or {})
     measured = None
+    shared = {} if ideal else _shared_aggressors(case, spef)
+    for group in shared.values():
+        if (set(group).intersection(near_step) or len({(offsets or {}).get(n, 0) for n in group}) > 1
+                or len({shifts.get(n, 0) for n in group}) > 1):
+            return {"error": "shared driver outputs require one stimulus time", "reason": "no_deck", "passes": []}
+
+    def state_table_driver(net):
+        driver = _switching(spef["nets"].get(net, {}).get("driver"))
+        cell = _cell(libs, driver["cell"])[1] if driver and driver.get("cell") else None
+        return cell and cell["state"].get("_unsupported") == "statetable"
+
+    strict = {net for group in shared.values() for net in group}
+    if not ideal and case.get("endpoint_gaps"):
+        strict.update(a["net"] for a in case["aggressors"] if state_table_driver(a["net"]))
+    if strict:
+        aggressor_rising = case["state"] == "low"
+
+    def aligned_shifts(crossing):
+        target = max(crossing.values())
+        times = dict(crossing)
+        for group in shared.values():
+            # Align the last crossing of the instance. Its physical output skew stays in the waveform.
+            times.update(dict.fromkeys(group, max(crossing[n] for n in group)))
+        return {net: hit - target for net, hit in times.items()}
+
     simulated = {}  # (deck text, stop) -> parsed waveform from this case's own probe
     passes = []
     aligned_deck = None
@@ -3152,7 +3266,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                         except (OSError, ValueError):
                             probe_rows = []
                         crossing = _aggressor_crossings(probe_rows, case, watch, vdd, t_switch - SETTLED_BEFORE_S,
-                                                        interpolate=bool(numerics))
+                                                        interpolate=bool(numerics), rising=aggressor_rising, strict=strict)
                         parse_seconds = time.monotonic() - parsed
                         passes[-1].update(parse_seconds=parse_seconds, rows=len(probe_rows),
                                           columns=len(columns) + 2 if probe_rows else None)
@@ -3162,8 +3276,7 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
                                 and _native_row_counts(process) == counts):
                             rows = probe_rows  # The condition never stopped the full transient.
                         elif len(crossing) == len(case["aggressors"]):
-                            target = max(crossing.values())
-                            trial_shifts = {net: hit - target for net, hit in crossing.items()}
+                            trial_shifts = aligned_shifts(crossing)
                             trial_deck = deck(case, spef, libs, cells_path, models_path, power, ground, ports,
                                               t_switch=t_switch, shifts=trial_shifts, slews=slews, ideal=ideal,
                                               near_step=near_step)
@@ -3231,15 +3344,14 @@ def _simulate_case(case, spef, libs, cells_path, models_path, power, ground, por
         if settled_rows:
             _check_settled(case, spef, libs, settled_rows[-1], watch, vdd, power, ground)
         crossing = _aggressor_crossings(rows, case, watch, vdd, t_switch - SETTLED_BEFORE_S,
-                                        interpolate=bool(numerics), rising=aggressor_rising)
+                                        interpolate=bool(numerics), rising=aggressor_rising, strict=strict)
         if len(crossing) != len(case["aggressors"]):
             direction = "" if aggressor_rising is None else " in the requested direction"
             return {"passes": passes, "error": f"an aggressor driver did not switch{direction} in the {attempt} pass",
                     "reason": "deck_incomplete",
                     "switched": len(crossing), "aggressors": len(case["aggressors"])}
         if attempt == "probe":
-            target = max(crossing.values())
-            shifts = {net: crossing[net] - target for net in crossing}
+            shifts = aligned_shifts(crossing)
             continue
         if not settled_rows:
             return {"passes": passes, "error": "no settled window"}
