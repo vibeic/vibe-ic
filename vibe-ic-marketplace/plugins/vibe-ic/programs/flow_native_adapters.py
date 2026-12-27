@@ -2391,7 +2391,7 @@ def execute(project, directory, tool, route, *, state=None, config=None, chip_l9
             return commands.result(detail="Tapeout precheck needs the final GDS in native State.")
         started = time.perf_counter()
         result = tapeout_precheck.execute(project, gds=state.get("gds"),
-                                          config=config or {}, directory=work)
+                                          config=config or {}, directory=work, state=state)
         code = result.get("exit_code")
         metrics = result.get("measurement") or {}
         return {"ran": code is not None, "exit_code": code, "metrics": metrics,

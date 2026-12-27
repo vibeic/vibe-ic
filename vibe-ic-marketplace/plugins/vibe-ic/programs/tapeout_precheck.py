@@ -1196,7 +1196,7 @@ def _size_geometry(evidence, project, geometry, gds, deliverable, origin, area, 
         evidence.measured["independent_inside_seal"] = inside
 
 
-def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dict:
+def _provider_precheck(project: Path, gds, config: dict, directory: Path, state=None) -> dict:
     import shutil
     import vibeic_temp as tempfile
     from die_finishing_gen import provider_declaration, provider_target
@@ -1215,7 +1215,8 @@ def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dic
             final = project / final
         if final is None or not final.is_file():
             return {**result, "detail": "The final native GDS is unavailable."}
-        return provider_native_precheck.run(declared["provider"], final, config, directory)
+        return provider_native_precheck.run(declared["provider"], final, config, directory,
+                                            project, state)
     try:
         profile = provider_target(project)
     except (OSError, ValueError) as exc:
@@ -1268,7 +1269,7 @@ def _provider_precheck(project: Path, gds, config: dict, directory: Path) -> dic
 
 def execute(project: Path, context: Optional[dict] = None, *,
             gds: Optional[Path] = None, config: Optional[dict] = None,
-            directory: Optional[Path] = None) -> dict:
+            directory: Optional[Path] = None, state: Optional[dict] = None) -> dict:
     """Read the final stream and compare it with its original geometry limits."""
     import tapeout_declaration_gen as declaration_gen
     project = Path(project).resolve()
@@ -1322,7 +1323,8 @@ def execute(project: Path, context: Optional[dict] = None, *,
     provider = project / "input/submission_template/provider_target.json"
     if provider.is_file() or template_was_fetched(project):
         native = _provider_precheck(project, gds or measured.get("gds"), config,
-                                   Path(directory) if directory is not None else project / "reports/phase3/provider_precheck")
+                                   Path(directory) if directory is not None else project / "reports/phase3/provider_precheck",
+                                   state)
         checks.append(native)
         native_steps.append(native)
     statuses = [row["status"] for row in checks]

@@ -111,7 +111,9 @@ def cf_tool(tmp_path, monkeypatch):
     record, lint_record = tmp_path / "cf.json", tmp_path / "lint.json"
     tool.write_text(f"#!{sys.executable}\nimport json, sys, os\nfrom pathlib import Path\n"
                     "args = sys.argv[1:]\nproject = Path(args[args.index('-i') + 1])\n"
-                    f"Path({str(record)!r}).write_text(json.dumps({{'argv': args, 'gds': sorted(p.name for p in (project / 'gds').iterdir())}}))\n"
+                    f"Path({str(record)!r}).write_text(json.dumps({{'argv': args, 'gds': sorted(p.name for p in (project / 'gds').iterdir()), "
+                    f"'text': {{os.path.relpath(os.path.join(d, f), project): Path(d, f).read_text() "
+                    f"for d, _, names in os.walk(project, followlinks=True) for f in names if not f.endswith('.gds')}}}}))\n"
                     "raise SystemExit(int(os.environ.get('CF_RC', '254')))\n")
     tool.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
@@ -291,3 +293,58 @@ def test_golden_wrapper_wrong_or_missing_native_top_refuses(monkeypatch,tmp_path
     monkeypatch.setitem(sys.modules,"klayout.db",db)
     monkeypatch.setenv("GOLDEN_CARAVEL",str(tmp_path))
     assert native.wrapper_frame("ChipFoundry","user_project_wrapper",[0,0,100,200]) is None
+
+
+def _execute_wrapper(tmp_path, monkeypatch, measured, state=None, config=None):
+    project = tmp_path / "project"
+    profile = project / "input/submission_template/provider_target.json"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text(json.dumps({"provider": "ChipFoundry", "technical_target": {}}))
+    gds = tmp_path / "final.gds"
+    _layout(gds, "user_project_wrapper")
+    box = measured
+    monkeypatch.setattr(declaration, "measure_final", lambda *args, **kwargs: {
+        "verdict": "PASS", "exit_code": 0, "gds": str(gds), "measurement": {
+            "top_cell": "user_project_wrapper", "database_unit_um": 0.001, "bbox_um": box,
+            "width_um": box[2] - box[0], "height_um": box[3] - box[1],
+            "polygon_count": 1, "zero_area_polygon_count": 0}})
+    row = next(row for row in engine.read_json(engine.TABLE)["steps"] if row["name"] == "tapeout_precheck")
+    return adapters.execute(project, tmp_path / "row", row["tool"], {}, state={"gds": str(gds), **(state or {})},
+                            config={"DESIGN_NAME": "user_project_wrapper", "PDK": "sky130A",
+                                    "PDK_ROOT": str(tmp_path / "pdks"), "DIE_AREA": [0, 0, 100, 200], **(config or {})})
+
+
+def test_chipfoundry_project_carries_what_cf_precheck_reads(cf_tool, tmp_path, monkeypatch):
+    record, _, _ = cf_tool
+    monkeypatch.setenv("CF_RC", "0")
+    import klayout.db as kdb
+    golden = kdb.Layout()
+    golden.create_cell("user_project_wrapper").shapes(golden.layer(235, 4)).insert(kdb.DBox(0, 0, 100, 200))
+    (tmp_path / "caravel/gds").mkdir()
+    golden.write(str(tmp_path / "caravel/gds/user_project_wrapper_empty.gds"))
+    source = tmp_path / "project/input/design_src"
+    for name in ("verilog/rtl/user_defines.v", "lvs/user_project_wrapper/lvs_config.json",
+                 "openlane/user_project_wrapper/config.json", "verilog/gl/block_a.v"):
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_text(f"input {name}")
+    for name in ("top.nl.v", "top.pnl.v", "a.nl.v", "a.pnl.v", "b.nl.v"):
+        (tmp_path / name).write_text(name)
+    raw = _execute_wrapper(tmp_path, monkeypatch, [0, 0, 100, 200],
+        state={"nl": str(tmp_path / "top.nl.v"), "pnl": str(tmp_path / "top.pnl.v")},
+        config={"MACROS": {"block_a": {"nl": [str(tmp_path / "a.nl.v")], "pnl": [str(tmp_path / "a.pnl.v")]},
+                           "block_b": {"nl": str(tmp_path / "b.nl.v")}}})
+    assert json.loads(record.read_text())["text"] == {
+        "verilog/rtl/user_defines.v": "input verilog/rtl/user_defines.v",
+        "lvs/user_project_wrapper/lvs_config.json": "input lvs/user_project_wrapper/lvs_config.json",
+        "openlane/user_project_wrapper/config.json": "input openlane/user_project_wrapper/config.json",
+        "verilog/gl/user_project_wrapper.v": "top.pnl.v",
+        "verilog/gl/block_a.v": "a.pnl.v", "verilog/gl/block_b.v": "b.nl.v"}
+    assert engine.evaluate(engine.ToolResult(**raw), []) == "PASS"
+
+
+def test_chipfoundry_leaves_a_missing_input_to_cf_precheck(cf_tool, tmp_path, monkeypatch):
+    record, _, _ = cf_tool
+    raw = _execute_wrapper(tmp_path, monkeypatch, [0, 0, 100, 200])
+    seen = json.loads(record.read_text())
+    assert seen["gds"] == ["user_project_wrapper.gds"] and seen["text"] == {}
+    assert engine.evaluate(engine.ToolResult(**raw), []) == "FAIL"
