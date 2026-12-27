@@ -2093,10 +2093,23 @@ def extract_checklist(spec_text: str) -> List[ChecklistItem]:
                     mm = cm
                     break
         if mm:
+            evidence = mm.group(0).strip()
+            if kind == "overflow":
+                # Preserve the whole original sentence(s), not the first
+                # keyword or a comma-fragment (e.g. "On overflow, saturate").
+                # Keep the existing preventive-only extraction rule.
+                contexts = [
+                    sentence.strip() for sentence in re.split(
+                        r"(?<=[.!?])\s+|[;\n]+", spec_text)
+                    if any((cm := rx.search(clause)) and
+                           not _is_preventive_structural_fact(clause, cm.group(0))
+                           for clause in _clauses(sentence.lower()))
+                ]
+                evidence = "\n".join(contexts) or evidence
             items.append(ChecklistItem(
                 kind=kind,
                 requirement=f"{label}: {mm.group(0).strip()}",
-                evidence=mm.group(0).strip(),
+                evidence=evidence,
                 coverage_tokens=[mm.group(1) if mm.groups() else mm.group(0)]))
 
     # --- CVDP program-first structural extractors (register-map / enum-set +
@@ -2506,6 +2519,378 @@ def _tb_exercises_overflow_region(tb_clean: str) -> bool:
     # mistaken for a magnitude decision.
     t = re.sub(r"<<|>>|===|!==|==|!=", " ", tb_clean)
     return bool(_TB_RANGE_DECISION_RE.search(t))
+
+
+def _arithmetic_requirement_family(item: ChecklistItem) -> Optional[str]:
+    """Select an explicit source action, never the first overflow keyword.
+
+    A bare condition (overflow/underflow) supplies no arithmetic action.
+    Mixed, unsupported or ambiguous actions remain uncovered. A narrow
+    directly negated action ("never wrap", "must not saturate") is not an
+    affirmative operation; it also cannot create an operation by itself.
+    """
+    actions = {
+        "saturation": r"\b(?:saturat(?:e|es|ed|ing|ion)|clamp(?:s|ed|ing)?|clip(?:s|ped|ping)?)\b",
+        "overflow": r"\b(?:wrap(?:s|ped|ping)?(?:[- ]around)?|modulo)\b",
+        "rounding": r"\b(?:round(?:s|ed|ing)?|truncat(?:e|es|ed|ing|ion))\b",
+    }
+    text = item.evidence
+    positive, negative = set(), set()
+    for family, pattern in actions.items():
+        for match in re.finditer(pattern, text, re.I):
+            prefix = text[:match.start()]
+            denied = re.search(r"\b(?:never|not|without|no|must\s+not|shall\s+not|"
+                               r"do(?:es)?\s+not)\s*$", prefix, re.I)
+            (negative if denied else positive).add(family)
+    # A typed saturation obligation is already an explicit action. It does not
+    # override contradictory source prose or an explicit denial.
+    if item.kind == "saturation":
+        positive.add("saturation")
+    if len(positive) == 1 and not (positive & negative):
+        family = next(iter(positive))
+        if family == "overflow" and re.search(r"\bunderflow\b", text, re.I):
+            return None  # the supported unsigned sum cannot exercise underflow
+        return family
+    return None
+
+
+def _explicit_saturation_counter(item: ChecklistItem, rtl_text: Optional[str]) -> bool:
+    """Keep the existing explicit sequential counter witness separate.
+
+    A closed source counter declaration must match an actual, uniquely
+    identifiable fixed-width clocked up/down state reaching a DUT output.
+    This is only a scope gate for the existing counter/endpoint evidence,
+    never evidence that an arbitrary reference counter was exercised.
+    """
+    if not rtl_text:
+        return False
+    source = re.sub(r"\s+", " ", item.evidence.strip()).rstrip(".")
+    width_token = r"(?P<width>\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen)"
+    pattern = (
+        rf"(?:(?:implement|design)\s+)?(?:a\s+|the\s+)?{width_token}[- ]bit\s+"
+        r"(?:saturating\s+counter|(?:internal\s+)?counter\s+saturates\s+at\s+each\s+limit)")
+    m = re.fullmatch(pattern, source, re.I)
+    if not m:
+        return False
+    word = m["width"].lower()
+    words = dict(zip(("one two three four five six seven eight nine ten eleven twelve "
+                      "thirteen fourteen fifteen sixteen").split(), range(1, 17)))
+    width = int(word) if word.isdigit() else words.get(word)
+    if not width or width < 2:
+        return False
+    rtl = _HDL.strip_hdl_comments_and_strings(rtl_text)
+    modules = re.findall(r"\bmodule\s+([A-Za-z_]\w*)", rtl)
+    if len(modules) != 1 or len(re.findall(r"\balways(?:_ff)?\b", rtl)) != 1:
+        return False
+    clock = re.search(r"\balways(?:_ff)?\s*@\s*\(\s*(?:posedge|negedge)\s+([A-Za-z_]\w*)\s*\)", rtl)
+    if not clock:
+        return False
+    _, ports = _SRC.parse_rtl_ports(rtl, modules[0])
+    if not any(p.name == clock[1] and p.direction == "input" and p.width == 1 for p in ports):
+        return False
+    body = rtl[clock.end():]
+    updates = re.compile(rf"\b([A-Za-z_]\w*)\s*<=\s*\1\s*([+-])\s*({_HDL_INT})\s*;")
+    states = {}
+    for u in updates.finditer(body):
+        if _parse_hdl_int(u[3]) == 1:
+            states.setdefault(u[1], set()).add(u[2])
+    if len(states) != 1:
+        return False
+    state, ops = next(iter(states.items()))
+    # The shared legacy width map case-folds names. Here the exact
+    # sequential assignment target must own its own unique declaration.
+    declarations = []
+    for declaration in _RTL_DECL_WIDTH_RE.finditer(rtl):
+        for entry in declaration[2].split(","):
+            name = entry.split("=", 1)[0].strip()
+            if name != state:
+                continue
+            bounds = _RANGE_LITERAL_RE.fullmatch(declaration[1] or "")
+            declarations.append((int(bounds[1]), int(bounds[2])) if bounds else None)
+    if ops != {"+", "-"} or len(declarations) != 1 or declarations[0] is None:
+        return False
+    left, right = declarations[0]
+    if abs(left - right) + 1 != width:
+        return False
+    outputs = [p for p in ports if p.direction == "output"]
+    if len(outputs) != 1:
+        return False
+    out = outputs[0]
+    if out.name == state:
+        return out.width == width
+    # A one-bit public observer must index an actual declared state bit.
+    # Ascending and nonzero ranges are resolved by their literal endpoints,
+    # not by the width alone. Unsupported indexing remains unmeasured.
+    selected = list(re.finditer(
+        rf"\bassign\s+{re.escape(out.name)}\s*=\s*{re.escape(state)}"
+        r"\s*\[\s*(\d+)\s*\]\s*;", rtl))
+    return (out.width == 1 and len(selected) == 1 and
+            min(left, right) <= int(selected[0][1]) <= max(left, right))
+
+
+def _literal_arithmetic_source(evidence: str, kind: str) -> Optional[dict]:
+    """A closed source grammar for the two bounded direct witnesses.
+
+    Only full affirmative clauses with exact mathematical qualifiers are
+    supported. Do not guess from partial text, RTL width, or an unparsed
+    modifier. Other source forms remain unmeasured by this witness.
+    """
+    text = re.sub(r"\s+", " ", evidence.strip())
+    text = re.sub(r"[.]$", "", text)
+    if kind == "overflow":
+        descriptor = r"(?P<sign>unsigned|signed)\s+(?P<width>\d{1,3})[- ]bit\s+(?:sum|result|output)"
+        modulus = r"(?:\s+modulo\s+(?P<modulus>\d{1,20})|\s+at\s+(?:its|the)\s+output\s+width)"
+        patterns = (
+            rf"(?:the\s+)?{descriptor}\s+(?:must\s+|shall\s+)?wraps?"
+            rf"(?:\s+on\s+overflow)?{modulus}(?:\s+on\s+overflow)?",
+            rf"on\s+overflow,\s*wrap\s+(?:the\s+)?{descriptor}{modulus}",
+        )
+        for pattern in patterns:
+            m = re.fullmatch(pattern, text, re.I)
+            if m:
+                width = int(m["width"])
+                if not 2 <= width <= 64 or m["sign"].lower() != "unsigned":
+                    return None
+                if m["modulus"] is not None and int(m["modulus"]) != 1 << width:
+                    return None
+                return {"width": width}
+    elif kind == "saturation":
+        # A signed endpoint pair uniquely determines the output width.
+        # Optional explicit width must agree, and any named operand binds
+        # exactly to the formal interface rather than local spelling.
+        m = re.fullmatch(
+            r"(?:on\s+overflow(?:\s+and\s+underflow)?,\s*)?"
+            r"(?:clamp|saturate)\s+(?:the\s+)?signed\s+"
+            r"(?:(?P<width>\d{1,3})[- ]bit\s+)?(?P<subject>[A-Za-z_]\w*)"
+            r"\s+below\s+(?P<low>-?\d{1,20})\s+or\s+above\s+(?P<high>-?\d{1,20})"
+            r"(?:\s+to\s+(?:these|its|the)\s+limits)?(?:,\s*never\s+wrap)?",
+            text, re.I)
+        if m:
+            low, high = int(m["low"]), int(m["high"])
+            if high < 1 or low != -(high + 1) or (high + 1) & high:
+                return None
+            width = (high + 1).bit_length()
+            if not 2 <= width <= 64:
+                return None
+            return {"width": width, "declared_width": int(m["width"]) if m["width"] else None,
+                    "subject": m["subject"]}
+    return None
+
+
+def _tb_literal_arithmetic_regions(tb_text: str, rtl_text: Optional[str],
+                                   kind: str, evidence: str) -> Optional[bool]:
+    """Measure bounded direct combinational witnesses, not general HDL.
+
+    Recognize a single plain, fixed-width arithmetic output, either a modular
+    unsigned sum or a signed clamp to the output type's two endpoints. Require
+    complete, uniquely bound literal drives, a positive settling delay, and
+    direct fatal-backed output comparisons for interior AND out-of-range
+    operands (both ends for clamp). Unsupported RTL forms return None so the
+    distinct existing counter/rounding mechanisms are unaffected. For a
+    recognized form unsupported or incomplete TB evidence returns False.
+    Native functional verification remains the authority for the design.
+    """
+    if not rtl_text:
+        return None
+    rtl = _HDL.strip_hdl_comments_and_strings(rtl_text)
+    module = re.fullmatch(r"\s*module\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*;(.*?)\bendmodule\s*",
+                          rtl, re.S)
+    if not module:
+        return None
+    # A deliberately bounded ANSI declaration model. No guessed parameter width,
+    # implicit signedness of a custom type, array, override or partial port.
+    port_decl = re.compile(r"(input|output)\s+(?:(?:wire|reg|logic)\s+)?"
+                           r"(?:(signed|unsigned)\s+)?\[\s*(\d+)\s*:\s*0\s*\]\s*"
+                           r"([A-Za-z_]\w*)")
+    ports = {}
+    previous = None
+    for part in _split_top_level_args(module[2]):
+        m = port_decl.fullmatch(part)
+        if m:
+            direction, sign, high, name = m.groups()
+            previous = (direction, sign == "signed", int(high) + 1)
+        elif previous and re.fullmatch(r"[A-Za-z_]\w*", part):
+            name = part
+        else:
+            return None
+        if name in ports or not 2 <= previous[2] <= 64:
+            return None
+        ports[name] = previous
+    _, canonical = _SRC.parse_rtl_ports(rtl, module[1])
+    if {p.name: (p.direction, p.width) for p in canonical} != {
+            name: (d, w) for name, (d, _, w) in ports.items()}:
+        return None
+    ins = [n for n, (d, _, _) in ports.items() if d == "input"]
+    outs = [n for n, (d, _, _) in ports.items() if d == "output"]
+    if len(outs) != 1:
+        return None
+    out = outs[0]
+    width = ports[out][2]
+    outmask = (1 << width) - 1
+    body = module[3].strip()
+    needed = {"inside", "above"}
+    if kind == "overflow" and len(ins) == 2 and not any(p[1] for p in ports.values()):
+        a, b = map(re.escape, ins)
+        if not re.fullmatch(rf"assign\s+{re.escape(out)}\s*=\s*(?:{a}\s*\+\s*{b}|{b}\s*\+\s*{a})\s*;", body):
+            return None
+        def region(values):
+            total = sum(values[n] for n in ins)
+            return ("above" if total > outmask else "inside", total & outmask)
+    elif kind == "saturation" and len(ins) == 1 and all(p[1] for p in ports.values()) and ports[ins[0]][2] > width:
+        x = re.escape(ins[0])
+        y = re.escape(out)
+        low, high = -(1 << (width - 1)), (1 << (width - 1)) - 1
+        # Require the actual branch predicates and endpoint assignments, not
+        # arbitrary comparator words in the DUT or unrelated reference code.
+        above = rf"if\s*\(\s*{x}\s*>\s*{high}\s*\)\s*{y}\s*=\s*{high}\s*;"
+        below = rf"if\s*\(\s*{x}\s*<\s*{low}\s*\)\s*{y}\s*=\s*{low}\s*;"
+        if not re.fullmatch(
+                rf"always\s*@\s*(?:\*|\(\s*\*\s*\))\s*begin\s*"
+                rf"(?:{above}\s*else\s*{below}|{below}\s*else\s*{above})"
+                rf"\s*else\s*{y}\s*=\s*{x}\s*;\s*end", body):
+            return None
+        needed = {"inside", "above", "below"}
+        def region(values):
+            value = values[ins[0]]
+            return ("above" if value > high else "below" if value < low else "inside",
+                    min(high, max(low, value)) & outmask)
+    else:
+        return None
+
+    # The source contract is mandatory and fully parsed; the candidate
+    # cannot supply omitted source sign, modulus, endpoints or qualifiers.
+    contract = _literal_arithmetic_source(evidence, kind)
+    if not contract or contract["width"] != width:
+        return False
+    if kind == "saturation":
+        subject = contract["subject"]
+        if subject in ins:
+            subject_width = ports[subject][2]
+        elif subject == out or subject in {"output", "result"}:
+            subject_width = width
+        elif subject == "input":
+            subject_width = ports[ins[0]][2]
+        else:
+            return False
+        if contract["declared_width"] not in (None, subject_width):
+            return False
+
+    # Exactly one enclosing TB with one DUT and no hidden extra drivers, tasks,
+    # loops, hierarchy, or control flow. Actual ports and TB nets must match
+    # width and signedness; case-sensitive identifiers remain distinct.
+    tb = _HDL.strip_hdl_comments_and_strings(tb_text)
+    owner = re.fullmatch(r"\s*(?:`timescale[^\n]*\n\s*)?module\s+[A-Za-z_]\w*\s*(?:\(\s*\))?\s*;(.*?)\bendmodule\s*", tb, re.S)
+    if not owner:
+        return False
+    initial = re.search(r"\binitial\s+(?=begin\b)", owner[1])
+    if not initial:
+        return False
+    prefix = owner[1][:initial.start()].strip()
+    block, end = _SRC._extract_block(owner[1], initial.end())
+    if owner[1][end:].strip() or not block:
+        return False
+    inst = re.search(rf"\b{re.escape(module[1])}\s+[A-Za-z_]\w*\s*\((.*?)\)\s*;\s*$", prefix, re.S)
+    if not inst:
+        return False
+    args = _split_top_level_args(inst[1])
+    bound = {}
+    for arg in args:
+        named = re.fullmatch(r"\.\s*([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s*\)", arg)
+        if not named or named[1] in bound:
+            return False
+        bound[named[1]] = named[2]
+    if set(bound) != set(ports) or len(set(bound.values())) != len(ports):
+        return False
+    # The full TB grammar above establishes exactly one named DUT instance;
+    # the exact formal/actual maps below prove its declarations. Do not use
+    # the legacy case-folding role dictionary to establish this new witness.
+    declarations = {}
+    for statement in prefix[:inst.start()].split(";"):
+        if not statement.strip():
+            continue
+        m = re.fullmatch(r"\s*(reg|wire|logic)\s+(?:(signed|unsigned)\s+)?"
+                         r"\[\s*(\d+)\s*:\s*0\s*\]\s*(.*?)\s*", statement, re.S)
+        if not m:
+            return False
+        for name in _split_top_level_args(m[4]):
+            if not re.fullmatch(r"[A-Za-z_]\w*", name) or name in declarations:
+                return False
+            declarations[name] = (m[1], m[2] == "signed", int(m[3]) + 1)
+    if set(declarations) != set(bound.values()):
+        return False
+    if any(declarations[wire][1:] != ports[n][1:]
+           or declarations[wire][0] == ("wire" if n in ins else "reg")
+           for n, wire in bound.items()):
+        return False
+
+    # An HDL sized literal is interpreted at its own declared width before
+    # assignment. For comparisons require exact output width, or a plain
+    # integer that is representable without unsigned conversion surprises.
+    def literal(token, n, *, output=False):
+        token = token.strip()
+        size = _SIZED_LITERAL_RE.fullmatch(token)
+        sign, w = ports[n][1:]
+        mask = (1 << w) - 1
+        if size:
+            bits = int(size[1])
+            if not 1 <= bits <= 64 or (output and bits != w):
+                return None
+            value = _parse_hdl_int(token)
+            if value is None:
+                return None
+            value &= (1 << bits) - 1
+            if size[2] and value >= (1 << (bits - 1)):
+                value -= 1 << bits
+        elif re.fullmatch(r"-?\d+", token):
+            value = int(token)
+            if not -(1 << 31) <= value < (1 << 31):
+                return None
+            if output and not (-(1 << (w - 1)) if sign else 0) <= value <= ((1 << (w - 1)) - 1 if sign else mask):
+                return None
+        else:
+            return None
+        value &= mask
+        return value - (1 << w) if sign and value >= (1 << (w - 1)) else value
+
+    sequence = re.sub(r"^begin\b|\bend$", "", block.strip()).strip()
+    reverse = {wire: n for n, wire in bound.items()}
+    values, regions = {}, set()
+    settled = False
+    checked = False
+    while sequence:
+        drive = re.match(r"([A-Za-z_]\w*)\s*=(?!=)\s*([^;]+);", sequence)
+        delay = re.match(r"#\s*(\d+(?:\.\d+)?)\s*;", sequence)
+        check = re.match(r"if\s*\(\s*([A-Za-z_]\w*)\s*!==\s*([^()]+)\)\s*", sequence)
+        if drive:
+            n = reverse.get(drive[1])
+            if n not in ins:
+                return False
+            val = literal(drive[2], n)
+            if val is None:
+                return False
+            values[n] = val
+            settled, checked, consumed = False, False, drive.end()
+        elif delay:
+            if float(delay[1]) <= 0:
+                return False
+            settled, consumed = True, delay.end()
+        elif check:
+            consumed = _fatal_branch_end(sequence, check.end())
+            if (consumed is None or reverse.get(check[1]) != out or
+                    set(values) != set(ins) or not settled):
+                return False
+            val = literal(check[2], out, output=True)
+            label, expected = region(values)
+            if val is None or val & outmask != expected:
+                return False
+            regions.add(label)
+            checked = True
+        elif re.fullmatch(r"\$finish\s*(?:\(\s*\))?\s*;", sequence):
+            return checked and needed <= regions
+        else:
+            return False
+        sequence = sequence[consumed:].strip()
+    return False
 
 
 def _fatal_branch_end(code: str, after: int) -> Optional[int]:
@@ -3595,6 +3980,21 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
     block, end = _SRC._extract_block(scope, initial.end())
     body = re.sub(r"^begin\b|\bend$", "", block).strip()
     outside = scope[:initial.start()] + scope[end:]
+    # One canonical periodic clock has a deterministically known edge schedule.
+    # Admit only the same bound net, a literal positive half-period, and no
+    # additional procedural drivers. Other clock processes remain unsupported.
+    periodic = [m for m in re.finditer(
+        r"(?:(?<=;)|^)\s*(always\s*#\s*(\d+)\s+"
+        r"(?P<net>[A-Za-z_]\w*)\s*=\s*~\s*(?P=net)\s*;)", outside)
+        if m['net'].lower() == clock]
+    if len(periodic) > 1:
+        return False, False
+    half_period = None
+    if periodic:
+        half_period = int(periodic[0][2])
+        if half_period <= 0:
+            return False, False
+        outside = outside[:periodic[0].start(1)] + outside[periodic[0].end(1):]
     if re.search(r"\b(?:always|always_comb|always_ff|force|task|function|"
                  r"generate|if|for)\b", outside, re.I):
         return False, False
@@ -3614,9 +4014,63 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
            for signal in outputs):
         return False, False
     formal = [p.name for p in ports if roles.get(p.name.lower()) == clock]
+    clock_id = clock
+    if half_period is not None:
+        # The historical role dictionary is case-folded. The new clock proof
+        # must bind an actual case-sensitive Verilog net, not a case-fold alias.
+        instances = [i for i in drivers[1] if i.module_name == top]
+        if len(instances) != 1 or len(formal) != 1:
+            return False, False
+        instance = instances[0]
+        if instance.is_implicit or instance.has_mixed_connections or instance.malformed_connections:
+            return False, False
+        names = {p.name for p in ports}
+        if len({name.lower() for name in names}) != len(names):
+            return False, False
+        namespace = scope
+        if instance.connections:
+            binding = {c.port_name: c.wire_expr.strip() for c in instance.connections}
+            if len(binding) != len(instance.connections) or not set(binding) <= names:
+                return False, False
+            # Formal tokens belong to the instantiated module, not the TB
+            # local namespace. Locate the unique parsed instance and confirm
+            # its exact simple named binding before masking formal spans only.
+            from module_port_audit import extract_balanced
+            heads = list(re.finditer(
+                rf"\b{re.escape(top)}\s*(?:#\s*\(.*?\)\s*)?"
+                rf"{re.escape(instance.instance_name)}\s*\(", scope, re.S))
+            if len(heads) != 1:
+                return False, False
+            arg_start = heads[0].end()
+            balanced = extract_balanced(scope, arg_start - 1)
+            if balanced is None:
+                return False, False
+            conns = list(_NAMED_CONN_RE.finditer(balanced[0]))
+            if len(conns) != len(binding) or {m[1]: m[2] for m in conns} != binding:
+                return False, False
+            local_text = list(scope)
+            for connection in conns:
+                start, finish = connection.span(1)
+                local_text[arg_start + start:arg_start + finish] = " " * (finish - start)
+            namespace = "".join(local_text)
+        else:
+            if len(instance.positional_actuals) != len(ports):
+                return False, False
+            binding = {p.name: actual.strip() for p, actual in zip(ports, instance.positional_actuals)}
+        clock_id = periodic[0]['net']
+        if binding.get(formal[0]) != clock_id:
+            return False, False
+        # Other case-folded DUT locals must also be unambiguous; do not allow
+        # a distinct TB identifier to masquerade as a bound input/output.
+        for actual in binding.values():
+            if not re.fullmatch(r"[A-Za-z_]\w*", actual):
+                return False, False
+            spellings = {m.group(0) for m in re.finditer(rf"\b{re.escape(actual)}\b", namespace, re.I)}
+            if spellings != {actual}:
+                return False, False
     edges = {edge for name in formal for edge in re.findall(
         rf"\b(posedge|negedge)\s+{re.escape(name)}\b",
-        _HDL.strip_hdl_comments_and_strings(rtl_text), re.I)}
+        _HDL.strip_hdl_comments_and_strings(rtl_text), 0 if half_period is not None else re.I)}
     if len(edges) != 1:
         return False, False
     active = 1 if next(iter(edges)).lower() == "posedge" else 0
@@ -3624,7 +4078,8 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
     for declaration in re.finditer(r"\b(?:reg|logic|bit)\s+([^;]+);", outside, re.I):
         for scalar in _split_top_level_args(declaration.group(1)):
             match = re.fullmatch(
-                rf"{re.escape(clock)}\s*=\s*({_HDL_INT})", scalar, re.I)
+                rf"{re.escape(clock_id)}\s*=\s*({_HDL_INT})", scalar,
+                0 if half_period is not None else re.I)
             if match:
                 declarations.append(match)
     if len(_assigned_expressions(outside, clock)) != len(declarations) or len(declarations) > 1:
@@ -3632,12 +4087,28 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
     level = _parse_hdl_int(declarations[0].group(1)) if declarations else None
     if level is not None and level != 1 - active:
         return False, False  # X -> active at time zero already clocks the DUT
+    if half_period is not None and level != 1 - active:
+        return False, False  # periodic clock needs an explicit inactive start
     time, edge_time, count = 0.0, 0.0, 0
+    if half_period is not None:
+        time = edge_time = 0
+
+    def advance(new_time):
+        nonlocal time, level, count, edge_time
+        time = new_time
+        if half_period is not None:
+            toggles = time // half_period
+            level = active if toggles % 2 else 1 - active
+            count = (toggles + 1) // 2
+            edge_time = (2 * count - 1) * half_period if count else 0
+
     before, after = False, False
     checked = {}
+    preclock_outputs = set()
     driven, samples = {}, {}
     delay_pattern = re.compile(r"#\s*(\d+(?:\.\d+)?)\s*;?")
     assignment_pattern = re.compile(r"(\w+)\s*=(?!=)\s*([^;]+);")
+    event_pattern = re.compile(rf"@\s*\(\s*(posedge|negedge)\s+{re.escape(clock_id)}\s*\)\s*;")
     output_expression = r"(?:\w+|\{\s*\w+(?:\s*,\s*\w+)+\s*\})"
     check_pattern = re.compile(rf"if\s*\(\s*({output_expression})\s*!==\s*({_HDL_INT})\s*\)", re.I)
     system_pattern = re.compile(r"\$(display|finish)\b\s*(?:\([^;]*\))?\s*;", re.I)
@@ -3645,12 +4116,31 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
     while cursor < len(body):
         delay = delay_pattern.match(body, cursor)
         assignment = assignment_pattern.match(body, cursor)
+        event = event_pattern.match(body, cursor) if half_period is not None else None
         check = check_pattern.match(body, cursor)
         system = system_pattern.match(body, cursor)
         if delay:
-            time += float(delay.group(1))
+            if half_period is not None:
+                if not delay.group(1).isdigit():
+                    return False, False  # no rounding assumptions about simulator time precision
+                new_time = time + int(delay.group(1))
+                if new_time and new_time % half_period == 0:
+                    return False, False  # delay/clock scheduling race at a toggle
+                advance(new_time)
+            else:
+                advance(time + float(delay.group(1)))
             consumed = delay.end()
+        elif event:
+            # A wait sees the next matching edge, never the current time slot.
+            next_toggle = time // half_period + 1
+            wanted_active = (event.group(1).lower() == ("posedge" if active else "negedge"))
+            if (next_toggle % 2 == 1) != wanted_active:
+                next_toggle += 1
+            advance(next_toggle * half_period)
+            consumed = event.end()
         elif assignment:
+            if half_period is not None and count and time == edge_time:
+                return False, False  # drive at active edge is a race, not a witness
             signal, expression = assignment.groups()
             if re.search(r"[()#@]", expression):
                 return False, False
@@ -3666,6 +4156,8 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
             if driven.get(signal.lower(), (None, None))[1] != literal:
                 driven[signal.lower()] = (time, literal)
             if signal.lower() == clock:
+                if half_period is not None:
+                    return False, False  # cannot mix periodic and procedural drives
                 value = _parse_hdl_int(expression)
                 if value not in (0, 1) or (level is None and value != 1 - active):
                     return False, False
@@ -3681,6 +4173,8 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
             observed = re.findall(r"\w+", check.group(1).lower())
             if observed and set(observed) <= outputs and level is not None:
                 before |= count == 0 and time > 0
+                if count == 0 and time > 0:
+                    preclock_outputs.update(observed)
                 after |= count > 0 and time > edge_time
                 value = _parse_hdl_int(check.group(2))
                 if count > 0 and time > edge_time and len(observed) == 1 and value is not None:
@@ -3695,12 +4189,21 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
                         _tb_has_other_clock_driver(rtl_text, tb_code, scope, net, context=drivers) for net in inputs)
                     safe = (safe and module and len(outputs) == len(re.findall(r"\balways(?:_ff)?\b", module[1])) == 1
                             and not re.search(r"\b(?:generate|task|function)\b|\bif\b(?=[\s\S]*\balways)", module[1]))
+                    # For the new periodic path, source RTL identifiers and
+                    # equality backreferences must match the exact public
+                    # formal binding, never a case-folded internal signal.
+                    source_flags = 0 if half_period is not None else re.I
+                    def source_local(name):
+                        if half_period is not None:
+                            actual = binding.get(name)
+                            return actual.lower() if actual is not None else None
+                        return roles.get(name.lower())
                     pattern = (rf"\balways(?:_ff)?\s*@\(\s*(?:posedge|negedge)\s+{re.escape(formal[0])}\s*\)"
                                rf"\s*(?:begin\s*)?if\s*\(([^)]+)\)\s*(?:begin\s*)?(\w+)\s*<=\s*({_HDL_INT})\s*;"
                                r"\s*(?:end\s*)?else\s*(?:begin\s*)?\2\s*<=\s*(\w+)\s*;")
-                    for match in re.finditer(pattern, module[1] if module and safe else "", re.I):
+                    for match in re.finditer(pattern, module[1] if module and safe else "", source_flags):
                         control, polarity = _SRC._classify_polarity(match[1])
-                        local, output, data = (roles.get(name.lower())
+                        local, output, data = (source_local(name)
                                                for name in (control or "", match[2], match[4]))
                         if (local not in inputs or output not in outputs or data not in inputs - {local}
                                 or not any(p.name == control and p.width == 1 for p in ports)
@@ -3730,12 +4233,12 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
                         r"(?:or|,)\s*(posedge|negedge)\s+(\w+)\s*\)"
                         rf"\s*(?:begin\s*)?if\s*\(([^)]+)\)\s*(?:begin\s*)?(\w+)\s*<=\s*({_HDL_INT})\s*;"
                         r"\s*(?:end\s*)?else\s*(?:begin\s*)?\4\s*<=\s*(\w+)\s*;")
-                    for m in re.finditer(pattern_async, module[1] if module and safe else "", re.I):
+                    for m in re.finditer(pattern_async, module[1] if module and safe else "", source_flags):
                         control, polarity = _SRC._classify_polarity(m[3])
                         if (not control or control != m[2] or polarity not in {"active-high", "active-low"}
                                 or m[1].lower() != ("posedge" if polarity == "active-high" else "negedge")):
                             continue
-                        local, output, data = (roles.get(name.lower()) for name in (control, m[4], m[6]))
+                        local, output, data = (source_local(name) for name in (control, m[4], m[6]))
                         if (local not in inputs or output not in outputs or data not in inputs - {local}
                                 or not any(p.name == control and p.direction == "input" and p.width == 1 for p in ports)
                                 or len(_assigned_expressions(module[1], m[4])) != 2
@@ -3775,10 +4278,24 @@ def _tb_direct_state_checks(rtl_text: Optional[str], tb_code: str,
                                             for a, b, c in zip(values, values[1:], values[2:]))
                                         for limit in (0, maximum))):
                             endpoint_checks.add(signal)
+                if half_period is not None:
+                    # The new preclock path cannot credit an unrelated subset
+                    # of outputs or an asynchronous event as power-up state.
+                    rtl_code = _HDL.strip_hdl_comments_and_strings(rtl_text)
+                    edge_tokens = re.findall(r"\b(?:posedge|negedge)\b", rtl_code)
+                    # Exact source identifiers; an internal CLK is not the
+                    # external clk. Unsupported edge expressions are not
+                    # silently ignored when attributing preclock state.
+                    edge_names = re.findall(
+                        r"\b(?:posedge|negedge)\s+([A-Za-z_]\w*)\s*(?=or\b|,|\))", rtl_code)
+                    before = (before and preclock_outputs == outputs and
+                              len(outputs) == sum(p.direction == "output" for p in ports) and
+                              len(edge_tokens) == len(edge_names) and
+                              set(edge_names) == set(formal))
                 return before, after
             consumed = system.end()
         else:
-            return before, False
+            return (False, False) if half_period is not None else (before, False)
         cursor = consumed
         while cursor < len(body) and body[cursor].isspace():
             cursor += 1
@@ -4201,38 +4718,50 @@ def attribute_coverage(items: List[ChecklistItem], tb_text: Optional[str],
                 and re.search(r"\b" + re.escape(tok.strip().lower()) + r"\b",
                               tb_low)
                 for tok in it.coverage_tokens)
-            region = (_tb_exercises_saturation_region(
+            # An unrelated magnitude comparator proves no operand stimulus.
+            # Retain the existing independent bounded counter witness for
+            # saturation and distinguish unmeasured arithmetic from a true
+            # direct witness. No generic comparator fallback for unknown RTL.
+            family = _arithmetic_requirement_family(it)
+            direct = (_tb_literal_arithmetic_regions(tb_text, rtl_text, family, it.evidence)
+                      if family in ("saturation", "overflow") else None)
+            # Never fall back from a recognized direct arithmetic path (even
+            # a failed source qualification) into a reference counter.
+            explicit_counter = (direct is None and family == "saturation"
+                                and _explicit_saturation_counter(it, rtl_text))
+            counter = explicit_counter and _tb_exercises_saturation_region(
                 _HDL.strip_hdl_comments_and_strings(tb_text), rtl_text)
-                if it.kind == "saturation" else _tb_exercises_overflow_region(tb_clean))
+            region = bool(counter or direct)
             # ORGANIC-20260618 — a rounding/truncation trigger (NOT saturate/
             # overflow/wrap/clip) is not a value-region decision; accept the
             # ceil/floor-division idiom or a reference-model equality as covering.
-            _is_rounding = any(
-                re.fullmatch(r"rounding|truncat\w*", (tok or "").strip().lower())
-                for tok in it.coverage_tokens)
-            rounding = _is_rounding and _tb_exercises_rounding(tb_clean)
-            endpoints = it.kind == "saturation" and bool(endpoint_checks)
+            # Keep rounding's existing separate token route, not an
+            # overflow clause whose later prose mentions rounding. Also never
+            # treat a known direct sum/clamp as a rounding reference witness.
+            legacy_rounding = (family == "rounding" and any(
+                re.fullmatch(r"rounding|truncat\w*", (tok or "").strip(), re.I)
+                for tok in it.coverage_tokens))
+            direct_shape = (legacy_rounding and any(
+                _tb_literal_arithmetic_regions(tb_text, rtl_text, action, it.evidence) is not None
+                for action in ("overflow", "saturation")))
+            rounding = legacy_rounding and not direct_shape and _tb_exercises_rounding(tb_clean)
+            endpoints = it.kind == "saturation" and explicit_counter and bool(endpoint_checks)
             it.covered = bool(region or rounding or endpoints)
-            if endpoints:
+            if direct:
+                it.coverage_note = "literal bound arithmetic drives and fatal checks cover interior and out-of-range operands"
+            elif endpoints:
                 it.coverage_note = "fatal-backed bound output checks exercise both limits, hold and recovery"
-            elif region and it.kind == "saturation":
+            elif counter:
                 it.coverage_note = "bound DUT output comparison with a reference counter guarded at both limits"
             elif rounding and not region:
                 it.coverage_note = ("TB exercises rounding/truncation (ceil/floor "
                                     "division idiom or reference-model equality)")
-            elif region and token_hit:
-                it.coverage_note = ("TB exercises overflow region (range "
-                                    "decision) and names the spec token")
-            elif region:
-                it.coverage_note = ("TB exercises overflow region (range "
-                                    "decision selecting the out-of-range path)")
             elif token_hit:
-                it.coverage_note = ("TB names the spec token but never drives a "
-                                    "range decision into the overflow region "
-                                    "(vocabulary without stimulus)")
+                it.coverage_note = ("TB names the spec token without a bound "
+                                    "arithmetic region witness")
             else:
-                it.coverage_note = ("no TB stimulus into the overflow region and "
-                                    f"no reference to {it.coverage_tokens}")
+                it.coverage_note = ("no measured bound arithmetic region witness "
+                                    f"for {it.coverage_tokens}")
             continue
         # ORGANIC #770 r2 (stream joiner): the handshake item is a
         # STRUCTURAL-STIMULUS requirement, not a vocabulary one. A faithful

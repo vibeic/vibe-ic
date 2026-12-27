@@ -187,3 +187,23 @@ For regression, change the declared port to an output, add a reader behind a
 buffer, then truncate the reader walk while it can still see the expected
 second stage. Each variant must lose the claimed qualification. Keep a complete
 private two-stage chain as the control (`c611bc3a`, `1d55db8c`, `5b1955f1`).
+
+## Portable source-only actor contract
+
+This is the complete generic role context delivered by the Program to its supported source-only actor. Keep applicable actor instructions inside this block; tool-specific mechanics and historical examples remain outside. Any role that requires additional unapproved source context must be held rather than silently omit it.
+
+<!-- vibeic-portable-actor-context -->
+
+A value stated in the original input wins. If the input is silent, use a recognized circuit-class convention from the table when one applies; otherwise use zero, including internal state. Use a reset assignment when the register has a reset, otherwise an `initial` assignment. A reset is the startup mechanism unless the input explicitly requires a separate initial value. Mark defaults and conventions visibly in RTL comments and list register, value, mechanism and convention/source in the report. On chip and IP routes, initial-only storage is a reported, nonblocking finding. This table defines the input/convention/zero precedence. Never derive values from a testbench, scorer, reference answer or score. The scorer must not modify candidates.
+
+Review synthesis hazards, resets and clock domains, style that changes semantics, arithmetic widths and signedness, control correctness, and port fidelity against the input. Inspect the design's encoding, CRC/bit order and counter behavior when the source specification requires those features.
+
+Distinguish source-required implementation constraints from design freedom: I/O-equivalent RTL can still violate an explicit internal register width, state encoding, hierarchy, architecture or procedural-form requirement. Read that clause in context and use the existing native elaborated RTL/netlist inspection for widths, types and resolved hierarchy; inspect the original RTL for source-form requirements that synthesis removes. Do not infer that an optimized-away name violates a source-form requirement solely from a mapped netlist, or demand an internal form the source merely suggests.
+
+For configurable interfaces, check the supplied parameter declaration and bindings, stated default and legal domain. Exercise the default and different legal overrides (including stated boundary values when feasible) with the same source-derived tests. Exercise required reset level/edge, latency and valid/ready observation points, adjacent or overlapping transactions, wrap and simultaneous operations when applicable. Assert an outcome only when the admitted input defines it; keep selected unstated choices as assumptions and source ambiguity unresolved. A default-only run or output-only equivalence cannot establish all of these obligations. Record native coverage and its scope in the existing review; unexecuted variants remain unmeasured.
+
+Report each finding with its source location, native evidence where available, and the requirement it violates. Distinguish a confirmed defect from a hypothesis. For a semantic rejection, write a prompt-derived executable test before repair. Rerun the appropriate native lint, simulation or formal tool on the fix. Preserve ECO spare cells and their keep attributes.
+
+A numerical review score, identity receipt or signature is not a tool result. Do not add one to decide whether RTL passes.
+
+<!-- /vibeic-portable-actor-context -->

@@ -48,6 +48,19 @@ def read_json(path: Path) -> dict:
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+def captured_review_rules(path: Path) -> list[dict]:
+    """The rule inventory of one existing native review skill source."""
+    lines = path.read_text().splitlines()
+    rules = []
+    for number, line in enumerate(lines, 1):
+        if re.match(r"(?:#{2,3} .*Captured rule|### Skill:\s*\S)", line):
+            paragraph = "\n".join(lines[number:]).strip().split("\n\n", 1)[0]
+            body = " ".join(paragraph.split())
+            rules.append({"line": number, "heading": line.lstrip("#").strip(),
+                          "lead": re.split(r"(?<=[.:])\s", body, maxsplit=1)[0]})
+    return rules
+
+
 def review_skills(name: str, routing_path: Path = REVIEW_ROUTING) -> list[dict]:
     """The skills, with their captured-rule headings, the IC expert reads to review a step."""
     routing = read_json(routing_path)
@@ -58,14 +71,7 @@ def review_skills(name: str, routing_path: Path = REVIEW_ROUTING) -> list[dict]:
         path = routing_path.parent.parent / relative
         if not path.is_file():
             continue
-        lines = path.read_text().splitlines()
-        rules = []
-        for number, line in enumerate(lines, 1):
-            if re.match(r"(?:#{2,3} .*Captured rule|### Skill:\s*\S)", line):
-                paragraph = "\n".join(lines[number:]).strip().split("\n\n", 1)[0]
-                body = " ".join(paragraph.split())
-                rules.append({"line": number, "heading": line.lstrip("#").strip(),
-                              "lead": re.split(r"(?<=[.:])\s", body, maxsplit=1)[0]})
+        rules = captured_review_rules(path)
         entries.append({"skill": relative, "captured_rules": rules})
     return entries
 
@@ -153,9 +159,11 @@ def select_route(project: Path) -> dict:
 
 def _changes_parent_source(key: str) -> bool:
     """Native overrides may replace the design/top, executable RTL or physical binding."""
-    return (key in {"DESIGN_NAME", "FP_DEF_TEMPLATE", "USE_SLANG", "MACROS"}
-            or key.startswith(("VERILOG_", "VHDL_", "RTL_", "SYNTH_", "PAD_", "MACRO_", "EXTRA_"))
-            or any(part in key.split("_") for part in ("GDS", "LEF", "NETLIST", "BLACKBOX")))
+    return (key in {"DESIGN_NAME", "FP_DEF_TEMPLATE", "USE_SLANG", "MACROS", "PDN_CFG"}
+            or key.startswith(("RUN_SCRIPT", "OPENROAD_POST_READ", "VERILOG_", "VHDL_", "RTL_", "SYNTH_",
+                               "PAD_", "MACRO_", "EXTRA_", "SLANG_", "YOSYS_"))
+            or key.endswith(("_ARGUMENTS", "_DEFINES", "_PARAMETERS"))
+            or any(part in key.split("_") for part in ("GDS", "LEF", "NETLIST", "BLACKBOX", "TCL", "SCRIPT")))
 
 
 def _has_parent_source_overrides(project: Path) -> bool:
@@ -169,6 +177,136 @@ def _has_parent_source_overrides(project: Path) -> bool:
         return path.is_symlink()
     except (OSError, ValueError):
         return True
+
+
+def _generated_hierarchy_has_only_parent_pins(project, top, config_path, template):
+    """Prove a closed digital netlist for a slot with locally hardened children."""
+    from def_gds_port_power_restore import parse_pins
+    from flow_macro_views import supplied_configs, paths
+    from flow_config import _declared_root_parameters, design_parameters
+    from module_port_audit import lexical_mask
+    from reused_ip_rtl_consume import discover_provided_build_rtl
+
+    configs = supplied_configs(project)
+    if top not in configs or configs[top][0] != config_path or not re.fullmatch(r"[a-zA-Z_]\w*", top):
+        return False
+    config = configs[top][1]
+    macros = config.get("MACROS")
+    layer = read_json(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json")
+    fields = layer.get("fields", layer)
+    if not macros or fields.get("top_module") != top or set(macros) != {
+            m["name"] for m in fields.get("hard_macros", []) if m.get("hardening_required") is True}:
+        return False
+    # A physical black box cannot be proved padless by elaborating a behavioural model.
+    for name, macro in macros.items():
+        if (not re.fullmatch(r"[a-zA-Z_]\w*", name) or name not in configs
+                or _has_parent_source_overrides(project / "work/flow/children" / name)):
+            return False
+        for kind, values in macro.items():
+            if kind == "instances":
+                continue
+            for path in paths(values):
+                if not str(path).startswith("dir::") or (config_path.parent / str(path)[5:]).exists():
+                    return False
+
+    def changes_binding(raw, allowed):
+        for key, value in raw.items():
+            if key.startswith(("pdk::", "scl::")):
+                if changes_binding(value, ()):
+                    return True
+            elif key == "MAGIC_DRC_USE_GDS" and isinstance(value, bool):
+                continue  # Selects the DRC input format, never a physical view.
+            elif (_changes_parent_source(key) and key not in allowed
+                  and key not in ("SYNTH_ABC_BUFFERING", "SYNTH_MAX_FANOUT")):
+                return True
+        return False
+
+    files, units = [], []
+    inventory = {f.resolve(strict=True) for f in discover_provided_build_rtl(project)}
+    for name in [top, *macros]:
+        path, raw = configs[name]
+        allowed = {"DESIGN_NAME", "VERILOG_FILES"}
+        if name == top:
+            allowed.update(("MACROS", "FP_DEF_TEMPLATE"))
+        if changes_binding(raw, allowed) or not raw.get("VERILOG_FILES"):
+            return False
+        unit = []
+        for entry in raw["VERILOG_FILES"]:
+            if not entry.startswith("dir::"):
+                return False
+            source = (path.parent / entry[5:]).resolve(strict=True)
+            if source not in inventory or source.suffix not in (".v", ".sv"):
+                return False
+            if source not in files:
+                files.append(source)
+            unit.append(f"rtl{files.index(source)}.v")
+        units.append(" ".join(unit))
+    originals = {p.read_bytes() for p in files}
+    if any(f.read_bytes() not in originals for f in (project / "phase2/stage1/rtl").rglob("*") if f.is_file()):
+        return False
+    # The native build resolves documented root bindings even when the raw
+    # supplied config has no SYNTH_PARAMETERS. This proof only elaborates
+    # defaults: if the same existing resolver selects a root binding, keep
+    # local duties. The supplied files also cover the pre-staging entry.
+    l8_path = project / "phase1/generated_docs/L8_RTL_CONSTANTS.json"
+    if l8_path.exists() and not isinstance(json.loads(l8_path.read_text()), dict):
+        return False
+    if _declared_root_parameters(project, files, top, {}) or design_parameters(project, config, top=top):
+        return False
+    text = re.sub(r"#.*", "", template.read_text())
+    pins = {name for name, *_ in parse_pins(text)}
+    if pins != set(re.findall(r"(?m)^\s*-\s+(\S+)\s+\+\s+NET\s+\1(?=\s)", text)):
+        return False
+    with vibeic_temp.TemporaryDirectory() as folder:
+        work = Path(folder)
+        for i, source in enumerate(files):
+            text = source.read_text()
+            masked = lexical_mask(text)
+            if re.search(r"`(?:include|elsif|undef)|`ifdef\s+(?!USE_POWER_PINS\b)|translate_off", text):
+                return False
+            # Only shared constant headers may define macros. Native build
+            # flags must never select a different body in the two reads.
+            if re.search(r"`(?:ifndef|define)\b", masked):
+                if not all(unit.split()[0] == f"rtl{i}.v" for unit in units):
+                    return False
+                header = re.fullmatch(
+                    r"\s*(?:`default_nettype\s+none\s+)?`ifndef\s+(\w+_H)\s+`define\s+\1\s+"
+                    r"(?:`define[ \t]+\w+\b[ \t0-9'bhd_()+`A-Z]*\n\s*)+`endif\s*", masked)
+                if not header or re.search(r"`define\s+USE_POWER_PINS\b", masked):
+                    return False
+            (work / f"rtl{i}.v").write_text(text)
+        # Separate compilation units keep the parent's defines out of the child.
+        for define in ("", "-D USE_POWER_PINS"):
+            # A definition supplied only by the wrapper cannot stand in for a missing child.
+            reads = [f"read_verilog -sv -defer {define} {unit}; " for unit in units]
+            children = "".join(read + f"hierarchy -simcheck -top {child}; design -reset; "
+                               for read, child in zip(reads[1:], macros))
+            script = (children + "".join(reads) + f"hierarchy -simcheck -purge_lib -top {top}; proc; write_json hierarchy.json; "
+                      "flatten; check -assert; write_json flat.json")
+            if subprocess.run(["yosys", "-q", "-p", script], cwd=work, capture_output=True).returncode:
+                return False
+            modules = json.loads((work / "hierarchy.json").read_text())["modules"]
+            cells = modules[top]["cells"]
+            for child, macro in macros.items():
+                instances = {n for n, c in cells.items() if c["type"] == child}
+                if not instances or instances != set(macro["instances"]):
+                    return False
+            for name, module in modules.items():
+                if (re.search("pad|esd|bond|clamp", name, re.I)
+                        or any(re.search("pad|esd|bond|clamp", port, re.I) for port in module["ports"])
+                        or any(k in module["attributes"] for k in ("blackbox", "whitebox"))):
+                    return False
+            flat = json.loads((work / "flat.json").read_text())["modules"][top]
+            if any(not c["type"].startswith("$") for c in flat["cells"].values()):
+                return False
+            ports = set()
+            for port, desc in flat["ports"].items():
+                width = len(desc["bits"])
+                start = desc.get("offset", 0)
+                ports.update([port] if width == 1 else [f"{port}[{i}]" for i in range(start, start + width)])
+            if not ports or not ports <= pins or (define and ports != pins):
+                return False
+    return True
 
 
 def _rtl_may_have_pads(project: Path, top: str, config_path: Path) -> bool:
@@ -383,9 +521,12 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     # template may already contain pads, even without a request to build a ring.
     parent_pads = False
     if features["parent_finishes_die"] and features["has_digital"]:
-        parent_pads = not (
-            re.search(r"(?i)\bCOMPONENTS\s+0*[1-9]", re.sub(r"#.*", "", path.read_text()))
-            or _rtl_may_have_pads(project, top, project / source))
+        if not re.search(r"(?i)\bCOMPONENTS\s+0*[1-9]", re.sub(r"#.*", "", path.read_text())):
+            try:
+                parent_pads = (not _rtl_may_have_pads(project, top, project / source)
+                               or _generated_hierarchy_has_only_parent_pins(project, top, project / source, path))
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
+                parent_pads = False
     pad_source = (f"input/submission_template/provider_target.json#/technical_target/slot names {top} "
                   f"in the parent assembly: {source}" if parent_pads else
                   "No matching parent slot with a pin-only template and no indication of local pads.")
@@ -1953,6 +2094,10 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             reason = "Pad-input timing NOT_MEASURED: no external edge declared in design/package documents."
             native.detail += " " + reason
             observations.append({"metric": "pad_input_timing", "status": "NOT_MEASURED", "reason": reason})
+    if row["name"] == "final_perc_esd_and_latch_up" and features.get("parent_checks_pad_esd"):
+        provider = read_json(project / "input/submission_template/provider_target.json")
+        native.detail += (f" Pad ESD topology is the responsibility of the {provider.get('provider')} "
+                          "parent assembly. Local ESD topology was not measured.")
     disclosure = preverified_drc_disclosure(native.metrics, config)
     if disclosure and disclosure not in native.detail:
         native.detail = (native.detail + " " + disclosure).strip()

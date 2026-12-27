@@ -691,6 +691,28 @@ def test_pg_pins_on_a_rail_of_another_name_are_listed_by_the_final_check():
         {"pin": "iovss", "rail": "vss", "count": 2}, {"pin": "vdd", "rail": "core", "count": 1}]
 
 
+@pytest.mark.parametrize("spacing", [8, 2.5])
+def test_analog_top_forwards_native_pad_spacing(tmp_path, spacing):
+    import analog_macro_top_gen as producer
+    declaration(tmp_path)
+    put(tmp_path, "input/analog_flow.json", {"analog_top": {"pad_spacing_multiple_um": spacing}})
+    producer.generate(tmp_path)
+    config = json.loads((tmp_path / "phase3/analog_top/librelane.json").read_text())
+    assert config["PAD_SPACING_MULTIPLE"] == spacing
+    assignment = json.loads((tmp_path / "phase3/stage3/pnr/pad_assignment.json").read_text())
+    assert assignment["PAD_SPACING_MULTIPLE"] == spacing
+
+
+@pytest.mark.parametrize("invalid", [0, -1, -0.0, True, False, "4", None, [], {},
+                                     float("nan"), float("inf"), -float("inf"), 10**400])
+def test_invalid_pad_spacing_is_not_silently_replaced(tmp_path, invalid):
+    import analog_macro_top_gen as producer
+    declaration(tmp_path)
+    put(tmp_path, "input/analog_flow.json", {"analog_top": {"pad_spacing_multiple_um": invalid}})
+    with pytest.raises(producer.Refusal, match="PAD_SPACING"):
+        producer.generate(tmp_path)
+
+
 def _hard_macro(root, outline):
     l9 = declaration(root)
     path = root / "input/submission_template/tapeout_declaration.json"

@@ -244,3 +244,64 @@ def test_evidence_tail_starts_on_a_line_boundary():
     # a single line longer than the budget still begins on a token
     one = "alpha " + "z" * 600
     assert mod._evidence_tail(one) == "z" * 400
+
+
+def test_phase1_public_module_header_comment_lexical_boundaries():
+    """Comments between HDL tokens must not erase or invent the public top."""
+    mod = _load_runner()
+    cases = (
+        ("module Pebble(input wire x);", "Pebble"),
+        ("/* before */ module Pebble(input wire x);", "Pebble"),
+        ("module /* name */ Pebble(input wire x);", "Pebble"),
+        ("module Pebble /* ports */ (input wire x);", "Pebble"),
+        ("module Pebble # /* params */ (parameter N=2)(input wire x);", "Pebble"),
+        ("module Pebble // ports\n(input wire x);", "Pebble"),
+        ("module Pe/* not one identifier */bble(input wire x);", None),
+        ("module Pebble(/* x */ input wire x);\n/*\nmodule Birch();\n*/", "Pebble"),
+        ("module Pebble/* c */();\nmodule Birch/* c */();", None),
+        ("module Pebble();\nmodule Pebble/* duplicate */();", "Pebble"),
+        ('module Pebble #(parameter URI="http://host/*x*/")();', "Pebble"),
+        ('"/* not a comment"\nmodule Pebble/* ports */();', "Pebble"),
+        ('module "not whitespace" Pebble();', None),
+        ('module Pebble "not whitespace" ();', None),
+        ('"quoted prefix" module Pebble();', None),
+        ('Module name: Pebble', "Pebble"),
+        ('{"top_module":"Pebble"}', "Pebble"),
+        ('Module name: Birch\nmodule Pebble/* c */();', None),
+    )
+    for text, expected in cases:
+        assert mod._phase1_declared_module_name(text) == expected, text
+
+
+def test_phase1_public_module_other_dialects_require_real_declarations():
+    """Comment/string lookalikes cannot create or conflict with a true top."""
+    f = _load_runner()._phase1_declared_module_name
+    false_declarations = (
+        '/* module named Birch */',
+        '/*\nModule name: Birch\n*/',
+        '/* {"top_module":"Birch"} */',
+        '// module named Birch',
+        'initial $display("module named Birch");',
+        '"module named Birch"',
+        'initial $display("{\\"module_name\\":\\"Birch\\"}");',
+        'module named "not whitespace" Birch',
+    )
+    for text in false_declarations:
+        assert f(text) is None, text
+        assert f(text + '\nmodule /* name */ Pebble(input wire x);') == "Pebble", text
+    for text in (
+        'Module name: Pebble',
+        'Module name:\n  Pebble',
+        'The module is named Pebble.',
+        '{"top_module":"Pebble"}',
+        '{ "module_name" : "Pebble" }',
+        '/* comment */ {"top_module":"Pebble"}',
+        'module /* name */ Pebble();\nModule name: Pebble',
+    ):
+        assert f(text) == "Pebble", text
+    for text in (
+        'Module name: Birch\nmodule /* name */ Pebble();',
+        '{"top_module":"Birch"}\nmodule /* name */ Pebble();',
+        'The module is named Birch.\nmodule /* name */ Pebble();',
+    ):
+        assert f(text) is None, text

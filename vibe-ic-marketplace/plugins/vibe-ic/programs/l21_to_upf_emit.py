@@ -55,8 +55,14 @@ def render_upf(fields: dict, top: str, source_rel: str) -> str:
     # layer may use it. The fallback chain ends in None, not in a manufactured
     # string — see below.
     missing: List[str] = []
+    seen_nets = set()
+    seen_ports = set()
+    seen_domains = set()
     for d in domains:
         name = str(d["name"])
+        if name in seen_domains:
+            raise ValueError(f"duplicate power domain in emitted scope: {name}")
+        seen_domains.add(name)
         _s = d.get("supply") or d.get(_POWER_KEY) or d.get("rail")
         if not _s:
             # NOT `f"VDD_{name}"`. A name nobody can resolve is worse than an
@@ -65,22 +71,44 @@ def render_upf(fields: dict, top: str, source_rel: str) -> str:
             missing.append(name)
             continue
         supply = str(_s)
+        # A legacy layer may omit this field; keep its historical default.
+        # An explicit null is an unresolved return path from the producer,
+        # not permission to manufacture VSS. Reject values that cannot be
+        # emitted as one literal UPF/Tcl net name (without substitutions).
+        ground = d.get("ground_net", "VSS")
+        if (not isinstance(ground, str) or not ground or not ground.isprintable()
+                or ground.startswith("-")
+                or any(c.isspace() or c in '{}[]$;"\\' for c in ground)):
+            raise ValueError(f"cannot resolve declared ground net for power domain: {name}")
+        if supply == ground:
+            raise ValueError(f"power and ground name the same net in power domain: {name}")
+        # IEEE 1801 requires the first declaration to create a supply net;
+        # -reuse extends availability of an existing net into another domain
+        # in this same emitted scope. This also covers producer rows sharing
+        # an actual power rail or using that named net as another return.
+        reuse_supply = " -reuse" if supply in seen_nets else ""
+        reuse_ground = " -reuse" if ground in seen_nets else ""
+        seen_nets.update((supply, ground))
         elements = d.get("elements")
         scope = "-elements {" + " ".join(elements) + "}" if elements else "-include_scope"
         lines += [
             f"create_power_domain PD_{name} {scope}",
-            f"create_supply_net {supply} -domain PD_{name}",
-            f"create_supply_net VSS -domain PD_{name} -reuse",
-            f"create_supply_port {supply}_port -domain PD_{name}",
-            f"connect_supply_net {supply} -ports {supply}_port",
-            f"set_domain_supply_net PD_{name} "
-            f"-primary_power_net {supply} -primary_ground_net VSS",
+            f"create_supply_net {supply} -domain PD_{name}{reuse_supply}",
+            f"create_supply_net {ground} -domain PD_{name}{reuse_ground}",
         ]
+        # The emitted domains share one UPF scope. A port for a shared
+        # named supply has already connected that same supply net.
+        if supply not in seen_ports:
+            lines += [f"create_supply_port {supply}_port -domain PD_{name}",
+                      f"connect_supply_net {supply} -ports {supply}_port"]
+            seen_ports.add(supply)
+        lines.append(f"set_domain_supply_net PD_{name} "
+                     f"-primary_power_net {supply} -primary_ground_net {ground}")
         if d.get("retention"):
             lines.append(
                 f"set_retention RET_{name} -domain PD_{name} "
                 f"-retention_power_net {supply} "
-                f"-retention_ground_net VSS")
+                f"-retention_ground_net {ground}")
         lines.append("")
     for iso in (fields.get("isolation_cells") or []):
         if not isinstance(iso, dict):

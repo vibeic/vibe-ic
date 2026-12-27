@@ -7389,7 +7389,7 @@ def _module_scope_scalar_state(src: str) -> Dict[str, int]:
     return state
 
 
-def autofix_uninit_registered_output(path: Path) -> Tuple[int, List[str]]:
+def autofix_uninit_registered_output(path: Path, *, preserve_uninitialized=()) -> Tuple[int, List[str]]:
     """Insert zero initializers for the legacy reset-less storage rule.
 
     The transformation covers selected output and internal scalar registers
@@ -7494,6 +7494,9 @@ def autofix_uninit_registered_output(path: Path) -> Tuple[int, List[str]]:
             if decl_init or nm in initially_assigned:
                 continue
             names.append(nm); seen.add(nm)
+    # Only the source-bound owning producer may supply named exclusions.
+    # Existing callers have no exclusion and retain the original behavior.
+    names = [name for name in names if name not in preserve_uninitialized]
     if not names:
         return 0, []
     # v0.1.41 (re-re-audit Issue 2 fix) — `rfind('endmodule')` must run on

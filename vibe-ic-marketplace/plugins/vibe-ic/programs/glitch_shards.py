@@ -30,6 +30,12 @@ To finish through Flow109, set VIBEIC_GLITCH_SHARDS to this prepared directory
 when resuming the same project at Candidate signal integrity. The native step
 uses valid range records and runs any outstanding cases in its own process.
 
+For a fresh whole run, including its newly built children, set VIBEIC_GLITCH_REJUDGE
+to an absolute directory containing a previous prepared round under each design
+name. This takes precedence over VIBEIC_GLITCH_SHARDS. Each step prepares its own
+layout, rejudges the earlier tier2 records and simulates whatever remains. A
+design with no earlier preparation stops after preparation for sharding.
+
 The preparation of another layout reuses the cell measurements (receiver
 capacitance, DC curves, holding currents) when VIBEIC_GLITCH_CELL_DECKS names
 the folder an earlier preparation filled; see glitch_deck_cache.
@@ -456,11 +462,46 @@ class GlitchShards:
                                            str(self.root), name, str(output / "result.json"), str(destination)]))
         return dict(done=len(records), total=sum(map(len, selected)), non_pass=non_pass, jobs=jobs)
 
+    @staticmethod
+    def _view_identity(view):
+        """Native view identity, captured around range execution (never inferred from old paths)."""
+        import glitch_deck_cache as cache
+
+        if view[0] is None:
+            return None
+        place, cells, models, _ = view
+
+        def view_content(path):
+            data = Path(path).read_bytes()
+            return (hashlib.sha256(data).hexdigest(),
+                    hashlib.sha256(cache.expanded(path, data=data).encode()).hexdigest())
+
+        try:
+            reduced = Path(place) / "candidate_models.sp"
+            # Transient transistor decks run in the prepared view; linear
+            # window and screen decks run in a fresh scratch directory. A
+            # view-local startup can mask a different HOME/device startup.
+            for name in ("SPICE_USERINIT_DIR", "HOME", "USERPROFILE"):
+                path = os.environ.get(name)
+                if path and not Path(path).is_absolute():
+                    return None  # relative search cannot be proven for both cwd contexts
+            with tempfile.TemporaryDirectory() as scratch:
+                scratch_startup = cache._startup_content(None, scratch)
+            inputs = ([view_content(path) for path in (cells, models)],
+                      view_content(reduced) if reduced.is_file() else None,
+                      cache._startup_content(None, place), scratch_startup, cache.simulator_id())
+            return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+        except (OSError, ValueError):
+            # Unbound includes/startup do not invalidate a native result,
+            # but cannot establish that it is safe to reuse it.
+            return None
+
     def _corner_inputs(self, prepared, corner):
         """What every deck of a corner is built from besides its case, and the clock uncertainty of its searches."""
         name, spef, cases, libs, key, _, slews = prepared["analysed"][corner]
-        place, *files, ports = (*self._views(prepared["analysed"], key)[key], None, None)[:4]
-        views = [Path(path).read_bytes() for path in files] if place else [files]
+        view = self._views(prepared["analysed"], key)[key]
+        ports = view[3] if view[0] is not None else None
+        views = self._view_identity(view)
         settings = prepared["settings"]
         two_stage = {k: v for k, v in (settings["two_stage"] or {}).items()
                      if k not in ("candidate_error_v", "base_error_v", "evidence")}
@@ -491,7 +532,7 @@ class GlitchShards:
             same, old = False, {}
             if corner < len(former) and former[corner]:
                 searched, before = decided._corner_inputs(then, corner)
-                same = inputs == before
+                same = inputs[5] is not None and inputs == before
                 old = {(c["net"], c["state"]): (c, index) for c, index in
                        ((then["analysed"][corner][2][i], index) for i, index in former[corner])}
             run = []
@@ -513,6 +554,8 @@ class GlitchShards:
                 result, why = None, ""
                 if not same or before is None or number not in stored:
                     why = "the corner's inputs differ" if not same else "no stored result"
+                elif stored[number][1].get("native_view_identity") != inputs[5]:
+                    why = "the record lacks matching native view identity"
                 elif _circuit(case) != _circuit(before):
                     why = "the prepared case differs"
                 elif not case.get("endpoint_gaps") and glitch.gate_path_gaps(case, input_nets, spef, libs):
@@ -676,6 +719,11 @@ class GlitchShards:
         output.mkdir(parents=True, exist_ok=False)
         workers = container_cpus(thread_budget=False)
         version = plugin_version()
+        views = self._views(analysed, key)
+        # An explicitly resumed journal may contain historical decks without
+        # this execution-time identity. Preserve journal behavior, but do not
+        # label its aggregate as a newly measured reusable range.
+        identity = self._view_identity(views[key]) if journal is None else None
 
         def deck_run(argv, cwd):
             commands = Commands(Path(str(argv[-1])).parent)
@@ -683,14 +731,18 @@ class GlitchShards:
             return commands.run(argv, cwd=cwd)
 
         def collect(records):
-            native = sorted((indexes[i][1], {**result, "plugin_version": version}, spent, waiting)
+            # Shared include/startup files may have changed since preparation
+            # or an earlier range. Only carry a stable execution-time identity.
+            stable = identity if identity == self._view_identity(views[key]) else None
+            native = sorted((indexes[i][1], {**result, "plugin_version": version,
+                                             "native_view_identity": stable}, spent, waiting)
                             for i, result, spent, waiting in records)
             _publish(output / "result.json",
                      lambda stream: stream.write(json.dumps([name, corner, start, stop, workers, native]).encode()))
 
         glitch.settle(pending, **prepared["settings"], folder=output / "decks", run=deck_run,
                       seconds=glitch.SIMULATION_SECONDS, workers=workers,
-                      prepared_views=self._views(analysed, key), collect_records=collect,
+                      prepared_views=views, collect_records=collect,
                       batch_candidates=True, holding_chords={id(spef): glitch.holding_chords(cases)},
                       legal_journal=Path(journal).resolve() if journal else output / "legal_search")
 

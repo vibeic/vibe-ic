@@ -40,6 +40,7 @@ import argparse
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -221,20 +222,32 @@ def _load_clock_reset(project: Path, ports: List[dict]) -> Dict[str, Any]:
     from _reset_input_semantics import admit_reset_phases
     phases = admit_reset_phases(project, [l9, l8], set(names.values()))
     f8 = l8.get("fields", l8)
-    for c in (f8.get("clocks") or f8.get("clock_domains") or []):
+    # A port-only clock can coexist with its timed domain in the same document.
+    for c in (*(f8.get("clocks") or []), *(f8.get("clock_domains") or [])):
         if not isinstance(c, dict) or not c.get("name"):
             continue
         declared = str(c.get("source_pin") or c["name"])
         if not clk and declared.lower() in names:
             clk = names[declared.lower()]
         if clk and declared.lower() == clk.lower():
-            try:
-                if c.get("period_ns") is not None:
-                    period_ns = float(c["period_ns"])
-                elif c.get("freq_hz"):
-                    period_ns = 1.0e9 / float(c["freq_hz"])
-            except (TypeError, ValueError, ZeroDivisionError):
-                pass
+            # Keep valid explicit periods ahead of frequencies; an unusable
+            # value cannot mask another usable timing record for this pin.
+            for field in ("period_ns", "freq_hz"):
+                raw = c.get(field)
+                if isinstance(raw, bool):
+                    continue
+                try:
+                    value = float(raw)
+                    if not math.isfinite(value) or value <= 0:
+                        continue
+                    candidate = value if field == "period_ns" else 1.0e9 / value
+                except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+                    continue
+                if math.isfinite(candidate) and candidate > 0:
+                    period_ns = candidate
+                    break
+            else:
+                continue
             break
     for r in (f9.get("reset_domains") or f9.get("resets") or []):
         if isinstance(r, dict) and r.get("name"):

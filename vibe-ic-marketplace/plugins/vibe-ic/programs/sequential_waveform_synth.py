@@ -341,7 +341,7 @@ def _decl_ports(ports, body, q, qw) -> List[str]:
 # --------------------------------------------------------------------------- #
 # (d) negedge-FF + transparent-latch split
 # --------------------------------------------------------------------------- #
-def _synth_negedge_ff_latch(prompt: str, top: str) -> Optional[str]:
+def _synth_negedge_ff_latch(prompt: str, top: str, *, with_contract=False):
     ports = _wtt.parse_ports(prompt)
     if not ports:
         return None
@@ -411,7 +411,14 @@ def _synth_negedge_ff_latch(prompt: str, top: str) -> Optional[str]:
     for o in out_cols:
         if _b(rows[0][1][idx[o]]) is not None:
             lines.insert(-1, f"  initial {ports[o][2]} = 1'b{rows[0][1][idx[o]]};")
-    return "\n".join(lines) + "\n"
+    rtl = "\n".join(lines) + "\n"
+    if with_contract:
+        # Return metadata from the actual successful owner, not a second
+        # inferred HDL parser. The same native source/row identities are used
+        # to construct the emitted process and its startup values.
+        return rtl, {"ports": ports, "rows": rows, "idx": idx, "clock": clk,
+                     "ff": ff_out, "latch": latch_out}
+    return rtl
 
 
 def _matches_transparent_latch(rows, idx, clk, a, o, _b) -> bool:
@@ -447,6 +454,113 @@ def _matches_negedge_ff(rows, idx, clk, a, o, _b, peer=None) -> bool:
         if observed is not None and observed != value:
             return False
     return falls >= 1
+
+
+# An explicitly declared waveform X denotes observed four-state unknown,
+# unlike the don't-care X of a truth-table synthesizer. Interpret only an
+# affirmative source legend, and only this existing qualified storage shape.
+_WAVEFORM_X_PREFIX = r"(?i:(?:in\s+(?:this|the)\s+(?:waveform|timing\s+(?:table|diagram)),?\s*)?(?:the\s+)?(?:symbol\s+)?)\`?[xX]\`?\s*"
+_X_UNKNOWN = re.compile(_WAVEFORM_X_PREFIX + r"(?i:(?:denotes|means|represents|indicates|is|=)\s*(?:an?\s+)?unknown(?:\s+(?:logic\s+)?(?:value|state))?)")
+_X_DONTCARE = re.compile(_WAVEFORM_X_PREFIX + r"(?i:(?:denotes|means|represents|indicates|is|=)\s*(?:an?\s+)?(?:don'?t[\s-]*care|unspecified)(?:\s+(?:logic\s+)?(?:value|state))?)")
+
+# A definition-shaped clause is not evidence of a particular meaning. Detect
+# definition signals separately from the two closed accepted source meanings.
+# This includes qualified or scoped declarations, alternatives, and modal
+# phrasing. An unparsed declaration must not authorize an initializer.
+_X_TOKEN = r"(?<![A-Za-z0-9_$])`?[xX]`?(?![A-Za-z0-9_$])"
+_X_MEANING = r"(?:unknown|don[’']?t[\s-]*care|unspecified|undefined|indeterminate|high[\s-]*impedance)"
+_X_DEFINITION = re.compile(
+    _X_TOKEN + r"[^\n]*?(?:\b(?:mean\w*|denot\w*|represent\w*|indicat\w*|stand\w*|"
+    r"interpret\w*|defin\w*|signif\w*|symbol|is|may|might|can|could|shall|must)\b|[:=])"
+    r"|\b(?:meaning|definition|symbol|notation)\b[^\n]*?" + _X_TOKEN
+    + r"|" + _X_TOKEN + r"[^\n]*?\b" + _X_MEANING + r"\b"
+    + r"|\b" + _X_MEANING + r"\b[^\n]*?" + _X_TOKEN, re.I)
+
+
+def waveform_unknown_startup(prompt, top, rtl, declarations):
+    """Bind explicit unknown startup to the actual emitted storage process.
+
+    Any unproved source observation remains an author obligation. Bare X
+    cells retain the established default convention; a source legend or
+    named affirmative to the contrary takes priority. No HDL is rewritten.
+    """
+    from dff_edge_synth import _SOURCE_SENTENCE, unknown_startup_conflict
+    required = {name:list(clauses) for name,clauses in declarations.items()}
+    legends, dontcare, unresolved = [], [], []
+    for match in _SOURCE_SENTENCE.finditer(prompt):
+        clause = match.group(1).strip()
+        question = match.group(0).rstrip().endswith("?")
+        if not question and _X_UNKNOWN.fullmatch(clause):
+            legends.append(clause)
+        elif not question and _X_DONTCARE.fullmatch(clause):
+            dontcare.append(clause)
+        elif _X_DEFINITION.search(clause):
+            unresolved.append(clause)
+    # Preserve globally declared actual X as an obligation for visible output
+    # columns even if the existing shape/row validation cannot prove it.
+    raw = _read_raw_table(prompt)
+    ports = _wtt.parse_ports(prompt) or {}
+    if (legends or unresolved) and raw and any(c in CLOCK_NAMES for c in raw[0][1:]):
+        cols, rows = raw
+        for i,c in enumerate(cols[1:]):
+            if ports.get(c, ('',0,''))[0]=="output" and any(vals[i]=="x" for _,vals in rows):
+                name = ports[c][2]
+                required.setdefault(name,[]).extend((clause,None) for clause in legends + unresolved)
+    if not required:
+        return required, {}
+    known = _synth_negedge_ff_latch(prompt, top, with_contract=True)
+    if known is None or known[0] != rtl or dontcare or unresolved:
+        return required, {}
+    _, info = known
+    ports, rows, idx, clk = (info[k] for k in ("ports","rows","idx","clock"))
+    clock = ports[clk][2]
+    clocks = [vals[idx[clk]] for _,vals in rows]
+    # A first low drive can itself be a native x->0 negedge, so it cannot
+    # establish a pre-event FF observation. Latch first high is its opening.
+    events = {
+        info["ff"]: next((i for i, v in enumerate(clocks) if v=="0" and
+                         (i==0 or clocks[i-1]=="1")),None),
+        info["latch"]: next((i for i,v in enumerate(clocks) if v=="1"),None),
+    }
+    preserve = {}
+    for name, clauses in required.items():
+        owned = next((key for key in events if ports[key][2]==name),None)
+        if owned is None or events[owned] is None or events[owned]==0:
+            continue
+        event = events[owned]
+        observed = [vals[idx[owned]] for _,vals in rows]
+        # Source unknown before actual first event only. Known data after that
+        # event and no unproved later X are required for this deterministic
+        # interpretation. In particular high-Z is not four-state unknown.
+        if any(v!="x" for v in observed[:event]) or any(v not in ("0","1") for v in observed[event:]):
+            continue
+        edge = "negedge" if owned==info["ff"] else "posedge"
+        incompatible=False
+        for clause, specified_clock in clauses:
+            if specified_clock is not None and specified_clock!=clock:
+                incompatible=True
+            if clause in legends:
+                continue
+            positive=bool(re.search(r"\brising\b|\bpositive\b|\bposedge\b",clause,re.I))
+            negative=bool(re.search(r"\bfalling\b|\bnegative\b|\bnegedge\b",clause,re.I))
+            if positive == negative or (positive and edge!="posedge") or (negative and edge!="negedge"):
+                incompatible=True
+        accepted = {clause for clause,_ in clauses}
+        # Competing named meaning declarations may omit a temporal word
+        # (e.g. a scoped don't-care). The exact approved named clause alone
+        # can establish the startup obligation.
+        competing = any(
+            m.group(1).strip() not in accepted
+            and re.search(r"(?<![A-Za-z0-9_$])" + re.escape(name) + r"(?![A-Za-z0-9_$])", m.group(1))
+            and re.search(r"\b" + _X_MEANING + r"\b", m.group(1), re.I)
+            for m in _SOURCE_SENTENCE.finditer(prompt)
+        )
+        if incompatible or competing or unknown_startup_conflict(prompt,name,accepted):
+            continue
+        preserve[name]={"register":name,"value":"unknown","mechanism":"no_initial_assignment",
+                        "source":clauses[0][0],"clock":clock,"edge":edge,
+                        "waveform_pretrigger_observations":event}
+    return required, preserve
 
 
 # --------------------------------------------------------------------------- #
