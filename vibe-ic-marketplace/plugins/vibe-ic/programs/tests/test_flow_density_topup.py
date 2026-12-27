@@ -688,6 +688,7 @@ def test_metal_topup_layers_fill_reported_windows_on_generator_datatype():
 
 
 def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_path, monkeypatch):
+    monkeypatch.setattr(density, "sky130_density_extent", lambda *args, **kwargs: [5, 7, 905, 707])
     step, state, _ = driver
     tlef, layer_map = tmp_path / "tech.tlef", tmp_path / "layers.map"
     tlef.write_text(SKY130_LIKE_TLEF)
@@ -733,6 +734,7 @@ def test_magic_metal_shortfall_is_topped_up_and_rechecked_natively(driver, tmp_p
     (layer,) = seen["layers"]
     assert layer["name"] == "met2" and layer["tiles"] == [[1, 0]]
     assert layer["die_um"] == [0.1, 0.2, 81, 78]
+    assert layer["extent_um"] == [5, 7, 905, 707]
     assert layer["keepout_boxes_um"] == [[0, 0, 1, 1]]
     assert "MET2 Density < 35%" in (Path(step.step_dir) / "density.log").read_text()
     assert (Path(step.step_dir) / "topup/density.log").is_file()
