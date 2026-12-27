@@ -265,7 +265,7 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
             reads = [f"read_verilog -sv -defer {define} {unit}; " for unit in units]
             children = "".join(read + f"hierarchy -simcheck -top {child}; design -reset; "
                                for read, child in zip(reads[1:], macros))
-            script = (children + "".join(reads) + f"hierarchy -simcheck -top {top}; proc; write_json hierarchy.json; "
+            script = (children + "".join(reads) + f"hierarchy -simcheck -purge_lib -top {top}; proc; write_json hierarchy.json; "
                       "flatten; check -assert; write_json flat.json")
             if subprocess.run(["yosys", "-q", "-p", script], cwd=work, capture_output=True).returncode:
                 return False
