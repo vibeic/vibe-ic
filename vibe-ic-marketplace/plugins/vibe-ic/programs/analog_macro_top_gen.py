@@ -339,8 +339,8 @@ def generate(project):
     if hardmacro and constraints.is_file():
         # A literal net takes precedence over a wrapper alias, as in _routed_net.
         inputs.append(str(constraints))
-        declaration = json.loads(constraints.read_text())
-        for net in sensitive_route_nets(declaration) if isinstance(declaration, dict) else ():
+        route_constraints = json.loads(constraints.read_text())
+        for net in sensitive_route_nets(route_constraints) if isinstance(route_constraints, dict) else ():
             if net.startswith("core__") and net not in connected_ports and net not in port_dirs:
                 terminal = net.removeprefix("core__")
                 require(terminal not in connected_ports or terminal in port_dirs,

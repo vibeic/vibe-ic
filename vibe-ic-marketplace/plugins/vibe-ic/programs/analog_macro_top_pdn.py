@@ -81,7 +81,7 @@ def pad_landing_pairs(terms, core, mesh_layer):
     return {(lower, min(covering, key=lambda n: (levels[n], n)) if covering
                       else mesh_layer.getName())
             for lower, covering in by_layer.items()}
- 
+
 
 def _stripe_offset(left, right, blocks, count, width, spacing, pitch, offset):
     """Without a ring, keep a complete group of vertical stripes clear of the blocks."""
