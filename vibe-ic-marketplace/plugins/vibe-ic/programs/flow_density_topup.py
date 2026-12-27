@@ -665,7 +665,12 @@ class DensityTopUp(Density):
             self.config, state_in[DesignFormat.ODB], spacing, streamed_def=streamed_def)
         if block.getName() != self.config["DESIGN_NAME"]:
             raise StepException("The density top-up ODB does not name the current design.")
+        from librelane_contract import _def_die_area
+        die = _def_die_area(Path(str(streamed_def)))
+        if die is None:
+            raise StepException("Density top-up needs the stream-out DEF die area.")
         for layer in layers:
+            layer["die_um"] = die
             layer["keepout_boxes_um"] = boxes
         work = Path(self.step_dir) / "topup"
         work.mkdir(exist_ok=True)

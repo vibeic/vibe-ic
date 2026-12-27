@@ -81,8 +81,8 @@ def fill_layer(layout, top, spec, grid):
     for index in layout.layer_indexes():
         if layout.get_info(index).layer == number:
             shapes += pya.Region(top.begin_shapes_rec(index))
-    bbox = top.bbox()
-    extent = (bbox.left, bbox.bottom, bbox.right, bbox.top)
+    # GDS annotations can extend beyond the routed die and shift every window.
+    extent = tuple(to_dbu(value) for value in spec["die_um"])
     if spec.get("whole_die"):
         boxes = [extent]
     else:
