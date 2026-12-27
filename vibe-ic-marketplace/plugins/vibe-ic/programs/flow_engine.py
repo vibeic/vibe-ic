@@ -171,6 +171,104 @@ def _has_parent_source_overrides(project: Path) -> bool:
         return True
 
 
+def _generated_hierarchy_has_only_parent_pins(project, top, config_path, template):
+    """Prove a closed digital netlist for a slot with locally hardened children."""
+    from def_gds_port_power_restore import parse_pins
+    from flow_macro_views import supplied_configs, paths
+    from reused_ip_rtl_consume import discover_provided_build_rtl
+
+    configs = supplied_configs(project)
+    if top not in configs or configs[top][0] != config_path or not re.fullmatch(r"[a-zA-Z_]\w*", top):
+        return False
+    config = configs[top][1]
+    macros = config.get("MACROS")
+    layer = read_json(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json")
+    fields = layer.get("fields", layer)
+    if not macros or fields.get("top_module") != top or set(macros) != {
+            m["name"] for m in fields.get("hard_macros", []) if m.get("hardening_required") is True}:
+        return False
+    # A physical black box cannot be proved padless by elaborating a behavioural model.
+    for name, macro in macros.items():
+        if name not in configs or _has_parent_source_overrides(project / "work/flow/children" / name):
+            return False
+        for kind, values in macro.items():
+            if kind == "instances":
+                continue
+            for path in paths(values):
+                if not str(path).startswith("dir::") or (config_path.parent / str(path)[5:]).exists():
+                    return False
+
+    def changes_binding(raw, allowed):
+        for key, value in raw.items():
+            if key.startswith(("pdk::", "scl::")):
+                if changes_binding(value, ()):
+                    return True
+            elif key not in allowed and key not in ("SYNTH_ABC_BUFFERING", "SYNTH_MAX_FANOUT") and (
+                    _changes_parent_source(key) or key.startswith(("RUN_SCRIPT", "OPENROAD_POST_READ"))):
+                return True
+        return False
+
+    files = []
+    inventory = {f.resolve(strict=True) for f in discover_provided_build_rtl(project)}
+    for name in [top, *macros]:
+        path, raw = configs[name]
+        allowed = {"DESIGN_NAME", "VERILOG_FILES"}
+        if name == top:
+            allowed.update(("MACROS", "FP_DEF_TEMPLATE"))
+        if changes_binding(raw, allowed) or not raw.get("VERILOG_FILES"):
+            return False
+        for entry in raw["VERILOG_FILES"]:
+            if not entry.startswith("dir::"):
+                return False
+            source = (path.parent / entry[5:]).resolve(strict=True)
+            if source not in inventory or source.suffix not in (".v", ".sv"):
+                return False
+            if source not in files:
+                files.append(source)
+    originals = {p.read_bytes() for p in files}
+    if any(f.read_bytes() not in originals for f in (project / "phase2/stage1/rtl").rglob("*") if f.is_file()):
+        return False
+    text = re.sub(r"#.*", "", template.read_text())
+    pins = {name for name, *_ in parse_pins(text)}
+    if pins != set(re.findall(r"(?m)^\s*-\s+(\S+)\s+\+\s+NET\s+\1(?=\s)", text)):
+        return False
+    with vibeic_temp.TemporaryDirectory() as folder:
+        work = Path(folder)
+        for i, source in enumerate(files):
+            text = source.read_text()
+            if re.search(r"`(?:include|elsif)|`ifdef\s+(?!USE_POWER_PINS\b)|translate_off", text):
+                return False
+            (work / f"rtl{i}.v").write_text(text)
+        names = " ".join(f"rtl{i}.v" for i in range(len(files)))
+        for define in ("", "-D USE_POWER_PINS"):
+            script = (f"read_verilog -sv -defer {define} {names}; hierarchy -simcheck -top {top}; "
+                      "proc; write_json hierarchy.json; flatten; write_json flat.json")
+            if subprocess.run(["yosys", "-q", "-p", script], cwd=work, capture_output=True).returncode:
+                return False
+            modules = json.loads((work / "hierarchy.json").read_text())["modules"]
+            cells = modules[top]["cells"]
+            for child, macro in macros.items():
+                instances = {n for n, c in cells.items() if c["type"] == child}
+                if not instances or instances != set(macro["instances"]):
+                    return False
+            for name, module in modules.items():
+                if (re.search("pad|esd|bond|clamp", name, re.I)
+                        or any(re.search("pad|esd|bond|clamp", port, re.I) for port in module["ports"])
+                        or any(k in module["attributes"] for k in ("blackbox", "whitebox"))):
+                    return False
+            flat = json.loads((work / "flat.json").read_text())["modules"][top]
+            if any(not c["type"].startswith("$") for c in flat["cells"].values()):
+                return False
+            ports = set()
+            for port, desc in flat["ports"].items():
+                width = len(desc["bits"])
+                start = desc.get("offset", 0)
+                ports.update([port] if width == 1 else [f"{port}[{i}]" for i in range(start, start + width)])
+            if not ports or not ports <= pins or (define and ports != pins):
+                return False
+    return True
+
+
 def _rtl_may_have_pads(project: Path, top: str, config_path: Path) -> bool:
     """Only a complete, unambiguous supplied RTL inventory can prove a padless top."""
     from module_port_audit import lexical_mask, module_regions, parse_modules
@@ -383,9 +481,12 @@ def design_features(project: Path, route: dict, table: dict, *, sources: dict | 
     # template may already contain pads, even without a request to build a ring.
     parent_pads = False
     if features["parent_finishes_die"] and features["has_digital"]:
-        parent_pads = not (
-            re.search(r"(?i)\bCOMPONENTS\s+0*[1-9]", re.sub(r"#.*", "", path.read_text()))
-            or _rtl_may_have_pads(project, top, project / source))
+        if not re.search(r"(?i)\bCOMPONENTS\s+0*[1-9]", re.sub(r"#.*", "", path.read_text())):
+            try:
+                parent_pads = (not _rtl_may_have_pads(project, top, project / source)
+                               or _generated_hierarchy_has_only_parent_pins(project, top, project / source, path))
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
+                parent_pads = False
     pad_source = (f"input/submission_template/provider_target.json#/technical_target/slot names {top} "
                   f"in the parent assembly: {source}" if parent_pads else
                   "No matching parent slot with a pin-only template and no indication of local pads.")
@@ -1953,6 +2054,10 @@ def finish_step(project, row, tool, native, config, features, *, elapsed,
             reason = "Pad-input timing NOT_MEASURED: no external edge declared in design/package documents."
             native.detail += " " + reason
             observations.append({"metric": "pad_input_timing", "status": "NOT_MEASURED", "reason": reason})
+    if row["name"] == "final_perc_esd_and_latch_up" and features.get("parent_checks_pad_esd"):
+        provider = read_json(project / "input/submission_template/provider_target.json")
+        native.detail += (f" Pad ESD topology is the responsibility of the {provider.get('provider')} "
+                          "parent assembly. Local ESD topology was not measured.")
     disclosure = preverified_drc_disclosure(native.metrics, config)
     if disclosure and disclosure not in native.detail:
         native.detail = (native.detail + " " + disclosure).strip()

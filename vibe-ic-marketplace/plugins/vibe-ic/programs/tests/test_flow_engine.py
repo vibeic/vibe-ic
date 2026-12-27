@@ -2529,3 +2529,52 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
     assert all(str(chain.state[key]) == str(path) for key, path in expected.items())
     assert str(chain.state["lib"]["corner"]) == str(external)
     assert chain.state.metrics["source"] == "relative/path"
+
+
+@pytest.mark.parametrize("case", ["logic", "pad", "array", "esd", "blackbox", "missing_pin", "extra_view",
+                                  "nested_view", "wrong_net", "missing_instance"])
+def test_parent_slot_native_hierarchy(tmp_path, case):
+    import shutil
+    if not shutil.which("yosys"):
+        pytest.skip("Native hierarchy requires Yosys")
+    _parent_slot(tmp_path)
+    src = tmp_path / "input/design_src"
+    rtl = src / "rtl"
+    rtl.mkdir(parents=True)
+    engine.write_json(src / "config.json", {
+        "DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def",
+        "VERILOG_FILES": ["dir::rtl/top.v"],
+        "MACROS": {"child": {"instances": {"u": {}}, "gds": ["dir::child.gds"]}}})
+    engine.write_json(src / "block/config.json", {
+        "DESIGN_NAME": "child", "VERILOG_FILES": ["dir::../rtl/child.v"]})
+    engine.write_json(tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {
+        "top_module": "top", "hard_macros": [{"name": "child", "hardening_required": True}]})
+    (src / "fixed.def").write_text(
+        f"VERSION 5.8 ;\nDESIGN top ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    port = "other" if case == "missing_pin" else "io"
+    (rtl / "top.v").write_text(f"module top(output {port}); child u(.q({port})); endmodule\n")
+    body = {"pad": "local_pad p(.PAD(q));", "array": "IO_PAD p [1:0] (.PAD({q,q}));",
+            "esd": "esd_clamp p(.out(q));", "blackbox": "opaque p(.out(q));"}.get(case, "assign q = 1'b0;")
+    (rtl / "child.v").write_text(
+        f"module child(output q); {body} endmodule\n"
+        "module local_pad(output PAD); assign PAD = 1'b0; endmodule\n"
+        "module esd_clamp(output out); assign out = 1'b0; endmodule\n"
+        "(* blackbox *) module opaque(output out); endmodule\n")
+    if case == "nested_view":
+        raw = engine.read_json(src / "block/config.json")
+        raw["pdk::*"] = {"EXTRA_GDS_FILES": ["dir::pads.gds"]}
+        engine.write_json(src / "block/config.json", raw)
+    if case == "wrong_net":
+        template = src / "fixed.def"
+        template.write_text(template.read_text().replace("+ NET io ", "+ NET other "))
+    if case == "missing_instance":
+        (rtl / "top.v").write_text("module top(output io); child v(.q(io)); endmodule\n")
+    if case == "extra_view":
+        (src / "child.gds").write_bytes(b"external view")
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"}, table)
+    row = next(row for row in table["steps"] if row["name"] == "final_perc_esd_and_latch_up")
+    steps = engine.choose_tool(row["tool"], features)["steps"]
+    assert "VibeIC.LatchupRules" in steps and "VibeIC.ElectricalRules" in steps
+    assert features["parent_checks_pad_esd"] is (case == "logic")
+    assert ("VibeIC.EsdTopology" in steps) is (case != "logic")
