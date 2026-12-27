@@ -369,8 +369,12 @@ def generate(project):
                   PNR_SDC_FILE=str(sdc), SIGNOFF_SDC_FILE=str(sdc))
     if "pad_spacing_multiple_um" in settings:
         spacing = settings["pad_spacing_multiple_um"]
-        require(type(spacing) in (int, float) and math.isfinite(spacing) and spacing > 0,
-                "A18_PAD_SPACING_INVALID", "pad_spacing_multiple_um must be a positive number")
+        try:
+            valid_spacing = type(spacing) in (int, float) and math.isfinite(spacing) and spacing > 0
+        except OverflowError:
+            valid_spacing = False
+        require(valid_spacing, "A18_PAD_SPACING_INVALID",
+                "pad_spacing_multiple_um must be a positive finite number")
     else:
         spacing = pad_spacing(config, order, {p["name"]: sizes[p["master"]][0] for p in pads}, pad_lefs)
     if spacing is not None:

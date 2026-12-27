@@ -48,6 +48,19 @@ def read_json(path: Path) -> dict:
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+def captured_review_rules(path: Path) -> list[dict]:
+    """The rule inventory of one existing native review skill source."""
+    lines = path.read_text().splitlines()
+    rules = []
+    for number, line in enumerate(lines, 1):
+        if re.match(r"(?:#{2,3} .*Captured rule|### Skill:\s*\S)", line):
+            paragraph = "\n".join(lines[number:]).strip().split("\n\n", 1)[0]
+            body = " ".join(paragraph.split())
+            rules.append({"line": number, "heading": line.lstrip("#").strip(),
+                          "lead": re.split(r"(?<=[.:])\s", body, maxsplit=1)[0]})
+    return rules
+
+
 def review_skills(name: str, routing_path: Path = REVIEW_ROUTING) -> list[dict]:
     """The skills, with their captured-rule headings, the IC expert reads to review a step."""
     routing = read_json(routing_path)
@@ -58,14 +71,7 @@ def review_skills(name: str, routing_path: Path = REVIEW_ROUTING) -> list[dict]:
         path = routing_path.parent.parent / relative
         if not path.is_file():
             continue
-        lines = path.read_text().splitlines()
-        rules = []
-        for number, line in enumerate(lines, 1):
-            if re.match(r"(?:#{2,3} .*Captured rule|### Skill:\s*\S)", line):
-                paragraph = "\n".join(lines[number:]).strip().split("\n\n", 1)[0]
-                body = " ".join(paragraph.split())
-                rules.append({"line": number, "heading": line.lstrip("#").strip(),
-                              "lead": re.split(r"(?<=[.:])\s", body, maxsplit=1)[0]})
+        rules = captured_review_rules(path)
         entries.append({"skill": relative, "captured_rules": rules})
     return entries
 
