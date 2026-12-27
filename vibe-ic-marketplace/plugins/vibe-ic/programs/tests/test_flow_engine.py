@@ -2529,3 +2529,121 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
     assert all(str(chain.state[key]) == str(path) for key, path in expected.items())
     assert str(chain.state["lib"]["corner"]) == str(external)
     assert chain.state.metrics["source"] == "relative/path"
+
+
+@pytest.mark.parametrize("case", ["logic", "pad", "array", "esd", "blackbox", "missing_pin", "extra_view",
+                                  "nested_view", "wrong_net", "missing_instance",
+                                  "parent_hook", "child_hook", "conditional", "disconnected",
+                                  "pdn_hook", "child_pdn", "wrong_child", "mode_override",
+                                  "shared_conditional", "shared_constants", "drc_switch", "shared_flags",
+                                  "root_parameter_default", "root_parameter_override",
+                                  "root_parameter_override_unstaged"])
+def test_parent_slot_native_hierarchy(tmp_path, case):
+    import shutil
+    if not shutil.which("yosys"):
+        pytest.skip("Native hierarchy requires Yosys")
+    _parent_slot(tmp_path)
+    src = tmp_path / "input/design_src"
+    rtl = src / "rtl"
+    rtl.mkdir(parents=True)
+    engine.write_json(src / "config.json", {
+        "DESIGN_NAME": "top", "FP_DEF_TEMPLATE": "dir::fixed.def",
+        "VERILOG_FILES": ["dir::rtl/top.v"],
+        "MACROS": {"child": {"instances": {"u": {}}, "gds": ["dir::child.gds"]}}})
+    engine.write_json(src / "block/config.json", {
+        "DESIGN_NAME": "child", "VERILOG_FILES": ["dir::../rtl/child.v"]})
+    engine.write_json(tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {
+        "top_module": "top", "hard_macros": [{"name": "child", "hardening_required": True}]})
+    (src / "fixed.def").write_text(
+        f"VERSION 5.8 ;\nDESIGN top ;\nPINS 1 ;\n{_PLACED_PIN}END PINS\nEND DESIGN\n")
+    port = "other" if case == "missing_pin" else "io"
+    (rtl / "top.v").write_text(f"module top(output {port}); child u(.q({port})); endmodule\n")
+    body = {"pad": "local_pad p(.PAD(q));", "array": "IO_PAD p [1:0] (.PAD({q,q}));",
+            "esd": "esd_clamp p(.out(q));", "blackbox": "opaque p(.out(q));"}.get(case, "assign q = 1'b0;")
+    (rtl / "child.v").write_text(
+        f"module child(output q); {body} endmodule\n"
+        "module local_pad(output PAD); assign PAD = 1'b0; endmodule\n"
+        "module esd_clamp(output out); assign out = 1'b0; endmodule\n"
+        "(* blackbox *) module opaque(output out); endmodule\n")
+    if case in ("parent_hook", "child_hook"):
+        root = tmp_path if case == "parent_hook" else tmp_path / "work/flow/children/child"
+        engine.write_json(root / "work/flow/native_overrides.json", {"OPENROAD_POST_READ_TCL_FILE": "local.tcl"})
+    if case in ("pdn_hook", "child_pdn"):
+        root = tmp_path if case == "pdn_hook" else tmp_path / "work/flow/children/child"
+        engine.write_json(root / "work/flow/native_overrides.json", {"PDN_CFG": "local.tcl"})
+    if case == "drc_switch":
+        for path in (src / "config.json", src / "block/config.json"):
+            config = engine.read_json(path)
+            config["MAGIC_DRC_USE_GDS"] = True
+            engine.write_json(path, config)
+    if case.startswith("shared_"):
+        for path, prefix in ((src / "config.json", "dir::rtl/"), (src / "block/config.json", "dir::../rtl/")):
+            config = engine.read_json(path)
+            config["VERILOG_FILES"].insert(0, prefix + "common.v")
+            engine.write_json(path, config)
+        conditional = case == "shared_conditional"
+        (rtl / "common.v").write_text(
+            "`ifndef __pnr__\n`define DRIVE assign q = 1'b0;\n`else\n`define DRIVE local_pad p(.PAD(q));\n`endif\n"
+            if conditional else "`ifndef COMMON_H\n`define COMMON_H\n`define ZERO 1'b0\n`endif\n")
+        child = rtl / "child.v"
+        child.write_text(child.read_text().replace("assign q = 1'b0;", "\n`DRIVE\n" if conditional else "assign q = `ZERO;"))
+    if case == "shared_flags":
+        config = engine.read_json(src / "config.json")
+        config["SLANG_ARGUMENTS"] = ["-DCOMMON_H", "-DZERO=1"]
+        engine.write_json(src / "config.json", config)
+        child = rtl / "child.v"
+        child.write_text(child.read_text().replace("module child(output q); assign q = `ZERO;", (
+            "module child #(parameter integer ENABLE = `ZERO)(output q); "
+            "if (ENABLE) begin : g local_pad p(.PAD(q)); end else begin : h assign q = 1'b0; end")))
+    if case == "mode_override":
+        top = rtl / "top.v"
+        top.write_text("`define USE_POWER_PINS\n" + top.read_text())
+        child = rtl / "child.v"
+        child.write_text(child.read_text().replace("assign q = 1'b0;", (
+            "\n`ifdef USE_POWER_PINS\nassign q = 1'b0;\n`else\nlocal_pad p(.PAD(q));\n`endif\n")))
+    if case == "wrong_child":
+        source = rtl / "top.v"
+        source.write_text(source.read_text() + "module child(output q); assign q = 1'b0; endmodule\n")
+        (rtl / "child.v").write_text("module other(output q); assign q = 1'b0; endmodule\n")
+    if case == "conditional":
+        (rtl / "top.v").write_text("`define WRAPPER_BUILD\n" + (rtl / "top.v").read_text())
+        source = rtl / "child.v"
+        source.write_text(source.read_text().replace("assign q = 1'b0;", (
+            "\n`ifndef WRAPPER_BUILD\nlocal_pad p(.PAD(q));\n`else\nassign q = 1'b0;\n`endif\n")))
+    if case == "disconnected":
+        (rtl / "top.v").write_text("module top(output io); child u(.q()); endmodule\n")
+    if case == "nested_view":
+        raw = engine.read_json(src / "block/config.json")
+        raw["pdk::*"] = {"EXTRA_GDS_FILES": ["dir::pads.gds"]}
+        engine.write_json(src / "block/config.json", raw)
+    if case == "wrong_net":
+        template = src / "fixed.def"
+        template.write_text(template.read_text().replace("+ NET io ", "+ NET other "))
+    if case == "missing_instance":
+        (rtl / "top.v").write_text("module top(output io); child v(.q(io)); endmodule\n")
+    if case == "extra_view":
+        (src / "child.gds").write_bytes(b"external view")
+    if case.startswith("root_parameter_"):
+        (rtl / "top.v").write_text(
+            "module top #(parameter ENABLE_LOCAL_PAD = 0) (output io); wire q; child u(.q(q)); "
+            "if (ENABLE_LOCAL_PAD) begin : localpath local_pad p(.PAD(io)); end "
+            "else begin : directpath assign io=q; end endmodule\n")
+        engine.write_json(tmp_path / "phase1/generated_docs/L8_RTL_CONSTANTS.json", {
+            "parameters": [{"name": "ENABLE_LOCAL_PAD", "value": "1",
+                            "override": case != "root_parameter_default"}]})
+        if case != "root_parameter_override_unstaged":
+            staged = tmp_path / "phase2/stage1/rtl"
+            staged.mkdir(parents=True)
+            for path in rtl.iterdir():
+                shutil.copy2(path, staged / path.name)
+            from flow_config import design_parameters
+            assert design_parameters(tmp_path, top="top") == (
+                {} if case == "root_parameter_default" else {"ENABLE_LOCAL_PAD": "1"})
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"}, table)
+    row = next(row for row in table["steps"] if row["name"] == "final_perc_esd_and_latch_up")
+    steps = engine.choose_tool(row["tool"], features)["steps"]
+    assert "VibeIC.LatchupRules" in steps and "VibeIC.ElectricalRules" in steps
+    delegates = case in ("logic", "shared_constants", "drc_switch", "root_parameter_default")
+    assert features["parent_checks_pad_esd"] is delegates
+    assert ("VibeIC.EsdTopology" in steps) is not delegates

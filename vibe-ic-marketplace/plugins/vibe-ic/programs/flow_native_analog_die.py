@@ -346,6 +346,26 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
     tool = NATIVE[name]
+    if route["delivery_target"] == "ip_hardmacro" and "Magic.SpiceExtraction" in tool["steps"]:
+        # Magic otherwise discards all but one label on a shared boundary net.
+        l9 = _read_json(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json")
+        ports = l9.get("ports")
+        if ("MAGIC_EXT_SHORT_RESISTOR" not in config and l9.get("ties")
+                and isinstance(ports, list)
+                and all(isinstance(p, dict) and isinstance(p.get("name"), str)
+                        and p.get("direction") in ("input", "output", "inout")
+                        and p.get("width", 1) == 1 for p in ports)):
+            from analog_macro_top_gen import resolve_output_ties, identifier, Refusal
+            try:
+                port_dirs = {identifier(p["name"], "L9.ports.name"): p["direction"] for p in ports}
+                declared_rails = [config.get(key) or [] for key in ("VDD_NETS", "GND_NETS")]
+                rails = {identifier(n, "declared rail") for names in declared_rails
+                         if isinstance(names, (list, tuple)) for n in names}
+                ties = resolve_output_ties(l9["ties"], port_dirs, rails) if len(port_dirs) == len(ports) else {}
+            except Refusal:
+                ties = {}
+            if ties:
+                config = {"MAGIC_EXT_SHORT_RESISTOR": True, **config}
     pad_die = DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring"
     routed_macro = (name == "antenna_checks" and route["delivery_target"] == "ip_hardmacro"
                     and produced_state is not None and produced_state.get("gds"))
