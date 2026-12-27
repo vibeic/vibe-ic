@@ -586,16 +586,12 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         lists()[0].append(entry)
         return entry
 
-    def violation():
-        return next((d for d in decks if d["legal"] and any(d["levels"][k] > m for k, m in margins.items())), None)
+    def violates(entry):
+        return entry["legal"] and any(entry["levels"][k] > m for k, m in margins.items())
 
-    def native(entry):
-        """The deck's own full result, simulated here when the journal supplied it; None if it does not reproduce."""
-        if not entry["read"]:
-            return entry["result"]
-        result = run(entry["offsets"])
-        levels = result.get("receivers_level_v") or {}
-        return result if all(abs(levels.get(k, math.inf) - entry["levels"][k]) <= NOISE_V for k in margins) else None
+    def violation():
+        # Prefer an already observed fresh legal violation over a saved witness requiring replay.
+        return min(filter(violates, decks), key=lambda d: d["read"], default=None)
 
     def room(change):
         """The least any receiver keeps to its margin above highest level + guard + band + `change`."""
@@ -865,12 +861,32 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
     else:
         verdict, chosen = "NOT_MEASURED", None
         why = why or "highest legal level + alignment guard + search residual is above a margin"
-    result = native(chosen) if chosen else None
-    if chosen and result is None:
-        verdict, why = "NOT_MEASURED", "the deciding deck simulated again does not reproduce its journal entry"
-    elif verdict == "FAIL" and not (legal(result) is True and any(
-            result["receivers_level_v"][k] > m for k, m in margins.items())):
-        verdict, why = "NOT_MEASURED", "the violating deck simulated again is not a legal violation"
+    result = chosen["result"] if chosen else None
+    if chosen and chosen["read"]:
+        result = run(chosen["offsets"])
+        current = graded(chosen["offsets"], result)
+        decks.pop()
+        matches = current["ratio"] is not None and all(
+            abs(current["levels"][k] - chosen["levels"][k]) <= NOISE_V for k in margins)
+        # The fresh deck is judged against the unchanged declared margin and legality,
+        # not the journal reproduction tolerance. A journal cannot prove a new PASS.
+        if violates(current) or (matches and (current["inside"] or current["legal"])):
+            record["legal"] += int(current["legal"]) - int(chosen["legal"])
+            chosen.update(current)
+            inside = [d for d in decks if d["inside"] or d["legal"]]
+            record["inside_box"] = len(inside)
+            level = {k: max(d["levels"][k] for d in inside) for k in margins}
+            if violates(current):
+                verdict, why, found = "FAIL", "a legal deck is above a margin", chosen
+            elif verdict == "FAIL":
+                verdict, why = "NOT_MEASURED", "the violating deck simulated again is not a legal violation"
+            elif verdict == "PASS" and any(level[k] + glitch._align_guard(guards, m) + residual[k] > m
+                                            for k, m in margins.items()):
+                verdict, why = "NOT_MEASURED", "the replayed level no longer clears the alignment guard and residual"
+        else:
+            verdict, result = "NOT_MEASURED", None
+            why = ("the replayed deck is no longer in the search box or legal" if matches else
+                   "the deciding deck simulated again does not reproduce its journal entry")
     # A search under other numerics must start here too: the highest alignment in the box and the highest legal one.
     aimed = [d for d in decks if d.get("start") and d["inside"]]
     best = [max(group, key=lambda d: d["ratio"])["start"]

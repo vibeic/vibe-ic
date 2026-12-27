@@ -1128,3 +1128,59 @@ def test_distinct_near_offsets_survive_parallel_journal_replay(tmp_path):
     serial = replay(tmp_path / "serial", None)
     reverse = replay(tmp_path / "reverse", lambda calls: [call() for call in reversed(calls)][::-1])
     assert serial == reverse == ([0.2, 1.2], "FAIL", {"a": 100.0002e-12, "b": 0.0})
+
+
+@pytest.mark.parametrize("old,new,legal_now,expected", [
+    (0.70, 1.10, True, "FAIL"),
+    (1.10, 1.20, True, "FAIL"),
+    (1.000001, 0.999999, True, "NOT_MEASURED"),
+    (0.70, 1.10, False, "NOT_MEASURED"),
+    (0.70, 0.700001, True, "PASS"),
+    (0.70, 0.80, True, "NOT_MEASURED"),
+])
+def test_current_legal_replay_is_authoritative(tmp_path, old, new, legal_now, expected):
+    case = {"net": "v", "state": "low", "receivers": [{"inst": "u", "pin": "A", "margin_v": 1.0}]}
+    spans = {"a": (1e-9, 3e-9), "b": (1.9e-9, 2.1e-9)}
+    begin = [{"targets": {"a": 0.0, "b": 0.0}, "range": {"a": (-900e-12, 900e-12)}, "always": True}]
+    def deck(level, measured_legal):
+        def run(offsets, shifts):
+            return {"receivers_level_v": {"u/A": level}, "receivers_v": {"u/A": level},
+                    "aggressor_crossings_s": {k: 5e-9 + v for k, v in offsets.items()},
+                    "passes": [], "measured_legal": measured_legal}
+        return run
+    # A saved completed valid deck is legal for search purposes; actual deck legality is measured independently.
+    legal = lambda r: r.get("measured_legal", True)
+    search.decide(case, spans, PERIOD, begin, deck(old, True), {}, legal, GUARDS,
+                  journal=_journal(tmp_path, case))
+    found = search.decide(case, spans, PERIOD, begin, deck(new, legal_now), {}, legal, GUARDS,
+                          journal=_journal(tmp_path, case))
+    assert found["verdict"] == expected
+    if expected == "FAIL":
+        assert found["result"]["measured_legal"] is True
+        assert found["level_v"]["u/A"] == new
+    if old > 1:
+        assert found["violation"]  # historical cross-tier veto must survive a nonreproducing witness.
+    if expected == "PASS":
+        assert found["level_v"]["u/A"] == new
+
+
+def test_fresh_legal_violation_precedes_saved_witness(tmp_path):
+    case = {"net": "v", "state": "low", "receivers": [{"inst": "u", "pin": "A", "margin_v": 1.0}]}
+    spans = {"a": (1e-9, 3e-9), "b": (1.9e-9, 2.1e-9)}
+    starts = [{"targets": {"a": x, "b": 0.0}, "range": {"a": (-900e-12, 900e-12)}, "always": True}
+              for x in (0.0, 200e-12)]
+    def measured(offsets, level):
+        return {"receivers_level_v": {"u/A": level}, "receivers_v": {"u/A": level},
+                "aggressor_crossings_s": {k: 5e-9 + v for k, v in offsets.items()}, "passes": []}
+    _journal(tmp_path, case).add(starts[0]["targets"], {}, measured(starts[0]["targets"], 1.1))
+    calls = []
+    def run(offsets, shifts):
+        calls.append(offsets)
+        # The older witness no longer reproduces; the fresh second alignment is legal and above margin.
+        return measured(offsets, 1.2 if offsets["a"] else 0.70)
+    found = search.decide(case, spans, PERIOD, starts, run, {}, lambda _: True, GUARDS,
+                          journal=_journal(tmp_path, case))
+    assert found["verdict"] == "FAIL"
+    assert found["offsets_s"] == starts[1]["targets"]
+    assert found["result"]["receivers_level_v"] == {"u/A": 1.2}
+    assert calls == [starts[1]["targets"]]
