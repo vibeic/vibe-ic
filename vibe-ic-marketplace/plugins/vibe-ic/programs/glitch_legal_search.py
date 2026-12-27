@@ -434,6 +434,7 @@ class Journal:
         self.decks, self.lock = {}, threading.Lock()
         self.path = directory / (re.sub(r"[^A-Za-z0-9]+", "_", f"{case['net']}_{case['state']}") + f"_{name}.jsonl")
         directory.mkdir(parents=True, exist_ok=True)
+        groups, exact, ambiguous = {}, set(), set()
         for path in sorted(directory.glob("*.jsonl")):
             ours = False
             for line in path.read_text().splitlines():
@@ -443,8 +444,25 @@ class Journal:
                     continue
                 if "inputs" in entry:
                     ours = self._circuit(entry["inputs"]) == self._circuit(self.inputs)
+                    same = ours and entry["inputs"]["case"]["receivers"] == self.inputs["case"]["receivers"]
                 elif ours:
-                    self.decks[self.key(entry["offsets_s"])] = entry
+                    key = self.key(entry["offsets_s"])
+                    rounded = self._rounded(key)
+                    group = groups.setdefault(rounded, {})
+                    if key in group and group[key].get("shifts") != entry.get("shifts"):
+                        ambiguous.add(key)
+                    first = next(iter(group.values()), entry)
+                    if same or {**first, "offsets_s": entry["offsets_s"]} != entry:
+                        exact.add(rounded)
+                    group[key] = entry
+        # Only retain rounded reuse for roundoff between different margins when every saved result agrees.
+        self.rounded = {}
+        for rounded, group in groups.items():
+            if rounded in exact:
+                self.decks.update((key, entry) for key, entry in group.items() if key not in ambiguous)
+            else:
+                key = self.rounded[rounded] = min(group)
+                self.decks[key] = group[key]
         self._append({"inputs": self.inputs})
 
     @staticmethod
@@ -455,14 +473,22 @@ class Journal:
 
     @staticmethod
     def key(offsets):
-        return tuple(sorted((net, round(value, 15)) for net, value in offsets.items()))
+        return tuple(sorted(offsets.items()))
 
     def _append(self, entry):
         with self.lock, self.path.open("a") as stream:
             stream.write("\n" + json.dumps(entry, default=float) if stream.tell() else json.dumps(entry, default=float))
 
+    @staticmethod
+    def _rounded(key):
+        return tuple((net, round(value, 15)) for net, value in key)
+
+    def lookup_key(self, offsets):
+        key = self.key(offsets)
+        return self.rounded.get(self._rounded(key), key)
+
     def find(self, offsets, shifts):
-        entry = self.decks.get(self.key(offsets))
+        entry = self.decks.get(self.lookup_key(offsets))
         if entry is None or (entry.get("shifts") is not None and self.key(entry["shifts"]) != self.key(shifts or {})):
             return None
         pads = entry.get("pad_models")  # the mark of glitch_noise.simulate_case, kept for a deck that is not run again
@@ -488,13 +514,34 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
     without which every aggressor gets its own decks."""
     margins = {f"{r['inst']}/{r['pin']}": r["margin_v"] for r in case["receivers"]}
     guard = max(glitch._align_guard(guards, m) / m for m in margins.values())
-    each = each or (lambda calls: [call() for call in calls])
+    side_by_side = each or (lambda calls: [call() for call in calls])
     decks, passes, retried = [], [], []
+    own = threading.local()  # what the call running in this thread has found so far
+
+    def each(calls):
+        """`calls` side by side. Their decks and passes are kept in the order of `calls`, whichever ends first: the
+        first violation of the search decides, and it must not depend on how many workers were idle."""
+        found = [([], [], []) for _ in calls]
+
+        def one(call, lists):
+            own.lists = lists
+            try:
+                return call()
+            finally:
+                del own.lists
+        results = side_by_side([lambda call=call, lists=lists: one(call, lists) for call, lists in zip(calls, found)])
+        for lists in found:
+            for kept, new in zip((decks, passes, retried), lists):
+                kept.extend(new)
+        return results
+
+    def lists():
+        return getattr(own, "lists", (decks, passes, retried))
 
     def run(offsets):
         result = simulate(offsets, shifts)
-        passes.extend(result.get("passes", ()))
-        retried.extend(p for p in result.get("passes", ()) if p.get("retry"))
+        lists()[1].extend(result.get("passes", ()))
+        lists()[2].extend(p for p in result.get("passes", ()) if p.get("retry"))
         return result
 
     def deck(start, targets, error, tries=CORRECTIONS, near=CORRECT_S, last=0.0):
@@ -505,7 +552,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
         result = journal.find(offsets, shifts) if journal else None
         read = result is not None
         if read:
-            passes.extend(result["passes"])
+            lists()[1].extend(result["passes"])
         else:
             result = run(offsets)
         entry = graded(offsets, result, read, error)
@@ -528,7 +575,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                 or not spans.keys() <= crossings.keys()):
             entry = {"offsets": offsets, "ratio": None, "error": error, "inside": False, "legal": False,
                      "landed": False}
-            decks.append(entry)
+            lists()[0].append(entry)
             return entry
         moved = {a: crossings[a] - offsets.get(a, 0.0) for a in spans}
         middle = sorted(moved.values())[len(moved) // 2]
@@ -536,7 +583,7 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
                  "ratio": max(levels[key] / margin for key, margin in margins.items()),
                  "error": {a: v - middle for a, v in moved.items()},
                  "inside": glitch._windows_admit(spans, period, crossings), "legal": legal(result) is True}
-        decks.append(entry)
+        lists()[0].append(entry)
         return entry
 
     def violation():
@@ -760,10 +807,11 @@ def decide(case, spans, period, begin, simulate, shifts, legal, guards, samples=
             if why := again(start, at):
                 return None, why, {}
         # Decks an earlier search of this case saved and this one did not ask for count too.
-        met = {journal.key(d["offsets"]) for d in decks} if journal else ()
-        for key, line in (journal.decks if journal else {}).items():
-            offsets = line["offsets_s"]
-            saved = journal.find(offsets, shifts) if key not in met else None
+        met = {journal.lookup_key(d["offsets"]) for d in decks} if journal else ()
+        # Append order follows worker completion. Break ties among extra decks by offset instead.
+        for key in sorted(journal.decks.keys() - met) if journal else ():
+            offsets = journal.decks[key]["offsets_s"]
+            saved = journal.find(offsets, shifts)
             if saved:
                 passes.extend(saved["passes"])
                 entry = graded(offsets, saved, True)

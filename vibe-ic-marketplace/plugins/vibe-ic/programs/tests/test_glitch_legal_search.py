@@ -1,6 +1,7 @@
 """The search of the legal alignments behind standard B's decision tier: a made-up linear victim, no simulator."""
 import json
 import math
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -163,29 +164,32 @@ def test_a_crossing_error_is_removed_before_a_deck_counts():
     assert lost["verdict"] == "NOT_MEASURED" and "off their aim" in lost["why"]
 
 
-GRID = json.loads((Path(__file__).parent / "fixtures/legal_alignment_grid.json").read_text())
+@cache
+def _grid():
+    return json.loads((Path(__file__).parent / "fixtures/legal_alignment_grid.json").read_text())
 
 
 def _on_the_grid(margin, begin=None, band=None):
     """decide() over levels a transistor deck gave at every legal distance of two aggressors (d1 of the review)."""
-    spans = {net: tuple(span) for net, span in GRID["windows_s"].items()}
+    grid = _grid()
+    spans = {net: tuple(span) for net, span in grid["windows_s"].items()}
 
     def circuit(offsets, shifts):
-        crossings = {net: 1e-8 + value + GRID["error_s"][net] for net, value in offsets.items()}
-        level = float(np.interp((crossings["a"] - crossings["b"]) * 1e15, GRID["distance_fs"], GRID["level_1e-7_v"]))
+        crossings = {net: 1e-8 + value + grid["error_s"][net] for net, value in offsets.items()}
+        level = float(np.interp((crossings["a"] - crossings["b"]) * 1e15, grid["distance_fs"], grid["level_1e-7_v"]))
         return {"receivers_level_v": {"u1/A": level * 1e-7}, "receivers_v": {}, "aggressor_crossings_s": crossings,
                 "passes": []}
 
     def legal(result):
-        return glitch._windows_admit(spans, GRID["period_s"], result["aggressor_crossings_s"])
-    return search.decide({"receivers": _case(margin)["receivers"]}, spans, GRID["period_s"], begin or GRID["starts"],
+        return glitch._windows_admit(spans, grid["period_s"], result["aggressor_crossings_s"])
+    return search.decide({"receivers": _case(margin)["receivers"]}, spans, grid["period_s"], begin or grid["starts"],
                          circuit, {}, legal, GUARDS, band=band)
 
 
 def test_a_start_inside_the_box_is_climbed_from_where_it_was_aimed():
     """Its 42 ps crossing error made the start higher than all its corrected neighbours: the climb stopped at once,
     18 % below the highest legal level."""
-    top = max(GRID["level_1e-7_v"]) * 1e-7
+    top = max(_grid()["level_1e-7_v"]) * 1e-7
     found = _on_the_grid(1.06875)
     assert found["verdict"] == "PASS" and found["level_v"]["u1/A"] >= top - found["residual_v"]["u1/A"] - 1e-5
     assert _on_the_grid(0.0405)["verdict"] == "FAIL"  # the highest legal level is 1.028 of this margin
@@ -222,7 +226,8 @@ def test_every_linear_peak_the_screen_does_not_clear_is_a_start_and_what_is_left
 
 
 def test_a_start_is_left_out_only_when_its_deck_is_the_guard_below_a_climb_and_that_is_recorded():
-    low, high = GRID["starts"][0], {**GRID["starts"][0], "always": False}
+    low = _grid()["starts"][0]
+    high = {**low, "always": False}
     level = _on_the_grid(10.0)["level_v"]["u1/A"]
     far = {**high, "targets": {**low["targets"], "a": low["range"]["a"][0]}}
     kept = _on_the_grid(10.0, [low, far])  # both far below 7 % of the margin apart
@@ -232,7 +237,7 @@ def test_a_start_is_left_out_only_when_its_deck_is_the_guard_below_a_climb_and_t
     assert skipped["start"] == 1 and skipped["level_v"]["u1/A"] < level * (1 - 1.2 * 0.07)
 
 
-def _on_a_line(level, error, begin, samples=(), band=None, journal=None):
+def _on_a_line(level, error, begin, samples=(), band=None, journal=None, each=None):
     """decide() on two aggressors where only x = crossing of a - crossing of b counts: level(x in ps), a's crossing
     error(offset of a, deck number), starts (x in ps, always), margin 1 V."""
     spans, count = {"a": (1e-9, 3e-9), "b": (1.9e-9, 2.1e-9)}, []
@@ -241,12 +246,13 @@ def _on_a_line(level, error, begin, samples=(), band=None, journal=None):
         count.append(offsets)
         crossings = {"a": 5e-9 + offsets["a"] + error(offsets["a"], len(count)), "b": 5e-9 + offsets["b"]}
         return {"receivers_level_v": {"u/A": level((crossings["a"] - crossings["b"]) * 1e12)}, "receivers_v": {},
-                "aggressor_crossings_s": crossings, "passes": []}
+                "aggressor_crossings_s": crossings,
+                "passes": [{"attempt": "aligned", "offset_s": offsets["a"], "retry": False}]}
     case = {"receivers": [{"inst": "u", "pin": "A", "margin_v": 1.0}]}
     starts = [{"targets": {"a": x * 1e-12, "b": 0.0}, "range": {"a": (-900e-12, 900e-12)}, "always": always}
               for x, always in begin]
     return search.decide(case, spans, PERIOD, starts, deck, {}, lambda result: glitch._windows_admit(
-        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples, journal, band=band)
+        spans, PERIOD, result["aggressor_crossings_s"]), GUARDS, samples, journal, each, band=band)
 
 
 def _second_hill(x):
@@ -393,7 +399,7 @@ def test_a_climb_with_a_near_peak_far_below_the_margin_ends_after_a_coarse_sweep
 def test_an_early_end_never_passes_what_the_whole_search_does_not():
     passed = 0
     for run, reference in ((_run, _run(10.0)["level_v"]["u1/A"]),
-                           (_on_the_grid, max(GRID["level_1e-7_v"]) * 1e-7)):
+                           (_on_the_grid, max(_grid()["level_1e-7_v"]) * 1e-7)):
         for share in (0.7, 0.8, 0.85, 0.88, 0.9, 0.91, 0.92, 0.925, 0.93, 0.95, 0.99, 1.01, 1.05):
             found, whole = run(reference / share, band=BAND), run(reference / share)
             assert found["verdict"] == whole["verdict"]
@@ -664,7 +670,8 @@ def test_the_candidate_numerics_count_the_search_residual_in_their_band():
 
 
 @pytest.mark.parametrize("bounded,pads", [(True, None), (False, None), (True, ["a"])])
-def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, monkeypatch, bounded, pads):
+@pytest.mark.parametrize("whole", [False, True])
+def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, monkeypatch, bounded, pads, whole):
     spans = SPANS if bounded else {**SPANS, "c": None}
     circuit, numerics_seen, admitted = Circuit(), set(), []
     (tmp_path / "deck.sp").write_text("* deck\n")
@@ -695,12 +702,18 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
     monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: admitted.append(peaks) or True)
 
     def run():
+        settled = []
+        if whole:
+            monkeypatch.setattr(glitch, "spice_views", lambda *args: (None, None, {}))
+        options = ({"on_settled": lambda case, result: settled.append(result)} if whole else
+                   {"prepared_views": {"key": (tmp_path, None, None, {})}, "collect_records": list})
         records = glitch.settle([(case, ("key", SPEF, [{"voltage": 5.5}], _slews(spans)))], cell_sources=[],
                                 tech_dir=tmp_path, power="VDD", ground="VSS", folder=tmp_path / "work",
                                 run=lambda argv, cwd: SimpleNamespace(peak_rss_bytes=230 << 20),
                                 seconds=None, workers=3, two_stage=glitch.TWO_STAGE["gf180mcuD"],
-                                prepared_views={"key": (tmp_path, None, None, {})}, collect_records=list,
-                                legal_journal=tmp_path / "journal")
+                                legal_journal=tmp_path / "journal", **options)
+        if whole:
+            return settled[0]
         result = records[0][1]
         glitch.reduce_simulations([(case, None)], records, None, 3)
         return result
@@ -719,6 +732,74 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
     again = run()
     assert again["standard_b"]["max_level_v"] == result["standard_b"]["max_level_v"]
     assert len(circuit.decks) - done <= 5  # the samples and the deciding deck
+
+
+def test_the_deck_that_decides_does_not_depend_on_which_deck_ends_first():
+    def last_first(calls):
+        return [call() for call in calls[::-1]][::-1]
+    found = [_on_a_line(lambda x: 1.2 + x / 1000, lambda offset, number: 0.0, [(0, True), (100, True)], each=each)
+             for each in (None, last_first)]
+    serial, reversed_ = ({key: f[key] for key in ("verdict", "offsets_s", "result", "level_v", "passes")} for f in found)
+    assert serial == reversed_ and serial["verdict"] == "FAIL"
+    assert [p["offset_s"] for p in serial["passes"]] == [0.0, 100e-12]
+
+
+def test_saved_violations_outside_the_new_climbs_ignore_completion_order(tmp_path):
+    def replay(directory, each):
+        def height(x):
+            return 1.2 if x > 50 else 0.2
+
+        def run(starts, order=None):
+            return _on_a_line(height, lambda *_: 0.0, starts, journal=_journal(directory), each=order)
+        run([(100, True), (200, True)], each)
+        return run([(0, True)])
+
+    serial = replay(tmp_path / "serial", None)
+    reversed_ = replay(tmp_path / "reversed", lambda calls: [call() for call in reversed(calls)][::-1])
+    assert serial["verdict"] == reversed_["verdict"] == "FAIL"
+    assert serial["offsets_s"] == reversed_["offsets_s"] == {"a": 100e-12, "b": 0.0}
+
+
+@pytest.mark.parametrize("stage", ["linear", "search"])
+def test_parallel_deck_errors_take_the_same_fallback_as_serial(tmp_path, monkeypatch, stage):
+    together = dict.fromkeys(NETS, 0.0)
+    first, last = {**together, "a": 1e-10}, {**together, "a": 2e-10}
+    screen = {"U_all_v": {"r": 2.0}}
+    if stage == "linear":
+        screen.update(offsets_all_s=first, offsets_win_s=last)
+
+    def simulate(case, *args, offsets=None, near_step=(), **kwargs):
+        if not near_step:
+            if offsets == first:
+                raise glitch.NotSettled("receiver outside margin")
+            if offsets == last:
+                raise glitch.PadCircuitIncomplete({"a"}, {"error": "pad deck incomplete"})
+        levels = {"u1/A": 1.2 if not near_step and offsets is None else 0.2}
+        return {"receivers_level_v": levels, "receivers_v": levels, "receiver_max_v": levels["u1/A"],
+                "aggressor_crossings_s": offsets or together, "shifts": {}, "passes": []}
+
+    def screen_tier(*args):
+        args[-1].append(())  # starts supplied below
+        return screen, False
+
+    starts = [{"targets": plan, "range": {}, "always": True} for plan in (together, first, last)]
+    monkeypatch.setattr(search, "starts", lambda *a, **kw: (starts, []))
+    monkeypatch.setattr(glitch, "declared_guards", lambda: GUARD)
+    monkeypatch.setattr(glitch, "screen_tier", screen_tier)
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "io_pad_aggressors", lambda *args: {"a"})
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    monkeypatch.setattr(glitch, "simulate_case", simulate)
+    monkeypatch.setattr(glitch, "_offset_headroom", lambda *args: True)
+
+    def run(workers):
+        case = {**_case(1.0), "bound_v": 2.0, "margin_v": 1.0, "endpoint_gaps": {"a": {}}}
+        glitch.settle([(case, ("key", SPEF, [{"voltage": 5.5}], _slews()))], cell_sources=[], tech_dir=tmp_path,
+                      power="VDD", ground="VSS", folder=tmp_path / "work", run=None, seconds=None, workers=workers,
+                      prepared_views={"key": (tmp_path, None, None, {})})
+        return case["verdict"], case["reason"]
+
+    assert run(1) == run(3) == ("NOT_MEASURED", "not_settled")
 
 
 @pytest.mark.parametrize("reference", ["agrees", "lower", "samples_clear"])
@@ -1028,3 +1109,22 @@ def test_a_record_taken_over_twice_is_decided_as_when_taken_over_once(left, marg
     assert bool(once) is told and bool(why) is not told
     between, _ = again(middle, first, record)
     assert between and again(last, middle, between) == (once, why)
+
+
+def test_distinct_near_offsets_survive_parallel_journal_replay(tmp_path):
+    """The search can request distinct sub-femtosecond offsets; do not merge their native witnesses."""
+    def height(x):
+        return 1.2 if x > 100.0001 else 0.2
+
+    def replay(directory, each):
+        _on_a_line(height, lambda *_: 0.0, [(100, True), (100.0002, True)],
+                   journal=_journal(directory), each=each)
+        journal = _journal(directory)
+        levels = sorted(entry["levels_v"]["u/A"] for entry in journal.decks.values()
+                        if abs(entry["offsets_s"]["a"] - 100e-12) < 1e-15)
+        found = _on_a_line(height, lambda *_: 0.0, [(0, True)], journal=journal)
+        return levels, found["verdict"], found["offsets_s"]
+
+    serial = replay(tmp_path / "serial", None)
+    reverse = replay(tmp_path / "reverse", lambda calls: [call() for call in reversed(calls)][::-1])
+    assert serial == reverse == ([0.2, 1.2], "FAIL", {"a": 100.0002e-12, "b": 0.0})
