@@ -527,3 +527,16 @@ def test_cycle_replacement_keeps_the_requested_population(monkeypatch, tmp_path)
     assert report["requested_mutations"] == report["legal_unique_mutations"] == 2
     assert report["unique_mutation_addresses"] == 1
     assert report["mutation_invalid_reasons"]["conditional_inversion_cycle"] == 1
+
+
+def test_antecedent_covers_read_interned_source_locations():
+    src = "chk.sv:5.23-5.46"
+    model = ('metadata\n  twines\n    root 2100 "chk.sv"\n'
+             '    suffix 2101 2100 ":5.23-5.46"\n  end\nend\n'
+             + COMPACT_IL.replace(f'"{src}"', f'"@2101"  # {src}'))
+    text, record = N.antecedent_covers(model, src)
+    assert text and text.count("cell $cover") == 2
+    assert record["disjuncts"] == ["$priv@1090", "$pub@1081"]
+    assert N.antecedent_covers(model.replace('"@2101"', '"@9999"'), src)[0] is None
+    assert N.antecedent_covers(model.replace('root 2100 "chk.sv"', 'root 2100 "alt.sv"'), src)[0] is None
+    assert N.antecedent_covers(model.replace(f'  # {src}', ''), src)[0]
