@@ -136,7 +136,7 @@ def test_pin_on_supply_net_follows_native_net_use(tmp_path: Path, net_use, pin_u
 
 
 @pytest.mark.parametrize("case", ["direct", "resistor", "open", "no_source", "input", "wrong_layout",
-                                  "wrong_master", "missing_terminal", "wrong_net", "no_bond"])
+                                  "wrong_master", "missing_terminal", "wrong_net", "no_bond", "status", "mislabeled"])
 def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case):
     docs = tmp_path / "phase1/generated_docs"
     docs.mkdir(parents=True)
@@ -144,12 +144,20 @@ def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case
               "connections": {"out": "rail" if case != "wrong_net" else "other"}}
     pad = {"name": "bond", "master": "analog_pad", "terminal": "direct",
            "connections": {"direct": "rail", "protected": "rail"}}
+    if case == "mislabeled":
+        pad["terminal"] = "protected"
+    lib = tmp_path / "bond.lib"
+    lib.write_text('library (io) { cell (analog_pad) { pin (direct) { direction : inout; is_pad : true; }'
+                   ' pin (protected) { direction : inout; } } }')
+    (tmp_path / "config.json").write_text(json.dumps({"PAD_LIBS": {"*": [str(lib)]}}))
     (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({
         "instances": [] if case == "no_source" else [source], "pad_instances": [pad]}))
     design = tmp_path / "phase3/analog/supply"
     design.mkdir(parents=True)
     (design / "topology.json").write_text(json.dumps({
-        "block_type": "ldo", "interface_pins": [{"name": "out", "direction": "input" if case == "input" else "output"}]}))
+        "block_type": "ldo", "port_binding": {"library_ports": ["vout", "status"],
+        "renamed": {"vout": "regulated" if case == "status" else "out"}},
+        "interface_pins": [{"name": "out", "direction": "input" if case == "input" else "output"}]}))
     spice = tmp_path / "bond_top.spice"
     spice.write_text(".subckt bond_top rail\n.ends\n")
     gds = tmp_path / "bond_top.gds"
@@ -159,7 +167,7 @@ def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case
     folder.mkdir()
     ext = ('use analog_pad bond 1 0 0 0 1 0\nuse supply u_core__source 1 0 0 0 1 0\n'
            'port "rail" 1 2 2 3 3 m1\nmerge "rail" "u_core__source/out"\n')
-    if case == "resistor":
+    if case in ("resistor", "mislabeled"):
         ext += 'merge "rail" "bond/protected"\nresist "bond/direct" "bond/protected" 10000\n'
     elif case != "open":
         ext += 'merge "u_core__source/out" "bond/direct"\n'
@@ -168,5 +176,5 @@ def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case
     if case != "missing_terminal":
         terminals.add(("bond", "other" if case == "wrong_master" else "analog_pad", "direct"))
     proof = coincidence.generated_supply(tmp_path, spice, gds, "rail", terminals,
-                                         [] if case == "no_bond" else ["analog_pad/direct"])
+                                         [] if case == "no_bond" else ["analog_pad/" + pad["terminal"]])
     assert bool(proof) == (case == "direct")
