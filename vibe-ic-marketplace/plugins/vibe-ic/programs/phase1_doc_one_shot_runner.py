@@ -12696,13 +12696,20 @@ def _infer_package(extracted: dict) -> str:
     # A second local declaration can refer back to the parent's type.
     local = r"^[ \t]*- Local package: none\.[ \t]*$"
     parent = r"^[ \t]*- Parent assembly package only: [a-z0-9]+\.[ \t]*$"
-    concat = " ".join(extracted.values()).lower()
-    if len(re.findall(r"\blocal\s+package\b", concat)) == 1:
-        pair = rf"(?im)(?:{local}\n{parent}|{parent}\n{local})"
-        concat = " ".join(re.sub(pair, "", text) for text in extracted.values()).lower()
-    for pkg in ("qfn", "qfp", "soic", "tsop", "bga", "wlcsp"):
-        if pkg in concat: return pkg.upper()
-    return "see datasheet"
+    pair = rf"(?im)(?:{local}\n{parent}|{parent}\n{local})"
+    original = " ".join(extracted.values()).lower()
+    remaining = original
+    if len(re.findall(r"\blocal\s+package\b", original)) == 1:
+        remaining = " ".join(re.sub(pair, "", text) for text in extracted.values()).lower()
+
+    def package(text):
+        return next((pkg.upper() for pkg in ("qfn", "qfp", "soic", "tsop", "bga", "wlcsp")
+                     if pkg in text), None)
+
+    inferred = package(remaining)
+    if not inferred and re.search(r"\bpackage\s*:", remaining):
+        inferred = package(original)
+    return inferred or "see datasheet"
 
 
 def _infer_vendor(extracted: dict) -> str:
