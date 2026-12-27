@@ -53,3 +53,45 @@ def test_without_the_variable_nothing_changes(monkeypatch):
     step, calls = _step(monkeypatch, ({}, {}))
     step.run(None)
     assert calls == [{"shard_directory": None, "complete_missing": True}]
+
+
+def test_fresh_run_rejudges_only_its_own_round(monkeypatch, tmp_path):
+    from pathlib import Path
+    from glitch_shards import GlitchShards
+
+    old = tmp_path / "previous" / "inner"
+    old.mkdir(parents=True)
+    (old / "prepared.pickle.gz").write_bytes(b"old")
+    monkeypatch.setenv("VIBEIC_GLITCH_REJUDGE", str(old.parent))
+    monkeypatch.delenv("VIBEIC_GLITCH_SHARDS", raising=False)
+    events = []
+
+    def measure(self, state_in, *, shard_directory, complete_missing=False):
+        fresh = Path(shard_directory)
+        assert fresh.parent == tmp_path and fresh != old
+        events.append(("measure", fresh, complete_missing))
+        if complete_missing:
+            return {}, {"glitch__judged": 12}
+        (fresh / "prepared.pickle.gz").write_bytes(b"new")
+        raise IncompleteRound("tier2 has 0/12 case results")
+
+    def rejudge(self, previous):
+        assert self.prepared.read_bytes() == b"new"
+        events.append(("rejudge", self.root, previous))
+        return 10, [{}, {}]
+
+    monkeypatch.setattr(GlitchNoise, "measure", measure)
+    monkeypatch.setattr(GlitchShards, "rejudge", rejudge)
+    step = object.__new__(GlitchNoise)
+    step.step_dir = str(tmp_path)
+    step.config = {"DESIGN_NAME": "inner"}
+    assert step.run(None) == ({}, {"glitch__judged": 12})
+    fresh = events[0][1]
+    assert events == [("measure", fresh, False), ("rejudge", fresh, old), ("measure", fresh, True)]
+
+    # An inherited prepared directory must not leak into a different design.
+    monkeypatch.setenv("VIBEIC_GLITCH_SHARDS", str(old))
+    step.config = {"DESIGN_NAME": "outer"}
+    with pytest.raises(StepException, match="glitch_shards_prepared"):
+        step.run(None)
+    assert len(events) == 4 and events[-1][1] != fresh and not events[-1][2]

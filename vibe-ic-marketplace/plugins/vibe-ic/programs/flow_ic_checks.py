@@ -324,15 +324,24 @@ class GlitchNoise(Step):
     def run(self, state_in, **kwargs):
         try:
             directory = os.environ.get("VIBEIC_GLITCH_SHARDS")
+            previous = os.environ.get("VIBEIC_GLITCH_REJUDGE")
+            if previous:
+                # The public entry builds each child afresh. Never load an earlier
+                # layout as its preparation, even if a shard directory was inherited.
+                directory = tempfile.mkdtemp(prefix="shards-", dir=self.step_dir)
             if directory:
                 from glitch_shards import GlitchShards, IncompleteRound
-                if not GlitchShards(directory).prepared.is_file():
+                current = GlitchShards(directory)
+                if not current.prepared.is_file():
                     # Phase A of a sharded Step 70: prepare into the shard directory (as `glitch_shards prepare`),
                     # lay out the tier-2 round, simulate nothing; the shards and the official run come after.
                     try:
                         return self.measure(state_in, shard_directory=directory)
                     except IncompleteRound as exc:
-                        raise StepException(f"NOT_MEASURED: glitch_shards_prepared: {exc}") from exc
+                        source = Path(previous) / self.config["DESIGN_NAME"] if previous else None
+                        if source is None or not (source / "prepared.pickle.gz").is_file():
+                            raise StepException(f"NOT_MEASURED: glitch_shards_prepared: {exc}") from exc
+                        current.rejudge(source)
             return self.measure(state_in, shard_directory=directory, complete_missing=True)
         except StepException:
             raise

@@ -30,6 +30,12 @@ To finish through Flow109, set VIBEIC_GLITCH_SHARDS to this prepared directory
 when resuming the same project at Candidate signal integrity. The native step
 uses valid range records and runs any outstanding cases in its own process.
 
+For a fresh whole run, including its newly built children, set VIBEIC_GLITCH_REJUDGE
+to an absolute directory containing a previous prepared round under each design
+name. This takes precedence over VIBEIC_GLITCH_SHARDS. Each step prepares its own
+layout, rejudges the earlier tier2 records and simulates whatever remains. A
+design with no earlier preparation stops after preparation for sharding.
+
 The preparation of another layout reuses the cell measurements (receiver
 capacitance, DC curves, holding currents) when VIBEIC_GLITCH_CELL_DECKS names
 the folder an earlier preparation filled; see glitch_deck_cache.
