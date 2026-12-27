@@ -865,7 +865,8 @@ def test_hardmacro_cannot_hide_constrained_terminal_in_all_rosters(tmp_path):
         top.generate(tmp_path)
 
 
-def test_hardmacro_cannot_collapse_two_driven_outputs(tmp_path):
+@pytest.mark.parametrize("comment", ["", "  # DIRECTION INOUT ;\n"])
+def test_hardmacro_cannot_collapse_two_driven_outputs(tmp_path, comment):
     import analog_macro_top_gen as top
 
     l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
@@ -874,7 +875,8 @@ def test_hardmacro_cannot_collapse_two_driven_outputs(tmp_path):
     l9["instances"][1]["connections"]["A"] = "sample"
     for master in ("stage_alpha", "stage_beta"):
         lef = tmp_path / l9["macros"][master]["lef"]
-        lef.write_text(lef.read_text().replace("PIN Y\n  DIRECTION INOUT", "PIN Y\n  DIRECTION OUTPUT"))
+        prefix = comment if master == "stage_alpha" else ""
+        lef.write_text(lef.read_text().replace("PIN Y\n  DIRECTION INOUT", f"PIN Y\n{prefix}  DIRECTION OUTPUT"))
     put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
     with pytest.raises(top.Refusal, match="serial"):
         top.generate(tmp_path)
