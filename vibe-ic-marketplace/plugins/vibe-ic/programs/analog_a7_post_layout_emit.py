@@ -385,21 +385,34 @@ def _subckt_body(text: str, name: str) -> Optional[List[str]]:
 
 
 def device_instances(text: str, name: str) -> List[dict]:
-    """Every PDK-device instance (an `X` card whose model is not a subcircuit
-    of the same file) in `.subckt name`: `{model, w, l, m}` in SI units."""
+    """PDK-device instances in `.subckt name`: external X calls and standard
+    four-terminal M primitives, with the existing {model, w, l, m} values."""
     defined = {m.group(1).lower() for m in
                (_SUBCKT_RE.match(ln) for ln in _joined_lines(text)) if m}
     out: List[dict] = []
     for line in _subckt_body(text, name) or []:
         toks = line.split()
-        if not toks or toks[0][0] not in "xX":
+        if not toks:
             continue
-        pos = [t for t in toks[1:] if "=" not in t]
-        if not pos or pos[-1].lower() in defined:
+        kind = toks[0][0].lower()
+        if kind == "x":
+            pos = [t for t in toks[1:] if "=" not in t]
+            if not pos or pos[-1].lower() in defined:
+                continue
+            model = pos[-1]
+        elif kind == "m":
+            # Magic's original ngspice extraction style emits Mname D G S B
+            # model [key=value ...].  Unlike X, M refers to a primitive model,
+            # even if a local subcircuit happens to have the same name.
+            if (len(toks) < 6 or any("=" in t for t in toks[1:6])
+                    or any("=" not in t and t.lower() != "off" for t in toks[6:])):
+                continue
+            model = toks[5]
+        else:
             continue
         params = {k.lower(): v for k, v in
                   (t.split("=", 1) for t in toks[1:] if "=" in t)}
-        out.append({"model": pos[-1].lower(),
+        out.append({"model": model.lower(),
                     "w": spice_number(params.get("w", "")),
                     "l": spice_number(params.get("l", "")),
                     "m": spice_number(params.get("m", "1")) or 1.0})

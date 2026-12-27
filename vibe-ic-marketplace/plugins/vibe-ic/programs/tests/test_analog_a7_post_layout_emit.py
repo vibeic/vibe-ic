@@ -454,3 +454,33 @@ def test_a7_metrics_partial_measured_fail_keeps_precedence(metrics_mock_project,
     assert row["a7__flow__rule"] == "A7_POSTSIM_DELTA_TOO_BIG"
     assert row["a7__flow__pair_count"] == 1
     assert row["a7__flow__completed_style_count"] == row["a7__flow__measured_style_count"] == 1
+
+
+def test_native_four_terminal_mos_inventory_matches_pdksubckt_form():
+    # Native Magic can emit either an X model call or a four-terminal M primitive
+    # for the same selected PDK transistor, depending on extraction style.
+    schematic = ".subckt cell drain gate source bulk\nX0 drain gate source bulk fet w=0.42 l=0.15\n.ends\n"
+    primitive = ".subckt cell drain gate source bulk\nM1000 source gate drain bulk fet w=0.42 l=0.15\n+ ad=0.126 pd=1.44 as=0.126 ps=1.44\n.ends\n"
+    actual = A7.device_instances(primitive, "cell")
+    expected = A7.device_instances(schematic, "cell")
+    assert actual == expected == [{"model":"fet","w":0.42,"l":0.15,"m":1.0}]
+    assert A7.device_inventory(expected, actual, {"fet"})["result"] == "MATCH"
+    for changed in (primitive.replace("w=0.42", "w=0.9"),
+                    primitive.replace("l=0.15", "l=0.3"),
+                    primitive.replace("bulk fet", "bulk different"),
+                    primitive.replace("w=0.42", "w=0.42 m=2")):
+        assert A7.device_inventory(expected, A7.device_instances(changed, "cell"), {"fet"})["result"] == "MISMATCH"
+
+
+def test_native_mos_inventory_keeps_x_hierarchy_and_m_primitive_distinct():
+    text = (".subckt cell a b c d\n"
+            "Xinternal a b c d fet\n"
+            "m0 a b c d FET l=0.15u w=0.42u M=2 OFF\n"
+            "R0 a b 200\nC0 c d 1f\n"
+            ".ends\n.subckt fet a b c d\n.ends\n")
+    # The X card calls an internal subcircuit; the M card calls a primitive
+    # model of the same name and must not vanish with the internal X.
+    assert A7.device_instances(text, "cell") == [
+        {"model":"fet","w":pytest.approx(0.42e-6),"l":pytest.approx(0.15e-6),"m":2.0}]
+    assert A7.device_instances(text.replace(" d FET", " FET"), "cell") == []
+    assert A7.device_instances(text.replace(" FET", " extra FET"), "cell") == []
