@@ -956,3 +956,70 @@ def test_hardmacro_constraint_can_name_a_literal_internal_net(tmp_path):
     record = top.generate(tmp_path)
     assert "wire core__sample;" in Path(record["netlist"]).read_text()
     assert record["deliverable"] == "HARDMACRO"
+
+
+def test_macro_top_retains_only_native_antenna_variable_declarations():
+    from types import SimpleNamespace
+    from analog_macro_top_run import _antenna_config_vars
+
+    def var(name, default=None):
+        return SimpleNamespace(name=name, default=default)
+    existing = var("DESIGN_NAME")
+    runset = var("KLAYOUT_ANTENNA_RUNSET")
+    defines = var("KLAYOUT_ANTENNA_DEFINES", {})
+    required = var("KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED", False)
+    error = var("ERROR_ON_KLAYOUT_ANTENNA", True)
+    duplicate = var("KLAYOUT_ANTENNA_RUNSET", "not-the-producer-declaration")
+    unrelated = var("KLAYOUT_REDUNDANT_OTHER")
+    def step(*values):
+        return SimpleNamespace(get_all_config_variables=lambda: values)
+    base = [existing]
+    factory = {"KLayout.Antenna": step(runset, defines, required, unrelated),
+               "Checker.KLayoutAntenna": step(duplicate, error)}
+    assert _antenna_config_vars(base, factory) == [existing, runset, defines, required, error]
+    assert base == [existing]
+    assert runset.default is None and required.default is False and error.default is True
+    # No new defaults or invented step when the optional registered consumer is absent.
+    assert _antenna_config_vars(base, {}) == base
+    assert _antenna_config_vars(base, {"Checker.KLayoutAntenna": step(runset, error)}) == [existing, runset, error]
+    # Preserve inherited declaration identity/defaults; never replace user or base policy.
+    explicit = var("ERROR_ON_KLAYOUT_ANTENNA", False)
+    assert _antenna_config_vars([existing, explicit], factory) == [existing, explicit, runset, defines, required]
+
+
+def test_macro_top_native_antenna_config_is_resolved_not_overridden(tmp_path):
+    """Actual LibreLane config semantics; no native tool execution."""
+    import pytest
+    from analog_macro_top_run import _antenna_config_vars
+    pytest.importorskip("librelane")
+    from librelane.config import Config
+    from librelane.flows import SequentialFlow
+    from librelane.steps import Step
+    import os
+    pdk_root = os.environ.get("PDK_ROOT")
+    if not pdk_root or not Path(pdk_root, "ihp-sg13g2").is_dir():
+        pytest.skip("native IHP PDK is not installed")
+    owner = _antenna_config_vars(SequentialFlow.config_vars, Step.factory)
+    names = {v.name for v in owner}
+    assert {"KLAYOUT_ANTENNA_RUNSET", "KLAYOUT_ANTENNA_DEFINES", "KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED", "ERROR_ON_KLAYOUT_ANTENNA"} <= names
+    raw = {"meta": {"version": 2}, "DESIGN_NAME": "neutral_macro",
+           "PDK": "ihp-sg13g2", "STD_CELL_LIBRARY": "sg13g2_stdcell"}
+    native = Step.factory.get("KLayout.Antenna")
+    # Direct Config.load needs the registered native common variables as well
+    # as flow-local declarations. The actual Flow constructor supplies these.
+    # Use the native declarations unchanged, then the tested owner's identity.
+    native_vars = native.get_all_config_variables()
+    variables = {v.name: v for v in native_vars}
+    variables.update({v.name: v for v in owner})
+    raw_file = tmp_path / "antenna-config.json"
+    raw_file.write_text(json.dumps(raw))
+    cfg, _ = Config.load(str(raw_file), list(variables.values()), design_dir=str(tmp_path), pdk_root=pdk_root)
+    actual, _ = Config.load(str(raw_file), native_vars, design_dir=str(tmp_path), pdk_root=pdk_root)
+    assert Path(cfg["KLAYOUT_ANTENNA_RUNSET"]).is_file()
+    assert cfg["KLAYOUT_ANTENNA_RUNSET"] == actual["KLAYOUT_ANTENNA_RUNSET"]
+    off = {**raw, "KLAYOUT_ANTENNA_RUNSET": None, "ERROR_ON_KLAYOUT_ANTENNA": False}
+    off_file = tmp_path / "antenna-disabled.json"
+    off_file.write_text(json.dumps(off))
+    configured, _ = Config.load(str(off_file), list(variables.values()), design_dir=str(tmp_path), pdk_root=pdk_root)
+    assert configured["KLAYOUT_ANTENNA_RUNSET"] is None
+    assert configured["ERROR_ON_KLAYOUT_ANTENNA"] is False

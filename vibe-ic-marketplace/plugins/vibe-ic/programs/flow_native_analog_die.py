@@ -163,7 +163,7 @@ def state_identity(path, state):
     return {"state": str(path), **{key: metrics.get(key) for key in ("design__die__bbox", "design__core__bbox")}}
 
 
-def _earlier_state(project, name, rejected=None):
+def _earlier_state(project, name, rejected=None, selected=None):
     """Read the nearest earlier native State, using the public table's order.
 
     Only a State the producer row's current result owns is read; a State left
@@ -172,6 +172,8 @@ def _earlier_state(project, name, rejected=None):
     path = earlier_state_path(project, name, rejected)
     if path is not None:
         from librelane.state import State
+        if selected is not None:
+            selected.append(path)
         return State.load(json.loads(path.read_text())), json.loads(path.with_name("config.json").read_text())
     return None, {}
 
@@ -486,6 +488,35 @@ def _a18_required_disconnections(result, owner):
     return result
 
 
+def _antenna_macro_build(project, selected_path, state, selected_config):
+    """Identify the existing owned GDS's deliverable; never infer from route.
+
+    A later physical check can retain the exact routed GDS but does not
+    copy the generator's sibling record. In that case only the current
+    owned macro-top producer of the same GDS and design establishes build.
+    """
+    if selected_path is None:
+        return "unknown build (no selected current producer State)"
+    build = state_build(selected_path)
+    if not build.startswith("unknown build"):
+        return build
+    producer = state_path_for_rows(project, ("analog_top_interconnect_pads_and_power",
+                                             "die_floorplan_and_macros"))
+    if producer is not None and producer != selected_path:
+        prior = _read_json(producer)
+        prior_config = _read_json(producer.with_name("config.json"))
+        # Native State carries the actual GDS artifact path. Equality here
+        # does not assert that the file is valid or its antenna count clean.
+        if (isinstance(prior.get("gds"), str) and prior["gds"]
+                and str(state.get("gds")) == prior["gds"]
+                and isinstance(prior_config.get("DESIGN_NAME"), str)
+                and prior_config["DESIGN_NAME"]
+                and isinstance(selected_config, dict)
+                and selected_config.get("DESIGN_NAME") == prior_config["DESIGN_NAME"]):
+            return state_build(producer)
+    return build
+
+
 def execute(name, project, directory, run, *, state=None, config=None, route=None):
     project, directory = Path(project), Path(directory)
     config, route = config or {}, route or {}
@@ -495,8 +526,8 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
         return _result("No coupled analog extraction and document-derived aggressor/victim transient testbench were produced by earlier steps.")
     if name == "final_electrical_analysis":
         return _result("No final analog delivery SPICE mission testbench was generated from the L documents and final native parasitics.")
-    rejected = []
-    produced_state, produced_config = _earlier_state(project, name, rejected)
+    rejected, selected = [], []
+    produced_state, produced_config = _earlier_state(project, name, rejected, selected)
     state = produced_state if produced_state is not None else state
     config = config or produced_config
     if state is None:
@@ -520,17 +551,31 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
     tool = NATIVE[name]
     config = extraction_config(project, tool, route, config)
-    if name == "antenna_checks" and DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring":
-        if (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
+    pad_die = DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring"
+    routed_macro = False
+    if (name == "antenna_checks" and route["delivery_target"] == "ip_hardmacro"
+            and hasattr(state, "get") and state.get("gds")):
+        build = _antenna_macro_build(project, selected[0] if selected and produced_state is not None else None,
+                                     state, produced_config)
+        wanted = DELIVERABLE_BUILD[route["delivery_target"]]
+        if build != wanted:
+            return _result(f"The route's deliverable is {wanted}; the selected GDS is {build}, so it is not graded here.")
+        routed_macro = True
+    if name == "antenna_checks":
+        if routed_macro or (pad_die and (produced_config or config).get("PAD_PLACE_IO_TERMINALS")):
             tool = {"steps": [*tool["steps"], "KLayout.Antenna", "Checker.KLayoutAntenna"]}
             # The runset's own marker count must reconcile with its report; a
             # deck that emits none cannot show that no marker was lost.
             config = {**config, "KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED": True}
-        # A missing pad build or an unset runset emits no KLayout count.
-        # Grade the counts emitted by this attempt, not the incoming State.
-        counts = {"antenna__violating__nets", "antenna__violating__pins", "klayout__antenna_error__count"}
-        if counts.intersection(state.metrics):
-            state = type(state)(state, metrics={key: value for key, value in state.metrics.items()
+        # A missing current GDS, pad build or runset emits no KLayout count.
+        # Native checkers can read incoming State metrics. Start this attempt
+        # without any older antenna count or checked-population witness; the
+        # selected native producers still emit their own actual metrics.
+        counts = {"antenna__violating__nets", "antenna__violating__pins",
+                  "klayout__antenna_error__count", "antenna__ratio__compared__count"}
+        incoming_metrics = getattr(state, "metrics", {})
+        if counts.intersection(incoming_metrics):
+            state = type(state)(state, metrics={key: value for key, value in incoming_metrics.items()
                                                if key not in counts})
     if name == "routed_candidate_physical_checks":
         owner = _current_a18_route_owner(project, state, route)

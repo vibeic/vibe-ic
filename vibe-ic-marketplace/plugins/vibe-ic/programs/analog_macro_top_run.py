@@ -34,6 +34,28 @@ CONNECTIVITY_METRICS = (
 )
 
 
+def _antenna_config_vars(base, step_factory):
+    """Retain downstream antenna consumers' own config on the routed State.
+
+    The macro-top flow does not execute those checks itself. LibreLane resolves
+    only declared variables, so retain the same native declarations here, not
+    replacement values; a PDK without a runset still has no runset.
+    """
+    names = {"KLAYOUT_ANTENNA_RUNSET", "KLAYOUT_ANTENNA_DEFINES",
+             "KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED", "ERROR_ON_KLAYOUT_ANTENNA"}
+    config_vars = list(base)
+    seen = {var.name for var in config_vars}
+    for step_name in ("KLayout.Antenna", "Checker.KLayoutAntenna"):
+        step = step_factory.get(step_name)
+        if step is None:
+            continue
+        for var in step.get_all_config_variables():
+            if var.name in names and var.name not in seen:
+                config_vars.append(var)
+                seen.add(var.name)
+    return config_vars
+
+
 def _connectivity_verdict(metrics, required=CONNECTIVITY_METRICS):
     counts = [metrics.get(key) for key in required]
     if any(type(count) is int and count > 0 for count in counts):
@@ -130,6 +152,7 @@ def execute(project, state_dir=None):
 
     class AnalogMacroTop(SequentialFlow):
         Steps = [Step.factory.get(name) for name in steps]
+        config_vars = _antenna_config_vars(SequentialFlow.config_vars, Step.factory)
 
     if any(step is None for step in AnalogMacroTop.Steps):
         raise Refusal("A18_LIBRELANE_STEP_ABSENT", repr(steps))

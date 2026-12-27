@@ -151,7 +151,7 @@ def test_antenna_only_grades_counts_emitted_for_this_layout(
     import flow_engine as engine
 
     def native(project, directory, tool, route, state, config):
-        assert not state.metrics.keys() & {"antenna__violating__nets", "antenna__violating__pins"}
+        assert not state.metrics.keys() & {"antenna__violating__nets", "antenna__violating__pins", "antenna__ratio__compared__count"}
         assert state["gds"] == "current.gds"
         assert state.metrics["unrelated"] == 11
         # A native KLayout no-op emits no metrics. Its MetricChecker reads
@@ -165,7 +165,7 @@ def test_antenna_only_grades_counts_emitted_for_this_layout(
     monkeypatch.setattr(die, "_native", native)
     stale = AntennaState({"gds": "current.gds"}, metrics={
         "klayout__antenna_error__count": prior, "unrelated": 11,
-        "antenna__violating__nets": 99, "antenna__violating__pins": 99,
+        "antenna__violating__nets": 99, "antenna__violating__pins": 99, "antenna__ratio__compared__count": 99,
     })
     result = die.execute("antenna_checks", tmp_path, tmp_path / "work", None,
                          state=stale, config={"PDK": "native-process", "PAD_PLACE_IO_TERMINALS": ["pad/signal"]},
@@ -196,7 +196,7 @@ def test_only_a_pad_die_state_uses_klayout_antenna(
             ["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]
             if expected_extra else ["OpenROAD.CheckAntennas"]
         )
-        assert selected_state.metrics == (metrics if target == "ip_hardmacro" else {})
+        assert selected_state.metrics == {}
         assert config.get("KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED", False) is expected_extra
         return {}
 
@@ -1009,3 +1009,166 @@ def test_late_a18_entry_removes_stale_disconnect_counts_and_preserves_native_rc(
     assert result["status"] == "FAIL" and result["exit_code"] == 0
     assert result["native_steps"][-1]["status"] == "PASS"
     assert captured.metrics["design__disconnected_pin__count"] == 0
+
+
+def _owned_antenna_state(project, monkeypatch, state, config, build="HARDMACRO", *, row="routed_candidate_physical_checks"):
+    """Current project-owned State/config and producer's existing build record.
+
+    No native tool is run by these source-only controls.
+    """
+    folder = project / "steps" / row / "published"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "state_out.json").write_text(json.dumps({**state, "metrics": state.metrics}))
+    (folder / "config.json").write_text(json.dumps(config))
+    if build is not None:
+        (folder / "analog_macro_top.json").write_text(json.dumps({"deliverable": build}))
+        (folder / "analog_macro_top_run.json").write_text(json.dumps({"component_status": "PASS"}))
+    (folder.parent / "result.json").write_text(json.dumps({"reports": [str(folder / "config.json")], "status": "NOT_MEASURED"}))
+    monkeypatch.setattr(die.vibeic_temp, "current_run", lambda: project / "empty-run")
+    monkeypatch.setitem(sys.modules, "librelane.state", SimpleNamespace(State=SimpleNamespace(
+        load=lambda d: AntennaState({k: v for k, v in d.items() if k != "metrics"}, metrics=d.get("metrics", {})))))
+    return folder / "state_out.json"
+
+
+def test_routed_analog_macro_measures_antenna_on_its_gds(tmp_path, monkeypatch):
+    prior = AntennaState({"gds": "routed.gds"}, metrics={
+        "klayout__antenna_error__count": 0, "antenna__violating__nets": 2, "other": 9})
+    _owned_antenna_state(tmp_path, monkeypatch, prior, {"PDK": "native-process"})
+
+    def native(project, directory, tool, route, state, config):
+        assert tool["steps"] == ["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]
+        assert config["KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED"] is True
+        assert state["gds"] == "routed.gds"
+        assert state.metrics == {"other": 9}
+        return die._result("native violation", ran=True, status="FAIL")
+
+    monkeypatch.setattr(die, "_native", native)
+    result = die.execute("antenna_checks", tmp_path, tmp_path, None, route={"delivery_target": "ip_hardmacro"})
+    assert result["status"] == "FAIL"
+    assert prior.metrics["antenna__violating__nets"] == 2
+
+
+@pytest.mark.parametrize("target,produced,views,pads", [
+    ("ip_hardmacro", True, {"gds": "current.gds"}, []),
+    ("ip_hardmacro", True, {}, []),
+    ("ip_hardmacro", False, {"gds": "fallback.gds"}, []),
+    ("gds", True, {}, []),
+    ("gds", True, {"gds": "current.gds"}, ["pad/signal"]),
+])
+def test_antenna_native_input_owns_only_current_counts_and_population(tmp_path, monkeypatch, target, produced, views, pads):
+    # Check the actual adapter's selected State handed to its native consumer.
+    # This is an input-ownership control, not a claim of a native measurement.
+    counts = {"antenna__violating__nets": 0, "antenna__violating__pins": 0,
+              "klayout__antenna_error__count": 0, "antenna__ratio__compared__count": 19}
+    prior = AntennaState(views, metrics={**counts, "unrelated": 9})
+    config = {"PDK": "native-process", "PAD_PLACE_IO_TERMINALS": pads}
+    if produced:
+        _owned_antenna_state(tmp_path, monkeypatch, prior, config, "HARDMACRO" if target == "ip_hardmacro" else "DIE")
+    else:
+        monkeypatch.setattr(die, "_earlier_state", lambda *args: (None, {}))
+    def native(project, directory, tool, route, state, config):
+        add = (target == "ip_hardmacro" and produced and bool(views.get("gds"))) or (target == "gds" and bool(pads))
+        assert tool["steps"] == ["OpenROAD.CheckAntennas"] + (["KLayout.Antenna", "Checker.KLayoutAntenna"] if add else [])
+        assert config.get("KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED", False) is add
+        assert state.metrics == {"unrelated": 9}
+        return die._result("synthetic neutral input-ownership witness", ran=True, status="PASS")
+    calls = []
+    def capture(*args):
+        calls.append(True)
+        return native(*args)
+    monkeypatch.setattr(die, "_native", capture)
+    result = die.execute("antenna_checks", tmp_path, tmp_path, None, state=prior, config=config, route={"delivery_target": target})
+    if not produced and target == "ip_hardmacro" and views.get("gds"):
+        assert not calls and result["status"] == "NOT_MEASURED" and not result["metrics"]
+    else:
+        assert calls == [True]
+    assert prior.metrics == {**counts, "unrelated": 9}
+
+
+@pytest.mark.parametrize("emitted,expected", [
+    ({"klayout__antenna_error__count": 0, "antenna__violating__nets": 0, "antenna__violating__pins": 0}, "NOT_MEASURED"),
+    ({"klayout__antenna_error__count": 0, "antenna__violating__nets": 0, "antenna__violating__pins": 0, "antenna__ratio__compared__count": 3}, "PASS"),
+    ({"klayout__antenna_error__count": 1, "antenna__violating__nets": 0, "antenna__violating__pins": 0, "antenna__ratio__compared__count": 3}, "FAIL"),
+])
+def test_current_antenna_counts_and_population_keep_original_row_verdict(tmp_path, monkeypatch, emitted, expected):
+    import flow_engine as engine
+    prior = AntennaState({"gds": "routed.gds"}, metrics={"antenna__ratio__compared__count": 19, "klayout__antenna_error__count": 0})
+    _owned_antenna_state(tmp_path, monkeypatch, prior, {"PDK": "native-process"})
+    def native(project, directory, tool, route, state, config):
+        assert not state.metrics, "inherited report count/population is not a current native input"
+        return die._result("neutral emitted report control", ran=True, status="PASS", metrics=emitted)
+    monkeypatch.setattr(die, "_native", native)
+    result = die.execute("antenna_checks", tmp_path, tmp_path, None, route={"delivery_target": "ip_hardmacro"})
+    row = next(r for r in engine.read_json(engine.TABLE)["steps"] if r["name"] == "antenna_checks")
+    observed = engine.measure(row["checks"], result["metrics"], {}, {"physical": True, "analog_physical": True, "digital_physical": False})
+    assert engine.evaluate(engine.ToolResult(ran=True, exit_code=0), observed) == expected
+    assert prior.metrics == {"antenna__ratio__compared__count": 19, "klayout__antenna_error__count": 0}
+
+
+@pytest.mark.parametrize("selected_build,producer_build,same_gds,expected", [
+    ("HARDMACRO", None, False, True),
+    ("DIE", None, False, False),
+    (None, None, False, False),
+    (None, "HARDMACRO", True, True),
+    (None, "HARDMACRO", False, False),
+    (None, "DIE", True, False),
+    ("DIE", "HARDMACRO", True, False),
+])
+def test_antenna_routed_macro_requires_the_selected_deliverable_build(
+        tmp_path, monkeypatch, selected_build, producer_build, same_gds, expected):
+    selected_gds = str(tmp_path / "selected.gds")
+    config = {"PDK": "native-process", "DESIGN_NAME": "neutral"}
+    selected = AntennaState({"gds": selected_gds}, metrics={"klayout__antenna_error__count": 0})
+    if producer_build is not None:
+        producer_gds = selected_gds if same_gds else str(tmp_path / "different.gds")
+        producer = AntennaState({"gds": producer_gds}, metrics={})
+        _owned_antenna_state(tmp_path, monkeypatch, producer, config, producer_build,
+                             row="analog_top_interconnect_pads_and_power")
+    path = _owned_antenna_state(tmp_path, monkeypatch, selected, config, selected_build)
+    assert die.earlier_state_path(tmp_path, "antenna_checks") == path
+    calls = []
+    def native(project, directory, tool, route, state, config):
+        calls.append(tool["steps"])
+        assert state.get("gds") == selected_gds and state.metrics == {}
+        return die._result("neutral captured native input; no native execution")
+    monkeypatch.setattr(die, "_native", native)
+    result = die.execute("antenna_checks", tmp_path, tmp_path / "work", None,
+                         route={"delivery_target": "ip_hardmacro"})
+    if expected:
+        assert calls == [["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]]
+    else:
+        assert not calls and result["status"] == "NOT_MEASURED" and not result["metrics"]
+        assert "deliverable" in result["detail"]
+
+
+@pytest.mark.parametrize("selected_config,expected", [
+    ({}, False),
+    (None, False),
+    ({"PDK": "native-process"}, False),
+    ({"PDK": "native-process", "DESIGN_NAME": "other"}, False),
+    ({"PDK": "native-process", "DESIGN_NAME": "neutral"}, True),
+])
+def test_antenna_build_inference_uses_selected_config_not_external(
+        tmp_path, monkeypatch, selected_config, expected):
+    gds = str(tmp_path / "same.gds")
+    producer_config = {"PDK": "native-process", "DESIGN_NAME": "neutral"}
+    state = AntennaState({"gds": gds}, metrics={})
+    _owned_antenna_state(tmp_path, monkeypatch, state, producer_config, "HARDMACRO",
+                        row="analog_top_interconnect_pads_and_power")
+    selected = _owned_antenna_state(tmp_path, monkeypatch, state, selected_config, None)
+    assert die.earlier_state_path(tmp_path, "antenna_checks") == selected
+    assert die._read_json(selected.with_name("config.json")) == (selected_config or {})
+    calls = []
+    def capture(project, directory, tool, route, state, config):
+        calls.append(tool["steps"])
+        # Existing external native execution config still works when source
+        # identity was established by the selected producer's own config.
+        assert config["DESIGN_NAME"] == "neutral"
+        return die._result("neutral source capture, no EDA")
+    monkeypatch.setattr(die, "_native", capture)
+    result = die.execute("antenna_checks", tmp_path, tmp_path / "work", None,
+                         config=producer_config, route={"delivery_target": "ip_hardmacro"})
+    if expected:
+        assert calls == [["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]]
+    else:
+        assert not calls and result["status"] == "NOT_MEASURED" and not result["metrics"]
