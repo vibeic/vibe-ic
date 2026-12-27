@@ -133,3 +133,40 @@ def test_pin_on_supply_net_follows_native_net_use(tmp_path: Path, net_use, pin_u
     assert report['routed_supply_pins'] == [{
         'pin': 'signal', 'net': 'signal', 'use': net_use, 'source': 'DEF net USE',
         'supply_pad_terminals': [{'instance': 'pad', 'terminal': 'PAD', 'master': 'bond_pad'}]}]
+
+
+@pytest.mark.parametrize("case", ["direct", "resistor", "open", "no_source", "input", "wrong_layout",
+                                  "wrong_master", "missing_terminal", "wrong_net", "no_bond"])
+def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    source = {"name": "source", "master": "supply", "block_type": "ldo",
+              "connections": {"out": "rail" if case != "wrong_net" else "other"}}
+    pad = {"name": "bond", "master": "analog_pad", "terminal": "direct",
+           "connections": {"direct": "rail", "protected": "rail"}}
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({
+        "instances": [] if case == "no_source" else [source], "pad_instances": [pad]}))
+    design = tmp_path / "phase3/analog/supply"
+    design.mkdir(parents=True)
+    (design / "topology.json").write_text(json.dumps({
+        "block_type": "ldo", "interface_pins": [{"name": "out", "direction": "input" if case == "input" else "output"}]}))
+    spice = tmp_path / "bond_top.spice"
+    spice.write_text(".subckt bond_top rail\n.ends\n")
+    gds = tmp_path / "bond_top.gds"
+    gds.touch()
+    (tmp_path / "state_in.json").write_text(json.dumps({"gds": str(gds) if case != "wrong_layout" else "other.gds"}))
+    folder = tmp_path / "extraction"
+    folder.mkdir()
+    ext = ('use analog_pad bond 1 0 0 0 1 0\nuse supply u_core__source 1 0 0 0 1 0\n'
+           'port "rail" 1 2 2 3 3 m1\nmerge "rail" "u_core__source/out"\n')
+    if case == "resistor":
+        ext += 'merge "rail" "bond/protected"\nresist "bond/direct" "bond/protected" 10000\n'
+    elif case != "open":
+        ext += 'merge "u_core__source/out" "bond/direct"\n'
+    (folder / "bond_top.ext").write_text(ext)
+    terminals = {("u_core__source", "supply", "out"), ("bond", "analog_pad", "protected")}
+    if case != "missing_terminal":
+        terminals.add(("bond", "other" if case == "wrong_master" else "analog_pad", "direct"))
+    proof = coincidence.generated_supply(tmp_path, spice, gds, "rail", terminals,
+                                         [] if case == "no_bond" else ["analog_pad/direct"])
+    assert bool(proof) == (case == "direct")
