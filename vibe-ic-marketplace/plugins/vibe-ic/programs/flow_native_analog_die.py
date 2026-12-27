@@ -346,8 +346,11 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
     tool = NATIVE[name]
-    if name == "antenna_checks" and DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring":
-        if (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
+    pad_die = DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring"
+    routed_macro = (name == "antenna_checks" and route["delivery_target"] == "ip_hardmacro"
+                    and produced_state is not None and produced_state.get("gds"))
+    if name == "antenna_checks" and (pad_die or routed_macro):
+        if routed_macro or (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
             tool = {"steps": [*tool["steps"], "KLayout.Antenna", "Checker.KLayoutAntenna"]}
             # The runset's own marker count must reconcile with its report; a
             # deck that emits none cannot show that no marker was lost.
