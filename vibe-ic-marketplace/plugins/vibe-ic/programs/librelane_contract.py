@@ -826,15 +826,23 @@ def _rect(value: Any, key: str) -> list[float | int]:
     return value
 
 
-def _def_die_area(path: Path) -> list[float] | None:
-    """DIEAREA of a DEF template in microns, or None when it states none."""
+def _def_die_points(path: Path) -> tuple[list[tuple[int, int]], int] | None:
+    """Original DEF DIEAREA vertices and database units per micron, not a bbox."""
     text = path.read_text(errors='replace')
     units = re.search(r'^\s*UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;', text, re.M)
     area = re.search(r'^\s*DIEAREA((?:\s*\(\s*-?\d+\s+-?\d+\s*\))+)\s*;', text, re.M)
     if not (units and area):
         return None
     points = [(int(x), int(y)) for x, y in re.findall(r'\(\s*(-?\d+)\s+(-?\d+)\s*\)', area.group(1))]
-    scale = int(units.group(1))
+    return points, int(units.group(1))
+
+
+def _def_die_area(path: Path) -> list[float] | None:
+    """Bounding DIEAREA of a DEF template in microns, or None when absent."""
+    original = _def_die_points(path)
+    if original is None:
+        return None
+    points, scale = original
     xs, ys = [x for x, _ in points], [y for _, y in points]
     return [min(xs) / scale, min(ys) / scale, max(xs) / scale, max(ys) / scale]
 

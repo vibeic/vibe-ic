@@ -705,10 +705,24 @@ class DensityTopUp(Density):
             self.config, state_in[DesignFormat.ODB], spacing, streamed_def=streamed_def)
         if block.getName() != self.config["DESIGN_NAME"]:
             raise StepException("The density top-up ODB does not name the current design.")
-        for layer in layers:
-            layer["keepout_boxes_um"] = boxes
+        from librelane_contract import _def_die_points
+        original = _def_die_points(Path(str(streamed_def)))
+        if original is None or original[1] <= 0:
+            raise StepException("Density top-up needs the stream-out DEF die area.")
+        points, units = original
+        xs, ys = [x for x, _ in points], [y for _, y in points]
+        die = [min(xs) / units, min(ys) / units, max(xs) / units, max(ys) / units]
+        die_polygon = {"points": points, "units_per_um": units}
         work = Path(self.step_dir) / "topup"
         work.mkdir(exist_ok=True)
+        extent = None
+        if self.config.get("PDK") == "sky130A" and any("tiles" in layer for layer in layers):
+            extent = sky130_density_extent(self, filled, work, environment, **kwargs)
+        for layer in layers:
+            layer["extent_um"] = extent
+            layer["die_um"] = die
+            layer["die_polygon"] = die_polygon
+            layer["keepout_boxes_um"] = boxes
         name = self.config["DESIGN_NAME"]
         config_path, output, fill_report = work / "config.json", work / f"{name}.gds", work / "fill_report.json"
         config_path.write_text(json.dumps({"mfg_grid_um": grid, "layers": layers}, indent=2) + "\n")

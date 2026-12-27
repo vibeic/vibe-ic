@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from fractions import Fraction
 
 
 def snap_up(value, grid):
@@ -64,6 +65,77 @@ def cut_positions(low, high, origin, pitch, side, period):
     return list(range(start + side, high, pitch * period))
 
 
+
+def die_region_boxes(spec, dbu):
+    """Exact routed DIEAREA in GDS DBU, partitioned into disjoint rectangles.
+
+    DEF's two opposite corners denote a rectangle. A longer DIEAREA is a
+    closed rectilinear polygon: reject an unsupported/malformed boundary or
+    one that cannot be represented exactly on the streamed layout grid.
+    Do not round a boundary outwards or use its bounding rectangle as fill.
+    """
+    source = spec.get("die_polygon")
+    if "die_polygon" not in spec:
+        # The direct legacy caller may explicitly supply a rectangular die.
+        # The production DEF path always supplies the original vertices.
+        values = tuple(int(round(float(value) / dbu)) for value in spec["die_um"])
+        if len(values) != 4 or values[0] >= values[2] or values[1] >= values[3]:
+            raise ValueError("unsupported rectangular DIEAREA")
+        return [values]
+    if (not isinstance(source, dict) or type(source.get("units_per_um")) is not int
+            or source["units_per_um"] <= 0 or not isinstance(source.get("points"), (list, tuple))):
+        raise ValueError("invalid DEF DIEAREA points or units")
+    units = source["units_per_um"]
+    gds_grid = Fraction(str(dbu))
+    if gds_grid <= 0:
+        raise ValueError("invalid GDS grid for DIEAREA")
+    vertices = []
+    for point in source["points"]:
+        if not isinstance(point, (list, tuple)) or len(point) != 2 or any(type(v) is not int for v in point):
+            raise ValueError("invalid DEF DIEAREA vertex")
+        coords = [Fraction(v, units) / gds_grid for v in point]
+        if any(v.denominator != 1 for v in coords):
+            raise ValueError("DEF DIEAREA is not representable on the streamed GDS grid")
+        vertices.append(tuple(int(v) for v in coords))
+    if len(vertices) == 2:
+        a, b = vertices
+        if a[0] == b[0] or a[1] == b[1]:
+            raise ValueError("degenerate rectangular DIEAREA")
+        return [(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))]
+    if vertices and vertices[0] == vertices[-1]:
+        vertices.pop()
+    if len(vertices) < 4 or len(set(vertices)) != len(vertices):
+        raise ValueError("invalid polygon DIEAREA")
+    edges = list(zip(vertices, vertices[1:] + vertices[:1]))
+    if any(a == b or (a[0] != b[0] and a[1] != b[1]) for a, b in edges):
+        raise ValueError("non-rectilinear or degenerate polygon DIEAREA")
+    # A simple rectilinear boundary may not touch or cross a
+    # non-neighbour edge. Consecutive collinear edges may not backtrack.
+    for i, (a, b) in enumerate(edges):
+        c = edges[(i + 1) % len(edges)][1]
+        if sum((b[k] - a[k]) * (c[k] - b[k]) for k in (0, 1)) < 0:
+            raise ValueError("backtracking polygon DIEAREA")
+        for j in range(i + 2, len(edges)):
+            if i == 0 and j == len(edges) - 1:
+                continue
+            c, e = edges[j]
+            if all(max(min(a[k], b[k]), min(c[k], e[k])) <=
+                   min(max(a[k], b[k]), max(c[k], e[k])) for k in (0, 1)):
+                raise ValueError("self-intersecting polygon DIEAREA")
+    xs = sorted({x for x, _ in vertices})
+    boxes = []
+    for left, right in zip(xs, xs[1:]):
+        ys = sorted(a[1] for a, b in edges if a[1] == b[1]
+                    and min(a[0], b[0]) <= left < right <= max(a[0], b[0]))
+        if len(ys) % 2 or any(low >= high for low, high in zip(ys[::2], ys[1::2])):
+            raise ValueError("invalid polygon DIEAREA interior")
+        boxes.extend((left, low, right, high) for low, high in zip(ys[::2], ys[1::2]))
+    area2 = abs(sum(a[0]*b[1] - b[0]*a[1] for a, b in edges))
+    if not boxes or 2*sum((r-l)*(t-b) for l,b,r,t in boxes) != area2:
+        raise ValueError("invalid polygon DIEAREA coverage")
+    return boxes
+
+
 def fill_layer(layout, top, spec, grid):
     import pya
 
@@ -81,16 +153,28 @@ def fill_layer(layout, top, spec, grid):
     for index in layout.layer_indexes():
         if layout.get_info(index).layer == number:
             shapes += pya.Region(top.begin_shapes_rec(index))
-    bbox = top.bbox()
-    extent = (bbox.left, bbox.bottom, bbox.right, bbox.top)
+    # Locate native windows first. Only generate new fill inside the routed die.
+    die_boxes = die_region_boxes(spec, dbu)
+    die = pya.Region()
+    for box in die_boxes:
+        die.insert(pya.Box(*box))
+    die.merge()
     if spec.get("whole_die"):
-        boxes = [extent]
+        bbox = die.bbox()
+        boxes = [(bbox.left, bbox.bottom, bbox.right, bbox.top)]
     else:
+        if spec["extent_um"] is None:
+            bbox = top.bbox()
+            extent = (bbox.left, bbox.bottom, bbox.right, bbox.top)
+        else:
+            extent = tuple(to_dbu(value) for value in spec["extent_um"])
         boxes = window_boxes(extent, spec["tiles"],
                              [to_dbu(v) for v in spec["window_um"]], to_dbu(spec["step_um"]))
     zone = pya.Region()
     for box in boxes:
-        zone.insert(pya.Box(*box))
+        if box[0] < box[2] and box[1] < box[3]:
+            zone.insert(pya.Box(*box))
+    zone &= die
     zone.merge()
     reach = max([space, *(w + s for w, s in wide)])
     shapes = (shapes & zone.sized(reach)).merged()
@@ -129,6 +213,8 @@ def fill_layer(layout, top, spec, grid):
         if cell.child_instances() == before:
             continue
         placed = pya.Region(cell.begin_shapes_rec(target)).merged()
+    if not (placed - zone).is_empty():
+        raise ValueError("native top-up fill left the permitted DIEAREA/window")
     top.insert(pya.CellInstArray(cell.cell_index(), pya.Trans()))
 
     area = float(zone.area())
@@ -150,6 +236,8 @@ def main():
     name = os.environ.get("TOPUP_CELL")
     top = layout.cell(name) if name else layout.top_cell()
     grid = max(int(round(float(config["mfg_grid_um"]) / layout.dbu)), 1)
+    for spec in config["layers"]:
+        die_region_boxes(spec, layout.dbu)
     layers = [fill_layer(layout, top, spec, grid) for spec in config["layers"]]
     layout.write(os.environ["TOPUP_OUT"])
     with open(os.environ["TOPUP_REPORT"], "w") as stream:
