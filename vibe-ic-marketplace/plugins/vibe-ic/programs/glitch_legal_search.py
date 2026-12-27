@@ -72,9 +72,15 @@ def box(case, spef, slews):
     if found is None:
         return None, why
     spans, period = found
-    unions = [glitch.union_windows(slews[key], slews) for key in ("_measured", "_io_measured") if slews.get(key)]
-    others = [glitch._window_spans(case, spef, union)[0] for union in unions if union]
-    for other in [spans, *(other[0] for other in others if other)]:
+    windows = [spans]
+    for key in ("_measured", "_io_measured"):
+        if slews.get(key):
+            union = glitch.union_windows(slews[key], slews)
+            result, why = glitch._window_spans(case, spef, union)
+            if result is None:
+                return None, why
+            windows.append(result[0])
+    for other in windows:
         for net, span in other.items():
             if span is None or spans[net] is None:
                 return None, f"aggressor {net} has no bounded arrival window"
