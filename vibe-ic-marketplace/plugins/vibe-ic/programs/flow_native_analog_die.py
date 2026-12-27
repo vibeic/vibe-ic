@@ -7,13 +7,15 @@ from pathlib import Path
 import json
 from types import SimpleNamespace
 import vibeic_temp
+from flow109_route_check import STEPS as ROUTE_CHECKS
 
 
 NATIVE = {
     "die_floorplan_and_macros": {"steps": ["OpenROAD.Floorplan", "Odb.ManualMacroPlacement"]},
     "io_pad_ring_and_power_distribution": {"steps": ["OpenROAD.PadRing", "OpenROAD.GeneratePDN"]},
-    "routed_candidate_physical_checks": {"steps": ["KLayout.DRC", "Checker.KLayoutDRC", "Magic.SpiceExtraction",
-                                                 "Checker.IllegalOverlap", "Netgen.LVS", "Checker.LVS"]},
+    "routed_candidate_physical_checks": {"steps": [*ROUTE_CHECKS, "KLayout.DRC", "Checker.KLayoutDRC",
+                                                 "Magic.SpiceExtraction", "Checker.IllegalOverlap",
+                                                 "Netgen.LVS", "Checker.LVS"]},
     "antenna_checks": {"steps": ["OpenROAD.CheckAntennas"]},
     "candidate_parasitic_extraction": {"steps": ["Magic.RCX"]},
     "candidate_electromigration": {"steps": ["VibeIC.EMCorners"], "imports": ["flow_em_corners"]},
@@ -346,9 +348,6 @@ def execute(name, project, directory, run, *, state=None, config=None, route=Non
                        status=evaluate(ToolResult(**result), [])), "exit_code": result.get("exit_code"),
                 "native_steps": result.get("native_steps", []), "tool_seconds": result.get("tool_seconds", 0)}
     tool = NATIVE[name]
-    if name == "routed_candidate_physical_checks":
-        from flow109_route_check import STEPS
-        tool = {"steps": [*STEPS, *tool["steps"]]}
     if name == "antenna_checks" and DELIVERABLE_BUILD.get(route["delivery_target"]) == "die with pad ring":
         if (produced_config or config).get("PAD_PLACE_IO_TERMINALS"):
             tool = {"steps": [*tool["steps"], "KLayout.Antenna", "Checker.KLayoutAntenna"]}
