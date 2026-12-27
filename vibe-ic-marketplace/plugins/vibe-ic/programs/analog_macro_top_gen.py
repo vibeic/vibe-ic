@@ -36,6 +36,25 @@ def require(condition, code, detail):
         raise Refusal(code, detail)
 
 
+def resolve_output_ties(ties, port_dirs, rails):
+    """Existing declared-port/rail alias authority shared with extraction."""
+    require(isinstance(ties, dict), "A18_TIE_INVALID", "L9.ties must map output ports to declared rails or ports")
+    for net, target in ties.items():
+        require(port_dirs.get(net) == "output" and isinstance(target, str)
+                and (target in rails or target in port_dirs),
+                "A18_TIE_INVALID", f"{net}: {target}")
+    resolved_ties = {}
+    for net, target in ties.items():
+        visited = {net}
+        while target in ties:
+            require(target not in visited, "A18_TIE_INVALID", f"cyclic output alias: {net}")
+            visited.add(target)
+            target = ties[target]
+        resolved_ties[net] = target
+    return resolved_ties
+
+
+
 def lef_size(lef, master):
     body = re.search(r"(?ms)^\s*MACRO\s+" + re.escape(master) + r"\s+(.*?)^\s*END\s+" + re.escape(master) + r"\s*$", lef)
     size = re.search(r"\bSIZE\s+([\d.]+)\s+BY\s+([\d.]+)\s*;", body[1]) if body else None
@@ -150,21 +169,7 @@ def generate(project):
         rails[net] = kind
     missing_returns = {n for n, kind in rails.items() if kind == "GROUND"} - set(port_dirs)
     require(not missing_returns, "A18_GROUND_PAD_ABSENT", repr(sorted(missing_returns)))
-    ties = l9.get("ties", {})
-    require(isinstance(ties, dict), "A18_TIE_INVALID", "L9.ties must map output ports to declared rails or ports")
-    for net, target in ties.items():
-        require(port_dirs.get(net) == "output" and isinstance(target, str)
-                and (target in rails or target in port_dirs),
-                "A18_TIE_INVALID", f"{net}: {target}")
-    resolved_ties = {}
-    for net, target in ties.items():
-        visited = {net}
-        while target in ties:
-            require(target not in visited, "A18_TIE_INVALID", f"cyclic output alias: {net}")
-            visited.add(target)
-            target = ties[target]
-        resolved_ties[net] = target
-    ties = resolved_ties
+    ties = resolve_output_ties(l9.get("ties", {}), port_dirs, rails)
 
     macro_declarations = l9.get("macros", {})
     require(isinstance(macro_declarations, dict), "A18_MACRO_VIEW_ABSENT", "L9.macros must be an object")

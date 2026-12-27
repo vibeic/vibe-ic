@@ -571,3 +571,33 @@ def test_finishing_xor_requires_the_seal_row_in_live_run(tmp_path, monkeypatch, 
     else:
         assert not calls
         assert not result["ran"] and "seal-ring output" in result["detail"]
+
+
+@pytest.mark.parametrize("target,ties,override,expected", [
+    ("ip_hardmacro", {"serial": "data"}, None, True),
+    ("ip_hardmacro", {"serial": "data"}, False, False),
+    ("ip_hardmacro", {}, None, None),
+    ("shippable_gds", {"serial": "data"}, None, None),
+    ("ip_hardmacro", {"serial": "VSS"}, None, True),
+    ("ip_hardmacro", {"serial": "ghost"}, None, None),
+    ("ip_hardmacro", {"sample": "data"}, None, None),
+    ("ip_hardmacro", {"serial": "data", "data": "serial"}, None, None),
+    ("ip_hardmacro", {"serial": []}, None, None),
+    ("ip_hardmacro", ["serial"], None, None),
+    ("ip_hardmacro", "serial=data", None, None),
+])
+def test_macro_extraction_preserves_tied_boundary_ports(tmp_path, monkeypatch, target, ties, override, expected):
+    l9 = tmp_path / "phase1/generated_docs/L9_INTEGRATION_SPEC.json"
+    l9.parent.mkdir(parents=True)
+    l9.write_text(json.dumps({"ties": ties, "ports": [
+        {"name": "serial", "direction": "output"}, {"name": "data", "direction": "output"},
+        {"name": "sample", "direction": "input"}, {"name": "VSS", "direction": "inout"}]}))
+    config = {"DESIGN_NAME": "sample", "VDD_NETS": ["VDD"], "GND_NETS": ["VSS"]}
+    if override is not None:
+        config["MAGIC_EXT_SHORT_RESISTOR"] = override
+    original = dict(config)
+    monkeypatch.setattr(die, "_native", lambda *args: args[-1])
+    result = die.execute("routed_candidate_physical_checks", tmp_path, tmp_path, None,
+                         state=SimpleNamespace(metrics={}), config=config, route={"delivery_target": target})
+    assert result.get("MAGIC_EXT_SHORT_RESISTOR") is expected
+    assert config == original
