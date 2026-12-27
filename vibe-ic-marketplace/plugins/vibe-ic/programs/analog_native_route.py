@@ -638,6 +638,9 @@ def merge_routed(kdb, directory: Path, tech_lef: str, map_file: str, top_name: s
         cx = rail["x"] + rail["w"] // 2
         top.shapes(text).insert(kdb.Text(rail["net"], kdb.Trans(cx, die_top // 2)))
         top.shapes(pin).insert(kdb.Box(rail["x"], 0, rail["x"] + rail["w"], die_top))
+    # Put device contacts directly below the routed metal. An intervening
+    # placement wrapper can hide substrate merges in hierarchical extraction.
+    top.flatten(1, True)
     layout.write(str(output))
     box = top.bbox().to_dtype(layout.dbu)
     return {"width_um": box.width(), "height_um": box.height(), "area_um2": box.width() * box.height(),
