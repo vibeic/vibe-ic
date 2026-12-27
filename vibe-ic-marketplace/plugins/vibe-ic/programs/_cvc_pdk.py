@@ -145,13 +145,16 @@ def assemble_cdl(text, config, pdk, models, source):
     # including callers whose definitions are split across library files.
     fallback = set(map(str, config.get("PAD_CDLS") or []))
     if extras and fallback:
-        pads = {t.partition("/")[0].casefold() for t in config.get("PAD_PLACE_IO_TERMINALS") or []}
+        pads = {name for name, views in selected.items() if views is pad_views}
         local = {}
         todo = list((pending & pads) - retained.keys())
         external = pending - set(todo)
         while todo:
             name = todo.pop()
-            if name in local:
+            if name in local or name in external:
+                continue
+            if name in selected and name not in pads:
+                external.add(name)
                 continue
             for view in sorted(pad_views):
                 if (view, name) in local_blocks:
