@@ -77,6 +77,13 @@ def external_macro_views(project, settings):
     return catalog
 
 
+def sensitive_route_nets(declaration):
+    """Take the population from all existing net declarations, including length-only inputs."""
+    return {net for field in ("per_net_derivation", "coupling_limits_fF", "limits", "units")
+            for entries in (declaration.get(field),) if isinstance(entries, dict)
+            for net in entries}
+
+
 def hardmacro_core(project, l9, settings):
     """The integrating die owns the pads only for a declared, block-only IP."""
     if td.die_outputs_owed(project):
@@ -221,6 +228,7 @@ def generate(project):
     require({p.get("name") for p in pads} == set(pad_names) and len(pads) == len(pad_names),
             "A18_PAD_INSTANCE_MISMATCH", "L9.pad_instances vs 0.5ic pad order")
     macros, interfaces, uses, sizes = {}, {}, {}, {}
+    output_pins = {}
     all_rows = instances + pads
     for master in dict.fromkeys(identifier(i.get("master"), "L9 instance master") for i in all_rows):
         views = macro_declarations.get(master, {})
@@ -237,7 +245,8 @@ def generate(project):
         lef = Path(selected["lef"][0]).read_text()
         require(lef_macro_classes(lef).get(master) in ("BLOCK", "PAD", "RING"),
                 "A18_MACRO_CLASS_INVALID", master)
-        pins = [p for p in lef_all_pins(lef) if p["master"] == master]
+        pins = [p for p in lef_all_pins(lef, include_direction=True) if p["master"] == master]
+        output_pins[master] = {p["pin"] for p in pins if p["direction"] == "OUTPUT"}
         require(pins and all(p["use"] in ("POWER", "GROUND", "SIGNAL", "CLOCK", "ANALOG") for p in pins),
                 "A18_MACRO_PIN_USE_ABSENT", master)
         spice = re.sub(r"\n\s*\+", " ", Path(selected["spice"][0]).read_text())
@@ -290,6 +299,8 @@ def generate(project):
                     "A18_CONNECTIVITY_INCOMPLETE", f"{name} ({master})")
             connections = {pin: identifier(net, f"{name}.{pin}") for pin, net in connections.items()}
             for pin, net in connections.items():
+                require(is_pad or pin not in output_pins[master] or net not in ties,
+                        "A18_TIE_INVALID", f"{net} is driven by {name}.{pin}")
                 kind = uses[master][pin]
                 if kind in ("POWER", "GROUND"):
                     require(rails.get(ties.get(net, net)) == kind,
@@ -324,6 +335,16 @@ def generate(project):
     # External bond nets and internal core nets must be different nodes except
     # for explicit supplies/ties. A pad's other terminals name L9 nets directly.
     connected_ports = {n for r in instances for n in r["connections"].values()}
+    constraints = project / "requirements/analog_top_route/analog_sensitive_route_constraints.json"
+    if hardmacro and constraints.is_file():
+        # A literal net takes precedence over a wrapper alias, as in _routed_net.
+        inputs.append(str(constraints))
+        declaration = json.loads(constraints.read_text())
+        for net in sensitive_route_nets(declaration) if isinstance(declaration, dict) else ():
+            if net.startswith("core__") and net not in connected_ports and net not in port_dirs:
+                terminal = net.removeprefix("core__")
+                require(terminal not in connected_ports or terminal in port_dirs,
+                        "A18_PORT_INVALID", f"{net} requires the missing terminal {terminal}")
     connected_ports.update(ties)
     require(set(port_dirs) - set(rails) <= connected_ports,
             "A18_CORE_PORT_UNCONNECTED", repr(sorted(set(port_dirs) - set(rails) - connected_ports)))

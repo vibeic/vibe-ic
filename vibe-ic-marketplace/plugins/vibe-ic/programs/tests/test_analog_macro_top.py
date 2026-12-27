@@ -878,3 +878,16 @@ def test_hardmacro_cannot_collapse_two_driven_outputs(tmp_path):
     put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
     with pytest.raises(top.Refusal, match="serial"):
         top.generate(tmp_path)
+
+
+def test_hardmacro_constraint_can_name_a_literal_internal_net(tmp_path):
+    import analog_macro_top_gen as top
+
+    l9 = _hard_macro(tmp_path, [50, 50, 950, 950])
+    l9["instances"][0]["connections"]["Y"] = "core__sample"
+    l9["instances"][1]["connections"]["A"] = "core__sample"
+    put(tmp_path, "phase1/generated_docs/L9_INTEGRATION_SPEC.json", l9)
+    put(tmp_path, "requirements/analog_top_route/analog_sensitive_route_constraints.json",
+        {"limits": {"core__sample": {"max": 500}}})
+    record = top.generate(tmp_path)
+    assert "wire core__sample;" in Path(record["netlist"]).read_text()

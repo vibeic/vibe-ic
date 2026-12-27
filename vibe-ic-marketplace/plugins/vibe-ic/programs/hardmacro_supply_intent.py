@@ -88,13 +88,13 @@ _MACRO_RE = re.compile(r"\bMACRO\s+([A-Za-z_][\w\.$]*)", re.IGNORECASE)
 ACCOUNTED = {"declared_rail", "declared_gap", "rail_name_match"}
 
 
-def lef_all_pins(lef_text: str) -> List[Dict[str, Any]]:
+def lef_all_pins(lef_text: str, *, include_direction: bool = False) -> List[Dict[str, Any]]:
     """EVERY pin a LEF declares — typed or not — with the MACRO it belongs to.
 
     Returns ``[{"master", "pin", "use", "uses"}]`` where ``uses`` is every
     ``USE`` record found in the pin body (upper-cased, in file order) and
     ``use`` is the first of them, or ``""`` when the abstract types the pin
-    with none.
+    with none. Request direction explicitly for signal driver checks.
 
     WHY THIS IS THE PRIMITIVE AND `lef_pg_pins` IS THE FILTER (vibe-ic#774)
     ----------------------------------------------------------------------
@@ -123,6 +123,9 @@ def lef_all_pins(lef_text: str) -> List[Dict[str, Any]]:
             uses = [u.upper() for u in _ANY_USE_RE.findall(pm.group("body") or "")]
             out.append({"master": master, "pin": pm.group("name"),
                         "use": uses[0] if uses else "", "uses": uses})
+            if include_direction:
+                direction = re.search(r"DIRECTION\s+(\w+)", pm.group("body"), re.I)
+                out[-1]["direction"] = direction[1].upper() if direction else None
     return out
 
 

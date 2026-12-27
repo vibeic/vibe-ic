@@ -15,7 +15,7 @@ import sys
 import vibeic_temp as tempfile
 
 from _atomic_artefact import write_json
-from analog_macro_top_gen import DEST, RECORD, generate
+from analog_macro_top_gen import DEST, RECORD, generate, sensitive_route_nets
 from librelane_contract import Refusal
 
 _PLACEMENT = (
@@ -41,13 +41,6 @@ def _connectivity_verdict(metrics):
     if any(type(count) is not int or count < 0 for count in counts):
         return "NOT_MEASURED", "A18_NATIVE_CONNECTIVITY_METRIC_ABSENT"
     return "PASS", "A18_MACRO_ONLY_IMPLEMENTATION_COMPLETE"
-
-
-def sensitive_route_nets(declaration):
-    """Take the population from all existing net declarations, including length-only inputs."""
-    return {net for field in ("per_net_derivation", "coupling_limits_fF", "limits", "units")
-            for entries in (declaration.get(field),) if isinstance(entries, dict)
-            for net in entries}
 
 
 def _routed_net(block, name, hardmacro):
