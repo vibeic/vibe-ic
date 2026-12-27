@@ -24,7 +24,7 @@ def test_phases_stay_on_grid():
     assert topup.phases(435, 5) == [(0, 0), (220, 0), (0, 220), (220, 220)]
 
 
-@pytest.mark.parametrize("left", [0, 5])
+@pytest.mark.parametrize("left", [0, 5, None])
 def test_fill_is_legal_at_minimum_rules_and_keeps_wide_metal_clearance(tmp_path, monkeypatch, left):
     pya = pytest.importorskip("pya")
     layout = pya.Layout()
@@ -44,6 +44,9 @@ def test_fill_is_legal_at_minimum_rules_and_keeps_wide_metal_clearance(tmp_path,
         "extent_um": [left, -8, 90, 80],
         "die_um": [0, 0, 60, 60], "tiles": [[0, 0]], "window_um": [70, 70], "step_um": 7,
         "keepout_boxes_um": [[40, 40, 50, 50]]}]}
+    if left is None:
+        config["layers"][0]["extent_um"] = None
+        top.shapes(layout.layer(100, 0)).insert(pya.Box(-20000, 0, -19900, 100))
     paths = {name: tmp_path / name for name in ("in.gds", "cfg.json", "out.gds", "report.json")}
     layout.write(str(paths["in.gds"]))
     paths["cfg.json"].write_text(json.dumps(config))
@@ -63,7 +66,8 @@ def test_fill_is_legal_at_minimum_rules_and_keeps_wide_metal_clearance(tmp_path,
     added = region(99) - pya.Region(pya.Box(5000, 5300, 7000, 5700))
     existing = region(99) & pya.Region(pya.Box(5000, 5300, 7000, 5700))
     assert not added.is_empty() and added.bbox().bottom >= 0
-    assert added.bbox().left >= left * 1000 and added.bbox().right <= 60000
+    assert added.bbox().left >= (left or 0) * 1000
+    assert added.bbox().right <= (50000 if left is None else 60000)
     assert added.width_check(140).is_empty()
     assert added.space_check(140).is_empty()
     assert all(polygon.area() >= 67600 for polygon in added.each())
