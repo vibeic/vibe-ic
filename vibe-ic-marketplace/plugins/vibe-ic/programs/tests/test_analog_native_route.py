@@ -159,3 +159,30 @@ def test_a_rail_keeps_its_declared_position():
     stem = {"top_via_um": .42, "island_um": .62, "lower_via_um": .19, "top_pad_um": .4}
     rail = builder.rail("vdd", 5000, 100000, ROUTING["rail"], stem, (4, 5, 6), suffix="_a", y=7000)
     assert (rail["x"], rail["y"], rail["name"], rail["net"]) == (5000, 7000, "rail_vdd_a", "vdd")
+
+
+def test_streamout_places_device_contacts_in_the_routing_parent(tmp_path):
+    """A wrapper between routing and the device can hide a substrate connection."""
+    kdb = pytest.importorskip("klayout.db")
+    layout = kdb.Layout()
+    metal = layout.layer(7, 0)
+    top = layout.create_cell("block")
+    group = layout.create_cell("group")
+    device = layout.create_cell("device")
+    device.shapes(metal).insert(kdb.Box(0, 0, 100, 100))
+    group.insert(kdb.CellInstArray(device.cell_index(), kdb.Trans(20, 30)))
+    top.insert(kdb.CellInstArray(group.cell_index(), kdb.Trans(200, 300)))
+    top.shapes(metal).insert(kdb.Box(250, 350, 500, 420))
+    expected = kdb.Region(top.begin_shapes_rec(metal)).merged()
+    assert expected.count() == 1
+    # Exercise stream-out with the hierarchy already resolved by the reader.
+    layout.write(str(tmp_path / "resolved.gds"))
+    (tmp_path / "resolved.gds").rename(tmp_path / "routed.def")
+    output = tmp_path / "block.gds"
+    route.merge_routed(kdb, tmp_path, "", "", "block", output, [], "metal", 500,
+                       {"metal": (7, 0)})
+    result = kdb.Layout()
+    result.read(str(output))
+    parent = result.top_cell()
+    assert (kdb.Region(parent.begin_shapes_rec(result.layer(7, 0))) ^ expected).is_empty()
+    assert [result.cell(i).name for i in parent.each_child_cell()] == ["device"]
