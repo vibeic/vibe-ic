@@ -6289,8 +6289,8 @@ def read_sizing_inputs(project: Path, block: str) -> Dict[str, Any]:
     except (OSError, ValueError) as exc:
         raise SizingInputsInvalid(f"cannot read sizing_inputs.json: {exc}") from exc
     if not isinstance(data, dict) or set(data) - {
-            "knobs", "device_parameters", "matched_gain_length_um", _segments.FIELD, "topology_evidence", "rationale"}:
-        raise SizingInputsInvalid("sizing_inputs.json expects knobs, device_parameters, optional matched_gain_length_um or max_resistor_segment_um, topology_evidence and rationale")
+            "knobs", "device_parameters", "capacitor_banks", "matched_gain_length_um", _segments.FIELD, "topology_evidence", "rationale"}:
+        raise SizingInputsInvalid("sizing_inputs.json expects knobs, device_parameters, capacitor_banks, optional matched_gain_length_um or max_resistor_segment_um, topology_evidence and rationale")
     for key in ("knobs", "device_parameters"):
         if not isinstance(data.get(key, {}), dict):
             raise SizingInputsInvalid(f"sizing_inputs.{key} must be an object")
@@ -6312,6 +6312,48 @@ def _positive_sizing_number(value: Any, label: str) -> float:
     if not valid:
         raise SizingInputsInvalid(f"{label} must be a finite positive number")
     return float(value)
+
+
+def _append_capacitor_banks(banks, devices, declared_nets, minima, maxima):
+    """Expand fixed physical units before the ordinary geometry and split passes."""
+    if not isinstance(banks, list):
+        raise SizingInputsInvalid("capacitor_banks must be a list")
+    if not banks:
+        return
+    wmin = _minima.min_width_um(minima, CAP_ROLE)
+    lmin = _minima.min_length_um(minima, CAP_ROLE)
+    if wmin is None or lmin is None:
+        raise SizingInputsInvalid("capacitor_banks requires PDK cap layout minima")
+    wmax = _minima.max_width_um(maxima, CAP_ROLE)
+    lmax = _minima.max_length_um(maxima, CAP_ROLE)
+    amax = _minima.max_area_um2(maxima, CAP_ROLE)
+    used = {d["name"].casefold() for d in devices}
+    fields = {"prefix", "count", "nets", "w_um", "l_um"}
+    for index, bank in enumerate(banks):
+        label = f"capacitor_banks[{index}]"
+        if not isinstance(bank, dict) or set(bank) != fields:
+            raise SizingInputsInvalid(f"{label} expects exactly {sorted(fields)}")
+        prefix, count, nets = bank["prefix"], bank["count"], bank["nets"]
+        if not isinstance(prefix, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", prefix):
+            raise SizingInputsInvalid(f"{label} invalid device prefix")
+        if type(count) is not int or count <= 0:
+            raise SizingInputsInvalid(f"{label}.count must be a positive integer")
+        if (not isinstance(nets, list) or len(nets) != 2
+                or not all(isinstance(n, str) and n in declared_nets for n in nets)
+                or nets[0].casefold() == nets[1].casefold()):
+            raise SizingInputsInvalid(f"{label} requires two distinct declared nets")
+        w = _positive_sizing_number(bank["w_um"], label + ".w_um")
+        l = _positive_sizing_number(bank["l_um"], label + ".l_um")
+        if (w < wmin or l < lmin or (wmax is not None and w > wmax)
+                or (lmax is not None and l > lmax) or (amax is not None and w * l > amax)):
+            raise SizingInputsInvalid(f"{label} unit geometry exceeds PDK cap bounds")
+        for i in range(count):
+            name = f"{prefix}{i:02d}"
+            if name.casefold() in used:
+                raise SizingInputsInvalid(f"{label} duplicate device {name}")
+            used.add(name.casefold())
+            devices.append({"name": name, "role": CAP_ROLE, "nets": list(nets),
+                            "w": w, "l": l, "function": "parallel capacitor bank unit"})
 
 
 def _apply_sizing_knobs(sizing: Dict[str, Any], knobs: Dict[str, Any],
@@ -7189,6 +7231,10 @@ def build_ir(block: str, btype: str, entry: Dict[str, Any],
     matched_length = apply_matched_gain_length(
         lib, spec_values, sizing_inputs, devices, param_exprs,
         role_minima, dict(role_maxima or {}), cascodes)
+    if "capacitor_banks" in sizing_inputs:
+        _append_capacitor_banks(sizing_inputs["capacitor_banks"], devices,
+                                set(lib["ports"]) | set(internal_nets),
+                                role_minima, role_maxima or {})
     # A counter group's WINDOW — the number of clock periods its ripple chain
     # takes to come back to zero — is computed during expansion and is not
     # otherwise nameable: the expression grammar has no logarithm, so nothing
@@ -7313,6 +7359,11 @@ def build_ir(block: str, btype: str, entry: Dict[str, Any],
     # sizing that produced it.
     if split_refusals:
         raise CapacitorNotRealisable(split_refusals)
+    if sizing_inputs.get("capacitor_banks") and splits:
+        # A new split unit can alias a fixed bank device in the SPICE namespace.
+        names = [device["name"].casefold() for device in devices]
+        if len(set(names)) != len(names):
+            raise SizingInputsInvalid("duplicate device name after capacitor splitting")
     if coefficient_targets is not None:
         try:
             _ciff.validate_coefficient_capacitors(
