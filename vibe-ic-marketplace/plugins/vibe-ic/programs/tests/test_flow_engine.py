@@ -2535,7 +2535,9 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
                                   "nested_view", "wrong_net", "missing_instance",
                                   "parent_hook", "child_hook", "conditional", "disconnected",
                                   "pdn_hook", "child_pdn", "wrong_child", "mode_override",
-                                  "shared_conditional", "shared_constants", "drc_switch", "shared_flags"])
+                                  "shared_conditional", "shared_constants", "drc_switch", "shared_flags",
+                                  "root_parameter_default", "root_parameter_override",
+                                  "root_parameter_override_unstaged"])
 def test_parent_slot_native_hierarchy(tmp_path, case):
     import shutil
     if not shutil.which("yosys"):
@@ -2621,11 +2623,27 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
         (rtl / "top.v").write_text("module top(output io); child v(.q(io)); endmodule\n")
     if case == "extra_view":
         (src / "child.gds").write_bytes(b"external view")
+    if case.startswith("root_parameter_"):
+        (rtl / "top.v").write_text(
+            "module top #(parameter ENABLE_LOCAL_PAD = 0) (output io); wire q; child u(.q(q)); "
+            "if (ENABLE_LOCAL_PAD) begin : localpath local_pad p(.PAD(io)); end "
+            "else begin : directpath assign io=q; end endmodule\n")
+        engine.write_json(tmp_path / "phase1/generated_docs/L8_RTL_CONSTANTS.json", {
+            "parameters": [{"name": "ENABLE_LOCAL_PAD", "value": "1",
+                            "override": case != "root_parameter_default"}]})
+        if case != "root_parameter_override_unstaged":
+            staged = tmp_path / "phase2/stage1/rtl"
+            staged.mkdir(parents=True)
+            for path in rtl.iterdir():
+                shutil.copy2(path, staged / path.name)
+            from flow_config import design_parameters
+            assert design_parameters(tmp_path, top="top") == (
+                {} if case == "root_parameter_default" else {"ENABLE_LOCAL_PAD": "1"})
     table = engine.read_json(engine.TABLE)
     features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"}, table)
     row = next(row for row in table["steps"] if row["name"] == "final_perc_esd_and_latch_up")
     steps = engine.choose_tool(row["tool"], features)["steps"]
     assert "VibeIC.LatchupRules" in steps and "VibeIC.ElectricalRules" in steps
-    delegates = case in ("logic", "shared_constants", "drc_switch")
+    delegates = case in ("logic", "shared_constants", "drc_switch", "root_parameter_default")
     assert features["parent_checks_pad_esd"] is delegates
     assert ("VibeIC.EsdTopology" in steps) is not delegates

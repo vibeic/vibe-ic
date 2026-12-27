@@ -48,6 +48,19 @@ def read_json(path: Path) -> dict:
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+def captured_review_rules(path: Path) -> list[dict]:
+    """The rule inventory of one existing native review skill source."""
+    lines = path.read_text().splitlines()
+    rules = []
+    for number, line in enumerate(lines, 1):
+        if re.match(r"(?:#{2,3} .*Captured rule|### Skill:\s*\S)", line):
+            paragraph = "\n".join(lines[number:]).strip().split("\n\n", 1)[0]
+            body = " ".join(paragraph.split())
+            rules.append({"line": number, "heading": line.lstrip("#").strip(),
+                          "lead": re.split(r"(?<=[.:])\s", body, maxsplit=1)[0]})
+    return rules
+
+
 def review_skills(name: str, routing_path: Path = REVIEW_ROUTING) -> list[dict]:
     """The skills, with their captured-rule headings, the IC expert reads to review a step."""
     routing = read_json(routing_path)
@@ -58,14 +71,7 @@ def review_skills(name: str, routing_path: Path = REVIEW_ROUTING) -> list[dict]:
         path = routing_path.parent.parent / relative
         if not path.is_file():
             continue
-        lines = path.read_text().splitlines()
-        rules = []
-        for number, line in enumerate(lines, 1):
-            if re.match(r"(?:#{2,3} .*Captured rule|### Skill:\s*\S)", line):
-                paragraph = "\n".join(lines[number:]).strip().split("\n\n", 1)[0]
-                body = " ".join(paragraph.split())
-                rules.append({"line": number, "heading": line.lstrip("#").strip(),
-                              "lead": re.split(r"(?<=[.:])\s", body, maxsplit=1)[0]})
+        rules = captured_review_rules(path)
         entries.append({"skill": relative, "captured_rules": rules})
     return entries
 
@@ -177,6 +183,7 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
     """Prove a closed digital netlist for a slot with locally hardened children."""
     from def_gds_port_power_restore import parse_pins
     from flow_macro_views import supplied_configs, paths
+    from flow_config import _declared_root_parameters, design_parameters
     from module_port_audit import lexical_mask
     from reused_ip_rtl_consume import discover_provided_build_rtl
 
@@ -236,6 +243,15 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
         units.append(" ".join(unit))
     originals = {p.read_bytes() for p in files}
     if any(f.read_bytes() not in originals for f in (project / "phase2/stage1/rtl").rglob("*") if f.is_file()):
+        return False
+    # The native build resolves documented root bindings even when the raw
+    # supplied config has no SYNTH_PARAMETERS. This proof only elaborates
+    # defaults: if the same existing resolver selects a root binding, keep
+    # local duties. The supplied files also cover the pre-staging entry.
+    l8_path = project / "phase1/generated_docs/L8_RTL_CONSTANTS.json"
+    if l8_path.exists() and not isinstance(json.loads(l8_path.read_text()), dict):
+        return False
+    if _declared_root_parameters(project, files, top, {}) or design_parameters(project, config, top=top):
         return False
     text = re.sub(r"#.*", "", template.read_text())
     pins = {name for name, *_ in parse_pins(text)}

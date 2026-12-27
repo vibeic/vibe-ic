@@ -45,6 +45,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from blind_author_tools import bind_actor_assignment as _bind_actor_assignment
 from typing import Any, Callable, Iterable, Mapping, Optional, TypeVar
 
 from _atomic_artefact import write_json as _atomic_write_json
@@ -2246,8 +2247,11 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
     if functional_evidence is None:
         functional_evidence = "NOT_RECORDED"
         functional_source = "no step4_functional_evidence record"
-    return {
+    from blind_author_tools import bind_actor_assignment
+    task = {
         "schema": _REVIEW_TASK_SCHEMA,
+        "skill": "rtl-review", "declared_skills": ["rtl-review"],
+        "actor_run_root": str(run_p),
         "id": str(problem_id),
         "project": str(project),
         "candidate_origin": candidate_origin,
@@ -2656,7 +2660,11 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                     "literal, so it is rejected; write one $display per "
                     "marker with the marker spelled out"),
                 "constraints": [
-                    "derive assertions only from prompt_path",
+                    ("derive assertions only from prompt_path. The ordinary functional FAIL requirement "
+                     "above retains the existing bound interface/compile alternatives. For a declared "
+                     "structural-only semantic FAIL with structural_verification, the functional challenge "
+                     "must PASS and the native structural proof must FAIL with a measured "
+                     "STRUCTURAL_CONTRACT_VIOLATION; all structural_verification prerequisites still apply."),
                     "self-contained: no include/readmem/file/system/DPI access",
                     "compile with the candidate RTL using iverilog -g2012",
                     "exit zero and print the pass marker only when assertions pass",
@@ -2667,6 +2675,20 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
             "oracle_accessed": False,
         },
     }
+    return bind_actor_assignment(task)
+
+
+def _bind_repair_assignment(row: dict, review_task: dict) -> dict:
+    """The ordinary repair role inherits its exact parent input authority."""
+    return _bind_actor_assignment({
+        **row, "skill": "rtl-repair", "declared_skills": ["rtl-repair"],
+        "actor_run_root": review_task["actor_run_root"],
+        "prompt_path": review_task["prompt_path"],
+        "prompt_sha256": review_task["prompt_sha256"],
+        "public_original_input": review_task["public_original_input"],
+        "rtl_conventions": review_task["rtl_conventions"],
+        "write_rtl_to": str(Path(review_task["project"]) / "phase2" / "stage1" / "rtl"),
+    })
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -8294,6 +8316,7 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
     import benchmark_io_adapter as bio                  # noqa: PLC0415
     task = {
         "schema": "vibeic.benchmark.ai_backup_task.v1",
+        "actor_run_root": str(run_p),
         "id": str(problem_id),
         "project": str(project),
         # `skill` keeps the existing single-skill consumer compatible.  The
@@ -8395,6 +8418,13 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
         task["prior_review_path"] = str(context / "prior_review.json")
     if str(exit_step).isdigit() and int(exit_step) >= _STEP4_FUNCTIONAL_EVIDENCE:
         task.update(_reference_model_next(project))
+    if model_request is None:
+        if source == "rtl_gen_waive":
+            issued_waive = _rtl_gen_waive(project)
+            if not issued_waive or skills != [issued_waive["fallback_skill"]]:
+                raise ValueError("author skill differs from the Program's actual WAIVE handoff")
+        from blind_author_tools import bind_actor_assignment
+        task = bind_actor_assignment(task)
     task["task_sha256"] = _sha256_text(json.dumps(task, sort_keys=True))
     _write_immutable_json(run_p / "ai_backup_tasks" /
                           f"{task['task_sha256']}.json", task)
@@ -10592,7 +10622,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                            "ai_repair_required": needs_repair})
             if needs_repair:
                 result["ai_repair_required"] = True
-                repairs.append({
+                repairs.append(_bind_repair_assignment({
                     "schema": "vibeic.benchmark.ai_repair_task.v2",
                     "id": pid, "project": task.get("project"),
                     "status": "AI_SEMANTIC_REPAIR_REQUIRED",
@@ -10636,7 +10666,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                         "write the hash-bound AI repair record, run --resume "
                         "for PROGRAM gates and the SAME challenge, then submit "
                         "a fresh AI review for the new hash"),
-                })
+                }, task))
             continue
         if native_reason:
             continue  # Independent diagnostics above are not gate authority.
@@ -10715,7 +10745,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
         gate_ledger = _required_gate_ledger(result)
         result["required_gate_ledger"] = gate_ledger
         if gate_ledger.get("failed_required"):
-            repairs.append({
+            repairs.append(_bind_repair_assignment({
                 "schema": "vibeic.benchmark.ai_repair_task.v2",
                 "id": pid, "project": task.get("project"),
                 "status": "PROGRAM_GATE_INELIGIBLE",
@@ -10747,7 +10777,7 @@ def _cmd_resume_locked(bench: str, dataset: str, run: str,
                     "does not discharge a required in-scope gate failure"),
                 **(_reference_model_next(task.get("project"))
                    if "sim" in gate_ledger["failed_required"] else {}),
-            })
+            }, task))
             result.update({"accepted": False, "awaiting_ai": True,
                            "awaiting_ai_review": False,
                            "ai_repair_required": True})

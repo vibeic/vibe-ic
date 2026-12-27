@@ -530,3 +530,15 @@ converter adds the declared input arrival, so check three times from that edge:
 
 Release the reset inside the window the documents give. Then replay the
 converted pattern with SDF at every corner.
+
+## Portable source-only actor contract
+
+This is the complete generic role context delivered by the Program to its supported source-only actor. Keep applicable actor instructions inside this block; tool-specific mechanics and historical examples remain outside. Any role that requires additional unapproved source context must be held rather than silently omit it.
+
+<!-- vibeic-portable-actor-context -->
+
+**WRITE IT TO `expert_reference_tb.py`, NOT TO `tb_<top>.py`.**
+
+For the loader to ACCEPT it (it rejects placeholder shapes before a simulator is launched), the file must: | requirement | why | |---|---| | a `@cocotb.test()` coroutine that OBSERVES `dut` and carries a real `assert` | a testbench that never reads the DUT is not an oracle | | print `PROFESSIONAL_TB PASS` from a passing check | the marker the Phase-2 runner greps for | | contain no `TestSkip` | a skipped hook is the unfilled state | The JUnit is still the authority: the run is credited only on `tests>0, passed>0, failures==0, errors==0`. The marker never credits a case on its own.
+
+<!-- /vibeic-portable-actor-context -->
