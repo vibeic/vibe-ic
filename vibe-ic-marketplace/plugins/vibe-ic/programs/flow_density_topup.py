@@ -671,7 +671,7 @@ class DensityTopUp(Density):
             raise StepException("Density top-up needs the stream-out DEF die area.")
         work = Path(self.step_dir) / "topup"
         work.mkdir(exist_ok=True)
-        extent = die
+        extent = None
         if self.config.get("PDK") == "sky130A" and any("tiles" in layer for layer in layers):
             extent = sky130_density_extent(self, filled, work, environment, **kwargs)
         for layer in layers:

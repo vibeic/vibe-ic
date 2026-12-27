@@ -86,7 +86,11 @@ def fill_layer(layout, top, spec, grid):
     if spec.get("whole_die"):
         boxes = [die]
     else:
-        extent = tuple(to_dbu(value) for value in spec["extent_um"])
+        if spec["extent_um"] is None:
+            bbox = top.bbox()
+            extent = (bbox.left, bbox.bottom, bbox.right, bbox.top)
+        else:
+            extent = tuple(to_dbu(value) for value in spec["extent_um"])
         boxes = window_boxes(extent, spec["tiles"],
                              [to_dbu(v) for v in spec["window_um"]], to_dbu(spec["step_um"]))
     zone = pya.Region()
