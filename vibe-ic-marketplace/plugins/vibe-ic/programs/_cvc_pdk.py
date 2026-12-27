@@ -140,6 +140,27 @@ def assemble_cdl(text, config, pdk, models, source):
     # Selected masters still need validation when extraction supplied the body.
     defined.difference_update(retained.keys() & selected.keys())
     pending = references(text) - defined
+    # A selected pad can bring its own helpers, with a different pin order
+    # from the fallback pad CDL. Resolve that hierarchy before emitting any
+    # calls. The comparisons below still reject incompatible shared helpers.
+    fallback = set(map(str, config.get("PAD_CDLS") or []))
+    for terminal in config.get("PAD_PLACE_IO_TERMINALS") or []:
+        master = terminal.partition("/")[0].casefold()
+        if master not in pending or not fallback or not extras:
+            continue
+        todo = [master]
+        seen = set()
+        while todo:
+            child = todo.pop()
+            if child in seen or child in retained or child not in circuits:
+                continue
+            seen.add(child)
+            if circuits[child][1] in fallback and child not in selected and child not in pending:
+                for view in sorted(pad_views):
+                    if (view, child) in local_blocks:
+                        circuits[child] = (local_blocks[view, child][0], view)
+                        break
+            todo.extend(references(circuits[child][0]))
     while pending:
         name = min(pending)
         pending.remove(name)
