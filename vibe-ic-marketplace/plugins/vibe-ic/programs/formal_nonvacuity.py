@@ -356,6 +356,9 @@ _SIG = re.compile(r"^(?P<name>\S+)(?:\s+\[(?P<hi>\d+)(?::(?P<lo>\d+))?\])?$")
 def _rtlil_modules(text: str) -> dict:
     """{module: {"wires": {name: width}, "cells": [{type, name, attrs, conns}]}} of an RTLIL dump (pure)."""
     modules, module, cell, attrs = {}, None, None, {}
+    twines, in_twines, twines_valid = {}, False, True
+    twines_seen, module_seen = False, False
+    interned_src_attrs = {}
     for raw in text.splitlines():
         # A compact dump names objects by alias and writes the readable name after `#`.
         if not raw.lstrip().startswith("attribute"):
@@ -363,9 +366,41 @@ def _rtlil_modules(text: str) -> dict:
         words = raw.split()
         if not words:
             continue
-        if words[0] == "attribute" and len(words) >= 3:
-            attrs[words[1]] = raw.split(None, 2)[2].strip().strip('"')
+        if words == ["twines"]:
+            # A native table precedes modules and appears once. A second or
+            # late table makes even previously expanded interned references
+            # ambiguous; literal source attributes remain independent.
+            if twines_seen or module_seen:
+                twines_valid = False
+            twines_seen = in_twines = True
+        elif in_twines:
+            # Resolve the native metadata, never the optional human-readable comment.
+            if words == ["end"]:
+                in_twines = False
+            elif match := re.fullmatch(r'\s*(root|suffix) (\d+) (?:(\d+) )?"([^"\\]*)"\s*', raw):
+                kind, index, parent, value = match.groups()
+                prefix = "" if kind == "root" and parent is None else None
+                if kind == "suffix":
+                    prefix = twines.get(parent)
+                if index in twines:
+                    # Already expanded descendants of a duplicate can retain a
+                    # stale prefix. An ambiguous metadata table cannot bind
+                    # any interned source location.
+                    twines_valid = False
+                twines[index] = prefix + value if index not in twines and prefix is not None else None
+            else:
+                twines_valid = False
+        elif words[0] == "attribute" and len(words) >= 3:
+            value = raw.split(None, 2)[2].strip()
+            if words[1] == "\\src" and (ref := re.fullmatch(r'"@(\d+)"(?:\s+#.*)?', value)):
+                attrs[words[1]] = twines.get(ref[1]) if twines_valid else None
+                interned_src_attrs[id(attrs)] = attrs
+            else:
+                attrs[words[1]] = value.strip('"')
+                if words[1] == "\\src":
+                    interned_src_attrs.pop(id(attrs), None)
         elif words[0] == "module":
+            module_seen = True
             module = modules.setdefault(words[1], {"wires": {}, "cells": []})
             attrs = {}
         elif words[0] == "wire" and module is not None:
@@ -385,6 +420,9 @@ def _rtlil_modules(text: str) -> dict:
                 cell = None
             else:
                 module = None
+    if not twines_valid or in_twines:
+        for bound_attrs in interned_src_attrs.values():
+            bound_attrs["\\src"] = None
     return modules
 
 

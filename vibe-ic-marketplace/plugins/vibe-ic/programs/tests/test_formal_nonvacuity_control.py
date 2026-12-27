@@ -527,3 +527,50 @@ def test_cycle_replacement_keeps_the_requested_population(monkeypatch, tmp_path)
     assert report["requested_mutations"] == report["legal_unique_mutations"] == 2
     assert report["unique_mutation_addresses"] == 1
     assert report["mutation_invalid_reasons"]["conditional_inversion_cycle"] == 1
+
+
+def test_antecedent_covers_read_interned_source_locations():
+    src = "chk.sv:5.23-5.46"
+    model = ('metadata\n  twines\n    root 2100 "chk.sv"\n'
+             '    suffix 2101 2100 ":5.23-5.46"\n  end\nend\n'
+             + COMPACT_IL.replace(f'"{src}"', f'"@2101"  # {src}'))
+    text, record = N.antecedent_covers(model, src)
+    assert text and text.count("cell $cover") == 2
+    assert record["disjuncts"] == ["$priv@1090", "$pub@1081"]
+    assert N.antecedent_covers(model.replace('"@2101"', '"@9999"'), src)[0] is None
+    assert N.antecedent_covers(model.replace('root 2100 "chk.sv"', 'root 2100 "alt.sv"'), src)[0] is None
+    assert N.antecedent_covers(model.replace(f'  # {src}', ''), src)[0]
+    duplicate = model.replace('  twines\n', '  twines\n    root 2100 "alt.sv"\n')
+    assert N.antecedent_covers(duplicate, src)[0] is None
+
+
+def test_interned_source_duplicate_after_resolved_descendant_is_refused():
+    src = "chk.sv:5.23-5.46"
+    compact = COMPACT_IL.replace(f'"{src}"', '"@2102"')
+    metadata = ('metadata\n  twines\n    root 2100 "chk"\n'
+                '    suffix 2101 2100 ".sv"\n'
+                '    suffix 2102 2101 ":5.23-5.46"\n')
+    valid = metadata + '  end\nend\n'
+    assert N.antecedent_covers(valid + compact, src)[0]
+    for duplicate in ('    root 2100 "other"\n',
+                      '    suffix 2101 2100 ".other"\n',
+                      '    root 2100 "bad\\\"quoted"\n'):
+        ambiguous = metadata + duplicate + '  end\nend\n'
+        assert N.antecedent_covers(ambiguous + compact, src)[0] is None
+        # Literal src stays a direct native binding, not a twine lookup.
+        assert N.antecedent_covers(ambiguous + COMPACT_IL, src)[0]
+
+
+def test_interned_source_late_or_second_table_cannot_bind_preceding_modules():
+    src = "chk.sv:5.23-5.46"
+    metadata = ('metadata\n  twines\n    root 2100 "chk.sv"\n'
+                '    suffix 2101 2100 ":5.23-5.46"\n  end\nend\n')
+    compact = COMPACT_IL.replace(f'"{src}"', '"@2101"')
+    assert N.antecedent_covers(metadata + compact, src)[0]
+    for second in ('metadata\n  twines\n    root 2100 "other.sv"\n  end\nend\n',
+                   'metadata\n  twines\n    root 3100 "unrelated.sv"\n  end\nend\n'):
+        # Both after an already-bound module and before it are noncanonical
+        # duplicate metadata tables. Literal src is not tied to that table.
+        for prefix, suffix in ((metadata, second), (metadata + second, '')):
+            assert N.antecedent_covers(prefix + compact + suffix, src)[0] is None
+            assert N.antecedent_covers(prefix + COMPACT_IL + suffix, src)[0]
