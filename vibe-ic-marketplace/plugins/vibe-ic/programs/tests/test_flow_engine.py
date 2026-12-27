@@ -2534,7 +2534,8 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
 @pytest.mark.parametrize("case", ["logic", "pad", "array", "esd", "blackbox", "missing_pin", "extra_view",
                                   "nested_view", "wrong_net", "missing_instance",
                                   "parent_hook", "child_hook", "conditional", "disconnected",
-                                  "pdn_hook", "child_pdn", "wrong_child", "mode_override"])
+                                  "pdn_hook", "child_pdn", "wrong_child", "mode_override",
+                                  "shared_conditional", "shared_constants"])
 def test_parent_slot_native_hierarchy(tmp_path, case):
     import shutil
     if not shutil.which("yosys"):
@@ -2568,6 +2569,17 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
     if case in ("pdn_hook", "child_pdn"):
         root = tmp_path if case == "pdn_hook" else tmp_path / "work/flow/children/child"
         engine.write_json(root / "work/flow/native_overrides.json", {"PDN_CFG": "local.tcl"})
+    if case.startswith("shared_"):
+        for path, prefix in ((src / "config.json", "dir::rtl/"), (src / "block/config.json", "dir::../rtl/")):
+            config = engine.read_json(path)
+            config["VERILOG_FILES"].insert(0, prefix + "common.v")
+            engine.write_json(path, config)
+        conditional = case == "shared_conditional"
+        (rtl / "common.v").write_text(
+            "`ifndef __pnr__\n`define DRIVE assign q = 1'b0;\n`else\n`define DRIVE local_pad p(.PAD(q));\n`endif\n"
+            if conditional else "`ifndef COMMON_H\n`define COMMON_H\n`define ZERO 1'b0\n`endif\n")
+        child = rtl / "child.v"
+        child.write_text(child.read_text().replace("assign q = 1'b0;", "\n`DRIVE\n" if conditional else "assign q = `ZERO;"))
     if case == "mode_override":
         top = rtl / "top.v"
         top.write_text("`define USE_POWER_PINS\n" + top.read_text())
@@ -2601,5 +2613,6 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
     row = next(row for row in table["steps"] if row["name"] == "final_perc_esd_and_latch_up")
     steps = engine.choose_tool(row["tool"], features)["steps"]
     assert "VibeIC.LatchupRules" in steps and "VibeIC.ElectricalRules" in steps
-    assert features["parent_checks_pad_esd"] is (case == "logic")
-    assert ("VibeIC.EsdTopology" in steps) is (case != "logic")
+    delegates = case in ("logic", "shared_constants")
+    assert features["parent_checks_pad_esd"] is delegates
+    assert ("VibeIC.EsdTopology" in steps) is not delegates

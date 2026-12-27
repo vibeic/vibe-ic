@@ -241,16 +241,19 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
         work = Path(folder)
         for i, source in enumerate(files):
             text = source.read_text()
-            if re.search(r"`(?:include|elsif)|`ifdef\s+(?!USE_POWER_PINS\b)|translate_off", text):
-                return False
-            # The power mode is selected by the native invocation. A source
-            # definition could hide a local cell only in the combined read.
             masked = lexical_mask(text)
-            if re.search(r"`(?:define|undef)\s+USE_POWER_PINS\b|`undefineall", masked):
+            if re.search(r"`(?:include|elsif|undef)|`ifdef\s+(?!USE_POWER_PINS\b)|translate_off", text):
                 return False
-            if re.search(r"`(?:ifndef|define|undef)\b", masked) and (
-                    re.search(r"\bmodule\b", masked) or not all(f"rtl{i}.v" == unit.split()[0] for unit in units)):
-                return False
+            # Only shared constant headers may define macros. Native build
+            # flags must never select a different body in the two reads.
+            if re.search(r"`(?:ifndef|define)\b", masked):
+                if not all(unit.split()[0] == f"rtl{i}.v" for unit in units):
+                    return False
+                header = re.fullmatch(
+                    r"\s*(?:`default_nettype\s+none\s+)?`ifndef\s+(\w+_H)\s+`define\s+\1\s+"
+                    r"(?:`define[ \t]+\w+\b[ \t0-9'bhd_()+`A-Z]*\n\s*)+`endif\s*", masked)
+                if not header or re.search(r"`define\s+USE_POWER_PINS\b", masked):
+                    return False
             (work / f"rtl{i}.v").write_text(text)
         # Separate compilation units keep the parent's defines out of the child.
         for define in ("", "-D USE_POWER_PINS"):
