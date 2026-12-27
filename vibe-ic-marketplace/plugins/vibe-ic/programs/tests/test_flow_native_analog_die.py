@@ -629,3 +629,31 @@ def test_analog_macro_finishes_on_produced_state(tmp_path, monkeypatch, name):
     result = physical_state(tmp_path, tmp_path, tool, commands, {"delivery_target": "ip_hardmacro"})
     assert result["ran"] and result["exit_code"] == 1
     assert config == {"PDK": "native-process"}
+
+
+@pytest.mark.parametrize("stream", ["original.gds", "replacement.gds"])
+def test_macro_final_checks_follow_current_stream(tmp_path, monkeypatch, stream):
+    from flow_native_adapters import physical_state
+
+    for row, gds in [("stream_out", stream), ("metal_density_fill", "filled.gds")]:
+        folder = tmp_path / "steps" / row / "attempt"
+        folder.mkdir(parents=True)
+        (folder / "config.json").write_text('{"PDK": "native-process"}')
+        (folder / "state_out.json").write_text(json.dumps({"gds": str(folder / gds)}))
+        (folder.parent / "result.json").write_text(json.dumps({"reports": [str(folder / "state_out.json")]}))
+    (folder / "state_in.json").write_text(json.dumps({"gds": str(tmp_path / "steps/stream_out/attempt/original.gds")}))
+    monkeypatch.setitem(sys.modules, "librelane.state", SimpleNamespace(State=SimpleNamespace(load=lambda data: data)))
+    calls = []
+
+    def native(project, directory, tool, route, state, config):
+        calls.append(state["gds"])
+        return dict(die._result("native", ran=True), exit_code=0)
+
+    monkeypatch.setattr(die, "_native", native)
+    commands = SimpleNamespace(result=lambda **kw: {"reports": [], "tool_seconds": 0, **kw})
+    tool = {"step": "final_physical_verification", "steps": ["Magic.DRC"]}
+    result = physical_state(tmp_path, tmp_path, tool, commands, {"delivery_target": "ip_hardmacro"})
+    if stream == "replacement.gds":
+        assert not calls and "stream" in result["detail"]
+    else:
+        assert calls == [str(folder / "filled.gds")] and result["ran"]
