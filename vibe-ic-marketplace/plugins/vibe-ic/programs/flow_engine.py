@@ -183,7 +183,7 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
     """Prove a closed digital netlist for a slot with locally hardened children."""
     from def_gds_port_power_restore import parse_pins
     from flow_macro_views import supplied_configs, paths
-    from flow_config import _declared_root_parameters, design_parameters
+    from flow_config import _declared_root_parameters, design_parameters, parameter_args
     from module_port_audit import lexical_mask
     from reused_ip_rtl_consume import discover_provided_build_rtl
 
@@ -244,15 +244,25 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
     originals = {p.read_bytes() for p in files}
     if any(f.read_bytes() not in originals for f in (project / "phase2/stage1/rtl").rglob("*") if f.is_file()):
         return False
-    # The native build resolves documented root bindings even when the raw
-    # supplied config has no SYNTH_PARAMETERS. This proof only elaborates
-    # defaults: if the same existing resolver selects a root binding, keep
-    # local duties. The supplied files also cover the pre-staging entry.
+    # Resolve the same root bindings before and after RTL staging. Only
+    # simple decimal overrides can be represented unambiguously here.
     l8_path = project / "phase1/generated_docs/L8_RTL_CONSTANTS.json"
     if l8_path.exists() and not isinstance(json.loads(l8_path.read_text()), dict):
         return False
-    if _declared_root_parameters(project, files, top, {}) or design_parameters(project, config, top=top):
+    parameters = _declared_root_parameters(project, files, top, {})
+    if (project / "phase2/stage1/rtl").is_dir() and design_parameters(project, config, top=top) != parameters:
         return False
+    recorded = project / "steps/synthesis/yosys_synthesis/config.json"
+    if recorded.exists():
+        synthesis = read_json(recorded)
+        expected = [f"{key}={value}" for key, value in parameters.items()]
+        if (synthesis.get("DESIGN_NAME") != top
+                or sorted(synthesis.get("SYNTH_PARAMETERS") or []) != sorted(expected)):
+            return False
+    if any(not re.fullmatch(r"[a-zA-Z_]\w*", key) or not re.fullmatch(r"0|[1-9][0-9]*", value)
+           for key, value in parameters.items()):
+        return False
+    bindings = " ".join(parameter_args(parameters, "yosys"))
     text = re.sub(r"#.*", "", template.read_text())
     pins = {name for name, *_ in parse_pins(text)}
     if pins != set(re.findall(r"(?m)^\s*-\s+(\S+)\s+\+\s+NET\s+\1(?=\s)", text)):
@@ -281,7 +291,7 @@ def _generated_hierarchy_has_only_parent_pins(project, top, config_path, templat
             reads = [f"read_verilog -sv -defer {define} {unit}; " for unit in units]
             children = "".join(read + f"hierarchy -simcheck -top {child}; design -reset; "
                                for read, child in zip(reads[1:], macros))
-            script = (children + "".join(reads) + f"hierarchy -simcheck -purge_lib -top {top}; proc; write_json hierarchy.json; "
+            script = (children + "".join(reads) + f"hierarchy -simcheck -purge_lib -top {top} {bindings}; proc; write_json hierarchy.json; "
                       "flatten; check -assert; write_json flat.json")
             if subprocess.run(["yosys", "-q", "-p", script], cwd=work, capture_output=True).returncode:
                 return False
