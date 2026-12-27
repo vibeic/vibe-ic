@@ -3732,6 +3732,11 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
         if len(others) > 8:
             return None
 
+        def job_folder(job, settled=False):
+            ramp, k, _, high = job
+            return directory / "receiver_cap" / (("settled_" if settled else "") + ("high" if high else "low")) / re.sub(
+                r"[^\w]", "_", f"{cell_name}_{pin_name}_{ramp:.3g}_{k}")
+
         def measure(job, settled=False):
             """(loads, swing charges, rail table) of one deck; False for a DC current, None for an unusable run."""
             # One deck per (edge rate, static vector), so the decks run side by side and a slow one holds no other.
@@ -3747,7 +3752,7 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
             if high:
                 stop = t1 + ramp + hold
             ramps = ((t1, vdd, 0),) if high else ((t1, 0, vdd), (t3, vdd, 0))
-            folder = directory / "receiver_cap" / (("settled_" if settled else "") + ("high" if high else "low")) / re.sub(r"[^\w]", "_", f"{cell_name}_{pin_name}_{ramp:.3g}_{k}")
+            folder = job_folder(job, settled)
             folder.mkdir(parents=True, exist_ok=True)
             wave, deck = folder / "cap.txt", folder / "cap.sp"
             deck.write_text("\n".join([
@@ -3823,17 +3828,36 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
                 return False
         vectors = list(itertools.product((0, 1), repeat=len(others)))
         vectors = [v for v in vectors if held_off(v)] or vectors
-        key = hashlib.sha256("\0".join([RECEIVER_CAP_VERSION, repr((vdd, lib.get("temperature"), fast)), pin_name,
-                                        repr(others), repr(vectors), simulator or "", models_text,
-                                        _subckt_closure(cells_text, cell_name)]).encode()).hexdigest()
+        jobs = [(ramp, k, vector, high) for high in (False, True)
+                for ramp in (fast, RECEIVER_CAP_SLOW_S) for k, vector in enumerate(vectors)]
+        parts = [RECEIVER_CAP_VERSION, repr((vdd, lib.get("temperature"), fast)), pin_name,
+                 repr(others), repr(vectors), simulator or "", models_text, _subckt_closure(cells_text, cell_name)]
+        # A shared store always goes through its checked native deck outputs.
+        # Local summary reuse must likewise bind nested model contents and the
+        # startup/search context of every possible deck, including settled retries.
+        shared = bool(os.environ.get(glitch_deck_cache.CELL_DECKS_ENV))
+        local = simulator is not None and not shared
+        if local:
+            folders = tuple(job_folder(job, settled) for job in jobs for settled in (False, True))
+            try:
+                if not all(Path(path).is_absolute() for path in (models_path, cells_path)):
+                    raise ValueError("receiver capacitance include path is not absolute")
+                model_expansion = glitch_deck_cache.expanded(models_path, folders=folders)
+                # Keep the old subcircuit-specific closure for the usual flat
+                # cell file. If it includes other files, bind that expansion too.
+                cell_expansion = (glitch_deck_cache.expanded(cells_path, folders=folders)
+                                  if re.search(r"(?im)^\s*\.(?:inc|include|lib)\b", cells_text) else "")
+                startup = [glitch_deck_cache._startup_content(folder, folder) for folder in folders]
+                parts.extend([glitch_deck_cache.FORMAT, model_expansion, cell_expansion, *startup])
+            except (OSError, ValueError):
+                local = False  # unresolved dependency: measure, don't reuse a summary
+        key = hashlib.sha256("\0".join(parts).encode()).hexdigest()
         cached = directory / "receiver_cap" / f"{key}.json"
-        if simulator is not None:
+        if local:
             try:
                 return json.loads(cached.read_text())
             except (OSError, ValueError):
                 pass
-        jobs = [(ramp, k, vector, high) for high in (False, True)
-                for ramp in (fast, RECEIVER_CAP_SLOW_S) for k, vector in enumerate(vectors)]
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             measured = list(pool.map(measure, jobs))
             # Keep the original two-ramp deck for STA, even if the extra rail measurement failed.
@@ -3854,7 +3878,7 @@ def receiver_capacitance(libs, cells_path, models_path, devices, pins, power, gr
             record["vdd"] = vdd
             record["excursion_f"] = {rail: list(map(min, zip(*(m[2] for m in runs))))
                                      for rail, runs in (("low", measured), ("high", falling))}
-        if simulator is not None:
+        if local or (shared and simulator is not None):
             cached.parent.mkdir(parents=True, exist_ok=True)
             cached.write_text(json.dumps(record))
         return record

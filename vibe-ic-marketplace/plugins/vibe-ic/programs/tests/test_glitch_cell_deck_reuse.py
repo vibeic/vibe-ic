@@ -385,3 +385,113 @@ def test_the_step_prepares_with_the_store_and_measures_everything_after_a_differ
     assert ("cell_decks" in report) == (where == "named") and seen[0] == seen[1]
     if where == "named":
         assert report["cell_decks"]["self_audit"]["identical"] == 2
+
+
+def test_nested_model_edit_with_preserved_mtime_invalidates_cell_decks(tmp_path):
+    model = tmp_path / "device.sp"
+    models = f".include {model}\n"
+    model.write_text(".model n nmos vto=0.4\n")
+    os.utime(model, ns=(1, 1))
+    layout(tmp_path, "one", Ngspice(), models=models)
+    model.write_text(".model n nmos vto=0.5\n")
+    os.utime(model, ns=(1, 1))
+    ng = Ngspice()
+    _, read = layout(tmp_path, "two", ng, models=models)
+    assert len(ng.decks) == 6 and not read.hits
+
+
+def test_local_cap_json_cannot_bypass_named_deck_checks(tmp_path):
+    first, _ = layout(tmp_path, "one", Ngspice())
+    root = tmp_path / "one"
+    record, = (root / "cap" / "receiver_cap").glob("*.json")
+    record.write_text("{}")
+    cache = cache_mod.named(root)
+    cache.audit_first = False
+    run = cache.runner(Ngspice(), cache_mod.CELL_DECKS)
+    caps = glitch.receiver_capacitance(libraries(), root / "cells.sp", root / "models.sp",
+                                      glitch.cell_devices(CELLS, "VDD", "VSS"), {("inv", "A")},
+                                      "VDD", "VSS", root / "cap", run)
+    assert caps == first[0] and len(cache.hits) == 4
+
+
+def test_simultaneous_cell_deck_writers(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one, two = pool.map(lambda name: layout(tmp_path, name, Ngspice())[0], ("one", "two"))
+    ng = Ngspice()
+    third, read = layout(tmp_path, "three", ng)
+    assert one == two == third and not ng.decks and len(read.hits) == 6
+
+
+@pytest.mark.parametrize("outer", [False, True])
+def test_nested_include_shadowed_in_working_or_outer_directory(tmp_path, outer):
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "part.sp").write_text("R1 1 0 1000\n")
+    (models / "top.sp").write_text(".include part.sp\n")
+    deck = tmp_path / "dc.sp"
+    deck.write_text("test\n.include models/top.sp\nV1 1 0 1\n.control\nop\nprint i(v1)\nquit\n.endc\n.end\n")
+    cwd = tmp_path / "work" if outer else tmp_path
+    cwd.mkdir(exist_ok=True)
+    cache_mod.deck_key(deck, "ngspice", cwd)
+    for resistance in (2000, 4000):
+        (tmp_path / "part.sp").write_text(f"R1 1 0 {resistance}\n")
+        with pytest.raises(ValueError, match="ambiguous include"):
+            cache_mod.deck_key(deck, "ngspice", cwd)
+
+
+def test_local_receiver_summary_includes_nested_model_contents(tmp_path, monkeypatch):
+    # Without a shared deck store the old local JSON key skipped every native
+    # deck even when the underlying model changed. Keep the same work directory.
+    monkeypatch.delenv(cache_mod.CELL_DECKS_ENV)
+    root = tmp_path / "local"
+    root.mkdir()
+    cells = root / "cells.sp"
+    cells.write_text(CELLS)
+    models = root / "models.sp"
+    models.write_text(".include sub/top.sp\n")
+    nested = root / "sub"
+    nested.mkdir()
+    (nested / "top.sp").write_text(".include part.sp\n")
+    leaf = nested / "part.sp"
+    leaf.write_text(".model n nmos vto=0.4\n")
+    os.utime(leaf, ns=(1, 1))
+    common = libraries(), cells, models, glitch.cell_devices(CELLS, "VDD", "VSS")
+    def measure(run):
+        return glitch.receiver_capacitance(*common, {("inv", "A")}, "VDD", "VSS", root / "cap", run)["inv", "A"]
+    first_run = Ngspice()
+    first = measure(first_run)
+    assert first_run.decks and first["min_f"] == pytest.approx(1e-14)
+    assert measure(lambda *a: pytest.fail("unchanged local summary should be reused")) == first
+    leaf.write_text(".model n nmos vto=0.5\n")
+    os.utime(leaf, ns=(1, 1))
+    changed = Ngspice()
+    def new_measurement(argv, cwd):
+        result = changed(argv, cwd)
+        # Neutral stand-in native output, distinct from the prior cached value.
+        deck = Path(argv[-1])
+        assert "vto=0.5" in leaf.read_text()
+        wave = Path(re.search(r"wrdata (\S+)", deck.read_text())[1])
+        rows = [line.split() for line in wave.read_text().splitlines()]
+        wave.write_text("".join(" ".join([*r[:2], str(2 * float(r[2])), *r[3:]]) + "\n" for r in rows))
+        return result
+    second = measure(new_measurement)
+    assert changed.decks and second["min_f"] == pytest.approx(2e-14)
+    assert first["key"] != second["key"]
+    assert measure(lambda *a: pytest.fail("changed local summary should now be reused")) == second
+    # A namesake in one actual deck's working folder makes the nested model
+    # source ambiguous; the prior summary must not suppress execution.
+    deck_folder = next(p.parent for p in (root / "cap").rglob("cap.sp"))
+    (deck_folder / "part.sp").write_text(".model n nmos vto=0.6\n")
+    again = Ngspice()
+    measure(again)
+    assert again.decks
+    (deck_folder / "part.sp").unlink()
+    assert measure(lambda *a: pytest.fail("unambiguous changed summary should be reused")) == second
+    (deck_folder / ".spiceinit").write_text("set numdgt=9\n")
+    startup_changed = Ngspice()
+    refreshed = measure(startup_changed)
+    assert startup_changed.decks and refreshed["min_f"] == pytest.approx(1e-14)
+    assert refreshed["key"] != second["key"]
+    assert measure(lambda *a: pytest.fail("new startup summary should be reused")) == refreshed

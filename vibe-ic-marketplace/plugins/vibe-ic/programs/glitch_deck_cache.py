@@ -53,7 +53,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 #: Deck generator + waveform parser contract this cache stores for (bump when either changes).
-FORMAT = "glitch-deck-cache/2; native output+wrdata/2"
+FORMAT = "glitch-deck-cache/3; native output+wrdata/2"
 CACHE_REL = "work/flow/glitch_deck_cache"
 REQUEST_REL = "work/flow/glitch_repair_request.json"
 LEDGER_REL = "reports/glitch_repair/ledger.json"
@@ -74,12 +74,12 @@ def _sha(data: bytes) -> str:
 _INCLUDE_SHA = {}
 
 
-def _include_sha(path, depth):
-    """The sha256 of an included file's expansion; a file without includes of its own is read once per state."""
-    stat = path.stat()
-    state = (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
+def _include_sha(path, depth, folders):
+    """Memoize leaf parsing by content. A model edit can preserve both size and mtime."""
+    data = path.read_bytes()
+    state = _sha(data)
     if state not in _INCLUDE_SHA:
-        text = expanded(path, depth)
+        text = expanded(path, depth, folders=folders, data=data)
         digest = _sha(text.encode())
         if re.search(r"(?im)^\s*\.(?:inc|include|lib)\b", text):
             return digest
@@ -87,12 +87,14 @@ def _include_sha(path, depth):
     return _INCLUDE_SHA[state]
 
 
-def expanded(path, depth=0):
+def expanded(path, depth=0, *, folders=(), data=None):
     """Deck text with every include replaced by the sha256 of its own expansion, and the wrdata
     output path neutralised. Raises OSError/ValueError when an include cannot be read."""
     out = []
     path = Path(path)
-    for line in path.read_text(errors="strict").splitlines():
+    folders = (*folders, path.parent)
+    text = path.read_text() if data is None else data.decode()
+    for line in text.splitlines():
         words = line.split()
         head = words[0].lower() if words else ""
         if head in (".include", ".inc") or head == ".lib" and len(words) == 3:
@@ -101,8 +103,20 @@ def expanded(path, depth=0):
             if depth > 16:
                 raise ValueError(f"include nesting too deep in {path}")
             target = Path(words[1].strip("\"'"))
-            target = target if target.is_absolute() else path.parent / target
-            inner = _include_sha(target, depth + 1)
+            if not target.is_absolute():
+                # ngspice can find a namesake in cwd or an outer include directory.
+                # Reuse only when its search order cannot change the file read.
+                expected = path.parent / target
+                for folder in folders[:-1]:
+                    candidate = folder / target
+                    if candidate != expected:
+                        try:
+                            candidate.stat()
+                        except FileNotFoundError:
+                            continue
+                        raise ValueError(f"ambiguous include in {path}: {target}")
+                target = expected
+            inner = _include_sha(target, depth + 1, folders)
             out.append(f"{head} sha256:{inner}" + (f" {words[2]}" if head == ".lib" else ""))
         elif head == ".lib" and len(words) > 3:  # a comment, or a file name with a space
             raise ValueError(f"unparsed library line in {path}: {line!r}")
@@ -177,7 +191,7 @@ def _startup_content(deck_folder, cwd):
 
 def deck_key(deck_path, simulator, cwd):
     """(key, components) of a deck run by `ngspice -b deck` in `cwd`."""
-    parts = {"deck": _sha(expanded(deck_path).encode()), "simulator": _sha(simulator.encode()),
+    parts = {"deck": _sha(expanded(deck_path, folders=(Path(cwd),)).encode()), "simulator": _sha(simulator.encode()),
              "spiceinit": _sha(_startup_content(Path(deck_path).parent, cwd).encode()), "format": FORMAT}
     digest = hashlib.sha256()
     for name in ("deck", "simulator", "spiceinit", "format"):
