@@ -571,3 +571,21 @@ def test_finishing_xor_requires_the_seal_row_in_live_run(tmp_path, monkeypatch, 
     else:
         assert not calls
         assert not result["ran"] and "seal-ring output" in result["detail"]
+
+
+def test_routed_analog_macro_measures_antenna_on_its_gds(tmp_path, monkeypatch):
+    prior = AntennaState({"gds": "routed.gds"}, metrics={
+        "klayout__antenna_error__count": 0, "antenna__violating__nets": 2, "other": 9})
+    monkeypatch.setattr(die, "_earlier_state", lambda *args: (prior, {"PDK": "native-process"}))
+
+    def native(project, directory, tool, route, state, config):
+        assert tool["steps"] == ["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]
+        assert config["KLAYOUT_ANTENNA_REPORT_COUNT_REQUIRED"] is True
+        assert state["gds"] == "routed.gds"
+        assert state.metrics == {"other": 9}
+        return die._result("native violation", ran=True, status="FAIL")
+
+    monkeypatch.setattr(die, "_native", native)
+    result = die.execute("antenna_checks", tmp_path, tmp_path, None, route={"delivery_target": "ip_hardmacro"})
+    assert result["status"] == "FAIL"
+    assert prior.metrics["antenna__violating__nets"] == 2
