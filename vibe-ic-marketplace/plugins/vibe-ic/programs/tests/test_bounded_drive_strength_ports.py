@@ -82,6 +82,9 @@ if {$stale_pin} {
 }
 exit
 ''')
+    if network == "plain_net" and not stale_pin:
+        # The default report rounds this real violation to -0.00.
+        script.write_text(script.read_text().replace("set_input_transition 1 ", "set_input_transition 0.051 "))
     result = subprocess.run([tool, "-exit", "-no_splash", str(script)], cwd=tmp_path,
                             capture_output=True, text=True, timeout=60)
     output = result.stdout + result.stderr
