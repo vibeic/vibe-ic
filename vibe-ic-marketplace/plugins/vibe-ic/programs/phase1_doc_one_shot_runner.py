@@ -12692,7 +12692,15 @@ def _carry_explicit_pads(pins, extracted):
 
 
 def _infer_package(extracted: dict) -> str:
-    concat = " ".join(extracted.values()).lower()
+    # A block can describe the enclosing assembly without having package pins.
+    # Exclude only an explicitly parent-only field with a local absence in
+    # the same document. Every other package mention remains in the scan.
+    def local_text(text):
+        if re.search(r"(?im)^[ \t]*- Local package: none\.[ \t]*$", text):
+            return re.sub(r"(?im)^[ \t]*- Parent assembly package only: [a-z0-9]+\.[ \t]*$", "", text)
+        return text
+
+    concat = " ".join(local_text(text) for text in extracted.values()).lower()
     for pkg in ("qfn", "qfp", "soic", "tsop", "bga", "wlcsp"):
         if pkg in concat: return pkg.upper()
     return "see datasheet"
