@@ -195,7 +195,7 @@ def test_a_prior_challenge_that_does_not_validate_is_refused(tmp_path, capsys):
     than replaced by a summary."""
     run, task, request_path, request = correction._case(tmp_path)
     review = json.loads(Path(task["review_path"]).read_text())
-    review["verification_test"]["rationale"] = "too short to explain anything"
+    review["verification_test"]["rationale"] = "  "
     raw = json.dumps(review)
     Path(task["review_path"]).write_text(raw)
     request["review_sha256"] = bd._sha256_text(raw)

@@ -76,6 +76,9 @@ solver or reviewer and must refuse ambiguous file/module mappings.
 Record the model in `author.model` or `reviewer.model` when known. Otherwise
 omit it or use `not disclosed`. The host must arrange independent review.
 Matching or different model names cannot establish who performed the review.
+Write reasons and claims in any language. Required text must be nonblank.
+Keep exact prompt evidence excerpts of at least eight normalized characters
+where the dispatcher checks them against the visible input.
 
 This is a sequence, not two independent racing solvers:
 
@@ -224,7 +227,7 @@ RTL must not be changed just to obtain a new review key. The normal coordinator
 may apply `--resume --review-correction <REQUEST>` to an unaccepted, unpublished
 task. Its `vibeic.benchmark.ai_review_correction.v1` request binds the current
 task digest, prompt, candidate, review and challenge hashes, an attributed blind
-AI author, and a rationale of at least 80 characters. This is a fresh-review
+AI author, and a nonblank rationale. This is a fresh-review
 operation, not an acceptance, repair permit or challenge supersession.
 
 A `NEEDS_CLARIFICATION` review without `verification_test` is eligible only if
@@ -400,7 +403,7 @@ The request is a JSON object with these fields:
 | `program_version_before`, `program_version_after` | The declared version pair; `_after` must be the running Program |
 | `program_identity` | Current `benchmark_dispatch._program_source_identity()` object |
 | `author`, `blind` | Attributed blind AI author (`kind: "AI"`, optional `model` (use `not disclosed` when unavailable), `oracle_accessed: false`) |
-| `rationale` | Explanation of the re-entry, at least 80 characters (legacy spelling `reason` also accepted) |
+| `rationale` | Nonblank explanation of the re-entry (legacy spelling `reason` also accepted) |
 | `review_sha256`, `challenge_sha256` | Exact current proof file hashes if a current review/test exists; otherwise omit or use null |
 
 Where the two front doors spelled one field differently, both spellings are
@@ -410,8 +413,8 @@ because an ambiguous identity is not an identity.
 **What it refuses.** A wrong request or task schema; a missing or duplicate task
 id; a candidate outside `PROGRAM`/`AI_REPAIR`; a stale `task_sha256`, `prompt_sha256`,
 `stale_output_sha256`, repair record, input manifest or Program identity; a
-request naming no source identity at all; an absent, too-short or unattributed
-rationale or author; an unchanged, unnamed or non-running version pair; a signed
+request naming no source identity at all; a missing or blank rationale or a
+missing AI author; an unchanged, unnamed or non-running version pair; a signed
 input that is not the hash the author signed, or that the gates never changed; a
 preserved input that is missing, drifted, internally inconsistent, made by a
 different Program version, or that does not cover the working RTL file set; a

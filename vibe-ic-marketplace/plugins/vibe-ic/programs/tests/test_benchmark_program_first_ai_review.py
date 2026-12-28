@@ -1143,8 +1143,8 @@ def test_a_decode_latency_contradiction_is_already_supersedable(tmp_path):
          "must name an inherited challenge"),
         (lambda item: item.update(prompt_evidence=[]),
          "needs prompt-bound evidence"),
-        (lambda item: item.update(rationale="too short"),
-         "rationale must be at least 80"),
+        (lambda item: item.update(rationale=" "),
+         "rationale must explain the supersession"),
     ],
 )
 @_NEEDS_SIMULATOR
@@ -2516,8 +2516,10 @@ def test_resume_existing_review_cannot_rebind_invalid_repair_record(
     elif field == "unreadable":
         record_path.write_text("{")
     else:
-        record[field] = ({"kind": "AI", "model": "unknown"}
-                         if field == "author" else "invalid")
+        record[field] = {
+            "author": {"kind": "AI", "model": "unknown"},
+            "rationale": " ",
+        }.get(field, "invalid")
         record_path.write_text(json.dumps(record))
     review_bytes = Path(task["review_path"]).read_bytes()
 
@@ -2804,7 +2806,7 @@ def test_unexplained_program_override_is_rejected(tmp_path):
     _, task, _ = _task(tmp_path)
     review = _override_review(task)
     review["override"]["prompt_evidence"] = []
-    review["override"]["explanation"] = "AI disagrees."
+    review["override"]["explanation"] = "  "
     _write_review(task, review)
     verdict = bd._validate_ai_review(task)
     assert verdict["status"] == "REJECTED"
@@ -3004,7 +3006,7 @@ def test_a_malformed_review_outranks_an_unrunnable_proof(tmp_path, monkeypatch):
     defects to hide."""
     _, task, _ = _task(tmp_path)
     review = _proven_fail_review(task)
-    review["semantic_review"]["rationale"] = "no"          # too short: a defect
+    review["semantic_review"]["rationale"] = "  "
     _write_review(task, review)
     _no_simulator(monkeypatch)
 
@@ -3662,9 +3664,36 @@ def test_repair_without_model_still_binds_author(tmp_path):
     record = _write_ai_repair_record(run, task, challenge)
     path = bd._repair_record_path(run, task)
     del record["author"]["model"]
+    record["rationale"] = "Restore direct assignment."
     path.write_text(json.dumps(record))
     args = path, task, record["repaired_rtl_sha256"], challenge
     assert bd._validate_repair_record(*args)[1] == []
     record["repair_contract"]["author"] = {"kind": "PROGRAM"}
     path.write_text(json.dumps(record))
     assert bd._validate_repair_record(*args)[1]
+
+
+@_NEEDS_SIMULATOR
+def test_short_review_still_needs_a_bound_executable_challenge(tmp_path):
+    _, task, _ = _task(tmp_path)
+    review = _override_review(task)
+    review["override"].update(prompt_evidence=[], explanation="\u7d14\u7d44\u5408\u908f\u8f2f",
+                              program_limitation="\u8aa4\u5224\u6642\u5e8f")
+    review["semantic_review"]["rationale"] = "\u8f38\u51fa\u7b49\u65bc\u8f38\u5165"
+    proof = review["verification_test"]
+    proof.update(rationale="\u6e2c\u5169\u503c", expected_behavior="y=a")
+    proof["prompt_evidence"][0]["supports"] = "\u76f4\u63a5\u6307\u6d3e"
+    _write_review(task, review)
+    assert bd._validate_ai_review(task)["status"] == "ACCEPTED"
+    for obj, field, bad in [
+            (proof, "rationale", " \t"), (proof, "expected_behavior", []),
+            (proof["prompt_evidence"][0], "supports", " "),
+            (proof["prompt_evidence"][0], "excerpt", "y"),
+            (proof["prompt_evidence"][0], "excerpt", "assign y = b"),
+            (proof, "sha256", "0" * 64),
+            (review["override"], "program_limitation", "\n"),
+            (review["override"], "explanation", 42)]:
+        old, obj[field] = obj[field], bad
+        _write_review(task, review)
+        assert bd._validate_ai_review(task)["status"] == "REJECTED", field
+        obj[field] = old

@@ -1340,6 +1340,11 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
 
 
+def _actor_text(value: object) -> str:
+    """Require text without treating its length or language as evidence."""
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _actor_model(actor: dict) -> str:
     """Display optional attribution without changing signed actor records."""
     value = actor.get("model") if isinstance(actor, dict) else None
@@ -2244,7 +2249,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
     evidence_item_shape = {
         "excerpt": ("<exact prompt excerpt; at least 8 characters and a "
                     "whitespace-normalized substring of prompt_path>"),
-        "supports": "<the claim it supports; at least 12 characters>",
+        "supports": "<the claim it supports>",
     }
     phase3 = ((program_phases or {}).get("phase3_verifying") or {})
     ran = phase3.get("ran") if isinstance(phase3.get("ran"), dict) else {}
@@ -2342,8 +2347,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                     "verdict": "<PASS, FAIL, or NEEDS_CLARIFICATION>",
                     "findings": ["<list; must be non-empty when the verdict "
                                  "is FAIL>"],
-                    "rationale": ("<the review basis; at least 16 "
-                                  "characters>"),
+                    "rationale": "<the review basis>",
                     "prompt_evidence": [dict(evidence_item_shape)],
                 },
                 "gate_escalation_dispositions": {
@@ -2360,8 +2364,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                             f"{_ESCALATION_SANCTIONED}>"),
                         "how": (f"<required for {_ESCALATION_DISCRIMINATED}: "
                                 "what your active test drives that would "
-                                "DIFFER if the gate's finding is real; at "
-                                "least 24 characters>"),
+                                "DIFFER if the gate's finding is real>"),
                         "prompt_evidence": [dict(evidence_item_shape)],
                     },
                     "_effect": (
@@ -2380,8 +2383,8 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                     "requests": [{
                         "source_sha256": prompt_sha,
                         "excerpt": "<verbatim prompt obligation needing a missing definition>",
-                        "missing_information": "<concrete missing definition; at least 16 characters>",
-                        "question": "<specific source-contract question for independent IC-expert adjudication; at least 16 characters>",
+                        "missing_information": "<concrete missing definition>",
+                        "question": "<specific source-contract question for independent IC-expert adjudication>",
                         "readings": [
                             {"source_sha256": "<bound source hash>", "excerpt": "<exact source clause>",
                              "supports": "<observable behavior for the same allowed history or parameter point>"},
@@ -2404,12 +2407,9 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                 "override": {
                     "_required_when": "routing.verdict is OVERRIDE_PROGRAM",
                     "prompt_evidence": [dict(evidence_item_shape)],
-                    "explanation": ("<at least 160 characters when no "
-                                    "prompt_evidence item verifies against "
-                                    "the prompt>"),
-                    "program_limitation": ("<the deterministic limitation "
-                                           "being overridden; at least 16 "
-                                           "characters>"),
+                    "explanation": ("<required when no prompt_evidence item "
+                                    "verifies against the prompt>"),
+                    "program_limitation": "<the deterministic limitation being overridden>",
                 },
                 "verification_test": {
                     "_required_when": (
@@ -2419,10 +2419,8 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                     "path": challenge_file,
                     "sha256": "<sha256 of the exact challenge file text>",
                     "top_module": "vibeic_ai_challenge_tb",
-                    "rationale": ("<what the test proves and how; at least "
-                                  "80 characters>"),
-                    "expected_behavior": ("<the checked behavior; at least "
-                                          "24 characters>"),
+                    "rationale": "<what the test proves and how>",
+                    "expected_behavior": "<the checked behavior>",
                     "prompt_evidence": [dict(evidence_item_shape)],
                     "interface_proof": {
                         "_optional_when": (
@@ -2470,8 +2468,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                         "width": "<positive integer bit width>",
                         "excerpt": ("<exact public-input excerpt naming the "
                                     "port and its direction>"),
-                        "supports": ("<the interface requirement it "
-                                     "establishes; at least 12 characters>"),
+                        "supports": "<the interface requirement it establishes>",
                         "prompt_sha256": prompt_sha,
                         **({"public_source_sha256": public_input["source_sha256"]}
                            if public_input.get("status") == "PRESENT" else {}),
@@ -2584,9 +2581,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                         "from the one it replaces"),
                     "schema": _CHALLENGE_SUPERSESSION_SCHEMA,
                     "challenge_sha256": "<exact inherited challenge sha256>",
-                    "rationale": (
-                        "<why the old assertion is defective; at least 80 "
-                        "characters>"),
+                    "rationale": "<why the old assertion is defective>",
                     "prompt_evidence": [dict(evidence_item_shape)],
                 }],
             },
@@ -2967,7 +2962,7 @@ def _validate_repair_record(path: Path, task: dict, repaired_hash: str,
         reasons.append("AI repair record author.kind must be AI")
     if record.get("oracle_accessed") is not False:
         reasons.append("AI repair record oracle_accessed must be false")
-    if len(str(record.get("rationale") or "").strip()) < 40:
+    if not _actor_text(record.get("rationale")):
         reasons.append("AI repair record rationale must explain the repair")
     contract = record.get("repair_contract")
     public = task.get("public_original_input") or {}
@@ -3218,7 +3213,7 @@ def _challenge_forbidden_hit(source: str):
 
 
 def _verified_prompt_evidence(items, prompt_text: str) -> list[dict]:
-    """Keep only exact normalized excerpts tied to a non-trivial claim."""
+    """Keep only exact normalized excerpts tied to a nonblank claim."""
     verified = []
     if not isinstance(items, list):
         return verified
@@ -3231,8 +3226,7 @@ def _verified_prompt_evidence(items, prompt_text: str) -> list[dict]:
             continue
         excerpt = re.sub(r"\s+", " ", item.get("excerpt")).strip()
         supports = item.get("supports").strip()
-        if (len(excerpt) >= 8 and excerpt in normalized_prompt
-                and len(supports) >= 12):
+        if len(excerpt) >= 8 and excerpt in normalized_prompt and supports:
             verified.append({"excerpt": excerpt, "supports": supports})
     return verified
 
@@ -3304,13 +3298,11 @@ def _gate_escalation_disposition_reasons(task: dict, review: dict,
             continue
         disposition = str(item.get("disposition") or "")
         if disposition == _ESCALATION_DISCRIMINATED:
-            how = str(item.get("how") or "").strip()
-            if len(how) < 24:
+            if not _actor_text(item.get("how")):
                 reasons.append(
                     f"gate escalation {oid} is claimed "
                     f"{_ESCALATION_DISCRIMINATED} without saying what the test "
-                    "drives that would differ if the finding is real "
-                    "(how: at least 24 characters)")
+                    "drives that would differ if the finding is real")
         elif disposition == _ESCALATION_SANCTIONED:
             if not _verified_prompt_evidence(item.get("prompt_evidence"),
                                              prompt_text):
@@ -3914,8 +3906,7 @@ def _interface_proof_from_review(raw, task: dict, prompt_text: str,
         for e in _verified_prompt_evidence(semantic_evidence or [], prompt_text))
     if not verified:
         reasons.append("interface_proof.excerpt must be an exact prompt "
-                       "excerpt of at least 8 characters with a stated claim "
-                       "of at least 12")
+                       "excerpt of at least 8 characters with a stated claim")
     else:
         # The prompt-free rules come from the SHARED helper, so the compile-time
         # half cannot end up asking a weaker question than this one does.
@@ -4079,12 +4070,11 @@ def _challenge_from_review(task: dict, review: dict,
     if "VIBEIC_AI_CHALLENGE=FAIL" not in source:
         reasons.append("verification test must contain VIBEIC_AI_CHALLENGE=FAIL"
                        + _MARKER_FIX)
-    rationale = str(raw.get("rationale") or "").strip()
-    expected_behavior = str(raw.get("expected_behavior") or "").strip()
-    if len(rationale) < 80:
-        reasons.append("verification_test.rationale must explain the test in "
-                       "at least 80 characters")
-    if len(expected_behavior) < 24:
+    rationale = _actor_text(raw.get("rationale"))
+    expected_behavior = _actor_text(raw.get("expected_behavior"))
+    if not rationale:
+        reasons.append("verification_test.rationale must explain the test")
+    if not expected_behavior:
         reasons.append("verification_test.expected_behavior must state the "
                        "checked behavior")
     verified_evidence = _verified_prompt_evidence(
@@ -4165,9 +4155,9 @@ def _challenge_supersessions_from_review(
         if target in seen:
             reasons.append(f"{prefix} repeats a challenge sha256")
         seen.add(target)
-        rationale = str(item.get("rationale") or "").strip()
-        if len(rationale) < 80:
-            reasons.append(f"{prefix}.rationale must be at least 80 characters")
+        rationale = _actor_text(item.get("rationale"))
+        if not rationale:
+            reasons.append(f"{prefix}.rationale must explain the supersession")
         evidence = _verified_prompt_evidence(
             item.get("prompt_evidence") or [], prompt_text)
         if not evidence:
@@ -4178,7 +4168,7 @@ def _challenge_supersessions_from_review(
             reasons.append(f"{prefix} replacement test must differ from target")
         if (target in inherited and target not in {
                 r.get("challenge_sha256") for r in records}
-                and len(rationale) >= 80 and evidence and replacement_hash
+                and rationale and evidence and replacement_hash
                 and replacement_hash != target):
             records.append({
                 "schema": _CHALLENGE_SUPERSESSION_SCHEMA,
@@ -4826,7 +4816,7 @@ def _validate_model_review(task: dict, review: dict, reasons: list[str]) -> dict
         request = _model_admission_for_task(task)
         if (routing.get("verdict") != "AGREE" or routing.get("ai_nature") != task["program_routing"]["nature"]
                 or semantic.get("verdict") != "PASS"
-                or len(str(semantic.get("rationale") or "")) < 16):
+                or not _actor_text(semantic.get("rationale"))):
             raise ValueError("independent model scope and semantic PASS required")
         if not _verified_prompt_evidence(semantic.get("prompt_evidence"),
                                          Path(task["prompt_path"]).read_text()):
@@ -5040,19 +5030,16 @@ def _validate_ai_review(task: dict, *,
             reasons.append("override.prompt_evidence must be a list")
             evidence = []
         verified_evidence = _verified_prompt_evidence(evidence, prompt_text)
-        explanation = str(override.get("explanation") or "").strip()
-        if not verified_evidence and len(explanation) < 160:
-            reasons.append("OVERRIDE_PROGRAM needs prompt-bound evidence or a "
-                           "detailed explanation of at least 160 characters")
-        if len(str(override.get("program_limitation") or "").strip()) < 16:
+        if not verified_evidence and not _actor_text(override.get("explanation")):
+            reasons.append("OVERRIDE_PROGRAM needs prompt-bound evidence or an explanation")
+        if not _actor_text(override.get("program_limitation")):
             reasons.append("OVERRIDE_PROGRAM must identify the program limitation")
         proposed = override.get("proposed_program_enhancement")
         if proposed is not None:
             if not isinstance(proposed, dict):
                 reasons.append("proposed_program_enhancement must be an object")
-            elif (len(str(proposed.get("component") or "").strip()) < 3
-                  or len(str(proposed.get("proposal") or "").strip()) < 16
-                  or len(str(proposed.get("regression_fixture") or "").strip()) < 8):
+            elif not all(_actor_text(proposed.get(key)) for key in
+                         ("component", "proposal", "regression_fixture")):
                 reasons.append("proposed_program_enhancement must name a component, "
                                "concrete proposal, and regression fixture")
     else:
@@ -5073,8 +5060,8 @@ def _validate_ai_review(task: dict, *,
         findings = []
     if semantic_verdict == "FAIL" and not findings:
         reasons.append("semantic FAIL must name at least one actionable finding")
-    rationale = str(semantic.get("rationale") or "").strip()
-    if len(rationale) < 16:
+    rationale = _actor_text(semantic.get("rationale"))
+    if not rationale:
         reasons.append("semantic_review.rationale must state the review basis")
     challenge = None
     challenge_result = None
@@ -7576,7 +7563,7 @@ def _make_ai_route_task(problem_id: str, project: Path, staged: dict,
             "prompt_evidence": ("excerpt/supports records from visible input "
                                 "only; OVERRIDE needs >=1 exact excerpt whose "
                                 "supports claim names ai_nature"),
-            "rationale": "<at least 24 characters>",
+            "rationale": "<why the selected route applies>",
             "semantic_decision": {
                 "nature": "one allowed_natures member",
                 "requested_evidence": "optional evidence class; the Program maps it to a step",
@@ -7906,9 +7893,8 @@ def _validate_ai_route(task: dict, run_p: Path, *,
         blind = response.get("blind")
         if not isinstance(blind, dict) or blind.get("oracle_accessed") is not False:
             reasons.append("AI_ROUTE_INVALID: blind.oracle_accessed must be false")
-        if (not isinstance(response.get("rationale"), str)
-                or len(response.get("rationale").strip()) < 24):
-            reasons.append("AI_ROUTE_INVALID: route rationale too short")
+        if not _actor_text(response.get("rationale")):
+            reasons.append("AI_ROUTE_INVALID: route rationale required")
         disposition = response.get("disposition")
         if (not isinstance(disposition, str)
                 or disposition not in ({"CONFIRM", "OVERRIDE", "NEEDS_CLARIFICATION"} | _TERMINAL_SOURCE_DISPOSITIONS)):
@@ -7991,8 +7977,6 @@ def _validate_ai_route(task: dict, run_p: Path, *,
                     reasons.append(
                         "AI_ROUTE_INVALID: no verified evidence claim names "
                         f"the selected ai_nature {nature!r}")
-            elif not evidence and len(str(response.get("rationale") or "").strip()) < 160:
-                reasons.append("AI_ROUTE_INVALID: prompt evidence or detailed rationale required")
         if reasons:
             return None, reasons
         if disposition in _TERMINAL_SOURCE_DISPOSITIONS:
@@ -8236,7 +8220,7 @@ def _validate_backup_completion(item: dict, run_p: Path) -> tuple[dict | None, l
         if not isinstance(author, dict) or author.get("kind") != "AI":
             reasons.append("AI_BACKUP_COMPLETION_INVALID: AI author required")
         if (record.get("oracle_accessed") is not False
-                or len(str(record.get("rationale") or "").strip()) < 40):
+                or not _actor_text(record.get("rationale"))):
             reasons.append("AI_BACKUP_COMPLETION_INVALID: blind author rationale required")
         unchanged = outputs == item.get("initial_output_manifest")
         if record.get("disposition") != ("NO_CHANGE" if unchanged else "CHANGED"):
@@ -8361,7 +8345,7 @@ def _make_ai_backup_task(problem_id: str, project: Path, skills: list[str],
             "rtl_sha256": "SHA256 of newline-joined sorted .sv/.v contents, as _candidate_text",
             "author": {"kind": "AI", "model": "not disclosed"},
             "oracle_accessed": False,
-            "rationale": "<at least 40 characters explaining completed work>",
+            "rationale": "<explain the completed work>",
             "disposition": "CHANGED or explicit NO_CHANGE relative to initial_output_manifest",
             "prompt_evidence": "NO_CHANGE requires excerpt/supports as in AI repair/review evidence",
             "completion": "write this record only after all output files are complete; presence alone is pending",
@@ -11012,9 +10996,8 @@ def _apply_review_correction(run_p: Path, request_path: Path) -> None:
     if (not isinstance(author, dict) or author.get("kind") != "AI"
             or not isinstance(blind, dict) or blind.get("oracle_accessed") is not False):
         raise ValueError("REVIEW_CORRECTION_REFUSED: attributed blind AI required")
-    if not isinstance(request.get("rationale"), str) \
-            or len(request["rationale"].strip()) < 80:
-        raise ValueError("REVIEW_CORRECTION_REFUSED: rationale needs 80 characters")
+    if not _actor_text(request.get("rationale")):
+        raise ValueError("REVIEW_CORRECTION_REFUSED: rationale required")
     prompt_path = _correction_path(task.get("prompt_path") or "", run_p)
     prompt_text = prompt_path.read_text(encoding="utf-8")
     if not _verified_prompt_evidence(request.get("prompt_evidence"), prompt_text):
@@ -11412,8 +11395,8 @@ def _apply_program_regate(bench: str, dataset: str | Path, run_p: Path,
         refuse("stale Program identity")
 
     rationale = _regate_request_field(request, "rationale", "reason")
-    if not isinstance(rationale, str) or len(rationale.strip()) < 80:
-        refuse("rationale needs 80 characters")
+    if not _actor_text(rationale):
+        refuse("rationale required")
     author = request.get("author")
     blind = request.get("blind")
     if (not isinstance(author, dict) or author.get("kind") != "AI"

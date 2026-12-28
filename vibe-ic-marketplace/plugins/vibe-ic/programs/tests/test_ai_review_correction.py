@@ -205,7 +205,7 @@ def test_supersession_after_correction_still_requires_complete_coverage(tmp_path
     ("review_sha256", "0" * 64), ("challenge_sha256", "0" * 64),
     ("author", {"kind": "Program", "model": "test"}),
     ("author", {}),
-    ("blind", {"oracle_accessed": True}), ("rationale", "short"),
+    ("blind", {"oracle_accessed": True}), ("rationale", " "),
     ("prompt_evidence", [{"excerpt": "invented requirement", "supports": "unfounded statement"}]),
 ])
 def test_malformed_or_stale_request_blocks_before_resume(tmp_path, monkeypatch, capsys, field, value):
@@ -706,6 +706,7 @@ def test_correction_without_model_requires_fresh_review(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBEIC_CHALLENGE_BACKEND", "host")
     run, old, path, request = _case(tmp_path)
     del request["author"]["model"]
+    request["rationale"] = "The expected bit was inverted."
     path.write_text(json.dumps(request))
     assert _resume(run, path) == 2
     new, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)

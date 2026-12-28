@@ -339,6 +339,7 @@ def test_backup_model_disclosure_is_optional(tmp_path, monkeypatch, metadata, ex
         dataset, run, item, _ = _backup(tmp_path, setup)
     path, record = _complete(item)
     record["author"] = {"kind": "AI", **metadata}
+    record["rationale"] = "Invert the input."
     path.write_text(json.dumps(record))
     signed = path.read_bytes()
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2

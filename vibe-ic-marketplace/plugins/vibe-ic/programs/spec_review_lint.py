@@ -1001,7 +1001,7 @@ def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict
             errors.append(f"{prefix}.excerpt must quote its bound source")
         for field in ("missing_information", "question"):
             value = request.get(field)
-            if not isinstance(value, str) or len(value.strip()) < 16:
+            if not isinstance(value, str) or not value.strip():
                 errors.append(f"{prefix}.{field} must give a concrete description")
         readings = request.get("readings")
         if not isinstance(readings, list) or len(readings) != 2:

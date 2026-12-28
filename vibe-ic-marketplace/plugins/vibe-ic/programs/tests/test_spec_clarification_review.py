@@ -179,7 +179,7 @@ def test_request_evidence_must_belong_to_its_bound_source(forgery):
 
 @pytest.mark.parametrize("defect", [
     "schema", "hash-list", "empty-requests", "request-type",
-    "blank-excerpt", "short-missing-information", "short-question",
+    "blank-excerpt", "blank-missing-information", "blank-question",
 ])
 def test_malformed_review_cannot_produce_a_clarification_request(defect):
     review = _review()
@@ -193,10 +193,10 @@ def test_malformed_review_cannot_produce_a_clarification_request(defect):
         review["requests"] = ["Please clarify the payload predicate."]
     elif defect == "blank-excerpt":
         review["requests"][0]["excerpt"] = " \n\t"
-    elif defect == "short-missing-information":
-        review["requests"][0]["missing_information"] = "Missing."
+    elif defect == "blank-missing-information":
+        review["requests"][0]["missing_information"] = "  "
     else:
-        review["requests"][0]["question"] = "Which value?"
+        review["requests"][0]["question"] = "\t"
     result = _validate(review)
     assert result["status"] == "INVALID"
     assert result["errors"]
@@ -251,3 +251,13 @@ def test_invalid_conventional_review_is_a_reported_error(tmp_path, payload):
     assert report["spec_clarification"]["errors"]
     assert report["spec_clarification"]["requests"] == []
     assert any(item["severity"] == "ERROR" for item in report["findings"])
+
+
+def test_short_question_still_needs_two_distinct_bound_readings():
+    review = _review()
+    request = review["requests"][0]
+    request.update(missing_information="\u672a\u6307\u5b9a\u9810\u671f\u503c",
+                   question="\u9810\u671f\u503c\u70ba\u4f55\uff1f")
+    assert _validate(review)["status"] == "SPEC_CLARIFICATION_REQUIRED"
+    request["readings"][1] = request["readings"][0]
+    assert _validate(review)["status"] == "INVALID"

@@ -731,7 +731,7 @@ def test_a_replayed_request_is_refused_not_silently_reapplied(
     ("signed_input_sha256", "0" * 64, "not the hash the author signed"),
     ("author", {"kind": "HUMAN", "model": "x"}, "attributed blind AI"),
     ("blind", {"oracle_accessed": True}, "attributed blind AI"),
-    ("rationale", "too short", "rationale needs 80 characters"),
+    ("rationale", " ", "rationale required"),
     # A version that is neither the running Program nor the one the preserved
     # input was made under: the request names a lineage the archive denies.
     ("program_version_before", "0.9.9",
@@ -1001,14 +1001,14 @@ _STALE_GUARD = {
     "input_rtl_sha256": "malformed signed_input_sha256",
     "program_identity": "stale Program identity",
     "schema": "unsupported request schema",
-    "reason": "rationale needs 80 characters",
+    "reason": "rationale required",
 }
 
 
 @pytest.mark.parametrize("field", sorted(_STALE_GUARD))
 def test_stale_request_refuses_before_mutation(tmp_path, monkeypatch, capsys, field):
     run, old, path, request, state = _case(tmp_path, monkeypatch)
-    request[field] = "stale"
+    request[field] = " " if field == "reason" else "stale"
     path.write_text(json.dumps(request))
     before = _protected(run, old)
     assert _resume(run, path) == 2
@@ -1887,7 +1887,7 @@ def test_an_invalid_current_challenge_is_refused(tmp_path, monkeypatch, capsys):
     validation reasons are quoted rather than replaced by a summary."""
     run, old, path, request, state = _case(tmp_path, monkeypatch, reviewed=True)
     review = json.loads(Path(old["review_path"]).read_text())
-    review["verification_test"]["rationale"] = "too short to explain anything"
+    review["verification_test"]["rationale"] = "  "
     raw = json.dumps(review)
     Path(old["review_path"]).write_text(raw)
     _rewrite(request, path, review_sha256=bd._sha256_text(raw))
@@ -2175,7 +2175,7 @@ def test_a_project_holding_an_unsupported_file_kind_is_refused(
 
 def test_regate_without_model_keeps_review_pending(tmp_path, monkeypatch):
     run, stuck, signed, _, _ = _stuck(tmp_path, monkeypatch)
-    path, _ = _request(run, stuck, signed, author={"kind": "AI"})
+    path, _ = _request(run, stuck, signed, author={"kind": "AI"}, rationale="Recheck signed RTL.")
     _gate(monkeypatch, _SIGNED_RTL, native=False)
     assert _resume(run, path) == 2
     new, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)

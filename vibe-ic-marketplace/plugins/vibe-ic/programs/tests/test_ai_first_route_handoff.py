@@ -457,7 +457,7 @@ def _override_run(tmp_path, monkeypatch, prompt: str):
                    "supports": "The user asks to debug an existing module."}],
                  id="excerpt_not_in_prompt"),
     pytest.param([{"excerpt": "pulse_in",
-                   "supports": "x"}], id="claim_too_short"),
+                   "supports": " "}], id="blank_claim"),
 ])
 def test_override_without_verified_evidence_stays_pending(
         tmp_path, monkeypatch, evidence):
@@ -993,3 +993,17 @@ def test_route_without_model_still_needs_blind_ai(tmp_path, monkeypatch):
     decision, reasons = bd._validate_ai_route(task, run)
     assert not reasons
     assert decision["author_model"] == "not disclosed"
+
+
+def test_confirmation_accepts_short_text_but_not_blank(tmp_path, monkeypatch):
+    _, run, _, task = _route_response_run(tmp_path, monkeypatch)
+    answer = _answer(task, task["program_proposal"]["entry_nature"])
+    answer.pop("prompt_evidence")
+    for text in ("\u65b0\u5efa\u6a21\u7d44", "\u3000", 7):
+        answer["rationale"] = text
+        _write_answer(task, answer)
+        decision, reasons = bd._validate_ai_route(task, run)
+        if isinstance(text, str) and text.strip():
+            assert decision and not reasons
+        else:
+            assert decision is None and reasons

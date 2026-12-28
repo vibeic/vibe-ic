@@ -34,8 +34,12 @@ wrong-source or stale declarations produce a named ERROR, not silent fallback.
   "requests": [{
     "source_sha256": "<the quoted source hash>",
     "excerpt": "<verbatim obligation from that source>",
-    "missing_information": "<concrete missing definition, at least 16 characters>",
-    "question": "<specific question for the spec owner, at least 16 characters>"
+    "missing_information": "<nonblank description of the missing definition>",
+    "question": "<nonblank question for the spec owner>",
+    "readings": [
+      {"source_sha256": "<source hash>", "excerpt": "<exact quote>", "supports": "<first observable reading>"},
+      {"source_sha256": "<source hash>", "excerpt": "<exact quote>", "supports": "<different observable reading>"}
+    ]
   }]
 }
 ```
