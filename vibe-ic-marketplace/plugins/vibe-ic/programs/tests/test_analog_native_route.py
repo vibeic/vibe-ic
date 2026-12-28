@@ -409,3 +409,20 @@ def test_contact_spacing_preserves_stricter_neighbors_in_either_order(order):
     a = max(box.right for box in pins["a__t0"][1]["M2"])
     b_left = min(box.left for box in pins["b__t0"][1]["M2"])
     assert b_left - a >= 420
+
+
+def test_nonjoining_supply_still_requires_its_own_clearance():
+    b = _access_builder()
+    classes = [{"name": "SUPPLY", "nets": ["p", "n"], "rule": {"M2": {"space_um": .42}}},
+               {"name": "SIGNAL", "nets": ["out"], "rule": {"M2": {"space_um": .21}}}]
+    b.rules["contact_spacing"] = route.contact_spacing(classes, "M2")
+    cell = b.layout.create_cell("bank")
+    pins = {}
+    for key, net, x, y in [("a__t0", "p", 500, 1200), ("b__t0", "out", 1300, 1000),
+                           ("b__t1", "out", 1300, 2000)]:
+        box = b.kdb.Box(x, y, x + 200, y + 300)
+        cell.shapes(b.out("M2")).insert(box)
+        pins[key] = (net, {"M2": [box]})
+    b.join_contacts(cell, 2000, pins, {"out": 500})
+    assert set(pins) == {"a__t0", "b__t0"}
+    assert min(box.left for box in pins["b__t0"][1]["M2"]) >= 700 + 420
