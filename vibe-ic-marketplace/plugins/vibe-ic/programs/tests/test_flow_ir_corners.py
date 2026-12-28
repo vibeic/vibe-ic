@@ -454,3 +454,13 @@ def test_conflicting_core_libraries_do_not_silently_select_a_voltage(setup):
     with pytest.raises(ir.StepException, match="CELL_LIBS and LIB disagree"):
         step.run(object())
     assert not calls
+
+
+def test_reordered_library_maps_cannot_change_the_selected_voltage(setup):
+    step, calls, _ = setup
+    step.config["CELL_LIBS"] = {"min_ss": ["slow.lib", "fast.lib"]}
+    step.config["LIB"] = {"min_ss": ["fast.lib", "slow.lib"]}
+    step.toolbox.filter_views = lambda config, libraries: libraries[config["DEFAULT_CORNER"]]
+    with pytest.raises(ir.StepException, match="CELL_LIBS and LIB disagree"):
+        step.run(object())
+    assert not calls
