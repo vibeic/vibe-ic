@@ -671,3 +671,49 @@ def test_explicit_voltage_is_retained_even_when_supply_is_unused(tmp_path):
                "Xu0 CORE RET cell\n.ends\n")
     result = power_setup("CORE power 1.8\nRET power 0.0\n", config, netlist)
     assert "SPARE power 0.7" in result
+
+
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("split", [False, True])
+def test_selected_pad_uses_its_own_nested_helper_before_fallback_pad_cdl(tmp_path, shared, split):
+    from _cvc_pdk import assemble_cdl
+    source, view, pads, cells = (tmp_path / name for name in ("die.sp", "pad.sp", "pads.cdl", "cells.cdl"))
+    extra = "Xother P G other\n" if shared else ""
+    die = ".subckt die P G\nXu P G pad\n" + extra + ".ends\n"
+    source.write_text(".subckt pad P G\n.ends\n" + die)
+    cells.write_text("")
+    pads.write_text(".subckt other P G\nXh G P clamp\n.ends\n.subckt clamp G P\nD1 P G diode\n.ends\n")
+    view.write_text(".subckt pad P G\nXb P G bridge\n.ends\n.subckt bridge P G\n"
+                    "Xh P G clamp\n.ends\n.subckt clamp P G\nD1 P G diode\n.ends\n")
+    config = {"CELL_CDLS": [cells], "PAD_CDLS": [pads], "EXTRA_SPICE_MODELS": [view],
+              "PAD_PLACE_IO_TERMINALS": ["pad/P"]}
+    if split:
+        second = tmp_path / "clamps.cdl"
+        first, rest = pads.read_text().split(".subckt clamp")
+        pads.write_text(first)
+        second.write_text(".subckt clamp" + rest)
+        config["PAD_CDLS"].append(second)
+    if shared:
+        with pytest.raises(ValueError, match="clamp"):
+            assemble_cdl(die, config, tmp_path, "", source)
+    else:
+        result = assemble_cdl(die, config, tmp_path, "", source)
+        assert result.count(".subckt clamp ") == 1
+        assert ".subckt clamp P G\nD1 P G diode" in result
+
+
+def test_explicit_macro_view_precedes_unselected_pad_helpers(tmp_path):
+    from _cvc_pdk import assemble_cdl
+    source, view, pads, explicit = (tmp_path / n for n in ("die.sp", "pad.sp", "pads.cdl", "explicit.sp"))
+    die = ".subckt die P G\nXu P G pad\n.ends\n"
+    source.write_text(".subckt pad P G\n.ends\n" + die)
+    pads.write_text(".subckt clamp G P\nD1 P G diode\n.ends\n")
+    explicit.write_text(".subckt pad P G\nXh G P clamp\n.ends\n")
+    view.write_text(".subckt pad P G\nXh P G clamp\n.ends\n.subckt clamp P G\nD1 P G diode\n.ends\n")
+    cells = tmp_path / "cells.cdl"
+    cells.write_text("")
+    config = {"CELL_CDLS": [cells], "PAD_CDLS": [pads], "EXTRA_SPICE_MODELS": [view],
+              "PAD_PLACE_IO_TERMINALS": ["pad/P"], "MACROS": {"pad": {"spice": [explicit]}}}
+    result = assemble_cdl(die, config, tmp_path, "", source)
+    assert "Xh G P clamp" in result
+    assert ".subckt clamp G P\nD1 P G diode" in result

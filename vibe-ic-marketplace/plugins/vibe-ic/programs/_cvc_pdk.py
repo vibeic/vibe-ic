@@ -140,6 +140,39 @@ def assemble_cdl(text, config, pdk, models, source):
     # Selected masters still need validation when extraction supplied the body.
     defined.difference_update(retained.keys() & selected.keys())
     pending = references(text) - defined
+    # Only helpers private to selected pad views can displace a fallback
+    # pad CDL. Preserve the full reachable closure of every other caller,
+    # including callers whose definitions are split across library files.
+    fallback = set(map(str, config.get("PAD_CDLS") or []))
+    if extras and fallback:
+        pads = {name for name, views in selected.items() if views is pad_views}
+        local = {}
+        todo = list((pending & pads) - retained.keys())
+        external = pending - set(todo)
+        while todo:
+            name = todo.pop()
+            if name in local or name in external:
+                continue
+            if name in selected and name not in pads:
+                external.add(name)
+                continue
+            for view in sorted(pad_views):
+                if (view, name) in local_blocks:
+                    local[name] = (local_blocks[view, name][0], view)
+                    todo.extend(references(local[name][0]) - retained.keys())
+                    break
+            else:
+                external.add(name)
+        todo = list(external)
+        while todo:
+            name = todo.pop()
+            if name in circuits:
+                children = references(circuits[name][0]) - external
+                external.update(children)
+                todo.extend(children)
+        for name in local.keys() - external - selected.keys() - defined:
+            if name in circuits and circuits[name][1] in fallback:
+                circuits[name] = local[name]
     while pending:
         name = min(pending)
         pending.remove(name)
