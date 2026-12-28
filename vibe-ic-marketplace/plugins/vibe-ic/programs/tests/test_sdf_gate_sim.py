@@ -161,3 +161,31 @@ def test_missing_empty_cell_stubs():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+@pytest.mark.parametrize("pattern,line", [
+    (sg._MODULE_RE, "module top();"),
+    (sg._ESCAPED_INST_RE, r"buf_cell \u_core/u0 (.a(a));"),
+    (sg._EMPTY_INST_RE, "tap u1 ();"),
+])
+def test_netlist_line_scans_skip_blank_prefixes(pattern, line):
+    # Removing adjacent supply-only cells can leave a very long blank run.
+    # Do not retry its entire suffix from each line when a match fails.
+    gap = "\r\n" * 128
+    match = pattern.search(gap + "\t " + line)
+    assert match is not None and match.start() == len(gap)
+    text = "module top();\n" + gap + "\tbuf_cell\n\\u_core/u0 (.a(a));\ntap u1 ();\nendmodule"
+    assert sg.netlist_used_cells(text) == {"buf_cell", "tap"}
+    assert sg.missing_empty_cell_stubs(text, {"buf_cell", "tap"}, "") == ["tap"]
+
+
+def test_powered_netlist_rebinding_across_removed_instances():
+    gap = "\n" * 128
+    text = gap + "module outer(a);\n" + gap + "  unit u (.a(a));\n" + gap + "endmodule"
+    assert sg._MODULE_PORTS_RE.search(text).start() == len(gap)
+    assert sg._netlist_top(text) == ("outer", ["a"])
+    assert not sg._defines_module(text, "unit")
+    assert sg._instances(text) == {"u": ("unit", {"a": "a"})}
+    # Rewriters still own the full original statement including whitespace.
+    statement, = [m[0] for m in sg._INSTANCE_STMT_RE.finditer(text) if m[2] == "u"]
+    assert statement == gap + "  unit u (.a(a));"

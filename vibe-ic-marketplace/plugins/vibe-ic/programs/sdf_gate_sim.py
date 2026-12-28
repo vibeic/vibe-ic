@@ -372,7 +372,9 @@ endmodule
 # Netlist / PDK / SDF resolution
 # ---------------------------------------------------------------------------
 
-_MODULE_RE = re.compile(r"^\s*module\s+([A-Za-z_][\w$]*)\s*[(;]", re.MULTILINE)
+# After supply-only instances are removed, blank lines can dominate the netlist.
+# Keep indentation on one line so each failed match skips only that line.
+_MODULE_RE = re.compile(r"^[^\S\n]*module\s+([A-Za-z_][\w$]*)\s*[(;]", re.MULTILINE)
 # An instance line: `<CellType> <inst_name> (`.
 #
 # The cell type is deliberately NOT anchored to an uppercase first letter.  The
@@ -389,7 +391,7 @@ _INST_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_$]*)\s+([A-Za-z_][\w$]*)\s*\(",
                       re.MULTILINE)
 # an instance line with an EMPTY port list, e.g. `FILL1 FILLER_0 ();`
 _EMPTY_INST_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_$]*)\s+[A-Za-z_][\w$]*\s*\(\s*\)\s*;",
+    r"^[^\S\n]*([A-Za-z_][A-Za-z0-9_$]*)\s+[A-Za-z_][\w$]*\s*\(\s*\)\s*;",
     re.MULTILINE)
 
 # Verilog keywords that can appear in the `<word> <word> (` shape and are NOT
@@ -1868,10 +1870,10 @@ def run(project, top: str = "spm", container: str = DEFAULT_CONTAINER,
 SDF_PLACEHOLDER = "@@VIBEIC_SDF_FILE@@"
 
 _ESCAPED_INST_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_$]*)\s+(?:\\\S+|[A-Za-z_][\w$]*)\s*\(",
+    r"^[^\S\n]*([A-Za-z_][A-Za-z0-9_$]*)\s+(?:\\\S+|[A-Za-z_][\w$]*)\s*\(",
     re.MULTILINE)
 _MODULE_PORTS_RE = re.compile(
-    r"^\s*module\s+([A-Za-z_][\w$]*)\s*\(([^;]*)\)\s*;", re.MULTILINE)
+    r"^[^\S\n]*module\s+([A-Za-z_][\w$]*)\s*\(([^;]*)\)\s*;", re.MULTILINE)
 _UDP_RE = re.compile(r"^\s*primitive\s+([A-Za-z_][\w$]*)\b", re.MULTILINE)
 _MODULE_BODY_RE = re.compile(
     r"^\s*(module|primitive)\s+([A-Za-z_][\w$]*)\b(.*?)\bend(?:module|primitive)\b",
@@ -1921,9 +1923,10 @@ def _netlist_top_of(text: str) -> Optional[Tuple[str, List[str]]]:
 #: Legacy chip-top producer record; native preparation is under work/flow/chip.
 CHIP_TOP_RECORD_REL = "reports/phase3/io_pad_chip_top.json"
 
-_INSTANCE_STMT_RE = re.compile(
-    r"^\s*([A-Za-z_][\w$]*)\s+(\\\S+|[A-Za-z_][\w$]*)\s*\((.*?)\)\s*;",
-    re.MULTILINE | re.DOTALL)
+# Rewriters use the full original span. Read-only instance discovery only needs the captures.
+_INSTANCE_STATEMENT = r"([A-Za-z_][\w$]*)\s+(\\\S+|[A-Za-z_][\w$]*)\s*\((.*?)\)\s*;"
+_INSTANCE_STMT_RE = re.compile(r"^\s*" + _INSTANCE_STATEMENT, re.MULTILINE | re.DOTALL)
+_INSTANCE_LINE_RE = re.compile(r"^[^\S\n]*" + _INSTANCE_STATEMENT, re.MULTILINE | re.DOTALL)
 _CONN_RE = re.compile(r"\.\s*(\\\S+|[A-Za-z_][\w$]*)\s*\(\s*([^()]*?)\s*\)")
 _NET_BIT_RE = re.compile(r"^\\?([A-Za-z_][\w$]*)\s*(?:\[\s*(\d+)\s*\])?$")
 
@@ -1931,7 +1934,7 @@ _NET_BIT_RE = re.compile(r"^\\?([A-Za-z_][\w$]*)\s*(?:\[\s*(\d+)\s*\])?$")
 def _instances(text: str) -> Dict[str, Tuple[str, Dict[str, str]]]:
     """{instance: (master, {pin: net expression})} of a structural text."""
     out: Dict[str, Tuple[str, Dict[str, str]]] = {}
-    for m in _INSTANCE_STMT_RE.finditer(text or ""):
+    for m in _INSTANCE_LINE_RE.finditer(text or ""):
         if m.group(1) in _VERILOG_NON_CELL_WORDS:
             continue
         out[m.group(2).lstrip("\\")] = (m.group(1), {p.lstrip("\\"): e for p, e in _CONN_RE.findall(m.group(3))})
@@ -2042,7 +2045,7 @@ def declared_dut_binding(project: Path, top: Optional[str], netlist_text: str
 def _defines_module(text: str, module: str) -> bool:
     """Whether `text` defines `module`; asked once per case of the same netlist."""
     def search() -> bool:
-        return re.search(r"(?m)^\s*module\s+" + re.escape(module) + r"\b", text) is not None
+        return re.search(r"(?m)^[^\S\n]*module\s+" + re.escape(module) + r"\b", text) is not None
     if not isinstance(text, str) or not isinstance(module, str):
         return search()
     from _specrtl_common import text_fact
