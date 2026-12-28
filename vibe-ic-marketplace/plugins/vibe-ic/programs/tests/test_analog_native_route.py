@@ -390,3 +390,22 @@ def test_bar_respects_class_and_parallel_spacing(rated, shape):
     cell.shapes(b.out("M2")).insert(b.kdb.Box(800, 800, 1100, 1500))
     with pytest.raises(route.RouteRefused):
         b.join_contacts(cell, 1200, pins, {"out": 500})
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+def test_contact_spacing_preserves_stricter_neighbors_in_either_order(order):
+    b = _access_builder()
+    b.rules["contact_spacing"] = {"a": 420, "b": 210}
+    cell = b.layout.create_cell("bank")
+    pins = {}
+    for net in order:
+        x, ys = (500, [0, 3000]) if net == "a" else (1300, [1000, 2000])
+        for i, y in enumerate(ys):
+            box = b.kdb.Box(x, y, x + 200, y + 300)
+            cell.shapes(b.out("M2")).insert(box)
+            pins[f"{net}__t{i}"] = (net, {"M2": [box]})
+    b.join_contacts(cell, 2000, pins, {"a": 500, "b": 500})
+    assert set(pins) == {"a__t0", "b__t0"}
+    a = max(box.right for box in pins["a__t0"][1]["M2"])
+    b_left = min(box.left for box in pins["b__t0"][1]["M2"])
+    assert b_left - a >= 420
