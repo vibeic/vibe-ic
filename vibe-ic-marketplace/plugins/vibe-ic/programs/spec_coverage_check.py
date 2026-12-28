@@ -458,13 +458,6 @@ def _is_value_enum(member_blob: str, members: List[str], context: str,
 # ---------------------------------------------------------------------------
 # Reset / latency facts (delegated to _specrtl_common, augmented for shorthand)
 # ---------------------------------------------------------------------------
-# _specrtl_common._detect_reset misses the common shorthand "sync"/"async" and
-# "1-cycle latency". #697's own acceptance spec uses BOTH ("Reset active-high
-# sync", "1-cycle latency"). Augment here so the checklist is COMPLETE — the
-# whole point of the doctrine is that extraction must not silently miss an
-# in-spec requirement.
-_SYNC_SHORTHAND = re.compile(r"\bsync(?:hronous(?:ly)?)?\b", re.I)
-_ASYNC_SHORTHAND = re.compile(r"\basync(?:hronous(?:ly)?)?\b", re.I)
 _LATENCY_RE = re.compile(
     r"\b(\d+)\s*[- ]?(?:clock\s+)?cycle(?:s)?\b(?:\s+(?:of\s+)?latency)?"
     r"|\blatency\s+of\s+(\d+)\s*[- ]?(?:clock\s+)?cycle(?:s)?\b"
@@ -521,17 +514,8 @@ def _initial_state_clauses(text: str) -> List[str]:
 
 
 def _detect_reset_mode_polarity(text: str):
-    """Return (mode, polarity) including the sync/async SHORTHAND that
-    _specrtl_common misses. mode in {synchronous, asynchronous, None};
-    polarity in {active-high, active-low, None}."""
-    mode, polarity, _signal = _SRC._detect_reset(text)
-    rctx = _reset_context(text)
-    if mode is None and rctx:
-        if _ASYNC_SHORTHAND.search(rctx):
-            mode = "asynchronous"
-        elif _SYNC_SHORTHAND.search(rctx):
-            mode = "synchronous"
-    return mode, polarity
+    """Use the same reset-bound long and short forms as RTL generation."""
+    return _SRC._detect_reset(text)[:2]
 
 
 # A reset-shaped PORT NAME (whole-identifier), used to derive reset COVERAGE

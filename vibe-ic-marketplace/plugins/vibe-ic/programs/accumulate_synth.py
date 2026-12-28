@@ -199,7 +199,7 @@ def _decl(direction, name, width, reg=False):
 # --------------------------------------------------------------------------- #
 def _reset_semantics(prompt: str, rst_name: str) -> Optional[Tuple[str, bool, bool]]:
     from behavioral_fsm_synth import _parse_reset_level
-    parsed = _parse_reset_level(prompt)
+    parsed = _parse_reset_level(prompt, rst_name)
     return (rst_name, not parsed[1], parsed[0]) if parsed else None
 
 

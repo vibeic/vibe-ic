@@ -91,9 +91,12 @@ def solve(record: dict) -> Optional[str]:
     rst = _find_port(prompt, "reset_n", "reset", "rst") or "reset"
     button = _find_port(prompt, "button", "btn", "roll") or "button"
     dval = _find_port(prompt, "dice_value", "dice", "value", "result") or "dice_value"
-    active_low = "active low" in low or "active-low" in low
-    rst_edge = "negedge" if active_low else "posedge"
-    rst_test = f"!{rst}" if active_low else rst
+    from _specrtl_common import reset_traits
+    _, active_high = reset_traits(prompt, rst, default_high=True)
+    if active_high is None:
+        return None
+    rst_edge = "posedge" if active_high else "negedge"
+    rst_test = rst if active_high else f"!{rst}"
 
     return f"""// program-SOLVED digital dice roller: FSM IDLE/ROLLING, counts 1..DICE_MAX while
 // button HIGH, holds last value when button LOW; async reset initializes the die.

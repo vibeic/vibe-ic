@@ -2728,6 +2728,24 @@ def _source_process_generation_refusals(project: Path, text: str):
              list(dict.fromkeys(f"{row.kind}: {row.clause}" for row in rows)))]
 
 
+def _opposed_supplied_rtl(project: Path) -> Dict[str, str]:
+    """The original sources when immutable supplied RTL opposes an explicit reset, else {}."""
+    from _specrtl_common import supplied_rtl_reset_conflicts
+    supplied = _design_supplied_build_rtl(project)
+    if not supplied:
+        return {}
+    try:
+        gathered = _gather_phase1_plain_spec_text(project)
+        sources = dict(zip(gathered.sources, gathered.source_texts))
+        for path in supplied:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if text not in sources.values():
+                sources[str(path.relative_to(project))] = text
+    except (OSError, ValueError):
+        return {}
+    return sources if supplied_rtl_reset_conflicts(sources.values()) else {}
+
+
 def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = None) -> StepResult:
     """Try the existing deterministic producers before handing off to an author."""
     import canonical_primitive_synth as primitive
@@ -2757,7 +2775,9 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
         return StepResult("rtl_gen", "PASS", time.monotonic() - started,
                           detail, list(map(str, retained)), extras=extras)
     supplied = _design_supplied_build_rtl(project)
-    if supplied:
+    # Staging the supplied RTL would silently prefer it over an opposing requirement.
+    opposed = _opposed_supplied_rtl(project)
+    if supplied and not opposed:
         consumed = step_reused_ip_consume(project)
         produced = sorted([*rtl_dir.rglob("*.v"), *rtl_dir.rglob("*.sv")])
         if produced:
@@ -2794,12 +2814,12 @@ def step_rtl_gen(project: Path, ic_class: str, force_regen: Optional[bool] = Non
                                   "write_performed": False})
     declaration = None
     report = project.resolve() / "reports" / "spec_clarification_review.json"
-    if not supplied:
+    if not supplied or opposed:
         from spec_review_lint import explicit_conflict_review, validate_spec_clarification
         try:
             if len(gathered.sources) != len(gathered.source_texts):
                 raise ValueError("captured source scope is incomplete")
-            sources = dict(zip(gathered.sources, gathered.source_texts))
+            sources = opposed or dict(zip(gathered.sources, gathered.source_texts))
             declaration = explicit_conflict_review(sources)
             if report.exists() or report.is_symlink():
                 if report.is_symlink() or any(path.is_symlink() for path in report.parents):

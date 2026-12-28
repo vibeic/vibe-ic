@@ -262,26 +262,14 @@ def _stated_latency(prompt: str) -> Optional[int]:
     return None  # absent OR contradictory -> SKIP
 
 
-def _reset_spec(prompt: str) -> Optional[Tuple[bool, bool]]:
+def _reset_spec(prompt: str, rst: str) -> Optional[Tuple[bool, bool]]:
     """(is_async, active_low) for the reset, only when stated unambiguously. None=>SKIP."""
-    low = bool(re.search(r"(?xi)\bactive[-\s]?low\b.*\breset\b|\breset\b.*\bactive[-\s]?low\b|"
-                         r"\bactive[-\s]?low\s+(?:asynchronous\s+)?reset\b|`?rst_?n`?|`?reset_?n`?|`?resetn`?",
-                         prompt))
-    high = bool(re.search(r"(?xi)\bactive[-\s]?high\b.*\breset\b|\breset\b.*\bactive[-\s]?high\b|"
-                          r"\bactive[-\s]?high\s+(?:asynchronous\s+)?reset\b", prompt))
-    is_async = bool(re.search(r"(?xi)\basynchronous\s+reset\b|\basync\s+reset\b|\basynchronous[,\s]", prompt))
-    is_sync = bool(re.search(r"(?xi)\bsynchronous\s+reset\b|\bsync\s+reset\b", prompt))
-    if low and high:
-        return None  # contradictory
-    if not low and not high:
-        return None  # unstated polarity -> never guess
-    active_low = low and not high
-    if is_async and is_sync:
+    from _specrtl_common import reset_traits
+    named_low = rst.lower() in ("rstn", "rst_n", "resetn", "reset_n")
+    asynchronous, high = reset_traits(prompt, rst, default_high=False if named_low else None)
+    if high is None or asynchronous is None:
         return None
-    # default to async only if the prose says async; if neither said, SKIP (no guess).
-    if not is_async and not is_sync:
-        return None
-    return (is_async, active_low)
+    return asynchronous, not high
 
 
 def _sum_reduction(prompt: str) -> bool:
@@ -507,7 +495,9 @@ def solve(record: dict) -> Optional[str]:
     # --- PATTERN (a) THIN-WRAPPER: registered fixed-latency wrapper around a sum core ---
     if _sum_reduction(prompt):
         latency = _stated_latency(prompt)
-        reset = _reset_spec(prompt)
+        resets = [name for direction, name, _ in ports
+                  if direction == "input" and name.lower() in _SEQ_CTRL - {"clk", "clock"}]
+        reset = _reset_spec(prompt, resets[0]) if len(resets) == 1 else None
         if latency is None or reset is None:
             return None  # plumbing not unambiguously stated -> SKIP
         fv = _flattened_vector_input(ports, params, prompt)

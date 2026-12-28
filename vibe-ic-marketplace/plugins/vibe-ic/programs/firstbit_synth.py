@@ -106,16 +106,19 @@ def solve(record: dict) -> Optional[str]:
         return None
     if not (re.search(r"(?:one|1)[- ]cycle (?:registered |output )?latency", low)
             and re.search(r"(?:posedge|rising edge).*" + re.escape(clk.lower()), low)
-            and re.search(r"synchronous (?:active[- ](?:low|high) )?reset", low)
             and re.search(r"reset[^.]*all outputs[^.]*(?:zero|0)", low)
             and re.search(re.escape(ovld.lower()) + r"[^.]*(?:follows|equals)\s+" + re.escape(invld.lower()), low)
             and re.search(re.escape(ofound.lower()) + r"[^.]*high[^.]*any bit[^.]*set", low)
             and re.search(r"(?:no bits? (?:is |are )?set|zero input)[^.]*(?:index|firstbit)[^.]*(?:zero|0)", low)):
         return None
-    if not re.search(r"active[- ](?:low|high)", low):
+    # A direct valid copy cannot also implement an explicit inversion.
+    if re.search(rf"\b{ovld}\b\s+(?:(?:must|shall)\s+)?inverts?\s+{invld}\b", prompt, re.I):
         return None
-    active_low = bool(re.search(r"active[- ]low", low))
-    rst_test = f"!{rst}" if active_low else rst
+    from _specrtl_common import reset_traits
+    asynchronous, high = reset_traits(low, rst)
+    if asynchronous is not False or high is None:
+        return None
+    rst_test = rst if high else f"!{rst}"
 
     return f"""// program-SOLVED first-bit decoder: index of the LOWEST set bit in {din}.
 // 1-cycle registered output; {ofound} high if any bit set; {ovld} follows {invld}.

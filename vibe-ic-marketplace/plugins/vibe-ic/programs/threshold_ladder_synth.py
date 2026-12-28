@@ -92,23 +92,14 @@ def _ladder(rows: List[List[str]], outs: Sequence[str]
 
 def _reset(text: str, ins: Sequence[str]) -> Optional[Tuple[str, str, str]]:
     """(signal, mode, polarity) for the stated reset."""
-    low = text.lower()
-    mode = ("asynchronous" if re.search(r"\basynchronous(ly)?\b", low)
-            else "synchronous" if re.search(r"\bsynchronous(ly)?\b", low) else None)
-    if re.search(r"\basynchronous\b", low) and re.search(r"\bsynchronous\b", low):
-        return None
-    if mode is None:
-        return None
-    polarity = ("active-high" if re.search(r"active[- ]high", low)
-                else "active-low" if re.search(r"active[- ]low", low) else None)
-    if re.search(r"active[- ]high", low) and re.search(r"active[- ]low", low):
-        return None
-    if polarity is None:
-        return None
     named = [n for n in ins if re.search(r"rst|reset", n, re.I)]
     if len(named) != 1:
         return None
-    return named[0], mode, polarity
+    from _specrtl_common import reset_traits
+    asynchronous, high = reset_traits(text, named[0])
+    if asynchronous is None or high is None:
+        return None
+    return named[0], "asynchronous" if asynchronous else "synchronous", "active-high" if high else "active-low"
 
 
 def _direction_relation(text: str, outs: Sequence[str],

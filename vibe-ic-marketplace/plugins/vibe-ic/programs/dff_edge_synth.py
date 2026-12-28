@@ -76,11 +76,9 @@ def _detect_reset(prompt: str, ins) -> object:
     rst, _ = cand
     low = prompt.lower()
 
-    active_low = bool(re.search(r"active[\s-]*low", low))
-    active_high = bool(re.search(r"active[\s-]*high", low))
-    is_async = bool(re.search(r"\basynchronous\b|\basync\b", low))
-    is_sync = bool(re.search(r"\bsynchronous\b|\bsync\b", low))
-    if active_low == active_high or is_async == is_sync:
+    from _specrtl_common import reset_traits
+    is_async, active_high = reset_traits(prompt, rst)
+    if active_high is None or is_async is None:
         return _AMBIG
 
     # ---- reset value ------------------------------------------------------- #

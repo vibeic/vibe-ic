@@ -276,10 +276,11 @@ def _try_pulse_detect(prompt: str, ins: List[Port], outs: List[Port], top: str) 
         r"\bsequence\s+of\s+01010\s+produces\s+00101\b",
         r"\boutput\s+is\s+registered\s+and\s+asynchronously\s+resets\s+to\s+0\b",
     )
+    from _specrtl_common import reset_traits
     levels = re.findall(rf"\b{re.escape(rst)}\s*:\s*Active\s+(low|high)\s+reset\b", prompt, re.I)
     if (len(levels) != 1 or not all(re.search(rule, prompt, re.I) for rule in rules)
-            or len(set(level.lower() for level in re.findall(r"\bactive[- ](low|high)\b", prompt, re.I))) != 1
-            or re.search(r"\b(?:not|never|falling|synchronous)\b", prompt, re.I)):
+            or reset_traits(prompt, rst, default_async=True) != (True, levels[0].lower() == "high")
+            or re.search(r"\b(?:not|never|falling)\b", prompt, re.I)):
         return None
     din, dout = data[0][0], outs[0][0]
     low = levels[0].lower() == "low"

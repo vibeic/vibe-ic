@@ -134,11 +134,9 @@ def source_multioutput_contract(prompt, rtl=None, top=None):
         if dict(actual_ins) != dict(ins) or dict(actual_outs) != dict(outs):
             return None, 'candidate_interface_differs'
     flat = re.sub(r'\s+', ' ', prompt)
-    sync = bool(re.search(r'\bsynchronous\b', flat, re.I))
-    asynchronous = bool(re.search(r'\basynchronous\b', flat, re.I))
-    high = bool(re.search(r'\bactive[-\s]+high\b', flat, re.I))
-    low = bool(re.search(r'\bactive[-\s]+low\b', flat, re.I))
-    if sync == asynchronous or high == low:
+    from _specrtl_common import reset_traits
+    asynchronous, high = reset_traits(prompt, rst)
+    if asynchronous is None or high is None:
         return None, 'unbound_reset_contract'
     qualification = re.search(
         r'\b' + re.escape(packet) + r'\b[^.;]{0,100}\bvalid\b[^.;]{0,40}'

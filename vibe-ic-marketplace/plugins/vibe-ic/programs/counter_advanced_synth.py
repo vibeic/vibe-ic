@@ -58,10 +58,8 @@ def _try_bcd_counter(prompt, ins, outs, top):
     if clk is None or rst is None:
         return None
     # sync active-high reset only (async needs different RTL).
-    if re.search(r"\basync|asynchronous|areset", low):
-        return None
-    if not re.search(r"synchronous", low) or not re.search(
-            r"active[- ]high", low):
+    from _specrtl_common import reset_traits
+    if reset_traits(prompt, rst) != (False, True):
         return None
 
     # the digit bus 'q' (width multiple of 4) — exactly the wide output.
@@ -190,13 +188,10 @@ def _try_saturating(prompt, ins, outs, top):
                 if re.search(r"reset|rst", n, re.I)), None)
     if rst is None:
         return None
-    from behavioral_fsm_synth import _parse_reset_level
-    level = _parse_reset_level(prompt)
-    if level is None and re.search(r"\bpositive\s+edge\s+triggered\s+asynchronous\s+reset\b", prompt, re.I):
-        level = (True, True)
-    if level is None or not level[1]:
+    from _specrtl_common import reset_traits
+    is_async, high = reset_traits(prompt, rst, edge_level=True)
+    if is_async is None or not high:
         return None
-    is_async = level[0]
 
     # reset VALUE must be STATED (e.g. "resets ... to 2'b01" / "to weakly ...").
     mrv = re.search(r"reset[^.]{0,120}?to\s+"
@@ -392,9 +387,8 @@ def _try_clock(prompt, ins, outs, top):
     ena = _find(in_names, in_low, "ena", "enable")
     if clk is None or rst is None or ena is None:
         return None
-    if re.search(r"\basync|asynchronous|areset", low):
-        return None
-    if not re.search(r"synchronous", low):
+    from _specrtl_common import reset_traits
+    if reset_traits(prompt, rst, default_high=True) != (False, True):
         return None
     # reset target must be stated 12:00 AM.
     if not re.search(r"12:00\s*am|12:00", low):
@@ -540,7 +534,9 @@ def _try_shift_dual(prompt, ins, outs, top):
             if th_w == q_w:
                 # async positive-edge reset to zero must be stated; mispredict
                 # precedence must be stated.
-                if re.search(r"async\w*|positive edge.*reset|areset", low) and \
+                from _specrtl_common import reset_traits
+                if reset_traits(prompt, rst, default_async=rst.lower() == "areset",
+                                default_high=True, edge_level=True) == (True, True) and \
                    re.search(r"shift in[^.]*lsb|lsb side|from the lsb", low) and \
                    re.search(r"mispredict\w*\s+takes?\s+precedence|"
                              r"misprediction takes precedence", low) and \
@@ -651,9 +647,9 @@ def _dia_johnson(prompt, ins, outs, top):
     # active-low reset (rst_n / "active-low") -> async negedge reset to 0; the
     # Johnson next state is FULLY pinned by the prose's Q[0] rule (no guess):
     #   Q[0]==0 -> shift right, append 1 at MSB; Q[0]==1 -> append 0 at MSB.
-    active_low = rst.lower().endswith("_n") or rst.lower() == "resetn" \
-        or bool(re.search(r"active[- ]low", low))
-    if not active_low:
+    from _specrtl_common import reset_traits
+    _, high = reset_traits(prompt, rst, default_high=not rst.lower().endswith(("_n", "resetn")))
+    if high is not False:
         return None
     if not re.search(r"least\s+significant\s+bit|q\[0\]", low):
         return None
@@ -712,10 +708,8 @@ def _dia_ring(prompt, ins, outs, top):
     if not re.search(r"shifts?\s+to\s+the\s+next|cycles?\s+through", low):
         return None
     # reset is stated active-high (reset is high) -> async posedge.
-    active_high = bool(re.search(r"reset\s+signal\s+is\s+high|reset\s+is\s+high|"
-                                 r"active[- ]high", low)) and \
-        not rst.lower().endswith("_n")
-    if not active_high:
+    from _specrtl_common import reset_traits
+    if not reset_traits(prompt, rst)[1]:
         return None
     body = (
         f"  always @(posedge {clk} or posedge {rst}) begin\n"
@@ -765,8 +759,11 @@ def _dia_modulo(prompt, ins, outs, top):
     extra = [n for n in in_names if n not in (clk, rst, gate)]
     if extra:
         return None
-    active_low = rst.lower().endswith("_n") or rst.lower() == "resetn" \
-        or bool(re.search(r"active[- ]low|active\s+low", low))
+    from _specrtl_common import reset_traits
+    _, high = reset_traits(prompt, rst, default_high=not rst.lower().endswith(("_n", "resetn")))
+    if high is None:
+        return None
+    active_low = not high
     rst_edge = f"negedge {rst}" if active_low else f"posedge {rst}"
     rst_test = f"!{rst}" if active_low else rst
     body = (
@@ -818,12 +815,16 @@ def _dia_up_down(prompt, ins, outs, top):
     extra = [n for n in in_names if n not in (clk, rst, dirn)]
     if extra:
         return None
-    active_low = rst.lower().endswith("_n") or rst.lower() == "resetn" \
-        or bool(re.search(r"active[- ]low", low))
-    rst_test = f"!{rst}" if active_low else rst
-    synchronous_reset = bool(re.search(
-        r"synchronous\s+process|triggered\s+by\s+the\s+rising\s+edge", low))
-    sensitivity = (f"posedge {clk}" if synchronous_reset else
+    from _specrtl_common import reset_traits
+    synchronous = bool(re.search(
+        r"\bsynchronous\s+process|triggered\s+by\s+the\s+rising\s+edge", low))
+    asynchronous, high = reset_traits(prompt, rst, default_async=not synchronous,
+                                      default_high=not rst.lower().endswith(("_n", "resetn")))
+    if high is None or asynchronous is None:
+        return None
+    active_low = not high
+    rst_test = rst if high else f"!{rst}"
+    sensitivity = (f"posedge {clk}" if not asynchronous else
                    f"posedge {clk} or "
                    f"{'negedge' if active_low else 'posedge'} {rst}")
     body = (

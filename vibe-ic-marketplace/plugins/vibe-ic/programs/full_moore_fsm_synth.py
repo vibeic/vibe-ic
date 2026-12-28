@@ -72,7 +72,7 @@ def _parse_fsm_table(prompt):
     return states, trans, mout, gov
 
 
-def _parse_reset(prompt, known):
+def _parse_reset(prompt, known, rst=None):
     """Return (reset_state, is_async, active_high) or None — fully-specified only."""
     # collect EVERY reset-anchored "to/into state X" (X a known state); require a
     # UNIQUE target — an intervening clause ("reset takes priority over the
@@ -94,20 +94,9 @@ def _parse_reset(prompt, known):
     if len(set(targets)) != 1:
         return None
     reset_state = targets[0]
-    # "asynchronous" CONTAINS "synchronous" — match on a word boundary.
-    is_async = bool(re.search(r"\basynchronous", prompt, re.I))
-    is_sync = bool(re.search(r"\bsynchronous", prompt, re.I))
-    if is_async == is_sync:
-        return None
-    active_low = bool(re.search(r"active[-\s]?low|reset\s+(?:is\s+)?(?:active\s+)?low", prompt, re.I))
-    active_high = bool(re.search(r"active[-\s]?high|reset\s+if\s+high|reset\s+(?:is\s+)?high", prompt, re.I))
-    # an async reset described as "positive/negative edge triggered" fixes the level
-    if not active_high and not active_low and is_async:
-        if re.search(r"positive[-\s]edge[-\s]?triggered\s+asynchronous", prompt, re.I):
-            active_high = True
-        elif re.search(r"negative[-\s]edge[-\s]?triggered\s+asynchronous", prompt, re.I):
-            active_low = True
-    if active_low == active_high:               # need an unambiguous level
+    from _specrtl_common import reset_traits
+    is_async, active_high = reset_traits(prompt, rst, edge_level=True)
+    if is_async is None or active_high is None:
         return None
     return reset_state, is_async, active_high
 
@@ -160,7 +149,7 @@ def synth(prompt_text: str, top: str = "TopModule"):
     else:
         return None                             # mixed named/bare -> SKIP
 
-    rparsed = _parse_reset(prompt_text, known)
+    rparsed = _parse_reset(prompt_text, known, rst)
     if rparsed is None:
         return None
     reset_state, is_async, active_high = rparsed
