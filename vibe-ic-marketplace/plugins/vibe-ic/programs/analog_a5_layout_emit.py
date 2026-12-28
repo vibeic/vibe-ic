@@ -5348,7 +5348,8 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
         net_classes += [
             {"name": item["name"], "nets": item["nets"],
              "rule": route.spaced_rule(facts.tech_lef or [], routing, cfg["routing_layers"][0],
-                                       cfg["routing_layers"][1], item["spacing_factor"], supply_space)}
+                                       cfg["routing_layers"][1], item["spacing_factor"], supply_space,
+                                       current_ma=item.get("current_ma"))}
             for item in cfg.get("net_classes", [])]
         signal = [p for p in ports if p not in rail_nets]
         pins_at = route.signal_pin_sites(signal, cfg.get("far_edge_ports", []), cfg["signal_pin_start_um"],

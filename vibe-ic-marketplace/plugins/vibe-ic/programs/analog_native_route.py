@@ -234,8 +234,13 @@ def supply_rule(current_ma: float, lef_layers: Sequence[dict], routing: Sequence
 
 
 def spaced_rule(lef_layers: Sequence[dict], routing: Sequence[str], low: int, high: int,
-                factor: float, space_um) -> dict:
-    """A net class at the LEF's minimum width, with `factor` times the layer's spacing."""
+                factor: float, space_um, current_ma=None) -> dict:
+    """Apply class spacing at the minimum or current-sized wire width."""
+    if current_ma is not None:
+        if type(current_ma) not in (float, int) or not math.isfinite(current_ma) or current_ma <= 0:
+            raise RouteRefused("NET_CLASS_CURRENT", "net class current_ma must be finite and positive")
+        return supply_rule(current_ma, lef_layers, routing, low, high,
+                           lambda level, width: round(space_um(level, width) * factor, 3))
     width = {layer["name"]: layer["width"] for layer in lef_layers}
     return {name: {"width_um": width[name], "space_um": round(space_um(index, width[name]) * factor, 3)}
             for index, name in enumerate(routing[low - 1:high], low)}
