@@ -49,7 +49,9 @@ def density_report_id(value):
 
 
 @pytest.fixture
-def driver(tmp_path):
+def driver(tmp_path, monkeypatch):
+    # The default fixture exercises the native distributed path on one visible CPU.
+    monkeypatch.setattr(os, "cpu_count", lambda: 1)
     helpers = tmp_path / "sky130A/libs.tech/magic"
     helpers.mkdir(parents=True)
     (helpers / "generate_fill.py").write_text(
@@ -119,6 +121,26 @@ def driver(tmp_path):
     check_report(REPORT + "Done!\n")
     state = State({DesignFormat.GDS: NativePath(str(source))}, metrics={density.METRIC: 0})
     return Driver(), state, check_report
+
+
+@pytest.mark.parametrize("visible,grant,threads,distributed", [
+    (32, 4, "4", False), (8, 8, "2", False), (4, 4, "4", True), (2, 4, "4", True),
+])
+def test_magic_fill_pool_respects_cpu_budget(driver, monkeypatch, visible, grant, threads, distributed):
+    import flow_native_adapters
+
+    step, state, _ = driver
+    monkeypatch.setattr(os, "cpu_count", lambda: visible)
+    monkeypatch.setattr(flow_native_adapters, "container_cpus", lambda: grant)
+    monkeypatch.setenv("VIBEIC_EDA_THREADS", threads)
+    helper = Path(step.config["PDK_ROOT"]) / step.config["PDK"] / "libs.tech/magic/generate_fill.py"
+    if not distributed:
+        helper.write_text(helper.read_text().replace(
+            "assert len(sys.argv) == 3 and sys.argv[2] == '-dist'", "assert len(sys.argv) == 2"))
+    views, metrics = density.DensityTopUp.run_magic(step, state)
+    assert step.calls[0][2:] == (["unit.gds", "-dist"] if distributed else ["unit.gds"])
+    assert metrics == {density.MAGIC_METRIC: 0}
+    assert Path(str(views[DesignFormat.GDS])).read_bytes() == b"layoutpattern"
 
 
 def test_magic_helpers_merge_current_layout_and_count_every_native_error(driver):
