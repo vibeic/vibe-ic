@@ -962,6 +962,12 @@ def explicit_conflict_review(sources: Dict[str, str]) -> Optional[dict]:
              'requests': requests} if requests else None)
 
 
+def _answered(value: object) -> bool:
+    """Whether text was written. An unchanged `<instruction>` is no answer."""
+    return (isinstance(value, str) and bool(value.strip())
+            and not re.fullmatch(r"<[^<>]*>", value.strip()))
+
+
 def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict:
     """Validate an explicit two-reading finding, never infer one from prose.
 
@@ -1005,7 +1011,7 @@ def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict
             errors.append(f"{prefix}.excerpt must quote its bound source")
         for field in ("missing_information", "question"):
             value = request.get(field)
-            if not isinstance(value, str) or not value.strip():
+            if not _answered(value):
                 errors.append(f"{prefix}.{field} must give a concrete description")
         readings = request.get("readings")
         if not isinstance(readings, list) or len(readings) != 2:
@@ -1023,7 +1029,7 @@ def validate_spec_clarification(review: object, sources: Dict[str, str]) -> dict
             if (not isinstance(quote, str) or not quote.strip()
                     or " ".join(quote.split()) not in " ".join(source.split())):
                 errors.append(f"{label}.excerpt must quote its bound source")
-            if not isinstance(reading.get("supports"), str) or not reading["supports"].strip():
+            if not _answered(reading.get("supports")):
                 errors.append(f"{label}.supports must describe the observable reading")
             else:
                 observable_readings.append(" ".join(reading["supports"].split()))
