@@ -2331,7 +2331,174 @@ def explicit_signal_conflicts(text: str) -> List[dict]:
     It neither resolves a contract nor interprets conditions. Per-document
     callers retain the original source boundaries and exact excerpts.
     """
-    return _signal_conflicts(_explicit_signal_claims(text))
+    return _signal_conflicts(_explicit_signal_claims(text)) + supplied_rtl_reset_conflicts([text])
+
+
+# The document has to say that the supplied RTL itself may not change. Without
+# that statement a differing implementation is the work, not a second authority.
+_RTL_OBJECT = (r"(?:(?:the|this|that|any|all|your)\s+)*(?:(?:supplied|provided|given|existing|original|"
+               r"authoritative|current|attached|above|below|following)\s+)*"
+               r"(?:(?:module\s+)?`(?P<named>[A-Za-z_][\w$]*)(?:\.s?vh?)?`(?:\s+(?:module|rtl|file|source|code))?|"
+               r"module\s+(?P<plain>[A-Za-z_][\w$]*)|"
+               r"(?:(?:systemverilog|verilog|rtl|hdl|source|module)\s+)*"
+               r"(?:rtl|modules?|code|source|files?|implementation|event\s+controls?))"
+               r"(?:\s+(?:above|below))?")
+_RTL_EDIT = r"(?:modif(?:y|ied)|chang(?:e|ed)|edit(?:ed)?|alter(?:ed)?|rewrit(?:e|ten))"
+_RTL_FROZEN = [re.compile(pattern + r"\s*(?=[.,;]|$)", re.I) for pattern in (
+    rf"\b(?:do\s+not|(?:must|may|shall)\s+not|cannot|never)\s+{_RTL_EDIT}\s+{_RTL_OBJECT}",
+    rf"^(?:[-*+]\s+)?{_RTL_OBJECT}\s+(?:is|are)\s+(?:authoritative\s*(?:,|and|,\s*and)\s*)?(?:(?:must|may|shall)\s+not\s+be|cannot\s+be)\s+{_RTL_EDIT}",
+    rf"^(?:[-*+]\s+)?{_RTL_OBJECT}\s+(?:is\s+authoritative\s+and\s+)?(?:(?:must|may|shall)\s+not|cannot)\s+be\s+{_RTL_EDIT}",
+    rf"^(?:[-*+]\s+)?{_RTL_OBJECT}\s+(?:is|are|(?:must|shall)\s+(?:be|remain|stay))\s+(?:authoritative\s+and\s+)?"
+    r"(?:immutable|read-only|frozen|unchanged|unmodified|(?:not\s+(?:to\s+be\s+)?(?:modifiable|modified|changed)))",
+    rf"\b(?:keep|preserve|leave)\s+{_RTL_OBJECT}\s+(?:unchanged|unmodified|verbatim|as[\s-]is|exactly\s+as\s+(?:is|given|supplied|provided))",
+)]
+_RTL_EXCEPTION = re.compile(r"\b(?:unless|except|(?<!-)only|other\s+than|besides|if|when|until|optional(?:ly)?|"
+                            r"may\s+be|example|obsolete|superseded|deprecated|legacy|previous)\b", re.I)
+_SUPPLIED_MODULE_RE = re.compile(r"^[ \t]*module[ \t]+(?:(?:automatic|static)[ \t]+)?([A-Za-z_][\w$]*)"
+                                 r"[ \t]*(?=[#(;]|\r?$).*?\bendmodule\b", re.M | re.S)
+
+
+def _governing_offset(text: str, offset: int) -> bool:
+    """Whether the enclosing headings and introduction present governing content."""
+    headings, fence, last = [], None, ""
+    for raw in text[:offset].splitlines():
+        marker = re.match(r"^\s*(`{3,}|~{3,})", raw)
+        if marker:
+            fence = marker[1] if fence is None else None if raw.strip().startswith(fence) else fence
+            continue
+        heading = re.fullmatch(r"(#{1,6})\s+(.+)", raw) if fence is None else None
+        if heading:
+            headings = [(n, title) for n, title in headings if n < len(heading[1])]
+            headings.append((len(heading[1]), heading[2]))
+            last = ""
+        elif fence is None and raw.strip():
+            last = raw.strip()
+    before = text[:offset]
+    return not (any(_NON_GOVERNING_SECTION.search(title) for _, title in headings)
+                or last.endswith(":") and (_NON_GOVERNING_SECTION.search(last) or _NON_GOVERNING_PROSE.search(last))
+                or before.rfind("/*") > before.rfind("*/") or before.rfind("<!--") > before.rfind("-->"))
+
+
+def _frozen_rtl_names(text: str) -> Set[Optional[str]]:
+    """Modules a complete prose sentence makes immutable; None means the supplied RTL."""
+    # Blank RTL and fenced text at equal length, so offsets still name the source.
+    blank = lambda match: re.sub(r"[^\n]", " ", match[0])
+    prose = _SUPPLIED_MODULE_RE.sub(blank, text)
+    prose = re.sub(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", blank, prose)
+    names: Set[Optional[str]] = set()
+    for match in re.finditer(r"(?:[^\n.;]|\.(?=\w)|\n(?![ \t]*(?:\n|[-*+#>]\s|\d+\.\s)))+", prose):
+        sentence = " ".join(match[0].split())
+        if (sentence.startswith((">", '"', "'", "//", "#")) or _RTL_EXCEPTION.search(sentence)
+                or _NON_GOVERNING_PROSE.search(sentence) or not _governing_offset(text, match.start())):
+            continue
+        for pattern in _RTL_FROZEN:
+            found = pattern.search(sentence)
+            if found:
+                names.add(found["named"] or found["plain"])
+    return names
+
+
+def _rtl_reset_semantics(region: str, signal: str) -> Optional[dict]:
+    """{'reset_mode', 'reset_polarity', 'excerpt'} proven by one module, else None.
+
+    Every procedural use has to be the plain leading reset test. Conditional
+    compilation or generation, a derived or gated reset, and blocks that differ
+    from each other leave the meaning unproven.
+    """
+    from _design_module_set import _module_scan_text
+    from rtl_hygiene_lint import _procedural_statement_end
+    code = _module_scan_text(region)
+    name = rf"(?<![\w$.`]){re.escape(signal)}(?![\w$])"
+    if (re.search(r"`(?:if|ifn|els|elsi|en)def?\b|`elsif\b|`else\b", code)
+            or not re.search(rf"\binput\b(?:(?!\b(?:input|output|inout)\b)[^;)])*{name}", code)):
+        return None
+    test = re.compile(rf"\s*(?:begin\b(?:\s*:\s*\w+)?\s*)?if\s*\(\s*(?:(?P<not>[!~])\s*\(?\s*{name}\s*\)?|"
+                      rf"{name}(?:\s*={{2,3}}\s*(?:1\s*'\s*[bdh]\s*)?(?P<level>[01]))?)\s*\)")
+    evidence, rest, cursor = [], [], 0
+    for block in re.finditer(r"\b(?:always(?:_ff|_comb|_latch)?|initial)\b", code):
+        if block.start() < cursor:
+            continue
+        rest.append(code[cursor:block.start()])
+        event = re.compile(r"\s*@\s*\(([^()]*)\)").match(code, block.end())
+        body = event.end() if event else block.end()
+        cursor = max(_procedural_statement_end(code, body), body)
+        if block[0] == "initial":
+            continue
+        terms = [" ".join(term.split()) for term in re.split(r",|\bor\b", event[1])] if event else []
+        own = [term for term in terms if re.search(name, term)]
+        if not own and not re.search(name, code[body:cursor]):
+            continue
+        lead = test.match(code, body)
+        if lead is None or not all(re.match(r"(?:pos|neg)edge\b", term) for term in terms):
+            return None
+        active = "active-low" if lead["not"] or lead["level"] == "0" else "active-high"
+        if own:
+            if own != [("negedge " if active == "active-low" else "posedge ") + signal] or len(terms) < 2:
+                return None
+        elif len(re.findall(name, code[body:cursor])) != 1:
+            return None
+        evidence.append(("asynchronous" if own else "synchronous", active, region[block.start():lead.end()]))
+    rest.append(code[cursor:])
+    outside = re.sub(r"\b(function|task)\b.*?\bend\1\b", " ", " ".join(rest), flags=re.S)
+    if len({row[:2] for row in evidence}) != 1 or re.search(r"\b(?:if|case[xz]?)\b", outside):
+        return None
+    mode, polarity, excerpt = evidence[0]
+    # Another use outside the blocks (an instance or a derived net) can still
+    # reset state asynchronously, so clocked blocks alone do not prove the mode.
+    declared = re.sub(r"\b(?:input|output|inout|wire|reg|logic)\b[^;)=]*", " ", outside)
+    declared = re.sub(r"^\s*module\s+\w+\s*\([^)]*\)\s*;", " ", declared)
+    if mode == "synchronous" and re.search(name, declared):
+        return None
+    return {"reset_mode": mode, "reset_polarity": polarity, "excerpt": excerpt}
+
+
+def supplied_rtl_reset_conflicts(texts) -> List[dict]:
+    """Oppose an explicit named reset declaration to immutable supplied RTL.
+
+    Neither side is preferred. A row exists only when a source document freezes
+    the supplied RTL, both name the same module and reset, and the RTL's own
+    event control and reset test prove the opposite value.
+    """
+    texts = list(dict.fromkeys(texts))
+    supplied: Dict[str, Set[str]] = {}
+    origin = {}
+    for text in texts:
+        for match in _SUPPLIED_MODULE_RE.finditer(text):
+            if _governing_offset(text, match.start()):
+                supplied.setdefault(match[1], set()).add(match[0])
+                origin[match[1]] = text
+    if not supplied:
+        return []
+    claims: Dict[tuple, dict] = {}
+    for text in texts:
+        prose = _SUPPLIED_MODULE_RE.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), text)
+        for (scope, role, name, field), alternatives in _explicit_signal_claims(prose).items():
+            if role == "reset":
+                for value, quote in alternatives.items():
+                    claims.setdefault((scope[0], name, field), {}).setdefault(value, (quote, text))
+    if not claims:
+        return []
+    frozen = set().union(*map(_frozen_rtl_names, texts))
+    rows = []
+    for (module, name, field), alternatives in claims.items():
+        owners = [module] if module else [owner for owner, bodies in supplied.items()
+                                          if any(re.search(rf"(?<![\w$]){re.escape(name)}(?![\w$])", body)
+                                                 for body in bodies)]
+        # Opposing prose is already its own question, or belongs to separate scopes.
+        if len(alternatives) != 1 or len(owners) != 1 or len(supplied.get(owners[0], ())) != 1:
+            continue
+        if module is None and any(other and key == name for other, key, _ in claims):
+            continue
+        if not frozen & {None, owners[0]}:
+            continue
+        proven = _rtl_reset_semantics(next(iter(supplied[owners[0]])), name)
+        (value, (quote, text)), = alternatives.items()
+        if proven and proven[field] != value:
+            rows.append({"module": owners[0], "role": "reset", "signal": name, "field": field,
+                         "readings": [{"value": value, "excerpt": quote, "text": text},
+                                      {"value": proven[field], "excerpt": proven["excerpt"],
+                                       "text": origin[owners[0]]}]})
+    return rows
 
 
 def _module_matches(module: Optional[str], top: Optional[str], modules: Set[str]) -> bool:
@@ -2717,7 +2884,7 @@ def extract_spec_contract(text: str, is_json: bool = False,
     mode, polarity, signal = _detect_reset(text)
     latency = _detect_latency(text)
     claims = _explicit_signal_claims(text)
-    conflicts = _signal_conflicts(claims)
+    conflicts = _signal_conflicts(claims) + supplied_rtl_reset_conflicts([text])
     declarations, scoped_conflicts = _scoped_scalar_declarations(claims, conflicts, top or mod, ports, signal)
     # A conflicting associated scalar is unresolved, not an LLM-confirmable
     # candidate; an unambiguous declaration of the selected owner is explicit.

@@ -186,11 +186,11 @@ from typing import Dict, List, Optional, Tuple
 
 try:
     from _specrtl_common import (Port, extract_spec_contract, strip_comments, explicit_signal_conflicts,
-                                 _NL_PORT)
+                                 supplied_rtl_reset_conflicts, _NL_PORT)
 except ImportError:  # allow running from another cwd
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from _specrtl_common import (Port, extract_spec_contract, strip_comments, explicit_signal_conflicts,
-                                 _NL_PORT)
+                                 supplied_rtl_reset_conflicts, _NL_PORT)
 
 
 # ── attribute / class detectors (chip-AGNOSTIC, structural) ─────────────────
@@ -932,13 +932,17 @@ def _source_text_index(sources: Dict[str, str]) -> dict:
 def explicit_conflict_review(sources: Dict[str, str]) -> Optional[dict]:
     """Build the existing source clarification record, never a verdict/answer.
 
-    Each conflict is proven only within a single source document section.
+    Each prose conflict is proven only within a single source document section.
+    Immutable supplied RTL may be a separate source from the document it opposes.
     The original sources and existing review validator retain authority.
     """
     by_hash = _source_text_index(sources)
+    hashes = {text: digest for digest, text in by_hash.items()}
+    across = supplied_rtl_reset_conflicts(by_hash.values())
     requests = []
     for source, text in by_hash.items():
-        for row in explicit_signal_conflicts(text):
+        rows = [row for row in explicit_signal_conflicts(text) if 'text' not in row['readings'][0]]
+        for row in rows + [row for row in across if row['readings'][0]['text'] == text]:
             subject = f"{row['role']} {row['signal']}"
             if row.get('module'):
                 subject += f" in module {row['module']}"
@@ -948,7 +952,7 @@ def explicit_conflict_review(sources: Dict[str, str]) -> Optional[dict]:
                 value = reading['value']
                 if field == 'latency_registered':
                     value = 'registered' if value else 'combinational'
-                readings.append({'source_sha256': source, 'excerpt': reading['excerpt'],
+                readings.append({'source_sha256': hashes[reading.get('text', text)], 'excerpt': reading['excerpt'],
                                  'supports': f"{subject} has declared {field}: {value}"})
             requests.append({'source_sha256': source, 'excerpt': readings[0]['excerpt'],
                              'missing_information': f"Conflicting explicit {field} statements for the same {subject} require clarification.",
