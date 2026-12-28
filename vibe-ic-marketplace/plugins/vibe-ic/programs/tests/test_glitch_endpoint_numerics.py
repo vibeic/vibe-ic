@@ -149,7 +149,7 @@ def _sta_output(argv, cwd, arrivals):
 
     assert argv[0] == "sta"
     (cwd / "glitch_resolved.sdc").write_text("set_propagated_clock [get_clocks clk]\n")
-    return SimpleNamespace(returncode=0, stdout=f"CLK clk 30\n{arrivals}", stderr="")
+    return SimpleNamespace(returncode=0, stdout=f"CLK_COUNT 1\nCLK clk 30\n{arrivals}", stderr="")
 
 
 @pytest.mark.parametrize("arrivals,reading,count", [
