@@ -182,7 +182,7 @@ def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case
 
 @pytest.mark.parametrize("case", ["current", "wrong_gds", "unreported", "wrong_spice", "missing",
                                   "swapped_ext", "swapped_spice", "no_hash"])
-def test_package_state_without_spice_uses_only_matching_native_report(tmp_path, case):
+def test_package_uses_only_matching_native_report(tmp_path, case, monkeypatch):
     import flow109_package_ready as package
 
     folder = tmp_path / "steps/routed_candidate_physical_checks"
@@ -208,3 +208,13 @@ def test_package_state_without_spice_uses_only_matching_native_report(tmp_path, 
             "reports": [] if case == "unreported" else [str(spice)]}))
     actual = package._reported_extraction(tmp_path, gds)
     assert actual == (spice if case == "current" else None)
+
+    selected = []
+    monkeypatch.setattr(package, "observations", lambda *_: [])
+    monkeypatch.setattr(package.pad_side_constraint_check, "check", lambda *_: {})
+    monkeypatch.setattr(package, "_bond_pads", lambda *_: [])
+    monkeypatch.setattr(coincidence, "run", lambda *a, **kw: (0, selected.append(kw["spice"]) or {}))
+    for active in (spice, folder / "unrelated.spice"):
+        package.execute(tmp_path, def_path="top.def", tech_lef="tech.lef", io_lefs=["pads.lef"],
+                        gds_path=gds, spice_path=active)
+    assert selected == [actual, None]
