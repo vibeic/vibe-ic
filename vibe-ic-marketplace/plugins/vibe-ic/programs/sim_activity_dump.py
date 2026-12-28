@@ -71,7 +71,30 @@ def parameter_instances(text, module):
     return found
 
 
-def _parameter_members(body):
+def _package_types(tree):
+    # A Slang type reference includes an address local to this elaboration.
+    # Resolve it in its own tree before comparing the two parameter lists.
+    return {f"{item['addr']} {package['name']}::{item['name']}": item
+            for unit in tree.get("members", []) if unit.get("kind") == "CompilationUnit"
+            for package in unit.get("members", []) if package.get("kind") == "Package"
+            for item in package.get("members", []) if item.get("kind") in ("TypeAlias", "EnumType")
+            and item.get("addr") and item.get("name")}
+
+
+def _parameter_type(dtype, types):
+    if not isinstance(dtype, str) or not re.fullmatch(r"[0-9]+ [A-Za-z_][\w$]*::[A-Za-z_][\w$]*", dtype):
+        return dtype
+    item = types.get(dtype)
+    if item is None:
+        raise ValueError("Unresolved native package parameter type.")
+    name = dtype.split(" ", 1)[1]
+    if item["kind"] == "TypeAlias":
+        return name, _parameter_type(item["target"], types)
+    values = tuple((field["name"], field["value"]) for field in item["members"])
+    return name, _parameter_type(item["baseType"], types), values
+
+
+def _parameter_members(body, types):
     members = {}
     for member in body.get("members", []):
         if member.get("isLocal"):
@@ -79,14 +102,7 @@ def _parameter_members(body):
         if member.get("kind") == "TypeParameter":
             raise ValueError("Native scalar parameter values are unavailable for a type parameter.")
         if member.get("kind") == "Parameter":
-            dtype = member["type"]
-            # Slang prefixes references to package typedefs with a process-local
-            # address. Compare the qualified name across separate elaborations.
-            if isinstance(dtype, str):
-                named = re.fullmatch(r"[0-9]+ ([A-Za-z_][\w$]*::[A-Za-z_][\w$]*)", dtype)
-                if named:
-                    dtype = named[1]
-            members[member["name"]] = (dtype, member["value"])
+            members[member["name"]] = (_parameter_type(member["type"], types), member["value"])
     return members
 
 
@@ -105,7 +121,7 @@ def _parameter_root(files, top, parameters, arguments, directory, commands):
              if node.get("kind") == "Instance" and node.get("body", {}).get("name") == top]
     if len(roots) != 1:
         raise ValueError("Native parameter elaboration left no unique selected root.")
-    return roots[0]
+    return roots[0], _package_types(tree)
 
 
 def gate_parameters(project, top, config, directory, commands):
@@ -132,9 +148,9 @@ def gate_parameters(project, top, config, directory, commands):
     arguments = [*(config.get("SLANG_ARGUMENTS") or []),
                  *([] if config.get("USE_SLANG") else ["--single-unit"]),
                  *["-D" + value for value in defines], *["-I" + str(path) for path in includes]]
-    body = _parameter_root(files, top, parameters, arguments, directory, commands)
+    body, types = _parameter_root(files, top, parameters, arguments, directory, commands)
     return {"project": project, "top": top, "files": files, "includes": includes, "selected": parameters,
-            "realized": _parameter_members(body)}
+            "realized": _parameter_members(body, types)}
 
 
 def prepare_gate_testbench(bench, binding, directory, commands, simulator, flags=()):
@@ -160,19 +176,19 @@ def prepare_gate_testbench(bench, binding, directory, commands, simulator, flags
     if simulator == "verilator":
         prepared.write_text(process.stdout)
     arguments = ["--single-unit", "--no-synthesis-define", "--no-default-translate-off-format"]
-    body = _parameter_root([prepared], root[1], binding["selected"], arguments,
-                           directory / "root_parameters", commands)
+    body, types = _parameter_root([prepared], root[1], binding["selected"], arguments,
+                                  directory / "root_parameters", commands)
     names = {member["name"] for member in body.get("members", [])
              if member.get("kind") == "Parameter" and not member.get("isLocal")}
     retained = {name: value for name, value in binding["selected"].items() if name in names}
     if retained != binding["selected"]:
-        body = _parameter_root([prepared], root[1], retained, arguments,
-                               directory / "selected_parameters", commands)
+        body, types = _parameter_root([prepared], root[1], retained, arguments,
+                                      directory / "selected_parameters", commands)
     instances = []
     def walk(node):
         if isinstance(node, dict):
             if node.get("kind") == "Instance" and node.get("body", {}).get("name") == binding["top"]:
-                instances.append((node["name"], _parameter_members(node["body"])))
+                instances.append((node["name"], _parameter_members(node["body"], types)))
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):

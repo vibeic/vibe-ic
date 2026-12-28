@@ -1125,9 +1125,10 @@ def test_wrapper_activity_preserves_top_level_wire_across_nested_scope(declarati
 def test_gate_package_parameters_keep_type_and_value_across_elaborations():
     from sim_activity_dump import _parameter_members
 
-    def read(dtype, value="1"):
+    def read(dtype, value="1", target="logic[1:0]"):
+        types = {dtype: {"kind": "TypeAlias", "target": target}}
         return _parameter_members({"members": [
-            {"kind": "Parameter", "name": "MODE", "type": dtype, "value": value}]})
+            {"kind": "Parameter", "name": "MODE", "type": dtype, "value": value}]}, types)
 
     actual = read("100342000864368 modes::mode_t")
     assert actual == read("106025724644120 modes::mode_t")
@@ -1135,6 +1136,26 @@ def test_gate_package_parameters_keep_type_and_value_across_elaborations():
     assert actual != read("106025724644120 modes::other_t")
     assert actual != read("106025724644120 modes::mode_t", "0")
     assert read("logic[7:0]") != read("logic[6:0]")
+    assert actual != read("106025724644120 modes::mode_t", target="logic[0:1]")
+
+
+def test_gate_enum_parameter_compares_native_members_and_base():
+    from sim_activity_dump import _package_types, _parameter_type
+
+    def resolve(addr, base="integer", value="1"):
+        members = [{"kind": "TypeAlias", "name": "mode_t", "addr": addr,
+                    "target": f"{addr+1} modes::mode_t"},
+                   {"kind": "EnumType", "name": "mode_t", "addr": addr+1, "baseType": base,
+                    "members": [{"kind": "EnumValue", "name": "on", "addr": addr+2, "value": value}]}]
+        package = {"kind": "Package", "name": "modes", "members": members}
+        types = _package_types({"members": [{"kind": "CompilationUnit", "members": [package]}]})
+        return _parameter_type(f"{addr} modes::mode_t", types)
+
+    assert resolve(101) == resolve(201)
+    assert resolve(101) != resolve(201, base="int")
+    assert resolve(101) != resolve(201, value="2")
+    with pytest.raises(ValueError, match="Unresolved"):
+        _parameter_type("101 modes::mode_t", {})
 
 
 @pytest.mark.parametrize("value,expected", [(0, "PASS"), (1, "NOT_MEASURED")])
