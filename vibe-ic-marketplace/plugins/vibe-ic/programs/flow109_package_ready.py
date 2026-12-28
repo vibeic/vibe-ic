@@ -156,6 +156,25 @@ def _bond_pads(project, def_path, odb_path, tech_lef, lefs, gds, config, directo
     return checks + [_check("bonding_diagram", result["verdict"], result)]
 
 
+def _reported_extraction(project, gds):
+    """Package input may be a routing State without the separate extraction view."""
+    if not gds:
+        return None
+    for row in ("final_physical_verification", "routed_candidate_physical_checks"):
+        try:
+            result = json.loads((project / "steps" / row / "result.json").read_text())
+            for report in result.get("reports", []):
+                if not isinstance(report, str) or not report.endswith(".spice"):
+                    continue
+                path = Path(report)
+                state = json.loads(path.with_name("state_out.json").read_text())
+                if state.get("gds") == str(gds) and state.get("spice") == report and path.is_file():
+                    return path
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    return None
+
+
 def execute(project, context=None, *, def_path=None, tech_lef=None, io_lefs=None,
             odb_path=None, cell_lefs=(), gds_path=None, config=None, directory=None, spice_path=None):
     """Measure pad-side and signal bond-terminal geometry from native views."""
@@ -169,7 +188,8 @@ def execute(project, context=None, *, def_path=None, tech_lef=None, io_lefs=None
         rc, pads = pad_bterm_coincidence_check.run(
             Path(def_path), Path(tech_lef) if tech_lef else None,
             list(map(Path, io_lefs or [])), odb_path=odb_path,
-            cell_lefs=list(map(Path, cell_lefs)), project=project, spice=spice_path, gds=gds_path,
+            cell_lefs=list(map(Path, cell_lefs)), project=project, spice=spice_path or _reported_extraction(project, gds_path),
+            gds=gds_path,
             bonds=(config or {}).get("PAD_PLACE_IO_TERMINALS"))
         pad_status = ("FAIL" if pads.get("not_connected_nets") else "NOT_MEASURED"
                       if rc or pads.get("undecided_nets") or not pads.get("connected_nets") else "PASS")
