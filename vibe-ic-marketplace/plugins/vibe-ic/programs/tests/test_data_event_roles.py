@@ -55,8 +55,8 @@ def test_unbound(text):
     assert registry.generate(prompt) == (None, None)
 
 
-def emitted(event=EVENT):
-    prompt = PORTS + SAMPLE + event
+def emitted(event=EVENT, sample=SAMPLE):
+    prompt = PORTS + sample + event
     kind, rtl = registry.generate(prompt)
     assert kind == "dff_edge" and rtl == emitter.synth(prompt)
     assert "dff_edge" in {r["type"] for r in registry.detect(prompt)}
@@ -71,9 +71,10 @@ def test_lint(tmp_path):
 
 
 @pytest.mark.parametrize("event", [EVENT, "Pulse hit on the falling edge of req for one cycle."])
-def test_registered_pulse(tmp_path, event):
+@pytest.mark.parametrize("sample", [SAMPLE, ""])
+def test_registered_pulse(tmp_path, event, sample):
     source = tmp_path / "test.v"
-    source.write_text(emitted(event) + """
+    source.write_text(emitted(event, sample) + """
 module tb;
 reg clk=0, req=0;
 wire hit;
@@ -95,3 +96,40 @@ endmodule
 """)
     subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", "sim", source], cwd=tmp_path, check=True)
     subprocess.run(["vvp", "sim"], cwd=tmp_path, check=True)
+
+
+@pytest.mark.parametrize("event,expression", [
+    (EVENT, "~req & d_last"),
+    ("Detect the positive edge of req and pulse hit for one cycle.", "req & ~d_last"),
+    ("Detect any edge of req and pulse hit for one cycle.", "req ^ d_last"),
+    ("Detect when req changes from 1 to 0. The output is set for one cycle.", "~req & d_last"),
+])
+def test_unstated_sampling_convention(event, expression):
+    kind, rtl = registry.generate(PORTS + event)
+    assert kind == "dff_edge"
+    assert "always @(posedge clk)" in rtl and expression in rtl
+    assert "//" in rtl and "convention" in rtl and "unspecified" in rtl
+    explicit = emitter.synth(PORTS + SAMPLE + event)
+    assert explicit and "convention" not in explicit
+
+
+@pytest.mark.parametrize("qualifier", [
+    "Sample on the falling edge of clk.", "Triggered by the negative edge of clock.",
+    "Use negedge clk.", "Use both clock edges.", "Clock on either edge.",
+    "On the rising edge of clk. On the negative clock edge.",
+    "Sample on the rising edge of other.", "Do not sample on the rising edge of clk.",
+    "Clock falling-edge triggered.", "Use two clocks.",
+])
+@pytest.mark.parametrize("event", [
+    EVENT, "Detect when req changes from 1 to 0. The output is set for one cycle.",
+])
+def test_sampling_convention_cannot_override_clock(qualifier, event):
+    assert emitter.synth(PORTS + qualifier + " " + event) is None
+
+
+def test_no_default_for_two_clocks_or_missing_event():
+    assert emitter.synth(PORTS.replace("input req", "input clock, input req") + EVENT) is None
+    two = PORTS.replace("input req", "input other_clk")
+    assert emitter.synth(two + "Detect when other_clk changes from 1 to 0. The output is set for one cycle.") is None
+    assert emitter.synth(PORTS + "Detect changes and pulse hit for one cycle.") is None
+    assert emitter.synth(PORTS + "Detect any edge of clk and pulse hit for one cycle.") is None

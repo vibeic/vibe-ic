@@ -356,15 +356,16 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
     if dw != ow or dict(ins)[clk] != 1 or len(ins) != 2 + int(is_capture):
         return None
 
-    from parametric_spec_extractor import _DETECT, _CHANGE, extract_edge_detector
+    from parametric_spec_extractor import _CLOCK, _DETECT, _CHANGE, extract_edge_detector
     from _prose_polarity import is_denied
 
-    # A named one-cycle pulse needs both a sampling edge and an output action.
-    # Match identifiers case-sensitively, even in case-insensitive prose.
+    # Remove only a bound sampling statement. The detected data event cannot
+    # supply a clock edge, even when both use the same polarity vocabulary.
     sample = re.compile(
-        rf"\b(?:sample(?:d)?\s+|triggered\s+)?on\s+(?:the\s+)?"
-        rf"(?:positive|rising)\s+edge\s+of\s+(?:the\s+)?(?:clock|(?-i:{re.escape(clk)}))\b", re.I)
-    if not sample.search(prompt_text):
+        rf"\b(?:(?:sample(?:d)?|triggered)\s+)?(?:on|by)\s+(?:the\s+)?"
+        rf"(?:(?:positive|rising)\s+edge\s+of\s+(?:the\s+)?|posedge\s+)"
+        rf"(?:clock|(?-i:{re.escape(clk)}))\b", re.I)
+    if _CLOCK.search(din) or re.search(r"\b(?:two|multiple|both|dual|2)\s+clocks?\b", low):
         return None
     edge = "posedge"
     detected = _DETECT.search(prompt_text)
@@ -383,16 +384,21 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
         rest = prompt_text[:detected.start()] + prompt_text[pulse.end():]
         rest = re.sub(r"\bmodule\s+\w+\s*\([^;]*\)\s*;\s*(?:endmodule\b)?", "", rest)
         rest = re.sub(r"(?im)^\s*-\s*(?:input|output)\s+\w+\s*$", "", rest)
-        if sample.sub("", rest).strip(" \t\r\n.,;"):
+        rest, stated = sample.subn("", rest)
+        if rest.strip(" \t\r\n.,;"):
             return None
         kind = {"rising": "pos", "falling": "neg", "any": "any"}[event["edge"]]
     else:
         # Vector descriptions compare corresponding input bits across cycles.
         # A transition of a clock or a different signal cannot authorize them.
-        if re.search(r"\b(?:falling|negative)\s+edge\s+of\b|\bnegedge\b", low):
-            return None
         if any(is_denied(line, ignore_bracketed=False) for line in re.split(r"[.;]", low)
-               if re.search(r"\b(?:detect|capture|changes?|transitions?|triggered)\b", line)):
+               if re.search(r"\b(?:detect|capture|changes?|transitions?|triggered|edge)\b", line)):
+            return None
+        rest, stated = sample.subn("", prompt_text)
+        # Directional comparisons describe the data, not another clock.
+        rest = re.sub(r"\b(?:positive|negative|rising|falling)\s+edge\s+detection\b|"
+                      r"\bdetect\s+any\s+edge\b(?!\s+(?:of|on))", "", rest, flags=re.I)
+        if re.search(r"\b(?:edges?|posedge|negedge|rises?|falls?|rising|falling)\b", rest, re.I):
             return None
         output = rf"\b(?:output(?:\s+bit)?(?:\s+of\s+{re.escape(oname.lower())})?|{re.escape(oname.lower())})\b"
         behavior = (r"\s+(?:will|must|shall)\s+remain\s+1\s+until\b" if is_capture else
@@ -431,6 +437,8 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
         return None
 
     body = [f"  reg {_decl(dw)}d_last;\n"]
+    if not stated:
+        body.append("  // Sampling edge unspecified in the source. Single-clock convention: posedge.\n")
     if is_capture:
         if not isinstance(r, tuple):
             return None   # capture must name a reset -> else SKIP
