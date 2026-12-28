@@ -1945,8 +1945,9 @@ def test_eqy_refines_only_failed_cut_input_cones(tmp_path, different):
     assert not any("q" in part["outbits"] and any(name.startswith("other[")
                    for name in part["outbits"]) for part in final)
     if not different:
+        # A retry cut at registers has its own outputs and is not the start of this refinement.
         initial = next(path for path in tmp_path.glob("scratch*")
-                       if path.is_dir() and path.name != "scratch"
+                       if path.is_dir() and path.name not in ("scratch", "scratch-register-cuts")
                        and eqy_partitions(path)[0] == "FAIL")
         before = [json.loads(path.read_text())["partition"]
                   for path in (initial / "partitions").glob("*.json")]
