@@ -206,3 +206,39 @@ def test_missing_or_corrupted_capture_cannot_be_replayed(tmp_path,damage):
         data=stored.read_bytes()
         stored.write_bytes(data[:-5] if damage=='truncated' else data[:-8]+bytes([data[-8]^1])+data[-7:])
     assert _replay_value(record)=='REFUSED'
+
+
+@pytest.mark.parametrize('compressed', [False, True])
+def test_wide_native_op_reads_all_declared_columns(tmp_path, compressed):
+    import analog_native_em as em
+    count = 32768
+    stem = 'xbank.' * 22
+    header = (f'Title: extracted network\nPlotname: Operating Point\nFlags: real\n'
+              f'No. Variables: {count}\nNo. Points: 1\nVariables:\n')
+    columns = ''.join(f'{i} v({stem}{i}) voltage\n' for i in range(count))
+    assert len(columns) > 4 * 1024 * 1024
+    payload = np.arange(count, dtype='<f8').tobytes()
+    path = tmp_path / ('op.raw.gz' if compressed else 'op.raw')
+
+    def write(body):
+        path.write_bytes(gzip.compress(body) if compressed else body)
+
+    data = (header + columns + 'Binary:\n').encode() + payload
+    write(data)
+    row = em.read_op_capture(path)
+    assert len(row) == count + 1
+    assert row[stem + str(count - 1)] == count - 1
+    write(data[:-1])
+    with pytest.raises(ValueError, match='payload'):
+        em.read_op_capture(path)
+    write(data.replace(b'No. Variables: 32768', b'No. Variables: 32767'))
+    with pytest.raises(ValueError, match='variable'):
+        em.read_op_capture(path)
+
+
+def test_raw_header_still_bounds_metadata_and_unterminated_lines(tmp_path):
+    path = tmp_path / 'partial.raw'
+    for start in [b'Title: ', b'No. Variables: 1\nVariables:\n0 v(']:
+        path.write_bytes(start + b'x' * (4 * 1024 * 1024))
+        with pytest.raises(ValueError, match='header'):
+            NativeRaw(path)
