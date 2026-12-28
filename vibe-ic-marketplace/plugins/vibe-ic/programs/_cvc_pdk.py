@@ -258,6 +258,21 @@ def primitive_definitions(pdk, needed):
     return result
 
 
+def _resistor_bodies(pdk):
+    """A native resistor model alone does not determine the subcircuit pin order."""
+    signatures = {}
+    spice = Path(pdk) / "libs.tech/ngspice"
+    files = [*spice.glob("*.spice"), *(spice / "models").glob("*.lib"),
+             *(Path(pdk) / "libs.ref").glob("*/spice/*.spice")]
+    for path in files:
+        for line in logical_lines(path.read_text(errors="replace")):
+            fields = line.lower().split()
+            if len(fields) >= 2 and fields[0] == ".subckt":
+                _, model, *pins = fields
+                signatures.setdefault(model, set()).add(tuple(pins))
+    return {model for model, pins in signatures.items() if pins == {("1", "2", "bn")}}
+
+
 def normalize_cdl(text, pdk, models):
     definitions = model_definitions(models)
     circuit_names = {name.casefold() for name in
@@ -309,6 +324,7 @@ def normalize_cdl(text, pdk, models):
         if not resolved:
             break
         pending -= resolved
+    bodies = None
     output = []
     for line in lines:
         words = line.split()
@@ -327,7 +343,10 @@ def normalize_cdl(text, pdk, models):
             # endpoints. In CDL the model follows the endpoints directly.
             pins = before.split()
             if definition[0] == "R" and len(pins) == 5 and "$SUB" not in line.upper():
-                line = " ".join([*pins[:3], pins[4]]) + line[len(before.rstrip()):] + " $SUB=" + pins[3]
+                if bodies is None:
+                    bodies = _resistor_bodies(pdk)
+                if name in bodies:
+                    line = " ".join([*pins[:3], pins[4]]) + line[len(before.rstrip()):] + " $SUB=" + pins[3]
             line = definition[0] + line
         values = assignments(line)
         defaults = primitives.get(name, {}).get("defaults", {})
