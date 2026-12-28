@@ -40,12 +40,79 @@ _FURTHER_ADDITION = re.compile(
     r"(?:also\s+)?add\s+" + _ADDED_PORT + r"\s*[.!]?", re.IGNORECASE)
 # Do not treat a qualified or superseded instruction as unconditional.
 _QUALIFIED_ADDITION = re.compile(
-    r"\b(?:withdraw\w*|withdrew|cancelled|canceled|optional|retracted|"
-    r"example|illustration|hypothetical|instead|"
-    r"(?:ignore|disregard|omit|skip|cancel|retract)\s+(?:(?:the|this|that)\s+)?"
-    r"(?:it|previous|above|prior|request|requirement|addition|port|change)|"
-    r"(?:do not|don't|never) add|(?:not|never) (?:be )?(?:added|needed|required))\b|"
-    r"^(?:modify\s+(?:the\s+)?module|(?:also\s+)?add\b.*\bport)\b|\?", re.IGNORECASE)
+    r"\b(?:example|illustration|hypothetical|instead)\b|"
+    r"^(?:modify\s+(?:the\s+)?module|(?:also\s+)?add\b.*\bport)\b|\?", re.I)
+
+# Only unconditional, whole-sentence withdrawals can discharge an edit.
+_WITHDRAWAL = re.compile(
+    r"(?:(?:please )?(?:(?:(?:i|we) )?(?:withdraw|cancel|retract)|"
+    r"disregard|ignore|omit|skip|drop|remove|"
+    r"do not add|don't add|never add|(?:there is )?no (?:longer any )?need (?:to add|for)|"
+    r"(?:we|i|you) (?:no longer|don't|do not) (?:need|require)(?: to add)?) (.+?)|"
+    r"(.+) (?:is|are|was|were|should be|has been|have been) "
+    r"(?:withdrawn|cancelled|canceled|retracted|optional|unnecessary|"
+    r"(?:no longer|not) (?:needed|required|necessary))|"
+    r"(.+) (?:isn't|aren't|should never be|must not be|should not be) "
+    r"(?:needed|required|necessary|added)|"
+    r"(neither .+) (?:is|are) (?:needed|required|necessary))"
+    r"(?: any ?more| after all)?[.!]?", re.I)
+_EDIT_REFERENCE = re.compile(
+    r"(?:(?:the|this|that|my|our) )?(?:(?:request|addition|requirement|change) "
+    r"(?:to add|of|for|to) )?(?:(?:the|this|that) )?"
+    r"(?:(?P<order>first|second|last|both|all|neither|either|previous|new) )?"
+    r"(?:(?P<direction>input|output|inout) )?(?:port )?"
+    r"(?P<tick>`?)(?P<name>[A-Za-z_]\w*)(?P=tick)(?: port)?", re.I)
+
+
+def _withdraw_ports(sentence, additions, order):
+    """None leaves the edit intact. An empty set needs author interpretation."""
+    match = _WITHDRAWAL.fullmatch(sentence.replace("’", "'"))
+    if not match:
+        if re.search(r"\b(?:withdrawn|no longer (?:required|needed|necessary)|"
+                     r"not (?:needed|required)|cancelled|canceled|optional)\b", sentence, re.I):
+            return set()
+        return None
+    target = next(value for value in match.groups() if value)
+    withdrawn = set()
+    for part in re.split(r" and ", target, flags=re.I):
+        ref = _EDIT_REFERENCE.fullmatch(part)
+        if not ref:
+            # A conditional cancellation is not a license to drop a port.
+            if re.search(r"\b(?:if|unless|when|except)\b", part, re.I) and not re.match(
+                    r"(?:ignore|skip) ", sentence, re.I):
+                return set()
+            return None
+        name = ref["name"]
+        direction = (ref["direction"] or "").lower()
+        if name in order:
+            if direction and direction != order[name]:
+                return set()
+            withdrawn.add(name)
+            continue
+        noun = name.lower()
+        if ref["tick"] or noun not in (
+                "it", "port", "ports", "addition", "additions", "request", "requests",
+                "requirement", "requirements", "change", "changes", "both", "all", "them",
+                "input", "output", "inout"):
+            if ref["tick"] or re.search(r"\bport\b", part, re.I):
+                return set()
+            continue
+        if noun in ("input", "output", "inout"):
+            direction = noun
+        scope = (ref["order"] or noun).lower()
+        if scope in ("first", "second", "last", "previous"):
+            index = {"first": 0, "second": 1, "last": -1, "previous": -1}[scope]
+            candidates = [p for p, d in order.items() if not direction or d == direction]
+            if not candidates or index >= len(candidates):
+                return set()
+            names = [candidates[index]]
+        else:
+            names = [p for p, d in additions.items() if not direction or d == direction]
+            if len(names) != 1 and scope not in ("both", "all", "them", "neither", "either"):
+                return set()
+        withdrawn.update(names)
+    return withdrawn or None
+
 
 # Raw outside-module text may contain actual whitespace/comments only. The
 # module parser's lexical mask also hides strings and attributes, so its
@@ -65,14 +132,22 @@ def unserved_owned_port_addition(prompt: str, sources: Dict[str, str]) -> Option
         return None
     module = match["module"]
     additions = {match["port"]: match["direction"].lower()}
+    order = additions.copy()
+    ambiguous = False
     for sentence in re.split(r"(?<=[.!])\s+", text[match.end():].strip()):
         extra = _DIRECT_ADDITION.fullmatch(sentence) or _FURTHER_ADDITION.fullmatch(sentence)
         if extra:
             if extra.groupdict().get("module", module) != module:
                 return None
             direction = extra["direction"].lower()
+            order[extra["port"]] = direction
             if additions.setdefault(extra["port"], direction) != direction:
                 return None
+        elif (withdrawn := _withdraw_ports(sentence, additions, order)) is not None:
+            if not withdrawn:
+                ambiguous = True
+            for port in withdrawn:
+                additions.pop(port, None)
         elif _QUALIFIED_ADDITION.search(sentence):
             return None
     # This narrow lane cannot establish a complete multi-file compilation
@@ -103,6 +178,8 @@ def unserved_owned_port_addition(prompt: str, sources: Dict[str, str]) -> Option
         return None
     if len(owners) != 1 or owners[0].name != module or owners[0].discovery_issues:
         return None
+    if ambiguous:
+        return "The scope of the port withdrawal needs author clarification."
     for port, direction in additions.items():
         if port not in owners[0].ports:
             return (f"Explicit modification requests a new {direction} port "
