@@ -5346,9 +5346,11 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
             for sets in matched]
         net_classes = [{"name": "SUPPLY", "nets": rail_nets, "rule": supply}]
         net_classes += [
-            {"name": item["name"], "nets": item["nets"],
+            {"name": item["name"], "nets": item["nets"], "current_ma": item.get("current_ma"),
+             "spacing_factor": item["spacing_factor"],
              "rule": route.spaced_rule(facts.tech_lef or [], routing, cfg["routing_layers"][0],
-                                       cfg["routing_layers"][1], item["spacing_factor"], supply_space)}
+                                       cfg["routing_layers"][1], item["spacing_factor"], supply_space,
+                                       current_ma=item.get("current_ma"))}
             for item in cfg.get("net_classes", [])]
         signal = [p for p in ports if p not in rail_nets]
         pins_at = route.signal_pin_sites(signal, cfg.get("far_edge_ports", []), cfg["signal_pin_start_um"],
@@ -5377,8 +5379,9 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
         if violations:
             raise route.RouteRefused("ROUTE_NOT_CONVERGED", f"{violations} detailed-route violations left")
         gds_path = work / f"{blockname}.gds"
+        widths = route.signal_widths(net_classes, pin_layer)
         merged = route.merge_routed(kdb, work, lef_path, str(maps[0]), blockname, gds_path, rails,
-                                    routing[levels[2] - 1], die_h, numbers, taps, pin_layer)
+                                    routing[levels[2] - 1], die_h, numbers, taps, pin_layer, widths)
     except (route.RouteRefused, Refusal, KeyError) as exc:
         return refuse(getattr(exc, "code", "ROUTE_REFUSED"), str(exc), RC_REFUSED)
     report["bbox"] = merged
@@ -5411,10 +5414,10 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
                      "cuts_per_via": 1, "em": spec.get("em")})
     for name, x, y in pins_at:
         spec = pin_spec["ports"][name]
-        box = [x - 0.15, y - 0.4, x + 0.15, y + 0.4]
+        box = route.signal_box(name, x, y, widths)
         pins.append({"net": name, "index": spec["index"], "layer": f"metal{spec['level']}",
                      "lef_layer": pin_layer, "use": spec["use"], "rail": False,
-                     "box_um": box, "strip_um": box, "width_um": 0.3, "cuts_per_via": 1,
+                     "box_um": box, "strip_um": box, "width_um": widths.get(name, 0.3), "cuts_per_via": 1,
                      "em": spec.get("em")})
     report["pins"] = sorted(pins, key=lambda p: p["index"])
     return RC_OK, report
