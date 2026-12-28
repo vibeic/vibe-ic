@@ -314,6 +314,31 @@ def _execute_wrapper(tmp_path, monkeypatch, measured, state=None, config=None):
                                     "PDK_ROOT": str(tmp_path / "pdks"), "DIE_AREA": [0, 0, 100, 200], **(config or {})})
 
 
+@pytest.mark.parametrize("die, measured, expected", [
+    ([0, 0, 100, 200], [-10, -20, 110, 220], "PASS"),   # the shuttle's own ring, outside its die
+    ([0, 0, 100, 200], [-11, -20, 110, 220], "FAIL"),   # past that ring
+    ([0, 0, 100, 200], [0, 0, 100, 200], "FAIL"),       # that ring is missing
+    ([0, 0, 100, 201], [-10, -20, 110, 220], "FAIL"),   # a die the shuttle does not offer
+])
+@pytest.mark.parametrize("as_decimal", [False, True], ids=["integer", "decimal"])
+def test_wrapper_extent_is_the_golden_wrapper_of_its_shuttle(cf_tool, tmp_path, monkeypatch, die, measured, expected, as_decimal):
+    if as_decimal:
+        from decimal import Decimal
+        die = list(map(Decimal, die))
+    import klayout.db as kdb
+    monkeypatch.setenv("CF_RC", "0")
+    golden = kdb.Layout()
+    cell = golden.create_cell("user_project_wrapper")
+    cell.shapes(golden.layer(235, 4)).insert(kdb.DBox(0, 0, 100, 200))
+    cell.shapes(golden.layer(72, 20)).insert(kdb.DBox(-10, -20, 110, 220))
+    (tmp_path / "caravel/gds").mkdir()
+    golden.write(str(tmp_path / "caravel/gds/user_project_wrapper_empty.gds"))
+    raw = _execute_wrapper(tmp_path, monkeypatch, measured, config={"DIE_AREA": die})
+    size = next(check for check in raw["native_steps"][0]["checks"] if check["check"] == "die_origin_and_size")
+    assert size["status"] == expected, size["detail"]["evidence"]
+    assert engine.evaluate(engine.ToolResult(**raw), []) == expected
+
+
 def test_chipfoundry_project_carries_what_cf_precheck_reads(cf_tool, tmp_path, monkeypatch):
     record, _, _ = cf_tool
     monkeypatch.setenv("CF_RC", "0")
