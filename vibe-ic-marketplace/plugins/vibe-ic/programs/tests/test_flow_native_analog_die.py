@@ -1172,3 +1172,27 @@ def test_antenna_build_inference_uses_selected_config_not_external(
         assert calls == [["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]]
     else:
         assert not calls and result["status"] == "NOT_MEASURED" and not result["metrics"]
+
+
+@pytest.mark.parametrize("latest", ["klayout_filler", "vibeic_denserfill/density"])
+def test_relocated_density_child_does_not_replace_final_fill(tmp_path, monkeypatch, latest):
+    import os
+    row = "metal_density_fill"
+    monkeypatch.setattr(die.vibeic_temp, "current_run", lambda: tmp_path / "live")
+    root = tmp_path / "reports/native/run" / row / "native_x"
+    final = root / "vibeic_fillguidelines/state_out.json"
+    child = root / latest / "state_out.json"
+    result = tmp_path / "steps" / row / "result.json"
+    result.parent.mkdir(parents=True)
+    for path, data, stamp in [
+        (final, {"gds": "final.gds", "metrics": {"design__core__bbox": "1 2 3 4"}}, 1),
+        (child, {"gds": "first.gds" if latest == "klayout_filler" else "final.gds"}, 2),
+    ]:
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(data))
+        path.with_name("config.json").write_text("{}")
+        os.utime(path, (stamp, stamp))
+    result.write_text(json.dumps({"reports": [str(child), str(final)]}))
+    assert die.state_path_for_rows(tmp_path, [row]) == final
+    result.write_text(json.dumps({"reports": [str(child)]}))
+    assert die.state_path_for_rows(tmp_path, [row]) == child
