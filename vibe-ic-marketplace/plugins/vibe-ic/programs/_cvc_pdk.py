@@ -291,6 +291,21 @@ def primitive_definitions(pdk, needed):
     return result
 
 
+def _static_tap_models(pdk, models):
+    """Use native conducting switches for contacts tied to their well or substrate in LVS."""
+    deck = Path(pdk) / "libs.tech/klayout/tech/lvs/rule_decks/tap_connections.lvs"
+    if not deck.is_file():
+        return models
+    connections = {line.strip() for line in deck.read_text().splitlines()}
+    for name, body in (("ptap1", "sub"), ("ntap1", "well")):
+        if f"connect({name}_tie, {name}_{body})" not in connections:
+            continue
+        # Only the unqualified tap default. Never override rated or conditional models.
+        if len(re.findall(rf"(?im)^[ \t]*R[ \t]+{name}\b", models)) == 1:
+            models = re.sub(rf"(?m)^R {name} R=262\.8$", f"R {name} model=switch_on", models)
+    return models
+
+
 def normalize_cdl(text, pdk, models):
     definitions = model_definitions(models)
     circuit_names = {name.casefold() for name in
@@ -363,7 +378,7 @@ def normalize_cdl(text, pdk, models):
             if key not in values and key in defaults:
                 line += f" {key}={defaults[key]}"
         output.append(line)
-    return "\n".join(output) + "\n", models
+    return "\n".join(output) + "\n", _static_tap_models(pdk, models)
 
 
 def pad_power_setup(netlist, config, views):
