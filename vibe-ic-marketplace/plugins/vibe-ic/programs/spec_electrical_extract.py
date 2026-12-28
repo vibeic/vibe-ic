@@ -68,6 +68,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import _timing_literal as timing
 import sys
 from typing import Dict, List, Optional
 
@@ -95,8 +96,7 @@ def _to_float(tok: str) -> Optional[float]:
 # A number + a frequency unit. The unit group preserves the SI prefix so the
 # requirement can report "100 MHz" verbatim. Anchored on a real unit token so a
 # bare integer never qualifies. chip-AGNOSTIC.
-_FREQ_RE = re.compile(
-    r"\b(" + _NUM + r")\s*(GHz|MHz|kHz|KHz|Hz)\b")
+_FREQ_RE = timing.FREQUENCY
 # Clock CONTEXT that must be present (anywhere in the prompt) for a freq number
 # to be read as a CLOCK frequency rather than some unrelated rate. chip-AGNOSTIC.
 _CLOCK_CTX_RE = re.compile(
@@ -129,7 +129,7 @@ _SOURCE_CLOCK_LABEL = re.compile(
     re.I)
 _SOURCE_CLOCK_CHILD = re.compile(
     r"(?P<indent> *)[-+] Clock\s*\((?P<tick>`?)(?P<port>[A-Za-z_]\w*)(?P=tick)\)\s*:\s*"
-    r"(?P<rate>" + _NUM + r"\s*(?:GHz|MHz|kHz|KHz|Hz))\s*$", re.I)
+    r"(?P<rate>" + timing.NUMBER + r"\s*(?:GHz|MHz|kHz|KHz|Hz))\s*$", re.I)
 
 
 def _source_clock_field_scope(text, offset):
@@ -233,7 +233,7 @@ def _clock_clause(text: str, match) -> tuple:
     raw = text[lo:hi]
     context = raw.strip()
     offset = start - lo - (len(raw) - len(raw.lstrip()))
-    same = [m for m in _FREQ_RE.finditer(context)
+    same = [m for m in timing.literals(context)
             if (m.group(1).strip(), m.group(2).lower()) ==
                (match.group(1).strip(), match.group(2).lower())]
     occurrence = None
@@ -403,6 +403,7 @@ _SLEW_VALUE_RE = re.compile(
 # unit cell, and maps the unit -> facet. §4.05: a row mints an item ONLY when a
 # real number cell AND a real unit cell AND a name cell are all present.
 _CELL_NUM_RE = re.compile(r"^[≤≥~<>]?\s*([+-]?\d+(?:\.\d+)?)$")
+_CELL_RATE = re.compile(rf"^[≤≥~<>]?\s*({timing.NUMBER})$")
 _CELL_FREQ_U = re.compile(r"^(GHz|MHz|kHz|KHz|Hz)$")
 _CELL_VOLT_U = re.compile(r"^(mV|V)$")
 _CELL_CURR_U = re.compile(r"^(mA|[uµμ]A|nA|A)$")
@@ -432,8 +433,9 @@ def _table_items(text: str) -> List[dict]:
         name = next((c for c in cells if c), "")
         if not name:
             continue
+        numeric = _CELL_RATE if any(_CELL_FREQ_U.match(c) for c in cells) else _CELL_NUM_RE
         num = next((m.group(1) for c in cells
-                    for m in [_CELL_NUM_RE.match(c)] if m), None)
+                    for m in [numeric.match(c)] if m), None)
         if num is None:
             continue
         for c in cells:
@@ -497,7 +499,7 @@ def extract(prompt_text: str) -> List[dict]:
     if _CLOCK_CTX_RE.search(text):
         is_baud = bool(_BAUD_RE.search(text))
         seen_freq = {}
-        for m in _FREQ_RE.finditer(text):
+        for m in timing.literals(text):
             # Keep the source clause/row: the document's selected clock must
             # not make numbers in an unrelated technology reference mandatory.
             context, occurrence = _clock_clause(text, m)
@@ -507,8 +509,11 @@ def extract(prompt_text: str) -> List[dict]:
                 source_scope, scope_preceding = field_scope, []
             if _clock_reference_only(context):
                 continue
-            val = _to_float(m.group(1))
-            if val is None or val <= 0:
+            try:
+                val = timing.value(m.group(1))
+            except ValueError:
+                continue
+            if val <= 0:
                 continue
             unit = m.group(2)
             disp = m.group(1).strip() + " " + unit

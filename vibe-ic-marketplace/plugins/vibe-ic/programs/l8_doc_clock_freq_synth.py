@@ -97,6 +97,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import _timing_literal as timing
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -128,14 +129,13 @@ _FREQ_UNITS: Dict[str, float] = {
 }
 
 #: A bare unit token occupying a whole cell, or trailing a number in one cell.
-_RE_UNIT_ONLY = re.compile(r"^\s*(hz|khz|mhz|ghz)\s*$", re.IGNORECASE)
-_RE_NUM_UNIT = re.compile(
-    r"(?<![\w.])(\d+(?:\.\d+)?)\s*(hz|khz|mhz|ghz)\b", re.IGNORECASE)
+_RE_UNIT_ONLY = re.compile(rf"^\s*({timing.UNIT})\s*$", re.IGNORECASE)
+_RE_NUM_UNIT = timing.FREQUENCY
 
 #: A cell that parses WHOLE as a number. `0.1-10` / `0.1–10` (a Range
 #: column) deliberately does not match — that is what keeps a range from being
 #: read as the target value.
-_RE_BARE_NUMBER = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
+_RE_BARE_NUMBER = re.compile(rf"^\s*({timing.NUMBER})\s*$")
 
 #: `CK4/5/6` — an alphabetic stem, a digit, then further /-separated digits.
 _RE_COMPRESSED_ENUM = re.compile(
@@ -153,7 +153,7 @@ _PERIOD_STATEMENT = re.compile(
     rf"(?:(?:the\s+)?(?P<name>{_IDENT})\s+clock\s+period|"
     rf"(?P<label>{_IDENT})\s*:\s*(?:the\s+)?clock\s+period|"
     rf"named\s+(?P<context_name>{_IDENT})\.\s+the\s+clock\s+period)"
-    rf"(?:\s+is\s+|\s*[:=]\s*)(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>ps|ns|us)"
+    rf"(?:\s+is\s+|\s*[:=]\s*)(?P<value>{timing.NUMBER})\s*(?P<unit>ps|ns|us)"
     rf"(?P<suffix>\s+(?:{_PHYSICAL_SUFFIX}|{_CONTEXT_SUFFIX})(?:\s+and\s+{_PHYSICAL_SUFFIX})?)?\s*\.?",
     re.I)
 # The table's role columns, not any numeric mention in its notes, own the
@@ -210,14 +210,13 @@ def _row_frequencies(cells: Sequence[str]) -> List[Tuple[float, str]]:
 
     # Shape 1 — number and unit adjacent inside one cell.
     for cell in clean:
-        for m in _RE_NUM_UNIT.finditer(cell):
+        for m in timing.literals(cell):
             try:
-                val = float(m.group(1))
+                hz = timing.value(m[1], _FREQ_UNITS[m[2].lower()])
             except ValueError:
                 continue
-            mult = _FREQ_UNITS.get(m.group(2).lower())
-            if mult and val > 0:
-                _add(val * mult, m.group(0))
+            if hz > 0:
+                _add(hz, m[0])
 
     # Shape 2 — a standalone unit cell governs the row's bare-number cells.
     unit_mults = [
@@ -233,11 +232,11 @@ def _row_frequencies(cells: Sequence[str]) -> List[Tuple[float, str]]:
                 if not m:
                     continue
                 try:
-                    val = float(m.group(1))
+                    val = timing.value(m[1], mult)
                 except ValueError:
                     continue
                 if val > 0:
-                    _add(val * mult, cell)
+                    _add(val, cell)
         else:
             # Mixed units in one row: refuse, and let the caller report
             # AMBIGUOUS rather than pick.
@@ -414,7 +413,11 @@ def _period_row(line, declared):
         return None
     name = match.group("name") or match.group("label") or match.group("context_name")
     clock = declared.get(name.lower())
-    ns = float(match.group("value")) * {"ps": 0.001, "ns": 1.0, "us": 1000.0}[match.group("unit").lower()]
+    try:
+        scale = {"ps": 0.001, "ns": 1.0, "us": 1000.0}[match["unit"].lower()]
+        ns = timing.value(match["value"], scale)
+    except ValueError:
+        return None
     status = _clock_provenance.physical_target_status(line)
     if (not clock or ns <= 0
             or (match.group("context_name") and status == _clock_provenance.PHYSICAL_TARGET_DECLARED)):
@@ -617,9 +620,9 @@ def _apply(project: Path, derived: Dict[str, Any]) -> Dict[str, Any]:
                        for k in ("freq_mhz", "freq_hz", "period_ns")):
                     report["records_left_alone"] += 1
                     continue
-                rec["freq_hz"] = int(round(b["freq_hz"]))
+                rec["freq_hz"] = b["freq_hz"]
                 rec["freq_mhz"] = b["freq_mhz"]
-                rec["period_ns"] = round(b["period_ns"], 6)
+                rec["period_ns"] = b["period_ns"]
                 rec["freq_status"] = (
                     "stated in the design's own documents")
                 rec["freq_evidence"] = {

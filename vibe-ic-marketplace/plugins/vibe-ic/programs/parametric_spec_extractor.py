@@ -11,6 +11,7 @@ defining parameters unambiguously. chip-AGNOSTIC, pure regex.
 """
 from __future__ import annotations
 import re
+import _timing_literal as timing
 from typing import Dict, List, Optional
 
 _W = r"(\d+)\s*[- ]?bit"
@@ -102,9 +103,14 @@ def extract_clock_generator(text: str) -> Optional[Dict]:
                      r"clock\s+divider|frequency\s+divider|divide[- ]by[- ]\d", text, re.I):
         return None
     d = {"kind": "clock_generator"}
-    m = re.search(r"divide[- ]by[- ](\d+)|period\D{0,8}(\d+)", text, re.I)
+    m = re.search(rf"divide[- ]by[- ]({timing.INTEGER})\b(?![.,]\d)|"
+                  rf"\bperiod\s+(?:of\s+)?({timing.INTEGER})\s+cycles?\b", text, re.I)
     if m:
-        d["divisor"] = int(next(g for g in m.groups() if g))
+        divisor = timing.digits(m.group(1) or m.group(2))
+        try:
+            d["divisor"] = int(divisor)
+        except ValueError:
+            pass  # Interpreter digit limit. Leave the divisor unspecified.
     return d
 
 
@@ -170,15 +176,17 @@ def extract_pdk_target(text: str) -> Optional[Dict]:
 
 
 def extract_timing_constraints(text: str) -> Optional[Dict]:
-    period = re.search(r"(?:clock\s+)?period\s+(?:of\s+)?(\d+(?:\.\d+)?)\s*(ns|ps)", text, re.I)
-    freq = re.search(r"(\d+(?:\.\d+)?)\s*(MHz|GHz|kHz)", text, re.I)
+    period = re.search(rf"\bperiod(?:\s+(?:of|is)\s+|\s*[:=]\s*|\s+)"
+                       rf"({timing.NUMBER})\s*(ns|ps|us|ms)\b", text, re.I)
+    freq = next(timing.literals(text), None)
     if not period and not freq:
         return None
     d = {}
     if period:
-        d["period"] = f"{period.group(1)}{period.group(2)}"
+        d["period"] = timing.digits(period[1]) + period[2].lower()
     if freq:
-        d["frequency"] = f"{freq.group(1)}{freq.group(2)}"
+        units = {"hz": "Hz", "khz": "kHz", "mhz": "MHz", "ghz": "GHz"}
+        d["frequency"] = timing.digits(freq[1]) + units[freq[2].lower()]
     return d
 
 
