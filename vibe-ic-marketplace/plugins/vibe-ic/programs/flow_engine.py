@@ -1699,7 +1699,7 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                 limit, source = convention_bound(check["metric"])
                 if source:
                     check = {**check, "limit_source": source}
-        if (check["metric"] == "coupling_noise_delay_bounds" and limit is None
+        if (check["metric"] == "coupling_noise_delay_bounds"
                 and check.get("operator") == "within_declared_bounds" and project is not None
                 and features.get("analog_physical") and not features.get("digital_physical")):
             from flow_native_analog_die import _read_json
@@ -1718,7 +1718,8 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                                          "status": "OBSERVED" if measured else "NOT_MEASURED",
                                          **({"within_design_target": value <= target} if measured else
                                             {"missing": f"Settling measurement or target missing for {net}"})})
-                    continue
+                    if limit is None:
+                        continue
         matches = {name: value for name, value in metrics.items()
                    if fnmatch.fnmatchcase(name, check["metric"])}
         corners = [corner for corner in config.get(check.get("corner_config"), []) or [] if corner]
