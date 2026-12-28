@@ -54,6 +54,7 @@ def _run(tmp_path, gate_text):
 def test_equivalent_netlist_with_a_name_inside_the_cone_is_proven(tmp_path):
     result, directory = _run(tmp_path, GATE)
     assert result["native_steps"][0]["status"] == "PASS", result["detail"]
+    assert result["exit_code"] == result["native_steps"][0]["exit_code"] == 0
     assert eqy_partitions(directory / "scratch")[:2] == ("PASS", 0)
 
 
