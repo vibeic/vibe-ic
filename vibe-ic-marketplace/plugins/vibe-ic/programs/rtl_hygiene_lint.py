@@ -1117,8 +1117,145 @@ def _case_lhs_all_pre_assigned(src: str, case_head_off: int) -> bool:
     return body_lhs <= uncond
 
 
-def rule_case_coverage(src: str, path: str) -> List[Finding]:
+_CASE_NUMBER_RE = re.compile(
+    r"(?<![\w$'])(?:(\d[\d_]*)?\s*'\s*([sS]?)([bBoOdDhH])\s*([0-9a-fA-FxXzZ?_]+)|(\d[\d_]*))(?![\w$'.])")
+
+
+def _case_number(match, dont_care: str = '') -> tuple:
+    """Comparable value of one matched integer literal.
+
+    A known unsigned value compares by value: case items are extended to a common
+    width. X and Z digits stay a pattern, `?` is Z, and casez/casex join only the
+    digits which that keyword ignores."""
+    size, signed, base, digits, plain = match.groups()
+    if len(plain or digits) > 1000:
+        return ('text', match.group(0))
+    if plain:
+        return ('value', int(plain.replace('_', '')))
+    base, digits = base.lower(), digits.replace('_', '').lower().replace('?', 'z')
+    bits = {'b': 1, 'o': 3, 'h': 4}.get(base)
+    if not set(digits) & set('xz'):
+        value, width = int(digits, {'b': 2, 'o': 8, 'd': 10, 'h': 16}[base]), int((size or '32').replace('_', ''))
+        if width <= 4096:
+            value = value % (1 << width) if size else value
+            # A negative item extends by its sign, so its value depends on the selector.
+            if not signed or value < 1 << max(width - 1, 0):
+                return ('value', value)
+    if bits and size and not signed and len(size) < 5:
+        width = int(size.replace('_', ''))
+        text = ''.join(d * bits if d in 'xz' else format(int(d, 16), f'0{bits}b') for d in digits)
+        text = text.rjust(width, text[0] if text[0] in 'xz' else '0')[-width:]
+        return ('pattern', ''.join('?' if d in dont_care else d for d in text))
+    return ('text', size, signed.lower(), base, digits)
+
+
+def _literal_localparams(scan: str) -> Dict[str, tuple]:
+    """Names declared once in the file, by a localparam whose type holds its plain literal."""
+    found: Dict[str, list] = {}
+    for block in re.finditer(r'\blocalparam\b(?:(?!\b(?:localparam|parameter)\b)[^;])*', scan):
+        kind = re.match(r'localparam\s*(?:(?:logic|bit|reg)\s*(?=\[))?(?:\[\s*(\d{1,4})\s*:\s*(\d{1,4})\s*\])?'
+                        r'\s*(?=[A-Za-z_]\w*\s*=)', block.group(0))
+        if not kind:
+            continue
+        limit = kind.group(1) and 1 << (abs(int(kind.group(1)) - int(kind.group(2))) + 1)
+        for m in re.finditer(r'(?:^|,)\s*([A-Za-z_]\w*)\s*=\s*([^,;)]+)', block.group(0)[kind.end():]):
+            number = _CASE_NUMBER_RE.fullmatch(m.group(2).strip())
+            value = _case_number(number) if number else None
+            if value and value[0] == 'value' and limit and value[1] >= limit:
+                value = None  # the declared width truncates it
+            found.setdefault(m.group(1), []).append(value)
+    return {name: values[0] for name, values in found.items()
+            if len(values) == 1 and values[0] and values[0][0] == 'value'
+            and len(re.findall(r'\b' + name + r'\s*=(?!=)', scan)) == 1}
+
+
+def rule_case_duplicate_conflict(src: str, path: str) -> List[Finding]:
+    """One case statement gives the same item two different branches.
+
+    The first match wins, so that item never reaches the later branch although the
+    case may still cover every value. Only equal items count: overlapping wildcard
+    patterns are ordinary priority matching, `priority case` states the intent,
+    and equal branches lose nothing. An unresolved item proves nothing."""
     findings: List[Finding] = []
+    scan = _mask_comments_and_strings(src)
+    if len(scan) != len(src):
+        return findings
+    # Branch text keeps string contents and drops comments.
+    code = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/',
+                  lambda m: m.group(0) if m.group(0)[0] == '"' else re.sub(r'[^\n]', ' ', m.group(0)),
+                  src, flags=re.S)
+    names = _literal_localparams(scan)
+
+    def key(item: str, keyword: str):
+        number = _CASE_NUMBER_RE.fullmatch(item)
+        if number:
+            return _case_number(number, {'casez': 'z', 'casex': 'xz'}.get(keyword, ''))
+        if item in names:
+            return names[item]
+        # A call can return a different value each time it is evaluated.
+        return (None if re.search(r'[$(]|\+\+|--', item)
+                else ('text', item if '"' in item else re.sub(r'\s+', '', item)))
+
+    def branch(lo: int, hi: int) -> str:
+        text = ''.join(part if part.startswith('"') else _CASE_NUMBER_RE.sub(
+            lambda m: f"{m.group(1) or ''}'{_case_number(m)}", part)
+            for part in re.split(r'("(?:\\.|[^"\\])*")', code[lo:hi])).strip()
+        wrapped = re.fullmatch(r'begin\b(?!\s*:)(.*)\bend', text, re.S)
+        if wrapped and not re.search(r'\b(?:begin|end)\b', wrapped.group(1)):
+            text = wrapped.group(1)
+        return ''.join(re.findall(r'"(?:\\.|[^"\\])*"|\w+\s*(?=\w)|\S', text)).rstrip(';')
+
+    for _sel, start, stop in sorted(_case_spans(scan), key=lambda span: span[1]):
+        head = re.match(r'case[xz]?', scan[start:])
+        if (re.search(r'\bpriority\s*$', scan[:start])
+                or re.search(r'`(?:ifdef|ifndef|elsif|else|endif)\b', scan[start:stop])):
+            continue
+        cursor = _matching_paren(scan, _skip_space(scan, start + head.end()))
+        if cursor < 0:
+            continue
+        inside = re.match(r'\s*(?:inside|matches)\b', scan[cursor:stop])
+        cursor += inside.end() if inside else 0
+        seen: Dict[tuple, Tuple[str, int]] = {}
+        while _skip_space(scan, cursor) < stop:
+            cursor = _skip_space(scan, cursor)
+            begin, depth, items, colon = cursor, 0, [], None
+            default = re.match(r'default\b\s*:?', scan[cursor:stop])
+            if default:
+                colon = cursor + default.end() - 1
+            for i in range(cursor, stop) if colon is None else ():
+                c = scan[i]
+                depth += (c in '([{') - (c in ')]}')
+                if depth < 0 or c == ';':
+                    break
+                if depth == 0 and c == ',':
+                    items.append(code[begin:i].strip())
+                    begin = i + 1
+                elif depth == 0 and c == ':' and ':' not in (scan[i + 1:i + 2], scan[i - 1:i]):
+                    items.append(code[begin:i].strip())
+                    colon = i
+                    break
+            if colon is None:
+                break
+            end = _procedural_statement_end(scan, colon + 1)
+            if end <= colon + 1 or end > stop:
+                break
+            text, line = branch(colon + 1, end), scan.count('\n', 0, cursor) + 1
+            for item in items:
+                value = key(item, head.group(0))
+                if value is None:
+                    continue
+                first = seen.setdefault(value, (text, line))
+                if first[0] != text:
+                    findings.append(Finding(
+                        path, line, 'WARN', 'case-duplicate-conflict', item,
+                        f"case item {item} repeats the item of line {first[1]} with a different "
+                        "branch. The first match wins, so this item never selects this branch."))
+            cursor = end
+    return findings
+
+
+def rule_case_coverage(src: str, path: str) -> List[Finding]:
+    findings: List[Finding] = rule_case_duplicate_conflict(src, path)
     # Find every `case (expr) ... endcase` block with its starting line
     # Simple scan: find `case(...)` opening, find matching endcase
     lines = src.split('\n')
@@ -7992,7 +8129,7 @@ def main():
             if ac:
                 print(f"{f}: made automatic function implicit-X case default(s) explicit: {aclabels}")
             remaining = strip_comments(p.read_text(errors='replace'))
-            if _function_spans(remaining) and rule_case_coverage(remaining, f):
+            if _function_spans(remaining) and any(fd.rule == 'case-no-default' for fd in rule_case_coverage(remaining, f)):
                 print(f"INFO automatic-case-fix-refused: {f}: native compilation or "
                       "literal-only automatic-case proof unavailable; findings retained")
             if any(fd.rule == 'unread-reg' for fd in rule_undriven_and_unread(remaining, f)):
