@@ -158,6 +158,8 @@ def _bond_pads(project, def_path, odb_path, tech_lef, lefs, gds, config, directo
 
 def _reported_extraction(project, gds):
     """Package input may be a routing State without the separate extraction view."""
+    from flow_engine_evidence import bound_files
+
     if not gds:
         return None
     for row in ("final_physical_verification", "routed_candidate_physical_checks"):
@@ -169,7 +171,11 @@ def _reported_extraction(project, gds):
                 path = Path(report)
                 state = json.loads(path.with_name("state_out.json").read_text())
                 if state.get("gds") == str(gds) and state.get("spice") == report and path.is_file():
-                    return path
+                    ext = path.parent / "extraction" / (path.stem + ".ext")
+                    hashes = result.get("gate_evidence", {}).get("reports", {})
+                    current = bound_files(project, [path, ext])
+                    if all(hashes.get(key) == value for key, value in current.items()):
+                        return path
         except (OSError, ValueError, AttributeError, TypeError):
             continue
     return None
