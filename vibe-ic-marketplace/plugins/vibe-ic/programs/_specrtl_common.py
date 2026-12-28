@@ -2128,9 +2128,11 @@ def expand_reset_references(text: str, name=None, *, reset_only=False) -> str:
 # reset by it. Anything else can describe release, so it stays unproven.
 _RESET_ACTION = (r"(?:(?:is|are|gets?|must\s+be|shall\s+be|should\s+be)\s+)?"
                  r"(?:resets?|clears?|cleared|initiali[sz]e[sd]?|(?:set|forced|driven|loaded)\s+to\s+(?:0|zero))")
+_RESET_OBJECT = (r"(?:outputs?|registers?|flops?|flip-flops?|state|counters?|count|module|design|circuit|"
+                 r"logic|block|device|fsm|machine|core|everything|it)")
 _ASSERTION_LEAD = re.compile(
     r"\s*(?:(?:[-*+]|\d+\.)\s+)?(?:the\s+)?"
-    rf"(?:(?:(?:(?:all|the)\s+)?(?<=the )\w+\s+|all\s+\w+\s+)?{_RESET_ACTION}(?:\s+(?:all\s+|the\s+)?(?!not\b|only\b|out\b)\w+)?"
+    rf"(?:(?:(?:all\s+)?{_RESET_OBJECT}\s+)?{_RESET_ACTION}(?:\s+(?:all\s+|the\s+)?{_RESET_OBJECT})?"
     r"(?:\s+to\s+(?:0|zero))?,?\s+(?:when|whenever|while|if)\s+(?:the\s+)?)?")
 _RELEASE_LEVEL = re.compile(
     r"\b(?:de-?assert\w*|inactive|idle|releas\w*|normal\w*|exit\w*|leav\w*|out\s+of)\b[^.;!?]*\b(?:high|low)\b")
