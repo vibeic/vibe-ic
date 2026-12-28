@@ -155,12 +155,10 @@ def _generated_via_rules(tech_lef):
                 break
 
 
-def via_widths(tech_lef, pdk, lower, upper, current_a):
-    """Overlap (x, y) in um that a generated via array between two PDN layers needs for every
-    cut to carry at most its Jmax when the whole `current_a` crosses it (None: not derivable)."""
+def generated_via_arrays(tech_lef, pdk, lower, upper, current_a):
+    """Yield rated cut layer, square count per side, size, pitch and metal span in um."""
     from em_current_density_check import native_jmax_table
     table = native_jmax_table(tech_lef, pdk)[0]
-    wanted = None
     for statements in _generated_via_rules(tech_lef):
         layers, name = {}, None
         for tokens, terminated in statements:
@@ -170,7 +168,7 @@ def via_widths(tech_lef, pdk, lower, upper, current_a):
             keyword = keyword.upper()
             if keyword == "LAYER":
                 name = values[0].lower()
-                layers[name] = {}
+                layers[name] = {"layer_name": values[0]}
             elif name is not None:
                 layers[name][keyword] = values
         cuts = [layer for layer, row in layers.items() if "RECT" in row and "SPACING" in row]
@@ -190,6 +188,14 @@ def via_widths(tech_lef, pdk, lower, upper, current_a):
             continue
         side = max(1, math.ceil(math.sqrt(math.ceil(current_a / per_cut))))
         need = tuple((side - 1) * pitch[i] + size[i] + 2 * enclosure for i in range(2))
+        yield cut["layer_name"], side, size, pitch, need
+
+
+def via_widths(tech_lef, pdk, lower, upper, current_a):
+    """Overlap (x, y) in um that a generated via array between two PDN layers needs for every
+    cut to carry at most its Jmax when the whole `current_a` crosses it (None: not derivable)."""
+    wanted = None
+    for _, _, _, _, need in generated_via_arrays(tech_lef, pdk, lower, upper, current_a):
         wanted = need if wanted is None else tuple(map(max, wanted, need))
     return wanted
 

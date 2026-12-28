@@ -285,6 +285,48 @@ def bridge_box(tap, widths):
     return (um(tap["port_x"] - 0.15), um(bottom), um(tap["x"] + 0.15), um(bottom + width))
 
 
+def signal_via_lef(tech: str, pdk, classes: Sequence[dict]) -> str:
+    """Give both the detail router and stream writer the same current-sized vias."""
+    from flow_pdn_current import generated_via_arrays
+
+    extra = []
+    for index, group in enumerate(classes):
+        if group.get("current_ma") is None:
+            continue
+        levels = list(group["rule"])
+        for step, (lower, upper) in enumerate(zip(levels, levels[1:])):
+            choices = list(generated_via_arrays(tech, pdk, lower, upper, group["current_ma"] / 1000))
+            if not choices:
+                group.setdefault("unrated_transitions", []).append([lower, upper])
+                continue
+            if all(choice[1] == 1 for choice in choices):
+                continue
+            if len(choices) != 1:
+                raise RouteRefused("NET_CLASS_VIA", f"ambiguous via rule for {lower} to {upper}")
+            cut, side, size, pitch, span = choices[0]
+            name = f"SignalArray_{index}_{step}"
+            if re.search(rf"\b{re.escape(name)}\b", tech, re.I):
+                raise RouteRefused("NET_CLASS_VIA", f"duplicate via name {name}")
+
+            def rect(x, y, w, h):
+                coords = (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+                return "  RECT " + " ".join(f"{v:.12g}" for v in coords) + " ;"
+
+            pad = rect(0, 0, *span)
+            extra.extend([f"VIA {name}", f" LAYER {lower} ;", pad, f" LAYER {cut} ;"])
+            for i in range(side):
+                for j in range(side):
+                    extra.append(rect((i - (side - 1) / 2) * pitch[0], (j - (side - 1) / 2) * pitch[1], *size))
+            extra.extend([f" LAYER {upper} ;", pad, f"END {name}", ""])
+            group.setdefault("vias", []).append(name)
+    if not extra:
+        return tech
+    end = re.search(r"(?im)^\s*END\s+LIBRARY\b", tech)
+    if not end:
+        raise RouteRefused("NET_CLASS_VIA", "technology LEF has no END LIBRARY")
+    return tech[:end.start()] + "\n" + "\n".join(extra) + tech[end.start():]
+
+
 def route_tcl(top: str, tech_lef: str, cell_lef: str, site: str,
               pitch: Dict[str, Tuple[float, float]], routing: Sequence[str],
               die: Tuple[float, float], macros: Sequence[dict], signal_pins: Sequence[Tuple[str, float, float]],
@@ -340,7 +382,8 @@ def route_tcl(top: str, tech_lef: str, cell_lef: str, site: str,
         rule = net_class["rule"]
         widths = " ".join(f"{name} {spec['width_um']}" for name, spec in rule.items())
         spaces = " ".join(f"{name} {spec['space_um']}" for name, spec in rule.items())
-        lines.append(f"create_ndr -name {net_class['name']} -spacing {{{spaces}}} -width {{{widths}}}")
+        vias = " -via {" + " ".join(net_class["vias"]) + "}" if net_class.get("vias") else ""
+        lines.append(f"create_ndr -name {net_class['name']}{vias} -spacing {{{spaces}}} -width {{{widths}}}")
         lines += [f"assign_ndr -ndr {net_class['name']} -net {net}" for net in net_class["nets"]]
     for index, adjustment in zip(range(low, high + 1), (0.7, 0.3, 0.2, 0.2)):
         lines.append(f"set_global_routing_layer_adjustment {routing[index - 1]} {adjustment}")

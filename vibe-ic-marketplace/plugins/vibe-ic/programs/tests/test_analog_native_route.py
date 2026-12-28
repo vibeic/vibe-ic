@@ -253,3 +253,47 @@ def test_tap_bridge_matches_access_and_signal_report(tmp_path):
     result.read(str(output))
     region = kdb.Region(result.top_cell().begin_shapes_rec(result.layer(7, 0)))
     assert (kdb.Region(kdb.Box(2000, 0, 4000, 500)) - region).is_empty()
+
+
+def test_current_class_selects_a_generated_cut_array_only_when_needed():
+    tech = """LAYER V
+ TYPE CUT ;
+ WIDTH 0.2 ;
+ DCCURRENTDENSITY AVERAGE 10 ;
+END V
+VIARULE transition GENERATE
+ LAYER M1 ;
+ ENCLOSURE 0.05 0.04 ;
+ LAYER M2 ;
+ ENCLOSURE 0.04 0.05 ;
+ LAYER V ;
+ RECT -0.1 -0.1 0.1 0.1 ;
+ SPACING 0.5 BY 0.4 ;
+END transition
+END LIBRARY
+"""
+    group = {"name": "OUT", "nets": ["out"], "rule": {
+        name: {"width_um": .7, "space_um": .25} for name in ["M1", "M2"]}}
+    assert route.signal_via_lef(tech, None, [group]) == tech
+    group["current_ma"] = .39
+    assert route.signal_via_lef(tech, None, [group]) == tech
+    group["current_ma"] = 1.4
+    expanded = route.signal_via_lef(tech, None, [group])
+    via, = group["vias"]
+    body = expanded.split(f"VIA {via}\n")[1].split(f"END {via}\n")[0]
+    assert body.count("RECT") == 6
+    assert body.count("RECT -0.4 -0.35 0.4 0.35 ;") == 2
+    assert "RECT -0.35 -0.3 -0.15 -0.1 ;" in body
+    assert "RECT 0.15 0.1 0.35 0.3 ;" in body
+    cfg = {**ROUTING, "routing_layers": [1, 2]}
+    text = route.route_tcl("top", "tech", "cell", "Site", {}, ["M1", "M2"], (10, 10), [],
+                           [("out", 2, .4)], "M2", cfg, [group], [])
+    assert f"create_ndr -name OUT -via {{{via}}}" in text
+
+
+def test_missing_signal_via_rating_reports_affected_transition():
+    group = {"name": "BIAS", "current_ma": .1, "rule": {"M1": {}, "M2": {}}}
+    tech = "END LIBRARY\n"
+    assert route.signal_via_lef(tech, None, [group]) == tech
+    assert group["unrated_transitions"] == [["M1", "M2"]]
+    assert "vias" not in group
