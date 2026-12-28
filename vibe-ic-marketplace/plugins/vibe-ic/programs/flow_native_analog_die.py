@@ -92,6 +92,14 @@ def state_path_for_rows(project, rows, rejected=None):
             rejected.extend((previous, path) for path in stored if path not in owned)
         live = list((vibeic_temp.current_run() / previous).glob("**/state_out.json"))
         states = sorted([*live, *owned], key=lambda path: path.stat().st_mtime_ns, reverse=True)
+        if previous == "metal_density_fill" and not live and owned:
+            # Relocation can rewrite a nested density probe last. Its State
+            # lacks the core and seal metrics of the completed fill chain.
+            attempt = next((p for p in states[0].parents if p.parent.name == previous), None)
+            if attempt is not None:
+                final = attempt / "vibeic_fillguidelines" / "state_out.json"
+                if final in owned and final.with_name("config.json").is_file():
+                    return final
         if previous == "candidate_signal_integrity" and not live and len(owned) > 1:
             # Relocation can rewrite StaSi last. Prefer the tool State that
             # matches NativeChain's final output in the same attempt.
