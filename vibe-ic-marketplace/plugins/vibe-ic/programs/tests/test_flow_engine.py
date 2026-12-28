@@ -2660,7 +2660,9 @@ def test_direct_restore_relative_generated_views_do_not_follow_worker_cwd(tmp_pa
                                   "pdn_hook", "child_pdn", "wrong_child", "mode_override",
                                   "shared_conditional", "shared_constants", "drc_switch", "shared_flags",
                                   "root_parameter_default", "root_parameter_override",
-                                  "root_parameter_override_unstaged"])
+                                  "root_parameter_override_unstaged", "unused_integer_override",
+                                  "bound_port_width", "matching_record", "conflicting_record",
+                                  "duplicate_record"])
 def test_parent_slot_native_hierarchy(tmp_path, case):
     import shutil
     if not shutil.which("yosys"):
@@ -2746,6 +2748,17 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
         (rtl / "top.v").write_text("module top(output io); child v(.q(io)); endmodule\n")
     if case == "extra_view":
         (src / "child.gds").write_bytes(b"external view")
+    if case in ("unused_integer_override", "bound_port_width") or case.endswith("_record"):
+        width = "[WIDTH-1:0] " if case == "bound_port_width" else ""
+        (rtl / "top.v").write_text(
+            f"module top #(parameter WIDTH = 1) (output {width}io); child u(.q(io)); endmodule\n")
+        engine.write_json(tmp_path / "phase1/generated_docs/L8_RTL_CONSTANTS.json", {
+            "parameters": [{"name": "WIDTH", "value": "16", "override": True}]})
+        if case.endswith("_record"):
+            values = {"matching_record": ["WIDTH=16"], "conflicting_record": ["WIDTH=1"],
+                      "duplicate_record": ["WIDTH=1", "WIDTH=16"]}[case]
+            engine.write_json(tmp_path / "steps/synthesis/yosys_synthesis/config.json",
+                              {"DESIGN_NAME": "top", "SYNTH_PARAMETERS": values})
     if case.startswith("root_parameter_"):
         (rtl / "top.v").write_text(
             "module top #(parameter ENABLE_LOCAL_PAD = 0) (output io); wire q; child u(.q(q)); "
@@ -2767,6 +2780,7 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
     row = next(row for row in table["steps"] if row["name"] == "final_perc_esd_and_latch_up")
     steps = engine.choose_tool(row["tool"], features)["steps"]
     assert "VibeIC.LatchupRules" in steps and "VibeIC.ElectricalRules" in steps
-    delegates = case in ("logic", "shared_constants", "drc_switch", "root_parameter_default")
+    delegates = case in ("logic", "shared_constants", "drc_switch", "root_parameter_default",
+                         "unused_integer_override", "matching_record")
     assert features["parent_checks_pad_esd"] is delegates
     assert ("VibeIC.EsdTopology" in steps) is not delegates
