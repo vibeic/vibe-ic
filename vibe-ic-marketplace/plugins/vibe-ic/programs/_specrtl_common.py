@@ -2224,7 +2224,7 @@ def reset_traits(text: str, name: Optional[str] = None, *,
     modifiers = rf"{word}(?:\s+(?:and\s+)?{word})?"
     unrelated = re.compile(
         rf"{_CONTROL_NAME}(?:\s+signal)?\s*(?:(?:is|(?:shall|must)\s+be)\s+|[:(]\s*){modifiers}|"
-        rf"{modifiers}\s+{_CONTROL_NAME}")
+        rf"{modifiers}\s+(?:{_CONTROL_NAME}|process\b)")
     for clause in re.split(boundary, text):
         subject = re.search(signal, clause)
         if not subject:
