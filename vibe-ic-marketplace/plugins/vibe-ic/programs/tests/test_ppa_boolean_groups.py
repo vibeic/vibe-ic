@@ -25,12 +25,23 @@ def test_source_groups(prompt, cells, wires, expected):
     assert area.decide_clauses(cells, wires, *parsed)[0] == expected
 
 
-def test_unclear_grouping():
+@pytest.mark.parametrize("cells,wires,expected", [
+    (0, 0, "BLOCK"),
+    (12, 20, "PASS"),
+    (0, 10, "NOT_APPLICABLE"),
+    (-1, 20, "BLOCK"),
+])
+def test_unclear_grouping(monkeypatch, cells, wires, expected):
     prompt = "Reduce wires by 10% or cells by 12% and wires by 20%."
-    with pytest.raises(area.ThresholdParseError, match="clarif"):
-        area.parse_threshold_clauses_from_prompt(prompt)
-    _, report = area.run_ppa_area_threshold("a", "b", "unit", prompt, None, None, "unused")
-    assert report["verdict"] == "NOT_APPLICABLE" and "clarif" in report["reason"]
+    monkeypatch.setattr(area, "_docker_available", lambda: True)
+    monkeypatch.setattr(area, "_container_running", lambda _: True)
+    stats = iter(["100 cells\n100 wires", f"{100 - cells} cells\n{100 - wires} wires"])
+    monkeypatch.setattr(area, "synth_stat_in_container", lambda *a, **kw: (next(stats), ""))
+    rc, report = area.run_ppa_area_threshold("a", "b", "unit", prompt, None, None, "unused")
+    assert report["verdict"] == expected
+    assert rc == int(expected == "BLOCK")
+    assert ("clarif" in report["reason"]) == (expected == "NOT_APPLICABLE")
+    assert [row["threshold_pct"] for row in report["clauses"]] == [10, 12, 20]
 
 
 def test_grouped_report_keeps_each_limit(monkeypatch):

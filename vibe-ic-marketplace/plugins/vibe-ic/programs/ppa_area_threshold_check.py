@@ -395,16 +395,18 @@ def _nearest_metric_for_pct(text: str, low: str, pct_start: int, pct_end: int
     return _METRIC_CELLS if bc < bw else _METRIC_WIRES
 
 
+_UNCLEAR_GROUPING = "ambiguous area reduction grouping; clarify with parentheses"
+
+
 def _threshold_groups(text, raw):
     """Keep flat API for simple prompts. Nested groups reference clause indices."""
     clauses = []
     stack = [([], set())]
-    unclear = "ambiguous area reduction grouping; clarify with parentheses"
 
     def close_group():
         operands, operators = stack.pop()
         if len(operators) > 1:
-            raise ThresholdParseError(unclear)
+            raise ThresholdParseError(_UNCLEAR_GROUPING)
         if len(operands) == 1:
             return operands[0]
         return (next(iter(operators), "and"), operands)
@@ -425,17 +427,17 @@ def _threshold_groups(text, raw):
                 node = close_group()
                 stack[-1][0].append(node)
             elif previous:
-                raise ThresholdParseError(unclear)
+                raise ThresholdParseError(_UNCLEAR_GROUPING)
         if previous and len(stack) == 1 and re.search(r"[.;]\s+(?!or\b)|\bseparately\b", gap):
             statements.append(close_group())
             stack.append(([], set()))
         elif previous:
             words = set(re.findall(r"\b(?:or|and)\b", gap))
             if len(words) > 1:
-                raise ThresholdParseError(unclear)
+                raise ThresholdParseError(_UNCLEAR_GROUPING)
             stack[-1][1].add("or" if "or" in words else "and")
         if opens + len(stack) > 100:
-            raise ThresholdParseError(unclear)
+            raise ThresholdParseError(_UNCLEAR_GROUPING)
         stack.extend(([], set()) for _ in range(opens))
         if isinstance(metric, tuple):
             op, first, second = metric
@@ -446,7 +448,7 @@ def _threshold_groups(text, raw):
             clauses.append((pct, metric))
         previous = end
     if len(stack) - 1 > text[previous:].count(")"):
-        raise ThresholdParseError(unclear)
+        raise ThresholdParseError(_UNCLEAR_GROUPING)
     while len(stack) > 1:
         node = close_group()
         stack[-1][0].append(node)
@@ -510,7 +512,13 @@ def parse_threshold_clauses_from_prompt(prompt: str):
         raise ThresholdParseError(
             "no area-reduction percentage found in the prompt (looked for a "
             "'<n>%' near a reduce/area/cell/wire word)")
-    return _threshold_groups(low, raw)
+    try:
+        return _threshold_groups(low, raw)
+    except ThresholdParseError:
+        # Only grouping is unknown. Keep every bound, including shared bars.
+        clauses = [(pct, single) for _, _, pct, metric in raw
+                   for single in (metric[1:] if isinstance(metric, tuple) else (metric,))]
+        return clauses, "unclear"
 
 
 def _metric_red(metric: str, cells_red: Optional[float],
@@ -565,6 +573,16 @@ def decide_clauses(
     NOT-satisfiable for OR (cannot prove it clears the bar) and NOT-APPLICABLE
     for AND — never a fabricated pass, never a false block.
     """
+    if combinator == "unclear":
+        # Every monotone grouping lies between the flat OR and AND readings.
+        counts = (cells_red_generic, wires_red_generic,
+                  cells_red_ref_generic, wires_red_ref_generic)
+        either = decide_clauses(cells_red, wires_red, clauses, "or", *counts)
+        both = decide_clauses(cells_red, wires_red, clauses, "and", *counts)
+        if either[0] != both[0]:
+            return "NOT_APPLICABLE", _UNCLEAR_GROUPING
+        return both if both[0] == "PASS" else either
+
     if isinstance(combinator, (tuple, list)):
         # Keep the existing single-clause rules, including growth dominating
         # every disjunction and an unmeasurable mandatory branch never passing.
