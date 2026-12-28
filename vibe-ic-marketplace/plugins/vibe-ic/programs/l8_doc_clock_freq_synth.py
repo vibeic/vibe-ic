@@ -185,7 +185,8 @@ def _split_row(line: str) -> List[str]:
 
 def _strip_md(cell: str) -> str:
     """Drop markdown emphasis / code ticks so `**1.0**` reads as `1.0`."""
-    return cell.replace("*", "").replace("`", "").strip()
+    # Keep unpaired multiplication operators for the timing parser.
+    return re.sub(r"(?<!\w)(\*{1,2})(?!\s)([^*]+)(?<!\s)\1(?!\w)", r"\2", cell.replace("`", "")).strip()
 
 
 def _row_frequencies(cells: Sequence[str]) -> List[Tuple[float, str]]:

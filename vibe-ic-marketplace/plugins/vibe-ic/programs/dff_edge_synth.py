@@ -357,12 +357,18 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
     from parametric_spec_extractor import _CLOCK, _DETECT, _CHANGE, extract_edge_detector
     from _prose_polarity import is_denied
 
-    # Remove only a bound sampling statement. The detected data event cannot
-    # supply a clock edge, even when both use the same polarity vocabulary.
+    # A positive phrase inside a condition or a longer instruction is not
+    # proof. Consume whole sampling statements and plain port declarations.
     sample = re.compile(
-        rf"\b(?:(?:sample(?:d)?|triggered)\s+)?(?:on|by)\s+(?:the\s+)?"
+        rf"(?:^|(?<=[.;]))\s*(?:(?:assume\s+)?(?:all\s+)?sequential\s+logic\s+is\s+)?"
+        rf"(?:(?:sample(?:d)?|triggered)\s+)?(?:on|by)\s+(?:the\s+)?"
         rf"(?:(?:positive|rising)\s+edge\s+of\s+(?:the\s+)?|posedge\s+)"
-        rf"(?:clock|(?-i:{re.escape(clk)}))\b", re.I)
+        rf"(?:clock|(?-i:{re.escape(clk)}))\b(?=\s*(?:[.;]|$))", re.I)
+    port = r"(?:input|output)\s+(?:(?:reg|wire|logic)\s+)?(?:\[\s*\d+\s*:\s*\d+\s*\]\s*)?\w+"
+    prose = re.sub(rf"\bmodule\s+\w+\s*\(\s*{port}(?:\s*,\s*{port})*\s*\)\s*;\s*(?:endmodule\b)?",
+                   "", prompt_text)
+    prose = re.sub(r"(?im)^[ \t]*-[ \t]*(?:input|output)\s+\w+(?:[ \t]*\(\d+ bits?\))?[ \t]*$", "", prose)
+    rest, stated = sample.subn("", prose)
     if _CLOCK.search(din) or re.search(r"\b(?:two|multiple|both|dual|2)\s+clocks?\b", low):
         return None
     edge = "posedge"
@@ -379,10 +385,7 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
         if not pulse:
             return None
         # Keep the existing author fallback for additional behavior or clocks.
-        rest = prompt_text[:detected.start()] + prompt_text[pulse.end():]
-        rest = re.sub(r"\bmodule\s+\w+\s*\([^;]*\)\s*;\s*(?:endmodule\b)?", "", rest)
-        rest = re.sub(r"(?im)^\s*-\s*(?:input|output)\s+\w+\s*$", "", rest)
-        rest, stated = sample.subn("", rest)
+        rest = rest.replace(prompt_text[detected.start():pulse.end()], "", 1)
         if rest.strip(" \t\r\n.,;"):
             return None
         kind = {"rising": "pos", "falling": "neg", "any": "any"}[event["edge"]]
@@ -392,7 +395,6 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
         if any(is_denied(line, ignore_bracketed=False) for line in re.split(r"[.;]", low)
                if re.search(r"\b(?:detect|capture|changes?|transitions?|triggered|edge)\b", line)):
             return None
-        rest, stated = sample.subn("", prompt_text)
         # Directional comparisons describe the data, not another clock.
         rest = re.sub(r"\b(?:positive|negative|rising|falling)\s+edge\s+detection\b|"
                       r"\bdetect\s+any\s+edge\b(?!\s+(?:of|on))", "", rest, flags=re.I)
@@ -402,9 +404,12 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
         behavior = (r"\s+(?:will|must|shall)\s+remain\s+1\s+until\b" if is_capture else
                     r"\s+(?:(?:should|must|shall)\s+be|is)\s+set(?:\s+to\s+1)?\s+"
                     r"(?:the\s+(?:clock\s+)?cycle\s+after|for\s+(?:one|1)\s+cycle)\b")
-        if not re.search(output + behavior, low):
+        rest, outputs = re.subn(output + behavior, "", rest, flags=re.I)
+        if outputs != 1:
             return None
-        changes = list(_CHANGE.finditer(prompt_text))
+        any_change = (r"\binput(?:\s+(?:signal|bit))?\s+changes?\s+from\s+one\s+"
+                      r"clock\s+cycle\s+to\s+the\s+next\b")
+        changes = list(_CHANGE.finditer(rest))
         if changes:
             if len(changes) != 1:
                 return None
@@ -416,10 +421,20 @@ def _synth_edge(prompt_text, top, ins, outs, clk, is_capture) -> Optional[str]:
             kind = {("0", "1"): "pos", ("1", "0"): "neg"}.get(change.group("before", "after"))
             if not kind:
                 return None
-        elif re.search(r"\binput(?:\s+(?:signal|bit))?\s+changes?\s+from\s+one\s+"
-                       r"clock\s+cycle\s+to\s+the\s+next\b", low):
+            rest = _CHANGE.sub("", rest)
+        elif re.search(any_change, rest, re.I):
             kind = "any"
+            rest = re.sub(any_change, "", rest, flags=re.I)
         else:
+            return None
+
+        # Only proven data comparisons and output durations may mention
+        # clock cycles. Leave any other clock or unbound transition to the author.
+        direction = {"pos": r"0\s+to\s+1", "neg": r"1\s+to\s+0",
+                     "any": r"0\s+to\s+1\s+or\s+1\s+to\s+0"}[kind]
+        rest = re.sub(rf"\b{direction}\s+transition\s+occurs\b", "", rest, flags=re.I)
+        if re.search(r"(?:clk|clock)|"
+                     r"\b(?:sampl\w*|trigger\w*|levels?|transitions?)\b", rest, re.I):
             return None
 
     if kind == "pos":
