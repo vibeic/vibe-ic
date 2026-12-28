@@ -1120,3 +1120,40 @@ def test_wrapper_activity_preserves_top_level_wire_across_nested_scope(declarati
     body = f"{wire} {nested}" if declaration_first else f"{nested} {wire}"
     wrapper = f"module chip(); {body} unit u(.y(link)); endmodule"
     assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {"y": "link"}
+
+
+def test_gate_package_parameters_keep_type_and_value_across_elaborations():
+    from sim_activity_dump import _parameter_members
+
+    def read(dtype, value="1"):
+        return _parameter_members({"members": [
+            {"kind": "Parameter", "name": "MODE", "type": dtype, "value": value}]})
+
+    actual = read("100342000864368 modes::mode_t")
+    assert actual == read("106025724644120 modes::mode_t")
+    assert actual != read("106025724644120 other::mode_t")
+    assert actual != read("106025724644120 modes::other_t")
+    assert actual != read("106025724644120 modes::mode_t", "0")
+    assert read("logic[7:0]") != read("logic[6:0]")
+
+
+@pytest.mark.parametrize("value,expected", [(0, "PASS"), (1, "NOT_MEASURED")])
+def test_native_activity_package_parameter(activity_case, value, expected):
+    native_tools()
+    if not shutil.which("yosys"):
+        pytest.skip("Native RTL elaboration is required")
+    project, _, config, tool = activity_case
+    rtl = project / "phase2/stage1/rtl/unit.sv"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("package modes; typedef logic [1:0] mode_t; endpackage\n"
+                   "module unit #(parameter modes::mode_t MODE=0)(input a,output y);\n"
+                   "assign y=MODE ? ~a : a; endmodule\n")
+    config.update(VERILOG_FILES=[str(rtl)], SYNTH_PARAMETERS=["MODE=0"])
+    bench = Path(tool["testbenches"][0])
+    bench.write_text(bench.read_text().replace("unit dut", f"unit #(.MODE({value})) dut"))
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == expected, result
+    if value:
+        assert result["metrics"] == {}
+    else:
+        assert result["metrics"]["activity__annotated_pin_count"] > 0
