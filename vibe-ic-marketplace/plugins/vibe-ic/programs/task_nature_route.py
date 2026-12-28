@@ -1404,7 +1404,7 @@ def lint_error_obligations(value, prompt: Optional[str] = None) -> List[dict]:
         category, excerpt = row["category"], row["excerpt"]
         if (not isinstance(category, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", category)
                 or category == "ALL" or category in names or not isinstance(excerpt, str)
-                or len(excerpt.strip()) < 8 or (prompt is not None and excerpt not in prompt)):
+                or len(excerpt.strip().encode()) < 8 or (prompt is not None and excerpt not in prompt)):
             raise ValueError("invalid native lint category or original source excerpt")
         names.add(category)
         rows.append({"category": category, "excerpt": excerpt})
