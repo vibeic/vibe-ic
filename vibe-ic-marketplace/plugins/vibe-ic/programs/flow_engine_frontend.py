@@ -124,7 +124,8 @@ def rtl_owner(project, route):
     plan = []
     authoring = first in {"1", "D09", "rtl_authoring"}
     # The author answers an opposed reset first. Staging would choose the supplied RTL.
-    held = authoring and owner._opposed_supplied_rtl(project)
+    held = (authoring and not owner.retained_rtl_candidates(project)
+            and owner._opposed_supplied_rtl(project))
     if not held:
         plan.append(owner.step_reused_ip_consume(project, top))
     if authoring:

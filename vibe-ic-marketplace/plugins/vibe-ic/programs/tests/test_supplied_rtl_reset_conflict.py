@@ -45,7 +45,8 @@ def test_agreeing_sources_ask_nothing(claim, rtl):
 @pytest.mark.parametrize("sentence", [
     "Do not modify the provided module.", "Keep the given RTL unchanged.", "The existing code is read-only.",
     "Module tally must not be changed.", "`tally.sv` must remain unchanged.", "- Do not alter the supplied Verilog code.",
-    "The supplied RTL is authoritative and immutable.",
+    "The supplied RTL is authoritative and immutable.", "Do not make any changes to the supplied RTL.",
+    "The provided RTL must be left unchanged.", "Do not modify the supplied RTL in any way.",
 ])
 def test_recognized_immutability(sentence):
     assert readings({"a": f"Reset clr is synchronous.\n\n{sentence}\n", "b": ASYNC})
@@ -57,6 +58,8 @@ def test_recognized_immutability(sentence):
     "The supplied RTL is a starting point.", "For example: do not modify the supplied RTL.",
     "> Do not modify the supplied RTL.", "# Example\nDo not modify the supplied RTL.",
     "The testbench must not be modified.", "Do not modify the ports of the supplied RTL.",
+    "You are not required to keep the supplied RTL unchanged.", "You do not need to keep the RTL unchanged.",
+    "Do not modify the RTL. You may change the reset logic.", "Do not modify the RTL.\n\nFix the reset of the module.",
     "The legacy RTL must not be modified.", "The supplied RTL is authoritative for port names.",
 ])
 def test_rtl_that_may_change_is_not_a_second_authority(sentence):
@@ -86,6 +89,24 @@ def test_unproven_rtl_meaning_or_owner_asks_nothing(rtl):
 ])
 def test_another_reset_path_does_not_prove_a_synchronous_module(rtl):
     assert explicit_conflict_review({"a": "Reset clr is asynchronous.\n\n" + FROZEN, "b": rtl}) is None
+
+
+def test_the_loaded_constant_decides_which_level_resets():
+    inverted = SYNC.replace("q <= 1'b0;\n    else q <= d;", "q <= d;\n    else q <= 1'b0;")
+    assert explicit_conflict_review({"a": "Reset clr is active-low.\n\n" + FROZEN, "b": inverted}) is None
+    assert readings({"a": "Reset clr is active-low.\n\n" + FROZEN, "b": SYNC}) == [["active-low", "active-high"]]
+    assert readings({"a": "Reset clr is asynchronous.\n\n" + FROZEN, "b": inverted})
+
+
+def test_comment_before_the_port_list_and_long_sources():
+    import time
+    prose = "Reset clr is synchronous.\n\n" + FROZEN
+    assert readings({"a": prose, "b": ASYNC.replace("tally(", "tally /* ports */ (")})
+    wide = "module bulk(input a, output b);\n" + "".join(f"buf u{i}(b, a);\n" for i in range(40000)) + "endmodule\n"
+    pages = "".join(f"Paragraph {i} describes the output.\n" for i in range(4000))
+    started = time.monotonic()
+    assert len(readings({"a": prose + pages, "b": ASYNC, "c": wide})) == 1
+    assert time.monotonic() - started < 60
 
 
 def test_named_scopes_and_other_signals_stay_apart():

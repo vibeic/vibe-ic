@@ -2344,39 +2344,56 @@ _RTL_OBJECT = (r"(?:(?:the|this|that|any|all|your)\s+)*(?:(?:supplied|provided|g
                r"(?:rtl|modules?|code|source|files?|implementation|event\s+controls?))"
                r"(?:\s+(?:above|below))?")
 _RTL_EDIT = r"(?:modif(?:y|ied)|chang(?:e|ed)|edit(?:ed)?|alter(?:ed)?|rewrit(?:e|ten))"
-_RTL_FROZEN = [re.compile(pattern + r"\s*(?=[.,;]|$)", re.I) for pattern in (
+_RTL_FROZEN = [re.compile(pattern + r"(?:\s+(?:in\s+any\s+way|at\s+all))?\s*(?=[.,;]|$)", re.I) for pattern in (
     rf"\b(?:do\s+not|(?:must|may|shall)\s+not|cannot|never)\s+{_RTL_EDIT}\s+{_RTL_OBJECT}",
     rf"^(?:[-*+]\s+)?{_RTL_OBJECT}\s+(?:is|are)\s+(?:authoritative\s*(?:,|and|,\s*and)\s*)?(?:(?:must|may|shall)\s+not\s+be|cannot\s+be)\s+{_RTL_EDIT}",
     rf"^(?:[-*+]\s+)?{_RTL_OBJECT}\s+(?:is\s+authoritative\s+and\s+)?(?:(?:must|may|shall)\s+not|cannot)\s+be\s+{_RTL_EDIT}",
     rf"^(?:[-*+]\s+)?{_RTL_OBJECT}\s+(?:is|are|(?:must|shall)\s+(?:be|remain|stay))\s+(?:authoritative\s+and\s+)?"
-    r"(?:immutable|read-only|frozen|unchanged|unmodified|(?:not\s+(?:to\s+be\s+)?(?:modifiable|modified|changed)))",
-    rf"\b(?:keep|preserve|leave)\s+{_RTL_OBJECT}\s+(?:unchanged|unmodified|verbatim|as[\s-]is|exactly\s+as\s+(?:is|given|supplied|provided))",
+    r"(?:(?:left|kept|preserved)\s+)?(?:immutable|read-only|frozen|unchanged|unmodified|as[\s-]is|(?:not\s+(?:to\s+be\s+)?(?:modifiable|modified|changed)))",
+    rf"\b(?:do\s+not|(?:must|may|shall)\s+not|cannot|never)\s+make\s+(?:any\s+)?(?:changes?|modifications?|edits?)\s+to\s+{_RTL_OBJECT}",
+    rf"(?<!not )(?<!not to )(?<!required to )(?<!need to )(?<!have to )\b(?:keep|preserve|leave)\s+{_RTL_OBJECT}\s+(?:unchanged|unmodified|verbatim|as[\s-]is|exactly\s+as\s+(?:is|given|supplied|provided))",
 )]
+# Any permission to change the logic leaves the authority of the RTL unclear.
+_RTL_LOGIC = r"\b(?:rtl|resets?|logic|modules?|code|source|implementation|event\s+controls?|always)\b"
+_RTL_PERMISSION = re.compile(
+    rf"\b(?:may|can|should|must|shall|(?:allowed|free|permitted|need|required|have)\s+to)\s+(?:\w+ly\s+|also\s+)?"
+    rf"(?:{_RTL_EDIT}|fix|correct|repair|replace|convert)\b.*{_RTL_LOGIC}|"
+    rf"{_RTL_LOGIC}.*\b(?:may|can|should|must|shall)\s+(?:\w+ly\s+|also\s+)?be\s+(?:{_RTL_EDIT}|fixed|corrected|repaired|replaced|converted)\b|"
+    rf"^(?:[-*+]\s+)?(?:please\s+)?(?:{_RTL_EDIT}|fix|correct|repair|replace|convert)\b.*{_RTL_LOGIC}", re.I)
 _RTL_EXCEPTION = re.compile(r"\b(?:unless|except|(?<!-)only|other\s+than|besides|if|when|until|optional(?:ly)?|"
                             r"may\s+be|example|obsolete|superseded|deprecated|legacy|previous)\b", re.I)
 _SUPPLIED_MODULE_RE = re.compile(r"^[ \t]*module[ \t]+(?:(?:automatic|static)[ \t]+)?([A-Za-z_][\w$]*)"
-                                 r"[ \t]*(?=[#(;]|\r?$).*?\bendmodule\b", re.M | re.S)
+                                 r"(?=(?:\s|/\*.*?\*/|//[^\n]*\n)*[#(;]).*?\bendmodule\b", re.M | re.S)
 
 
-def _governing_offset(text: str, offset: int) -> bool:
-    """Whether the enclosing headings and introduction present governing content."""
+def _governing_offsets(text: str):
+    """A test of whether the enclosing headings and introduction at an offset govern."""
+    from bisect import bisect_right
+    starts, states, offset = [], [], 0
     headings, fence, last = [], None, ""
-    for raw in text[:offset].splitlines():
+    for raw in text.splitlines(keepends=True):
+        starts.append(offset)
+        states.append(not (any(_NON_GOVERNING_SECTION.search(title) for _, title in headings) or last.endswith(":")
+                           and (_NON_GOVERNING_SECTION.search(last) or _NON_GOVERNING_PROSE.search(last))))
+        offset += len(raw)
         marker = re.match(r"^\s*(`{3,}|~{3,})", raw)
+        heading = re.fullmatch(r"(#{1,6})\s+(.+)", raw.strip()) if fence is None else None
         if marker:
             fence = marker[1] if fence is None else None if raw.strip().startswith(fence) else fence
-            continue
-        heading = re.fullmatch(r"(#{1,6})\s+(.+)", raw) if fence is None else None
-        if heading:
+        elif heading:
             headings = [(n, title) for n, title in headings if n < len(heading[1])]
             headings.append((len(heading[1]), heading[2]))
             last = ""
         elif fence is None and raw.strip():
             last = raw.strip()
-    before = text[:offset]
-    return not (any(_NON_GOVERNING_SECTION.search(title) for _, title in headings)
-                or last.endswith(":") and (_NON_GOVERNING_SECTION.search(last) or _NON_GOVERNING_PROSE.search(last))
-                or before.rfind("/*") > before.rfind("*/") or before.rfind("<!--") > before.rfind("-->"))
+    comments = [m.span() for m in re.finditer(r"/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z)", text, re.S)]
+    opened = [start for start, _ in comments]
+
+    def governs(at: int) -> bool:
+        comment = bisect_right(opened, at) - 1
+        line = bisect_right(starts, at) - 1
+        return (line < 0 or states[line]) and not (comment >= 0 and at < comments[comment][1])
+    return governs
 
 
 def _frozen_rtl_names(text: str) -> Set[Optional[str]]:
@@ -2386,15 +2403,19 @@ def _frozen_rtl_names(text: str) -> Set[Optional[str]]:
     prose = _SUPPLIED_MODULE_RE.sub(blank, text)
     prose = re.sub(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", blank, prose)
     names: Set[Optional[str]] = set()
+    governs = None
     for match in re.finditer(r"(?:[^\n.;]|\.(?=\w)|\n(?![ \t]*(?:\n|[-*+#>]\s|\d+\.\s)))+", prose):
         sentence = " ".join(match[0].split())
-        if (sentence.startswith((">", '"', "'", "//", "#")) or _RTL_EXCEPTION.search(sentence)
-                or _NON_GOVERNING_PROSE.search(sentence) or not _governing_offset(text, match.start())):
+        if not sentence or sentence.startswith((">", '"', "'", "//", "#")):
             continue
-        for pattern in _RTL_FROZEN:
-            found = pattern.search(sentence)
-            if found:
-                names.add(found["named"] or found["plain"])
+        if _RTL_PERMISSION.search(sentence):
+            return set()
+        found = next(filter(None, (pattern.search(sentence) for pattern in _RTL_FROZEN)), None)
+        if found is None or _RTL_EXCEPTION.search(sentence) or _NON_GOVERNING_PROSE.search(sentence):
+            continue
+        governs = governs or _governing_offsets(text)
+        if governs(match.start()):
+            names.add(found["named"] or found["plain"])
     return names
 
 
@@ -2437,6 +2458,15 @@ def _rtl_reset_semantics(region: str, signal: str) -> Optional[dict]:
                 return None
         elif len(re.findall(name, code[body:cursor])) != 1:
             return None
+        if not own:
+            # Without a reset edge, only constant loading in the tested arm shows
+            # which level resets; `if (r) q <= d; else q <= 0;` is the opposite one.
+            split = _procedural_statement_end(code, lead.end())
+            arms = [re.findall(r"<=\s*([^;]+);", part) for part in (code[lead.end():split], code[split:cursor])]
+            loads = [[re.fullmatch(r"\(?\s*(?:\d*\s*'\s*(?:[sS]?[bodhBODH]\s*[\da-fA-F_]+|[01])|\d[\d_]*)\s*\)?", value.strip())
+                      for value in arm] for arm in arms]
+            if not loads[0] or not all(loads[0]) or not loads[1] or all(loads[1]):
+                active = None
         evidence.append(("asynchronous" if own else "synchronous", active, region[block.start():lead.end()]))
     rest.append(code[cursor:])
     outside = re.sub(r"\b(function|task)\b.*?\bend\1\b", " ", " ".join(rest), flags=re.S)
@@ -2460,14 +2490,8 @@ def supplied_rtl_reset_conflicts(texts) -> List[dict]:
     event control and reset test prove the opposite value.
     """
     texts = list(dict.fromkeys(texts))
-    supplied: Dict[str, Set[str]] = {}
-    origin = {}
-    for text in texts:
-        for match in _SUPPLIED_MODULE_RE.finditer(text):
-            if _governing_offset(text, match.start()):
-                supplied.setdefault(match[1], set()).add(match[0])
-                origin[match[1]] = text
-    if not supplied:
+    # Nearly every document lacks one of these, so test them in order of cost.
+    if not any(_SUPPLIED_MODULE_RE.search(text) for text in texts):
         return []
     claims: Dict[tuple, dict] = {}
     for text in texts:
@@ -2476,9 +2500,17 @@ def supplied_rtl_reset_conflicts(texts) -> List[dict]:
             if role == "reset":
                 for value, quote in alternatives.items():
                     claims.setdefault((scope[0], name, field), {}).setdefault(value, (quote, text))
-    if not claims:
+    frozen = set().union(*map(_frozen_rtl_names, texts)) if claims else set()
+    if not frozen:
         return []
-    frozen = set().union(*map(_frozen_rtl_names, texts))
+    supplied: Dict[str, Set[str]] = {}
+    origin = {}
+    for text in texts:
+        governs = _governing_offsets(text)
+        for match in _SUPPLIED_MODULE_RE.finditer(text):
+            if governs(match.start()):
+                supplied.setdefault(match[1], set()).add(match[0])
+                origin[match[1]] = text
     rows = []
     for (module, name, field), alternatives in claims.items():
         owners = [module] if module else [owner for owner, bodies in supplied.items()
@@ -2493,7 +2525,7 @@ def supplied_rtl_reset_conflicts(texts) -> List[dict]:
             continue
         proven = _rtl_reset_semantics(next(iter(supplied[owners[0]])), name)
         (value, (quote, text)), = alternatives.items()
-        if proven and proven[field] != value:
+        if proven and proven[field] not in (None, value):
             rows.append({"module": owners[0], "role": "reset", "signal": name, "field": field,
                          "readings": [{"value": value, "excerpt": quote, "text": text},
                                       {"value": proven[field], "excerpt": proven["excerpt"],
