@@ -58,13 +58,6 @@ def _param_default(prompt: str, name: str) -> Optional[int]:
     return None
 
 
-def _find_port(prompt: str, *names) -> Optional[str]:
-    for n in names:
-        if re.search(rf"\b{n}\b", prompt):
-            return n
-    return None
-
-
 def solve(record: dict) -> Optional[str]:
     if not isinstance(record, dict):
         return None
@@ -100,12 +93,12 @@ def solve(record: dict) -> Optional[str]:
         return None
 
     top = _toplevel(record) or "sorting_engine"
-    clk = _find_port(prompt, "clk", "clock") or "clk"
-    rst = _find_port(prompt, "rst_n", "reset_n", "rst", "reset") or "rst"
-    start = _find_port(prompt, "start") or "start"
-    din = _find_port(prompt, "in_data", "data_in") or "in_data"
-    dout = _find_port(prompt, "out_data", "data_out") or "out_data"
-    done = _find_port(prompt, "done") or "done"
+    from record_prompt_context_bridge import record_port_names
+    ports = record_port_names(prompt, "clk clock", "rst_n reset_n rst reset", "start",
+                              "in_data data_in", "out_data data_out", "done")
+    if ports is None:
+        return None
+    clk, rst, start, din, dout, done = ports
     descending = bool(re.search(r"descending|largest.*at\s+index\s*0|"
                                 r"smallest.*at\s+index\s*(?:N|n)", low)) and \
         not re.search(r"ascending|smallest.*at\s+index\s*0", low)

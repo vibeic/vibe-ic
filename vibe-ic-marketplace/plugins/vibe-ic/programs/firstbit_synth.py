@@ -31,9 +31,9 @@ def _toplevel(record: dict) -> Optional[str]:
     return None
 
 
-def _port(prompt: str, *names) -> Optional[str]:
+def _port(ports, *names) -> Optional[str]:
     for n in names:
-        if re.search(rf"`?{n}`?\b", prompt):
+        if n in ports:
             return n
     return None
 
@@ -87,13 +87,13 @@ def solve(record: dict) -> Optional[str]:
     if re.search(r"\bparameters?\b", prompt, re.I):
         return None  # public configurable parameters must not become fixed literals
     inputs, outputs = dict(ins), dict(outs)
-    clk = _port(prompt, "Clk", "clk", "clock")
-    rst = _port(prompt, "Rst", "rst", "reset")
-    din = _port(prompt, "In_Data", "in_data", "data_in")
-    invld = _port(prompt, "In_Valid", "in_valid", "valid_in")
-    ofirst = _port(prompt, "Out_FirstBit", "out_firstbit", "first_bit", "index")
-    ofound = _port(prompt, "Out_Found", "out_found", "found")
-    ovld = _port(prompt, "Out_Valid", "out_valid", "valid_out")
+    clk = _port(inputs, "Clk", "clk", "clock")
+    rst = _port(inputs, "Rst", "rst", "reset")
+    din = _port(inputs, "In_Data", "in_data", "data_in")
+    invld = _port(inputs, "In_Valid", "in_valid", "valid_in")
+    ofirst = _port(outputs, "Out_FirstBit", "out_firstbit", "first_bit", "index")
+    ofound = _port(outputs, "Out_Found", "out_found", "found")
+    ovld = _port(outputs, "Out_Valid", "out_valid", "valid_out")
     if (None in (clk, rst, din, invld, ofirst, ofound, ovld)
             or set(inputs) != {clk, rst, din, invld}
             or set(outputs) != {ofirst, ofound, ovld}):

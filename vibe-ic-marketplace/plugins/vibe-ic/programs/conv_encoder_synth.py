@@ -153,16 +153,6 @@ def _parse_generators(prompt: str) -> List[Tuple[int, str]]:
     return sorted(found.items())
 
 
-def _find_port(prompt: str, *patterns) -> Optional[str]:
-    for pat in patterns:
-        # A port NAME taken from a retired sentence is a phantom port on the
-        # generated module -- the same defect the interface recoverer had.
-        m = _first_live(pat, prompt, re.I)
-        if m:
-            return m.group(1)
-    return None
-
-
 def solve(record: dict) -> Optional[str]:
     if not isinstance(record, dict):
         return None
@@ -191,21 +181,12 @@ def solve(record: dict) -> Optional[str]:
         return None
 
     top = _toplevel(record) or "convolutional_encoder"
-    # port names: the harness uses clk / rst / data_in / encoded_bitN + shift_reg.
-    clk = _find_port(prompt, r"\b(clk|clock)\b") or "clk"
-    rst = _find_port(prompt, r"\b(rst_n|reset_n|rst)\b", r"\b(reset)\b") or "rst"
-    din = _find_port(prompt, r"\b(data_in|din)\b") or "data_in"
-    # output names encoded_bit1.. (match the stated identifiers if present).
-    outs = re.findall(r"\b(encoded_bit\d+)\b", prompt)
-    seen = []
-    for o in outs:
-        if o not in seen:
-            seen.append(o)
-    if len(seen) >= len(gens):
-        out_names = seen[:len(gens)]
-    else:
-        out_names = [f"encoded_bit{i}" for i, _ in gens]
-
+    from record_prompt_context_bridge import record_port_names
+    ports = record_port_names(prompt, "clk clock", "rst_n reset_n rst reset", "data_in din",
+                              *(f"encoded_bit{i}" for i, _ in gens))
+    if ports is None:
+        return None
+    clk, rst, din, *out_names = ports
     sr_bits = K - 1  # shift register holds previous K-1 input bits
     from _specrtl_common import reset_traits
     asynchronous, active_high = reset_traits(

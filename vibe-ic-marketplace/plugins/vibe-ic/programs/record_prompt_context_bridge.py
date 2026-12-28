@@ -813,6 +813,51 @@ def extract_interface(record: dict, top: str) -> Optional[Tuple[List[Port], List
 # --------------------------------------------------------------------------- #
 # clean port-block emit (the registry's RTLLM-prose dialect form)
 # --------------------------------------------------------------------------- #
+def declared_record_names(prompt: str) -> List[str]:
+    """Recover interface names even when widths are not given.
+
+    Compact records often state names without widths. Read the existing
+    structured interface first, then short lists and labelled bullets.
+    """
+    from _prose_polarity import is_denied
+
+    # Filter negative port statements before either reader sees them.
+    prompt = "".join(part for part in re.split(r"([.!?;\n])", prompt)
+                     if not is_denied(part))
+    inputs, outputs = _prose_ports(prompt)
+    declared = [name for name, _ in inputs + outputs]
+    if not (inputs and outputs):
+        plain = prompt.replace("`", "").replace("**", "")
+        for match in re.finditer(r"\b(?:inputs?|outputs?|ports)\b\s*:?\s*([^.;\n]+)", plain, re.I):
+            fields = re.sub(r"\([^()]*\)|\[[^\]]*\]", "", match[1])
+            for field in re.split(r",|\band\b", fields):
+                name = re.fullmatch(r"\s*([a-zA-Z_]\w*)\s*", field)
+                if name:
+                    declared.append(name[1])
+        declared.extend(re.findall(
+            r"(?m)^[ \t]*[-*]\s+(\w+)(?:\[[^\]]+\])?\s*(?:\([^)]*\))?\s*:", plain))
+    return declared
+
+
+def record_port_names(prompt: str, *roles: str) -> Optional[List[str]]:
+    """Select one declared name per role. Never use an excluded alias."""
+    from _prose_polarity import is_denied
+
+    declared = declared_record_names(prompt)
+    if not declared:
+        # Some descriptions name the ports only in live prose.
+        for clause in re.split(r"[.!?;]", prompt):
+            if not is_denied(clause):
+                declared.extend(re.findall(r"\b[a-zA-Z_]\w*\b", clause))
+    names = []
+    for role in roles:
+        choices = {n for n in declared if n.lower() in role.split()}
+        if len(choices) != 1:
+            return None
+        names.append(choices.pop())
+    return names
+
+
 def _port_line(name: str, w: int, role: str) -> str:
     if w > 1:
         return f"    {name} [{w-1}:0]: {w}-bit {role}."
