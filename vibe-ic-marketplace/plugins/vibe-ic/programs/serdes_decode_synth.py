@@ -375,6 +375,13 @@ def _clk(ports): return _find_re(ports, r"(^|_)(cl(?:k|ock))$")
 def _rst(ports): return _find_re(ports, r"(rst|reset|areset)")
 
 
+def _serial_reset(prompt, name, *, low_suffix=("_n",)):
+    from _specrtl_common import reset_traits
+    port = name.lower()
+    return reset_traits(prompt, name, default_async="areset" in port,
+                        default_high=not (port.endswith(low_suffix) or port in ("rstn", "resetn")))
+
+
 def _decl(direction, name, width, reg=False):
     kw = f"{direction} reg" if reg else direction
     return f"{kw} [{width-1}:0] {name}" if width > 1 else f"{kw} {name}"
@@ -527,13 +534,13 @@ def _try_sipo(prompt: str, ins, outs, top, params) -> Optional[str]:
     rst_test = None
     if rst:
         rst_n = rst[0]
-        active_low = rst_n.lower().endswith("_n") or rst_n.lower() in (
-            "rstn", "resetn") or bool(re.search(r"active[- ]low", low))
-        async_rst = bool(re.search(r"asynchron|\basync\b|areset", low))
-        rst_test = f"!{rst_n}" if active_low else rst_n
+        async_rst, high = _serial_reset(prompt, rst_n)
+        if async_rst is None or high is None:
+            return None
+        rst_test = rst_n if high else f"!{rst_n}"
         ports.append(_decl("input", rst_n, 1))
         if async_rst:
-            sens += f", {'negedge' if active_low else 'posedge'} {rst_n}"
+            sens += f", {'posedge' if high else 'negedge'} {rst_n}"
     if shift_en:
         ports.append(_decl("input", shift_en[0], 1))
     ports.append(_decl("input", sin_n, 1))
@@ -609,13 +616,13 @@ def _try_piso(prompt: str, ins, outs, top, params) -> Optional[str]:
         return None
 
     rst_n = rst[0]
-    active_low = rst_n.lower().endswith("_n") or rst_n.lower() in (
-        "rstn", "resetn") or bool(re.search(r"active[- ]low", low))
-    async_rst = bool(re.search(r"asynchron|\basync\b|areset", low))
-    rst_test = f"!{rst_n}" if active_low else rst_n
+    async_rst, high = _serial_reset(prompt, rst_n)
+    if async_rst is None or high is None:
+        return None
+    rst_test = rst_n if high else f"!{rst_n}"
     sens = f"posedge {clk[0]}"
     if async_rst:
-        sens += f", {'negedge' if active_low else 'posedge'} {rst_n}"
+        sens += f", {'posedge' if high else 'negedge'} {rst_n}"
 
     # MSB-first: serial_out is the top bit, shift left. LSB-first: bottom bit, right.
     if bo == "msb":
@@ -717,13 +724,12 @@ def _try_seq_onehot_decoder(prompt: str, ins, outs, top, params) -> Optional[str
     sens = f"posedge {clk[0]}"
     rst_test = None
     if rst_n:
-        active_low = rst_n.lower().endswith("_n") or rst_n.lower() in (
-            "rstn", "resetn", "rstb", "i_rstb") or rst_n.lower().endswith("b") \
-            or bool(re.search(r"active[- ]low", low))
-        async_rst = bool(re.search(r"asynchron|\basync\b|areset", low))
-        rst_test = f"!{rst_n}" if active_low else rst_n
+        async_rst, high = _serial_reset(prompt, rst_n, low_suffix=("_n", "b"))
+        if async_rst is None or high is None:
+            return None
+        rst_test = rst_n if high else f"!{rst_n}"
         if async_rst:
-            sens += f", {'negedge' if active_low else 'posedge'} {rst_n}"
+            sens += f", {'posedge' if high else 'negedge'} {rst_n}"
 
     ports = [_decl("input", clk[0], 1)]
     if rst_n:

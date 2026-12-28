@@ -387,8 +387,12 @@ def _emit_full_moore_fsm(prob: dict) -> Optional[Tuple[str, str]]:
     win_name, z_name, clk_name, rst_name = win["name"], zout["name"], "clk", reset_port["name"]
     # reset polarity / sync: resetn -> active-low; reset/areset default active-high.
     # synchronous unless the port is named areset OR the prose says asynchronous.
-    active_low = rst_name == "resetn"
-    asynchronous = (rst_name == "areset") or ("asynchronous" in text.lower())
+    from _specrtl_common import reset_traits
+    asynchronous, high = reset_traits(text, rst_name, default_async=rst_name == "areset",
+                                      default_high=rst_name != "resetn")
+    if asynchronous is None or high is None:
+        return None
+    active_low = not high
     rst_expr = f"!{rst_name}" if active_low else rst_name
     nbits = max(1, (len(states) - 1).bit_length())
     codes = {s: i for i, s in enumerate(states)}

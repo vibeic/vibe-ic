@@ -472,20 +472,19 @@ def _prompt_params(prompt: str) -> Dict[str, object]:
 # reset polarity / sync + byte order (structural, anchored)
 # --------------------------------------------------------------------------- #
 def _reset_semantics(prompt: str, ins: List[str]) -> Dict[str, Optional[str]]:
-    has_rst = any(_is_rst(n) for n in ins)
-    if not has_rst:
+    from _specrtl_common import reset_traits
+    rst = next((n for n in ins if _is_rst(n)), None)
+    if not rst:
         return {"polarity": None, "sync": None}
-    polarity = None
-    if re.search(r"(?i)active[\s\-]*low|asserted\s+low|reset_n|rst_n|rstn|negedge\s+\w*rst", prompt):
-        polarity = "active_low"
-    elif re.search(r"(?i)active[\s\-]*high|asserted\s+high|posedge\s+\w*rst", prompt):
-        polarity = "active_high"
-    sync = None
-    if re.search(r"(?i)\bsynchronous\s+reset|sync(?:hronous)?\s+rst|synchronously\s+reset", prompt):
-        sync = "sync"
-    elif re.search(r"(?i)\basynchronous\s+reset|async(?:hronous)?\s+rst|asynchronously\s+reset", prompt):
-        sync = "async"
-    return {"polarity": polarity, "sync": sync}
+    default = None
+    if rst.lower() in ("reset_n", "rst_n", "rstn") or re.search(
+            rf"\bnegedge\s+{re.escape(rst)}\b", prompt, re.I):
+        default = False
+    elif re.search(rf"\bposedge\s+{re.escape(rst)}\b", prompt, re.I):
+        default = True
+    asynchronous, high = reset_traits(prompt, rst, default_high=default)
+    return {"polarity": None if high is None else ("active_high" if high else "active_low"),
+            "sync": None if asynchronous is None else ("async" if asynchronous else "sync")}
 
 
 def _byte_order(prompt: str) -> Optional[str]:

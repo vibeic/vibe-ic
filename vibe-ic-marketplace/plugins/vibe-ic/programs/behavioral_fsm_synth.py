@@ -20,20 +20,10 @@ def _parse_ports(prompt):
 # Reset (sync|async + active level), shared semantics with the sibling solvers.
 # Returns (is_async, active_high) or None when not fully specified.
 # --------------------------------------------------------------------------- #
-def _parse_reset_level(prompt: str):
-    # "asynchronous" CONTAINS "synchronous": match on a word boundary.
-    is_async = bool(re.search(r"\basynchronous", prompt, re.I))
-    is_sync = bool(re.search(r"\bsynchronous", prompt, re.I))
-    if is_async == is_sync:
-        return None
-    active_low = bool(re.search(
-        r"active[-\s]?low|reset\s+(?:is\s+)?(?:active\s+)?low", prompt, re.I))
-    active_high = bool(re.search(
-        r"active[-\s]?high|reset\s+if\s+high|reset\s+(?:is\s+)?(?:active\s+)?high",
-        prompt, re.I))
-    if active_low == active_high:                  # need an unambiguous level
-        return None
-    return is_async, active_high
+def _parse_reset_level(prompt, rst_name=None):
+    from _specrtl_common import reset_traits
+    level = reset_traits(prompt, rst_name)
+    return None if None in level else level
 
 
 def _classify_clk_reset(ins):
@@ -122,7 +112,7 @@ def _synth_latched_sequence(prompt, top, clk, rst, in_name, out_name):
     pat = _parse_target_sequence(prompt)
     if pat is None:
         return None
-    lvl = _parse_reset_level(prompt)
+    lvl = _parse_reset_level(prompt, rst)
     if lvl is None:
         return None
     is_async, active_high = lvl
@@ -200,7 +190,7 @@ def _synth_reset_pulse(prompt, top, clk, rst, out_name):
     n = _parse_pulse_cycles(prompt)
     if n is None:
         return None
-    lvl = _parse_reset_level(prompt)
+    lvl = _parse_reset_level(prompt, rst)
     if lvl is None:
         return None
     is_async, active_high = lvl

@@ -110,9 +110,12 @@ def solve(record: dict) -> Optional[str]:
                                 r"smallest.*at\s+index\s*(?:N|n)", low)) and \
         not re.search(r"ascending|smallest.*at\s+index\s*0", low)
     cmp_op = "<" if descending else ">"  # swap when out of order for the wanted direction
-    active_low = rst.lower().endswith("_n") or "active-low" in low or "active low" in low
-    rst_edge = "negedge" if active_low else "posedge"
-    rst_test = f"!{rst}" if active_low else rst
+    from _specrtl_common import reset_traits
+    _, active_high = reset_traits(prompt, rst, default_high=not rst.lower().endswith("_n"))
+    if active_high is None:
+        return None
+    rst_edge = "posedge" if active_high else "negedge"
+    rst_test = rst if active_high else f"!{rst}"
 
     return f"""// program-SOLVED bubble-sort engine (N*WIDTH flattened bus, FSM IDLE/SORTING/DONE,
 // fixed N*(N-1) comparison cycles, no early termination); parameters PARSED, deterministic.

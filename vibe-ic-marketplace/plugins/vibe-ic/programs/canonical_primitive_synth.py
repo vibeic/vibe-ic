@@ -1011,8 +1011,8 @@ def _odd_clock_contract(desc: str) -> Optional[Dict]:
         if (re.search(r"\b(?:not|never|without|unless|except)\b", clause)
                 and re.search(r"\b(?:reset|initializ\w*|or|counter\w*|output\w*)\b", clause)):
             return None
-    if (re.search(r"active[-\s]+high", low)
-            or re.search(r"\bsynchronous\b|\bsynchronously\b", low)):
+    from _specrtl_common import reset_traits
+    if reset_traits(desc, roles["reset"]) != (True, False):
         return None
     required = (
         re.search(r"\bodd\b", low),
@@ -1022,8 +1022,6 @@ def _odd_clock_contract(desc: str) -> Optional[Dict]:
         "remaining" in low,
         "integer truncation" in low,
         re.search(r"\bor\b", low),
-        re.search(r"active[-\s]+low", low),
-        re.search(r"\basynchron", low),
         re.search(r"\bcounters?\s+to\s+0\b", low),
         re.search(r"\boutputs?\s+to\s+1\b", low),
     )
@@ -1491,34 +1489,18 @@ _OPPOSITE_POLE = {
     "shift_right": "shift_left",
 }
 
-_RESET_TOKEN = re.compile(r"\b\w*(?:rst|reset)\w*\b", re.I)
-
-
 def extract_stated_reset_poles(desc_text: str) -> set:
     """Reset timing/polarity poles the INPUT states, as a set of pole tags.
 
-    A pole counts only when the phrase sits on a line that also names a reset
-    signal, so an "active low" said about some other pin is not read as a
-    statement about reset. When a text states BOTH poles of a pair it is
-    ambiguous and neither is recorded.
+    Conflicting declarations leave the corresponding pole unspecified.
     """
+    from _specrtl_common import reset_traits
+    asynchronous, high = reset_traits(desc_text or "")
     poles = set()
-    for line in (desc_text or "").splitlines():
-        low = line.lower()
-        if not _RESET_TOKEN.search(low):
-            continue
-        if re.search(r"(?<![a-z])async(?:hronous)?\s+reset", low):
-            poles.add("async_reset")
-        if re.search(r"(?<![a-z])sync(?:hronous)?\s+reset", low):
-            poles.add("sync_reset")
-        if "active low" in low or "active-low" in low:
-            poles.add("active_low_reset")
-        if "active high" in low or "active-high" in low:
-            poles.add("active_high_reset")
-    for a, b in (("async_reset", "sync_reset"),
-                 ("active_low_reset", "active_high_reset")):
-        if a in poles and b in poles:
-            poles -= {a, b}
+    if asynchronous is not None:
+        poles.add("async_reset" if asynchronous else "sync_reset")
+    if high is not None:
+        poles.add("active_high_reset" if high else "active_low_reset")
     return poles
 
 
@@ -1868,18 +1850,11 @@ def _clock_and_reset(desc_text: str, dirs: Dict[str, str]) -> Tuple[
     """(clock, reset, reset_active_low, reset_synchronous) as STATED, else None."""
     clk = next((p for p in dirs if _CLOCKISH.match(p)), None)
     rst = next((p for p in dirs if _RESETISH.match(p)), None)
-    low = (desc_text or "").lower()
-    active_low: Optional[bool] = None
-    if rst:
-        if rst.lower().endswith("n") or "active low" in low or "active-low" in low:
-            active_low = True
-        elif "active high" in low or "active-high" in low:
-            active_low = False
-    sync: Optional[bool] = None
-    if "asynchronous reset" in low or "async reset" in low:
-        sync = False
-    elif "synchronous reset" in low or "sync reset" in low:
-        sync = True
+    from _specrtl_common import reset_traits
+    default = False if rst and rst.lower().endswith("n") else None
+    asynchronous, high = reset_traits(desc_text or "", rst, default_high=default)
+    active_low = None if not rst or high is None else not high
+    sync = None if asynchronous is None else not asynchronous
     return clk, rst, active_low, sync
 
 

@@ -113,8 +113,11 @@ def solve(record: dict) -> Optional[str]:
         return None
     clear = f"\n                {oflow} <= 1'b0;" if pulse else ""
     W = _width(prompt)
-    active_low = rst.lower().endswith("_n") or "active-low" in low or "active low" in low
-    rst_test = f"!{rst}" if active_low else rst
+    from _specrtl_common import reset_traits
+    _, active_high = reset_traits(prompt, rst, default_high=not rst.lower().endswith("_n"))
+    if active_high is None:
+        return None
+    rst_test = rst if active_high else f"!{rst}"
 
     return f"""// program-SOLVED {W}-bit Fibonacci series generator with overflow detect + auto-restart.
 // Seeds F(0)=0, F(1)=1; one number per clock; on overflow (sum exceeds {W} bits) the

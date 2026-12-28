@@ -187,7 +187,7 @@ def _try_rotator(text, ins, outs, top):
 
 
 def _try_load_shift(text, ins, outs, top):
-    from _specrtl_common import _detect_reset
+    from _specrtl_common import reset_traits
     clk = _find(ins, "clk", "clock")
     if not clk:
         return None
@@ -220,8 +220,7 @@ def _try_load_shift(text, ins, outs, top):
     reset_port = areset or rst
     if not reset_port:
         return None
-    async_reset = bool(re.search(r"asynchronous", text, re.I)) and areset is not None
-    if not async_reset or _detect_reset(text)[:2] != ("asynchronous", "active-high"):
+    if not areset or reset_traits(text, areset[0], edge_level=True) != (True, True):
         # only the async-areset variant is handled deterministically here; the
         # synchronous plain-shift variant is handled by _try_plain_shift.
         return None

@@ -79,11 +79,8 @@ def _stated_reset(text: str) -> Optional[Tuple[int, int]]:
 
     Accepts a sized/unsized Verilog literal (32'h1) or a decimal ("reset ... to 1").
     SKIP when the reset is async, active-low, or the seed is non-numeric/absent."""
-    if not re.search(r"active[\s-]*high", text, re.I):
-        return None
-    if not re.search(r"synchronous", text, re.I):
-        return None
-    if re.search(r"asynchronous|active[\s-]*low", text, re.I):
+    from _specrtl_common import reset_traits
+    if reset_traits(text) != (False, True):
         return None
     # sized/unsized Verilog literal seed, e.g. 32'h1 / 5'b00001 / 'd1
     m = re.search(r"\breset\w*\b[^.;\n]{0,80}?\bto\s+(\d+)?'\s*([hbd])\s*([0-9a-f_]+)", text, re.I)
@@ -209,8 +206,9 @@ def _fibonacci_synth(text: str, top: str) -> Optional[str]:
         rf"on\s+the\s+(?:rising|positive)\s+edge\s+of\s+{re.escape(clk)},?\s+"
         rf"if\s+{re.escape(rst)}\s+is\s+high,?\s+"
         r"initialize\s+the\s+register\s+to\s+zero", text, re.I)
-    if (reset_clause is None
-            or re.search(r"asynchronous|active[- ]low|\bnegedge\b|negative\s+edge|falling\s+edge", text, re.I)):
+    from _specrtl_common import reset_traits
+    if (reset_clause is None or reset_traits(text, rst, default_async=False) != (False, True)
+            or re.search(r"\bnegedge\b|negative\s+edge|falling\s+edge", text, re.I)):
         return None
     feedback = re.search(
         rf"the\s+feedback\s+xors?\s+({re.escape(q)}\s*\[\s*\d+\s*\]"

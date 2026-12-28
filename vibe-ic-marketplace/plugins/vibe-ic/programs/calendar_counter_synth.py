@@ -207,7 +207,7 @@ def parse_calendar(text: str) -> Optional[dict]:
     for name in order:
         width = _width_of(outs, name)
         fields.append((name, width, name_to_mod[name]))
-    reset = _parse_reset_level(text)
+    reset = _parse_reset_level(text, rst)
     edges = set(re.findall(r"\b(posedge|negedge)\s+" + re.escape(clk) + r"\b", text))
     for words, edge in (("rising|positive", "posedge"), ("falling|negative", "negedge")):
         if re.search(rf"\b(?:{words})[- ]edge(?:\s+of(?:\s+the)?)?\s+(?:clock|{re.escape(clk)})\b", text, re.I):

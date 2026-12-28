@@ -1240,9 +1240,13 @@ def extract_reset(prompt: str) -> Dict:
     if not names:
         return {}
     nm = names[0]
-    active_low = bool(re.search(r'active[- ]?low|negedge|_n\b|low\b.*reset'
-                                r'|reset.*\blow\b', prompt, re.I)
-                      or nm.lower().endswith('_n'))
+    from _specrtl_common import reset_traits
+    default_low = nm.lower().endswith("_n") or re.search(
+        rf"\bnegedge\s+{re.escape(nm)}\b", prompt, re.I)
+    _, high = reset_traits(prompt, nm, default_high=not default_low)
+    if high is None:
+        return {"name": nm, "polarity": None}
+    active_low = not high
     return {"name": nm, "polarity": "active_low" if active_low else "active_high"}
 
 

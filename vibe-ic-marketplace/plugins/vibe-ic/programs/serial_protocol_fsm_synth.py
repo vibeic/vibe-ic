@@ -24,26 +24,10 @@ def _find_clk_reset(ins):
     return clk, rst
 
 
-def _reset_kind(prompt, rst_name):
-    """(is_async, active_high) | None.  Mirrors full_moore_fsm_synth reset parsing:
-    asynchronous CONTAINS synchronous, so match on a word boundary; the level must
-    be unambiguously stated (or inferable from an edge-triggered async phrasing)."""
-    is_async = bool(re.search(r"\basynchronous", prompt, re.I))
-    is_sync = bool(re.search(r"\bsynchronous", prompt, re.I))
-    if is_async == is_sync:                     # neither, or contradictory
-        return None
-    active_low = bool(re.search(r"active[-\s]?low|reset\s+(?:is\s+)?(?:active\s+)?low",
-                                prompt, re.I))
-    active_high = bool(re.search(r"active[-\s]?high|reset\s+(?:is\s+)?(?:active\s+)?high",
-                                 prompt, re.I))
-    if not active_high and not active_low and is_async:
-        if re.search(r"positive[-\s]edge[-\s]?triggered\s+asynchronous", prompt, re.I):
-            active_high = True
-        elif re.search(r"negative[-\s]edge[-\s]?triggered\s+asynchronous", prompt, re.I):
-            active_low = True
-    if active_low == active_high:               # need an unambiguous level
-        return None
-    return is_async, active_high
+def _reset_kind(prompt, rst_name=None):
+    from _specrtl_common import reset_traits
+    level = reset_traits(prompt, rst_name, edge_level=True)
+    return None if None in level else level
 
 
 def _reset_clauses(prompt, clk, rst, reset_state, is_async, active_high):

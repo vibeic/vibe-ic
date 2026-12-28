@@ -38,26 +38,6 @@ def _port(prompt: str, *names) -> Optional[str]:
     return None
 
 
-def _reset_test(text: str, rst: str) -> Optional[str]:
-    """Accept only explicit, consistent modifiers of this synchronous reset."""
-    signal = rf"\b(?:reset|{re.escape(rst.lower())})\b"
-    qualifier = r"\b(?:a?synchronous|active[-\s]+(?:low|high))\b"
-    # Adjectives immediately before the reset, or a declaration about it.
-    # "Reset all outputs" is an instruction, not a signal declaration.
-    before = rf"({qualifier}(?:\s+{qualifier})?)\s+`?{signal}(?!\s+all\s+outputs\b)"
-    after = (rf"{signal}`?\s*(?:is\s+|shall\s+be\s+|must\s+be\s+|[:,(]\s*)?"
-             rf"({qualifier}(?:(?:\s*,\s*|\s+(?:and\s+)?){qualifier})?)"
-             rf"(?=\s*(?:$|[.,;:)\n]|\band\b))")
-    values = {word.split()[-1] for pattern in (before, after)
-              for phrase in re.findall(pattern, text)
-              for word in re.findall(qualifier, phrase.replace("-", " "))}
-    if values == {"synchronous", "low"}:
-        return f"!{rst}"
-    if values == {"synchronous", "high"}:
-        return rst
-    return None
-
-
 def solve(record: dict) -> Optional[str]:
     if not isinstance(record, dict):
         return None
@@ -134,9 +114,11 @@ def solve(record: dict) -> Optional[str]:
     # A direct valid copy cannot also implement an explicit inversion.
     if re.search(rf"\b{ovld}\b\s+(?:(?:must|shall)\s+)?inverts?\s+{invld}\b", prompt, re.I):
         return None
-    rst_test = _reset_test(low, rst)
-    if rst_test is None:
+    from _specrtl_common import reset_traits
+    asynchronous, high = reset_traits(low, rst)
+    if asynchronous is not False or high is None:
         return None
+    rst_test = rst if high else f"!{rst}"
 
     return f"""// program-SOLVED first-bit decoder: index of the LOWEST set bit in {din}.
 // 1-cycle registered output; {ofound} high if any bit set; {ovld} follows {invld}.

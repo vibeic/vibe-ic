@@ -44,10 +44,6 @@ _CLK_RE = re.compile(r"^(clk|clock)$", re.I)
 _RST_RE = re.compile(r"rst|reset|clr|clear", re.I)
 _ARROW_MOORE_RE = re.compile(
     r"\b(\w+)\s*\(\s*([01])\s*\)\s*--\s*([01])\s*-->\s*(\w+)")
-# ASYNCHRONOUS reset markers — this solver emits ONLY a SYNCHRONOUS reset, so an
-# async spec (a dedicated `areset` port or the word "asynchronous") is OUT of
-# envelope and MUST SKIP (emitting sync for an async spec is a wrong machine).
-_ASYNC_RE = re.compile(r"\bareset\b|asynchronous", re.I)
 # An explicit reset-target-state sentence, when present, is AUTHORITATIVE over the
 # first-state convention: "Resets into state A" / "reset into state B".
 _RESET_STATE_RE = re.compile(r"reset[s]?\s+(?:in)?to\s+state\s+(\w+)", re.I)
@@ -104,10 +100,6 @@ def synth(text: str, top: str = "TopModule") -> Optional[str]:
     if len(arrow_pairs) < 2 * len(states):
         return None
 
-    # ENVELOPE GATE 2 — synchronous reset only. An async spec is out of envelope.
-    if _ASYNC_RE.search(text):
-        return None
-
     # COMPLETE-structure guards (§4.05): every state must have BOTH input-0 and
     # input-1 next states, every next state must be a known state, every state must
     # carry a 0/1 Moore output, and the transition keys must be exactly {'0','1'}.
@@ -130,6 +122,10 @@ def synth(text: str, top: str = "TopModule") -> Optional[str]:
     if not roles:
         return None
     clk, rst, din, out = roles
+    from _specrtl_common import reset_traits
+    if rst.lower() == "areset" or reset_traits(
+            text, rst, default_async=False, default_high=True) != (False, True):
+        return None
 
     m_rs = _RESET_STATE_RE.search(text)
     if m_rs is None:

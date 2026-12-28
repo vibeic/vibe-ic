@@ -59,26 +59,10 @@ def _says_mealy(prompt: str) -> bool:
 # Reset (shared semantics with the Moore solver; for the TABLE form we also need a
 # named reset STATE, parsed here too).
 # --------------------------------------------------------------------------- #
-def _parse_reset_level(prompt: str):
-    """Return (is_async, active_high) or None — fully-specified sync/async + level."""
-    # "asynchronous" CONTAINS "synchronous": match on a word boundary.
-    is_async = bool(re.search(r"\basynchronous", prompt, re.I))
-    is_sync = bool(re.search(r"\bsynchronous", prompt, re.I))
-    if is_async == is_sync:
-        return None
-    active_low = bool(re.search(r"active[-\s]?low|reset\s+(?:is\s+)?(?:active\s+)?low",
-                                prompt, re.I))
-    active_high = bool(re.search(r"active[-\s]?high|reset\s+if\s+high|reset\s+(?:is\s+)?high",
-                                 prompt, re.I))
-    # an async reset given as "positive/negative edge triggered" fixes the level
-    if not active_high and not active_low and is_async:
-        if re.search(r"positive[-\s]edge[-\s]?triggered\s+asynchronous", prompt, re.I):
-            active_high = True
-        elif re.search(r"negative[-\s]edge[-\s]?triggered\s+asynchronous", prompt, re.I):
-            active_low = True
-    if active_low == active_high:
-        return None
-    return is_async, active_high
+def _parse_reset_level(prompt, rst_name=None):
+    from _specrtl_common import reset_traits
+    level = reset_traits(prompt, rst_name, edge_level=True)
+    return None if None in level else level
 
 
 def _parse_reset_state(prompt: str, known):
@@ -409,7 +393,7 @@ def synth(prompt_text: str, top: str = "TopModule"):
         return None
     clk, rst, in_name, out_name = ports
 
-    level = _parse_reset_level(prompt_text)
+    level = _parse_reset_level(prompt_text, rst)
     if level is None:
         return None
 

@@ -2044,25 +2044,6 @@ _ACTIVE_LOW_RST_NAME = re.compile(
     r')$', re.I)
 
 
-# Clause-bound reset qualifier extraction
-# (ORGANIC-20260606-reset-mode-dual-keyword-false-positive). A spec sentence
-# can qualify SEVERAL signals at once — "asynchronous positive edge triggered
-# areset, synchronous active high signals load, and enable" declares an ASYNC
-# reset plus SYNC non-reset controls in ONE sentence. Sentence-scoped keyword
-# presence then lets the OTHER signals' qualifier win; worse, the legacy
-# splitter treated every newline as a sentence boundary, so a hard line-wrap
-# falling between "asynchronous" and its reset token divorced the qualifier
-# from the very line that carried "reset". Fix: soft-unwrap line-wraps (a
-# single newline inside a paragraph is a wrap, not a boundary), split REAL
-# sentences, and bind the mode/polarity keyword to the clause (comma/semicolon
-# segment) that contains the reset token itself. Clause-bound evidence wins;
-# the legacy sentence-scope logic stays as the fallback so single-qualifier
-# specs ("Asynchronous, active-high reset") keep resolving exactly as before.
-_RESET_TOKEN_RE = re.compile(r'\b\w*(?:rst|reset)\w*\b|\bpor\b')
-_MODE_KW_RE = re.compile(r'\b(a)?synchronous(?:ly)?\b')
-_POLARITY_KW_RE = re.compile(r'\bactive[\s-]*(high|low)\b')
-
-
 def _soft_unwrap_sentences(text: str) -> List[str]:
     """Lower-cased REAL sentences: single newlines (hard wraps) become spaces,
     blank lines stay paragraph boundaries, then split on ./!/?"""
@@ -2071,31 +2052,53 @@ def _soft_unwrap_sentences(text: str) -> List[str]:
     return [s for s in re.split(r'(?<=[.!?\n])', unwrapped) if s.strip()]
 
 
-def _clause_bound_reset_kw(text: str, kw_re: re.Pattern) -> Optional[str]:
-    """Scan clause-by-clause: in every clause that contains a reset token, look
-    for the qualifier keyword. Returns the qualifier when all reset-bearing
-    clauses agree (nearest-to-token wins inside a clause carrying both), else
-    None (no clause-bound evidence, or conflicting clauses)."""
-    found: List[str] = []
-    for sent in _soft_unwrap_sentences(text):
-        toks = [m.start() for m in _RESET_TOKEN_RE.finditer(sent)]
-        if not toks:
-            continue
-        start = 0
-        for cb in list(re.finditer(r'[,;:]', sent)) + [None]:
-            end = cb.start() if cb else len(sent)
-            clause_toks = [p for p in toks if start <= p < end]
-            if clause_toks:
-                kws = [(m.start() + start, m.group(1)) for m in
-                       kw_re.finditer(sent[start:end])]
-                if kws:
-                    if len({g for _, g in kws}) == 1:
-                        found.append(kws[0][1])
-                    else:  # both qualifiers inside one clause: nearest wins
-                        t = clause_toks[0]
-                        found.append(min(kws, key=lambda kv: abs(kv[0] - t))[1])
-            start = cb.end() if cb else end
-    return found[0] if len(set(found)) == 1 else None
+def reset_traits(text: str, name: Optional[str] = None, *,
+                 default_async=None, default_high=None, edge_level=False
+                 ) -> Tuple[Optional[bool], Optional[bool]]:
+    """Return (asynchronous, active_high) for one reset. Missing facts keep
+    the caller's convention. Conflicting declarations never use defaults.
+    """
+    text = text.lower().replace("`", "")
+    port = (re.escape(name.lower()) if name else
+            r"(?:\w+_)?[asn]?(?:rst|reset)(?:_?[nb]|_ni|_i|_in)?|por")
+    signal = rf"\b(?:reset|{port})\b"
+    mode = r"a?sync(?:hronous(?:ly)?)?"
+    level = r"(?:active[\s_-]*|asserted\s+)(?:low|high)"
+    word = rf"\b(?:{mode}|{level})\b"
+    edge = r"(?:positive|negative)[-\s]edge[-\s]?triggered"
+    # Match adjectives on the reset itself, never an entire line or sentence.
+    before = (rf"({word}(?:\s+{word})?)\s+(?:{edge}\s+)?"
+              rf"(?:global\s+|external\s+)?{signal}(?!\s+all\s+outputs\b)")
+    listed = rf"(?:^|[.;:!?]\s*|\ban?\s+)({word}(?:,\s*|\s+and\s+){word})\s+{signal}"
+    join = r"(?:\s*[,(]\s*|\s+(?:and\s+(?:is\s+)?)?)"
+    # Do not consume the next signal in "reset, active-low enable".
+    end = (r"(?=\s*(?:$|[.,;:)]|\n(?!\s*signals?\b)|"
+           r"\b(?:and|signal\s+that|input(?=[.,;]|$)|polarity|when\s+asserted|"
+           r"resettable|initializes?|resets?|clears?|to)\b))")
+    after = (rf"{signal}(?:\s+(?:signal|input|resets?\s+into\s+state\s+\w+\s+and|"
+             rf"is\s+registered\s+to\s+the\s+clock\s+and))?"
+             rf"\s*(?:(?:is|with|(?:shall|must|should)\s+be)\s+(?:(?:the|an?)\s+)?|[:,(]\s*)?"
+             rf"({word}(?:{join}{word}){{0,2}}){end}")
+    modes, levels = set(), set()
+    for pattern in (before, listed, after):
+        for match in re.finditer(pattern, text):
+            for token in re.findall(word, match[1]):
+                if token.endswith(("high", "low")):
+                    levels.add(token.endswith("high"))
+                else:
+                    modes.add(token.startswith("a"))
+    for m in re.finditer(rf"{signal}(?:\s+signal)?\s+(?:is|if)\s+(high|low)\b", text):
+        levels.add(m[1] == "high")
+    if edge_level:
+        for m in re.finditer(rf"\b(?:asynchronous\s+)?({edge})\s+(?:asynchronous\s+)?{signal}", text):
+            levels.add(m[1].startswith("positive"))
+
+    def resolve(values, default):
+        if not values:
+            return default
+        return next(iter(values)) if len(values) == 1 else None
+
+    return resolve(modes, default_async), resolve(levels, default_high)
 
 
 # Only complete, explicit same-scope named signal declarations qualify here.
@@ -2628,14 +2631,10 @@ def _detect_reset(text: str) -> Tuple[Optional[str], Optional[str], Optional[str
     reset_ctx = ' '.join(
         s for s in re.split(r'(?<=[.\n])', low)
         if 'reset' in s or re.search(r'\bpor\b|power[\s-]*on[\s-]*reset', s)) or low
-    # Clause-bound evidence first (see the rule comment above): the qualifier
-    # sharing a clause with the reset token beats any sentence-scope keyword.
-    cb_mode = _clause_bound_reset_kw(text, _MODE_KW_RE)
-    if cb_mode is not None:
-        mode = 'asynchronous' if cb_mode == 'a' else 'synchronous'
-    # Token-bound async phrases next — each names the reset token DIRECTLY
-    # ("rising edge OF <rst>", "edge triggered <rst>", power-on reset), so they
-    # out-rank a floating sentence-scope keyword that may qualify other signals.
+    asynchronous, high = reset_traits(text)
+    if asynchronous is not None:
+        mode = 'asynchronous' if asynchronous else 'synchronous'
+    # A reset edge or power-on reset also supplies explicit timing.
     if mode is None:
         if (re.search(r'power[\s-]*on[\s-]*reset', reset_ctx)
                 or re.search(r'\bpor\b\s+holds?\b', reset_ctx)
@@ -2644,28 +2643,12 @@ def _detect_reset(text: str) -> Tuple[Optional[str], Optional[str], Optional[str
                 or re.search(r'(?:positive|negative|rising|falling)[\s-]+edge[\s-]*'
                              r'triggered\s+`?\b\w*(?:rst|reset)\w*\b`?', reset_ctx)):
             mode = 'asynchronous'
-    # Legacy sentence-scope keyword fallback (unchanged semantics).
-    if mode is None:
-        if re.search(r'asynchronous(?:ly)?', reset_ctx):
-            mode = 'asynchronous'
-        elif re.search(r'synchronous(?:ly)?', reset_ctx):
-            mode = 'synchronous'
-    # Conservative loose-phrase inference, only when nothing above fixed the
-    # mode. A reset "registered to the clock" / "sampled on the clock" is sync.
-    if mode is None:
-        if (re.search(r'reset\s+is\s+registered', reset_ctx)
-                or re.search(r'registered\s+(?:to|on|by|against)\s+the\s+clock', reset_ctx)
-                or re.search(r'reset\s+is\s+sampled\s+(?:on|by|at)\s+the\s+clock', reset_ctx)
-                or re.search(r'synchronized\s+to\s+the\s+clock', reset_ctx)):
-            mode = 'synchronous'
-    polarity = None
-    cb_pol = _clause_bound_reset_kw(text, _POLARITY_KW_RE)
-    if cb_pol is not None:
-        polarity = 'active-' + cb_pol
-    elif re.search(r'active[\s-]*high', reset_ctx) or re.search(r'\bactive\s+high\b', reset_ctx):
-        polarity = 'active-high'
-    elif re.search(r'active[\s-]*low', reset_ctx) or re.search(r'\bactive\s+low\b', reset_ctx):
-        polarity = 'active-low'
+    if mode is None and re.search(
+            r'\b(?:reset|rst)(?:\s+signal)?\s+(?:is\s+)?'
+            r'(?:registered\b|sampled\s+(?:on|by|at)\s+the\s+clock|'
+            r'synchronized\s+to\s+the\s+clock)', reset_ctx):
+        mode = 'synchronous'
+    polarity = None if high is None else ('active-high' if high else 'active-low')
     # named reset signal (best-effort): a reset-shaped token near "reset"
     signal = None
     m = re.search(r'`?\b(\w*rst_n|resetn|reset_n|nrst|nreset|arst|areset|srst|rst_n|rst|reset|por)\b`?',

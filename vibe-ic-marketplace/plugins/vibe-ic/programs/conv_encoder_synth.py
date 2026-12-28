@@ -207,7 +207,10 @@ def solve(record: dict) -> Optional[str]:
         out_names = [f"encoded_bit{i}" for i, _ in gens]
 
     sr_bits = K - 1  # shift register holds previous K-1 input bits
-    active_high = not (rst.lower().endswith("_n") or "active-low" in low)
+    from _specrtl_common import reset_traits
+    _, active_high = reset_traits(prompt, rst, default_high=not rst.lower().endswith("_n"))
+    if active_high is None:
+        return None
     rst_edge = "posedge" if active_high else "negedge"
     rst_test = rst if active_high else f"!{rst}"
 

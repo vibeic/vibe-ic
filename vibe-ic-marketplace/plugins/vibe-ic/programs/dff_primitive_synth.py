@@ -16,7 +16,6 @@ from _specrtl_common import extract_spec_contract  # noqa: E402  port roles
 # The DEFINING structural cue: the D-flip-flop primitive named in the prose.
 _DFF_RE = re.compile(r"\bD[\s-]?flip[\s-]?flop\b", re.I)
 # OUT-of-envelope cues — any of these means the spec is NOT a bare D-FF primitive.
-_ASYNC_RE = re.compile(r"\bareset\b|asynchronous", re.I)
 # An FSM / combinational / multi-style / behavioral cue: not a bare register.
 _NOT_DFF_RE = re.compile(
     r"finite state machine|state machine|\bFSM\b|always block|assign statement|"
@@ -29,7 +28,6 @@ _NOT_DFF_RE = re.compile(
 # phrasing where the literal substring "set (reset" is just two `reset` words.
 _SET_RESET_RE = re.compile(
     r"reset[^.]{0,30}\bto\s+(?:1\b|one\b|high\b)|\bpreset\b", re.I)
-_SYNC_RESET_RE = re.compile(r"synchronous\s+reset|reset.{0,20}synchronous", re.I)
 
 _CLK_RE = re.compile(r"^(clk|clock)$", re.I)
 _RST_RE = re.compile(r"^(r|rst|reset|clr|clear|sync_?reset|sreset)$", re.I)
@@ -40,8 +38,6 @@ def synth(text: str, top: str = "TopModule") -> Optional[str]:
     or None (SKIP) on any deviation from that exact primitive envelope."""
     if not _DFF_RE.search(text):
         return None                       # not the D-FF primitive
-    if _ASYNC_RE.search(text):
-        return None                       # async reset out of envelope
     if _NOT_DFF_RE.search(text):
         return None                       # FSM / comb / multi-style / enable etc.
     if _SET_RESET_RE.search(text):
@@ -72,7 +68,9 @@ def synth(text: str, top: str = "TopModule") -> Optional[str]:
     # says "synchronous reset". A reset-named port without the synchronous-reset
     # prose is ambiguous (could be async / enable) -> require the prose.
     reset_name = None
-    if _SYNC_RESET_RE.search(text):
+    if c.reset_mode == "asynchronous":
+        return None
+    if c.reset_mode == "synchronous":
         rcands = [p.name for p in ports
                   if _RST_RE.match(p.name) and p.width == 1
                   and p.name.lower() not in ("d", "q")

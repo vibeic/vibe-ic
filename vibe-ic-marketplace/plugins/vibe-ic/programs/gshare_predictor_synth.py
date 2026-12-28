@@ -131,19 +131,10 @@ def _misprediction_recovery_stated(text: str) -> bool:
     return bool(re.search(r"train_valid=1 and train_mispredicted=1: history = \(train_history << 1\) \| train_taken", text, re.I))
 
 
-def _reset_timing(text: str):
-    """(f) reset polarity + sync/async, stated. Returns (async:bool, active_high:bool)
-    or None when ambiguous."""
-    t = text.lower()
-    is_async = "asynchronous" in t
-    is_sync = bool(re.search(r"\bsynchronous\b", t))
-    if is_async == is_sync:                       # neither or both -> ambiguous
-        return None
-    active_high = "active-high" in t or "active high" in t
-    active_low = "active-low" in t or "active low" in t
-    if active_high == active_low:                 # ambiguous polarity
-        return None
-    return (is_async, active_high)
+def _reset_timing(prompt, rst_name=None):
+    from _specrtl_common import reset_traits
+    level = reset_traits(prompt, rst_name)
+    return None if None in level else level
 
 
 def _reset_values(text: str, k, h):
@@ -337,7 +328,7 @@ def synth(prompt_text: str, top: str = "TopModule"):
         return None
     if not _predict_sees_pretrain_pht(prompt_text):
         return None
-    rt = _reset_timing(prompt_text)
+    rt = _reset_timing(prompt_text, areset[0])
     if rt is None:
         return None
     async_reset, active_high = rt
