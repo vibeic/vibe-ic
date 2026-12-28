@@ -323,6 +323,11 @@ def normalize_cdl(text, pdk, models):
             output.append(line)
             continue
         if words[0][0].upper() == "X":
+            # A three-terminal resistor call has its body after the two
+            # endpoints. In CDL the model follows the endpoints directly.
+            pins = before.split()
+            if definition[0] == "R" and len(pins) == 5 and "$SUB" not in line.upper():
+                line = " ".join([*pins[:3], pins[4]]) + line[len(before.rstrip()):] + " $SUB=" + pins[3]
             line = definition[0] + line
         values = assignments(line)
         defaults = primitives.get(name, {}).get("defaults", {})
