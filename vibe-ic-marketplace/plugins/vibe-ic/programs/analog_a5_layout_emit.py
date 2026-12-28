@@ -931,6 +931,9 @@ def probe(stage: Stage, magicrc: str, devs: Sequence[dict], facts: PdkFacts,
 def _base(name: str) -> str:
     """A gencell numbers the labels of a multi-finger device (`D0`, `D1`,
     ...); the finger index is not a terminal."""
+    # A repeated multifinger cell numbers each diffusion by finger and copy.
+    if re.fullmatch(r"[DS][0-9]+_[0-9]+", name):
+        return name[0]
     return re.sub(r"\d+$", "", name)
 
 
