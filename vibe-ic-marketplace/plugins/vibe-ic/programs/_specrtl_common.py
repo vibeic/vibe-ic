@@ -2162,6 +2162,67 @@ _MODULE_SCOPE_RE = re.compile(
     r'(?:module\s+name:\s*|module(?:\s+named)?\s+)`?([A-Za-z_]\w*)`?(?:\b|\s|\.|$)', re.I)
 
 
+_ENUM_NAME = r"(?:field\s+)?`?([A-Za-z_]\w*)`?"
+_ENUM_NUMBER = r"[0-9]{1,32}"
+_ENUM_RANGE = rf"({_ENUM_NUMBER})\s*(?:\.\.|-|through|to)\s*({_ENUM_NUMBER})"
+
+
+def _enum_statement(sentence):
+    """Only complete decimal domains and explicit individual memberships."""
+    line = sentence.removesuffix(".")
+    member = re.fullmatch(rf"{_ENUM_NAME}\s*=\s*({_ENUM_NUMBER})\s+is\s+(valid|invalid|reserved)", line, re.I)
+    if member:
+        name, number, state = member.groups()
+    else:
+        member = re.fullmatch(rf"(?:value\s+)?({_ENUM_NUMBER})\s+is\s+(valid|invalid|reserved)\s+for\s+{_ENUM_NAME}", line, re.I)
+        if member:
+            number, state, name = member.groups()
+    if member:
+        return "field", name, f"validity of {int(number)}", state.lower() == "valid", sentence
+
+    domain = re.fullmatch(rf"(?:the\s+)?(?:valid|legal|allowed)\s+values\s+(?:for|of)\s+{_ENUM_NAME}\s*(?:are\s+|:\s*)(.+)", line, re.I)
+    if not domain:
+        domain = re.fullmatch(rf"{_ENUM_NAME}\s+(?:valid|legal|allowed)\s+values\s*(?:are\s+|:\s*)(.+)", line, re.I)
+    if not domain:
+        domain = re.fullmatch(rf"{_ENUM_NAME}\s+(?:accepts|allows)\s+(?:exactly|only)\s+(.+)", line, re.I)
+    if domain:
+        name, body = domain.groups()
+    else:
+        all_values = re.fullmatch(rf"all\s+values\s+from\s+{_ENUM_RANGE}\s+are\s+valid\s+for\s+{_ENUM_NAME}", line, re.I)
+        if not all_values:
+            return None
+        low, high, name = all_values.groups()
+        if int(low) <= int(high):
+            return "field", name, "valid range", (int(low), int(high)), sentence
+        return None
+
+    # Merge consecutive list entries without expanding a potentially huge range.
+    span = re.fullmatch(rf"{_ENUM_RANGE}(?:,?\s+(?:except|excluding)\s+({_ENUM_NUMBER}))?", body, re.I)
+    if span:
+        lo, hi = int(span[1]), int(span[2])
+        intervals = [(lo, hi)]
+        if span[3]:
+            skip = int(span[3])
+            if not lo <= skip <= hi:
+                return None
+            intervals = [(lo, skip - 1), (skip + 1, hi)]
+        intervals = [(a, b) for a, b in intervals if a <= b]
+    else:
+        if body.startswith("{") and body.endswith("}"):
+            body = body[1:-1].strip()
+        parts = [part.strip() for part in body.split(",")]
+        if not all(re.fullmatch(_ENUM_NUMBER, part) for part in parts):
+            return None
+        intervals = []
+        for value in sorted(set(map(int, parts))):
+            if intervals and intervals[-1][1] + 1 == value:
+                intervals[-1] = intervals[-1][0], value
+            else:
+                intervals.append((value, value))
+    if intervals:
+        return "field", name, "valid values", tuple(intervals), sentence
+
+
 def _explicit_signal_claims(text: str) -> dict:
     """Retain only consecutive explicit source statements in one known scope.
 
@@ -2304,6 +2365,10 @@ def _explicit_signal_claims(text: str) -> dict:
         sentences = re.split(r'(?<=\.)[ \t]+', line)
         parsed = []
         for sentence in sentences:
+            enum = _enum_statement(sentence)
+            if enum:
+                parsed.append(enum)
+                continue
             match = _SIGNAL_DECL_RE.fullmatch(sentence) or _SIGNAL_NAME_FIRST_RE.fullmatch(sentence)
             if match is None:
                 break
@@ -2332,6 +2397,39 @@ def _signal_conflicts(claims: dict) -> List[dict]:
     # explicit widths must not make the conflict disappear.
     rows = []
     for (scope, role, name, field), alternatives in claims.items():
+        if role == "field" and field != "valid values":
+            # A positive range says nothing about values outside it. Compare
+            # only membership it actually requires against a complete domain.
+            domains = claims.get((scope, role, name, "valid values"), {})
+            ranges = claims.get((scope, role, name, "valid range"), {})
+            if field == "valid range":
+                if domains:
+                    domain, quote = next(iter(domains.items()))
+                    for (lo, hi), assertion in ranges.items():
+                        if not any(a <= lo <= hi <= b for a, b in domain):
+                            rows.append({"module": scope[0], "role": role, "signal": name,
+                                         "field": "valid values", "readings": [
+                                             {"value": domain, "excerpt": quote},
+                                             {"value": f"includes {lo}..{hi}", "excerpt": assertion}]})
+                            break
+                continue
+            number = int(field.split()[-1])
+            alternatives = alternatives.copy()
+            if domains:
+                from bisect import bisect_right
+                domain, quote = next(iter(domains.items()))
+                index = bisect_right(domain, (number, float("inf"))) - 1
+                allowed = index >= 0 and number <= domain[index][1]
+                # A reserved code can qualify a plain range. An exhaustive
+                # list or an explicit "all"/"exactly" leaves no such latitude.
+                reserved = re.search(r"\breserved\b", alternatives.get(False, ""), re.I)
+                if not (allowed and reserved and re.search(_ENUM_RANGE, quote, re.I)
+                        and not re.search(r"\b(?:exactly|only)\b", quote, re.I)):
+                    alternatives.setdefault(allowed, quote)
+            for (lo, hi), quote in ranges.items():
+                if lo <= number <= hi:
+                    alternatives.setdefault(True, quote)
+                    break
         if len(alternatives) < 2:
             continue
         first, *rest = alternatives.items()
