@@ -220,6 +220,21 @@ def _native(project, directory, tool, route, state, config):
     chain.state, chain.config = state, dict(config)
     chain.toolbox = Toolbox(str(directory / "tool_tmp"))
     result = chain.execute(directory, tool)
+    for call in result.native_steps:
+        if call["name"] != "Magic.RCX" or call.get("status") != "PASS":
+            continue
+        from _pad_ring import parse_spice_subckts
+        folder = Path(call["reports"])
+        view = _read_json(folder / "state_out.json").get("spice_rcx")
+        try:
+            if (isinstance(view, str) and Path(view).resolve().is_relative_to(folder.resolve())
+                    and Path(view).is_file() and config["DESIGN_NAME"] in
+                    parse_spice_subckts(Path(view).read_text(errors="replace"))):
+                continue
+        except (OSError, ValueError):
+            pass
+        result.detail = "Magic.RCX produced no complete extracted SPICE for the current top."
+        call.update(status="NOT_MEASURED", detail=result.detail)
     return {**_result(result.detail or "Native physical result against the unchanged row limits.",
                    metrics=result.metrics, reports=result.reports, ran=result.ran,
                    status=evaluate(result, [])), "exit_code": result.exit_code,
