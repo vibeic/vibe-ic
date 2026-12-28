@@ -562,7 +562,10 @@ class MacroBuilder:
             if net in widths and layer in shapes:
                 device, _, _ = key.rpartition("__t")
                 groups.setdefault((device, net), []).append(key)
-        for (device, net), keys in groups.items():
+        gaps = self.rules.get("contact_spacing", {})
+        # Reserve the stricter class first, even if its contacts bracket a shorter neighbor.
+        for device, net in sorted(groups, key=lambda item: (-gaps.get(item[1], 0), item)):
+            keys = groups[device, net]
             if len(keys) < 2:
                 continue
             boxes = [box for key in keys for box in pins[key][1][layer]]
@@ -573,7 +576,6 @@ class MacroBuilder:
                 region.insert(box)
             bounds, size = region.bbox(), widths[net]
             other = kdb.Region(cell.begin_shapes_rec(self.out(layer))) - region
-            gaps = self.rules.get("contact_spacing", {})
             clear = max(self.rules["space_dbu"], gaps.get(net, 0))
             # Pins include bars already emitted for earlier devices. Both nets' spacing applies.
             keepout = other.sized(clear)
