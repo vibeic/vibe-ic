@@ -182,10 +182,11 @@ def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case
 
 @pytest.mark.parametrize("case", ["current", "wrong_gds", "unreported", "wrong_spice", "missing",
                                   "swapped_ext", "swapped_spice", "no_hash"])
-def test_package_uses_only_matching_native_report(tmp_path, case, monkeypatch):
+@pytest.mark.parametrize("row", ["routed_candidate_physical_checks", "candidate_reliability_and_esd"])
+def test_package_uses_only_matching_native_report(tmp_path, case, monkeypatch, row):
     import flow109_package_ready as package
 
-    folder = tmp_path / "steps/routed_candidate_physical_checks"
+    folder = tmp_path / "steps" / row
     folder.mkdir(parents=True)
     spice, gds = folder / "top.spice", folder / "top.gds"
     gds.touch()
@@ -206,7 +207,10 @@ def test_package_uses_only_matching_native_report(tmp_path, case, monkeypatch):
         (folder / "result.json").write_text(json.dumps({
             "gate_evidence": {"reports": {} if case == "no_hash" else hashes},
             "reports": [] if case == "unreported" else [str(spice)]}))
-    actual = package._reported_extraction(tmp_path, gds)
+    active = spice if row == "candidate_reliability_and_esd" else None
+    actual = package._reported_extraction(tmp_path, gds, active)
+    if active:
+        assert package._reported_extraction(tmp_path, gds) is None
     assert actual == (spice if case == "current" else None)
 
     selected = []
@@ -218,3 +222,26 @@ def test_package_uses_only_matching_native_report(tmp_path, case, monkeypatch):
         package.execute(tmp_path, def_path="top.def", tech_lef="tech.lef", io_lefs=["pads.lef"],
                         gds_path=gds, spice_path=active)
     assert selected == [actual, None]
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_active_extraction_cannot_be_borrowed_from_another_row(tmp_path, foreign):
+    import flow109_package_ready as package
+    from flow_engine_evidence import bound_files
+
+    row = "candidate_reliability_and_esd"
+    folder = tmp_path / "steps" / row
+    folder.mkdir(parents=True)
+    run = tmp_path / "reports/native/run" / ("other" if foreign else row) / "native_run/extract"
+    run.mkdir(parents=True)
+    spice, gds = run / "top.spice", tmp_path / "top.gds"
+    spice.touch()
+    gds.touch()
+    ext = run / "extraction/top.ext"
+    ext.parent.mkdir()
+    ext.touch()
+    (run / "state_out.json").write_text(json.dumps({"spice": str(spice), "gds": str(gds)}))
+    (folder / "result.json").write_text(json.dumps({
+        "gate_evidence": {"reports": bound_files(tmp_path, [spice, ext])},
+        "reports": [str(spice)]}))
+    assert package._reported_extraction(tmp_path, gds, spice) == (None if foreign else spice)
