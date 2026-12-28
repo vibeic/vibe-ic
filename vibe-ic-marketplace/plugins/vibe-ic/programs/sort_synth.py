@@ -144,7 +144,7 @@ module {top} #(
                     {done} <= 1'b0;
                     if ({start}) begin
                         arr <= {din};
-                        state <= SORTING;
+                        state <= (N == 1) ? DONE : SORTING;
                         step <= 0;
                         pos <= 0;
                     end

@@ -88,6 +88,30 @@ def solve(record: dict) -> Optional[str]:
     rst = _port(prompt, "rst", "reset") or "rst"
     fout = _port(prompt, "fib_out", "fibonacci_out", "fib", "data_out") or "fib_out"
     oflow = _port(prompt, "overflow_flag", "overflow", "ovf") or "overflow_flag"
+    # A detection delay ("after one cycle") is not a flag duration.
+    flag = r"\b(?:overflow(?:[ _-]flag)?|ovf)\b"
+    cycle = r"\b(?:one|1|single)(?:[ -]clock)?[ -]cycle\b"
+    pulse = sticky = False
+    for clause in re.split(r"[.;!?]|\band (?=(?:rst|reset)\b)", low.replace("`", "")):
+        text = " ".join(clause.split())
+        if not re.search(flag, text):
+            continue
+        sticky |= bool(re.search(r"\bsticky\b|\buntil (?:rst|reset)\b", text))
+        # Bind the pulse to its signal. A reset pulse can occur in the same sentence.
+        if re.search(rf"{cycle} {flag} pulse\b|"
+                     rf"{cycle} pulse (?:on |of |for )?(?:the )?{flag}|"
+                     rf"{flag}[ (:,]+(?:(?:is|must|should|be|a|generate|emit|assert) ){{0,4}}{cycle} pulse\b|"
+                     rf"{flag}(?: (?:must|should|is|be|go|goes|asserted|high|a|pulses?)){{0,4}}"
+                     rf" for (?:only |exactly |a )?{cycle}", text):
+            if re.search(r"\b(?:not|never|or|at least|at most)\b", text):
+                return None
+            pulse = True
+        elif re.search(rf"\bpulse (?:the )?{flag}|{flag}[^,]{{0,48}}\b(?:pulses?|for (?:\w+[ -]){{1,4}}cycles?)\b|"
+                       rf"\bcycles? (?:{flag} pulse|pulse on (?:the )?{flag})\b", text):
+            return None
+    if pulse and sticky:
+        return None
+    clear = f"\n                {oflow} <= 1'b0;" if pulse else ""
     W = _width(prompt)
     active_low = rst.lower().endswith("_n") or "active-low" in low or "active low" in low
     rst_test = f"!{rst}" if active_low else rst
@@ -115,7 +139,7 @@ module {top} (
                 RegA <= {W}'d0;
                 RegB <= {W}'d1;
                 {fout} <= {W}'d0;
-            end else begin
+            end else begin{clear}
                 {fout} <= RegB;
                 RegA <= RegB;
                 RegB <= next_fib[{W-1}:0];
