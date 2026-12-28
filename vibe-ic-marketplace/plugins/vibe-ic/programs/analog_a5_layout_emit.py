@@ -5255,12 +5255,15 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
 
         joined, spacing = {}, {}
         for item, group in zip(cfg.get("net_classes", []), signals):
+            if routing[1] in group["rule"]:
+                gap = math.ceil(group["rule"][routing[1]]["space_um"] * 1000)
+                for net in group["nets"]:
+                    spacing[net] = max(spacing.get(net, 0), gap)
             if item.get("join_collinear") is True:
                 if group["current_ma"] is None or routing[1] not in group["rule"]:
                     raise route.RouteRefused("CONTACT_ACCESS", "joining pins needs a rated second routing layer")
                 for net in group["nets"]:
                     joined[net] = route.um(group["rule"][routing[1]]["width_um"])
-                    spacing[net] = math.ceil(group["rule"][routing[1]]["space_um"] * 1000)
         rules = {"joined_widths": joined, "contact_spacing": spacing, "shape_spacing": shape_spacing,
                  "min_area_dbu2": int(geo.area_lam2[2] * (1000 // lam) ** 2 * 1.05),
                  "space_dbu": geo.metal_space("metal2") * (1000 // lam) + 10}

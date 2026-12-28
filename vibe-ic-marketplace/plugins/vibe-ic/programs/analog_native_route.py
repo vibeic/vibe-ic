@@ -562,7 +562,15 @@ class MacroBuilder:
                 region.insert(box)
             bounds, size = region.bbox(), widths[net]
             other = kdb.Region(cell.begin_shapes_rec(self.out(layer))) - region
-            clear = max(self.rules["space_dbu"], self.rules.get("contact_spacing", {}).get(net, 0))
+            gaps = self.rules.get("contact_spacing", {})
+            clear = max(self.rules["space_dbu"], gaps.get(net, 0))
+            # Pins include bars already emitted for earlier devices. Both nets' spacing applies.
+            keepout = other.sized(clear)
+            for neighbor, layers in pins.values():
+                gap = gaps.get(neighbor, 0)
+                if gap > clear:
+                    for box in layers.get(layer, []):
+                        keepout.insert(box.enlarged(gap, gap))
             spacing = self.rules.get("shape_spacing")
             # Try full coverage, then all legal grid positions with at least one grid of overlap.
             first = max(size, max(b.left for b in boxes) + GRID)
@@ -574,7 +582,7 @@ class MacroBuilder:
                 if not first <= right <= last or right % GRID:
                     continue
                 bar = kdb.Box(right - size, bounds.bottom, right, bounds.top)
-                if not (other & kdb.Region(bar.enlarged(clear, clear))).is_empty():
+                if not (keepout & kdb.Region(bar)).is_empty():
                     continue
                 if spacing and any(not (kdb.Region(p) & kdb.Region(bar.enlarged(gap, gap))).is_empty()
                                    for p in other.each() if (gap := spacing(bar, p.bbox())) > clear):
