@@ -91,10 +91,45 @@ def solve(record: dict) -> Optional[str]:
     # A detection delay ("after one cycle") is not a flag duration.
     flag = r"\b(?:overflow(?:[ _-]flag)?|ovf)\b"
     cycle = r"\b(?:one|1|single)(?:[ -]clock)?[ -]cycle\b"
+    target = rf"(?:the )?(?:{flag}|flag\b|it\b)"
+    action = r"(?:clear|de-?assert)"
+    clear_flag = (rf"(?:{action} {target}|{target} (?:(?:must|should|shall) )?"
+                  rf"(?:(?:be|is) {action}ed|{action}s?|drops?|go(?:es)? low))")
+    tick = r"(?:clock(?: cycle| edge)?|cycle|rising (?:clock )?edge)"
+    following = (rf"(?:(?:(?:on|at|in) )?(?:the )?(?:next|following) {tick}|"
+                 r"(?:after (?:one|1) (?:clock(?: cycle)?|cycle)|"
+                 r"(?:one|1) (?:clock(?: cycle)?|cycle) (?:later|after overflow)))")
     pulse = sticky = False
-    for clause in re.split(r"[.;!?]|\band (?=(?:rst|reset)\b)", low.replace("`", "")):
+    previous_flag = False
+    # Only separate a clear from a known assertion. Splitting on every
+    # "then" would drop the condition in "if enabled then clear ...".
+    assertion = rf"(?:on overflow,? )?(?:set|assert|raise) (?:the )?{flag}(?: on overflow)?"
+    boundary = rf"[.;!?]|\band (?=(?:rst|reset)\b(?! {target}))"
+    for clause in re.split(boundary, low.replace("`", "")):
         text = " ".join(clause.split())
-        if not re.search(flag, text):
+        prefix = re.match(rf"{assertion}(?:,? (?:and(?: then)?|then) |, )", text)
+        if prefix and re.search(r"\b(?:clear|de-?assert|reset|hold|keep|drive)\b", text[prefix.end():]):
+            previous_flag = True
+            text = text[prefix.end():]
+        named = bool(re.search(flag, text))
+        refers = named or re.search(rf"\b(?:flag|it)\b|^{action} (?:on|when|after)\b", text)
+        if refers and re.search(r"\b(?:clear\w*|de-?assert\w*|drop\w*|fall\w*|resets|(?<!active[ -])low|"
+                                rf"until|(?:to|is|be) (?:zero|0)|reset {target}|"
+                                r"(?:is|be|gets) reset|(?:hold|keep) it for)\b", text):
+            # Require the whole clearing instruction. A condition or a different
+            # reference event changes the contract even if it says "next clock".
+            if not previous_flag and (not named or re.search(r"\bit\b", text)):
+                return None
+            if re.fullmatch(rf"{clear_flag} {following}|{following},? {clear_flag}", text):
+                pulse = True
+            elif re.fullmatch(rf"{clear_flag} (?:only )?(?:on|by|during) (?:reset|rst)|"
+                              rf"(?:keep |hold )?{target}(?: (?:is |stays? )?(?:sticky|high|asserted))?"
+                              r" until (?:reset|rst)", text):
+                sticky = True
+            else:
+                return None
+        previous_flag = bool(re.fullmatch(assertion, text))
+        if not named:
             continue
         sticky |= bool(re.search(r"\bsticky\b|\buntil (?:rst|reset)\b", text))
         # Bind the pulse to its signal. A reset pulse can occur in the same sentence.

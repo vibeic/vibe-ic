@@ -93,3 +93,46 @@ endmodule
 def test_overflow_lint(tmp_path, contract):
     (tmp_path / "series.sv").write_text(_fib(contract))
     subprocess.run(["verilator", "--lint-only", "series.sv"], cwd=tmp_path, check=True)
+
+
+@pytest.mark.skipif(not shutil.which("iverilog"), reason="requires Icarus")
+@pytest.mark.parametrize("contract,held", [
+    ("Set overflow_flag on overflow and clear it on the next clock.", 0),
+    ("Clear overflow_flag one cycle after overflow.", 0),
+    ("Set overflow_flag, then clear it after 1 clock cycle.", 0),
+    ("On overflow, assert overflow_flag and de-assert it next cycle.", 0),
+    ("Assert overflow_flag. Deassert it on the following clock cycle.", 0),
+    ("The overflow flag must be cleared on the next cycle.", 0),
+    ("On the next rising clock edge, clear overflow_flag.", 0),
+    ("overflow_flag goes low one clock later.", 0),
+    ("Clear overflow_flag only on reset.", 1),
+    ("Set overflow_flag on overflow. Clear fib_out on reset.", 1),
+])
+def test_clear_timing(tmp_path, contract, held):
+    test_overflow_cycles(tmp_path, contract, held)
+
+
+@pytest.mark.parametrize("contract", [
+    "Clear overflow_flag after two cycles.",
+    "If ready then clear overflow_flag next cycle.",
+    "Clear overflow_flag on the next clock and only if enabled.",
+    "On overflow, set fib_out and clear it next clock.",
+    "Set overflow_flag and reset it after two clocks.",
+    "The overflow flag returns to zero once read.",
+    "overflow_flag resets when acknowledged.",
+    "Set overflow_flag and hold it for five cycles.",
+    "Clear overflow_flag next cycle. Clear it on read instead.",
+    "Set overflow_flag. Clear it when acknowledged.",
+    "Set overflow_flag and clear it on the next clock if enabled.",
+    "Do not clear overflow_flag on the next cycle.",
+    "Clear overflow_flag on the next falling edge.",
+    "Clear overflow_flag one cycle after reset.",
+    "The overflow flag drops after a programmable delay.",
+    "The overflow flag stays high until acknowledged.",
+    "Set overflow_flag and clear the flag later.",
+    PULSE + " Clear overflow_flag only on reset.",
+    STICKY + " Deassert overflow_flag next cycle.",
+    "Clear overflow_flag on the next cycle or on request.",
+])
+def test_unsupported_clear_timing(contract):
+    assert _fib(contract) is None
