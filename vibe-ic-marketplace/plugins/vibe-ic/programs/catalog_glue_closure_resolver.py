@@ -105,7 +105,7 @@ _MODULE_DEF_RE = re.compile(rf"\bmodule\s+({_ID})", re.M)
 _PKG_DEF_RE = re.compile(rf"\bpackage\s+({_ID})\s*;", re.M)
 # `define NAME [(...)]  body...   — body may span continued lines (\\ at EOL)
 _DEFINE_RE = re.compile(
-    rf"^\s*`define\s+({_ID})\b", re.M)
+    rf"^[^\S\n]*`define\s+({_ID})\b", re.M)
 # An instantiation `ModName [#(...)] inst (` at a plausible statement spot.
 _INST_FULL_RE = re.compile(rf"\b({_ID})\s+(?:#\s*\([^;]*?\)\s*)?{_ID}\s*\(")
 # import <pkg>::*  /  import <pkg>::<sym>
@@ -190,7 +190,7 @@ def _macro_body_module_refs(text: str) -> Dict[str, Set[str]]:
     or bareword identifier the body wires up."""
     out: Dict[str, Set[str]] = {}
     # Walk define directives capturing the (possibly multi-line) body.
-    for m in re.finditer(rf"^\s*`define\s+({_ID})\b([^\n]*(?:\\\n[^\n]*)*)",
+    for m in re.finditer(rf"^[^\S\n]*`define\s+({_ID})\b([^\n]*(?:\\\n[^\n]*)*)",
                          text, re.M):
         name = m.group(1)
         body = m.group(2).replace("\\\n", "\n")

@@ -2286,7 +2286,7 @@ def package_first_order(files: List[Path]) -> List[Path]:
             text_of[f] = _hdl_code_only(f.read_text(errors="replace"))
         except OSError:
             text_of[f] = ""
-        for m in re.finditer(r"(?m)^\s*package\s+([A-Za-z_]\w*)\s*;",
+        for m in re.finditer(r"(?m)^[^\S\n]*package\s+([A-Za-z_]\w*)\s*;",
                              text_of[f]):
             defines.setdefault(m.group(1), f)
     pkg_files = [f for f in files if f in set(defines.values())]
