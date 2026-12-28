@@ -35,6 +35,11 @@ ALLOWED = {
     "strings": unit("      \"A\": y = 4'd2;\n      \"B\": y = 4'd9;\n      default: ;"),
     "truncated_localparam": unit("      A: y = 4'd2;\n      4: y = 4'd9;\n      default: ;",
                                  extra="  localparam [1:0] A = 4;\n"),
+    "number_inside_string": unit("      1: y = \"8'bAD\";\n      2: y = \"ok\";\n      default: ;"),
+    "typed_header_localparam": unit("      A: y = 4'd2;\n      4: y = 4'd9;\n      default: ;").replace(
+        "pick(", "pick #(localparam X = 1, localparam logic [1:0] A = 4)("),
+    "typed_after_comma": unit("      A: y = 4'd2;\n      4: y = 4'd9;\n      default: ;").replace(
+        "pick(", "pick #(localparam X = 1, logic [1:0] A = 4)("),
     "typed_localparam": unit("      A: y = 4'd2;\n      256: y = 4'd9;\n      default: ;",
                              extra="  localparam byte A = 256;\n"),
     "huge_constant": unit("      2'd1: y = 4'd2;\n      2'd2: y = 4'd9;\n      default: ;",

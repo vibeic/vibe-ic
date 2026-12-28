@@ -1152,13 +1152,15 @@ def _case_number(match, dont_care: str = '') -> tuple:
 def _literal_localparams(scan: str) -> Dict[str, tuple]:
     """Names declared once in the file, by a localparam whose type holds its plain literal."""
     found: Dict[str, list] = {}
-    for block in re.finditer(r'\blocalparam\b[^;]*', scan):
+    for block in re.finditer(r'\blocalparam\b(?:(?!\b(?:localparam|parameter)\b)[^;])*', scan):
         kind = re.match(r'localparam\s*(?:(?:logic|bit|reg)\s*(?=\[))?(?:\[\s*(\d{1,4})\s*:\s*(\d{1,4})\s*\])?'
                         r'\s*(?=[A-Za-z_]\w*\s*=)', block.group(0))
-        limit = kind and kind.group(1) and 1 << (abs(int(kind.group(1)) - int(kind.group(2))) + 1)
-        for m in re.finditer(r'([A-Za-z_]\w*)\s*=\s*([^,;)]+)', block.group(0)):
+        if not kind:
+            continue
+        limit = kind.group(1) and 1 << (abs(int(kind.group(1)) - int(kind.group(2))) + 1)
+        for m in re.finditer(r'(?:^|,)\s*([A-Za-z_]\w*)\s*=\s*([^,;)]+)', block.group(0)[kind.end():]):
             number = _CASE_NUMBER_RE.fullmatch(m.group(2).strip())
-            value = _case_number(number) if number and kind else None
+            value = _case_number(number) if number else None
             if value and value[0] == 'value' and limit and value[1] >= limit:
                 value = None  # the declared width truncates it
             found.setdefault(m.group(1), []).append(value)
@@ -1195,7 +1197,9 @@ def rule_case_duplicate_conflict(src: str, path: str) -> List[Finding]:
                 else ('text', item if '"' in item else re.sub(r'\s+', '', item)))
 
     def branch(lo: int, hi: int) -> str:
-        text = _CASE_NUMBER_RE.sub(lambda m: f"{m.group(1) or ''}'{_case_number(m)}", code[lo:hi]).strip()
+        text = ''.join(part if part.startswith('"') else _CASE_NUMBER_RE.sub(
+            lambda m: f"{m.group(1) or ''}'{_case_number(m)}", part)
+            for part in re.split(r'("(?:\\.|[^"\\])*")', code[lo:hi])).strip()
         wrapped = re.fullmatch(r'begin\b(?!\s*:)(.*)\bend', text, re.S)
         if wrapped and not re.search(r'\b(?:begin|end)\b', wrapped.group(1)):
             text = wrapped.group(1)
