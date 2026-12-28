@@ -372,7 +372,9 @@ endmodule
 # Netlist / PDK / SDF resolution
 # ---------------------------------------------------------------------------
 
-_MODULE_RE = re.compile(r"^\s*module\s+([A-Za-z_][\w$]*)\s*[(;]", re.MULTILINE)
+# After supply-only instances are removed, blank lines can dominate the netlist.
+# Keep indentation on one line so each failed match skips only that line.
+_MODULE_RE = re.compile(r"^[^\S\n]*module\s+([A-Za-z_][\w$]*)\s*[(;]", re.MULTILINE)
 # An instance line: `<CellType> <inst_name> (`.
 #
 # The cell type is deliberately NOT anchored to an uppercase first letter.  The
@@ -389,7 +391,7 @@ _INST_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_$]*)\s+([A-Za-z_][\w$]*)\s*\(",
                       re.MULTILINE)
 # an instance line with an EMPTY port list, e.g. `FILL1 FILLER_0 ();`
 _EMPTY_INST_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_$]*)\s+[A-Za-z_][\w$]*\s*\(\s*\)\s*;",
+    r"^[^\S\n]*([A-Za-z_][A-Za-z0-9_$]*)\s+[A-Za-z_][\w$]*\s*\(\s*\)\s*;",
     re.MULTILINE)
 
 # Verilog keywords that can appear in the `<word> <word> (` shape and are NOT
@@ -1868,7 +1870,7 @@ def run(project, top: str = "spm", container: str = DEFAULT_CONTAINER,
 SDF_PLACEHOLDER = "@@VIBEIC_SDF_FILE@@"
 
 _ESCAPED_INST_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_$]*)\s+(?:\\\S+|[A-Za-z_][\w$]*)\s*\(",
+    r"^[^\S\n]*([A-Za-z_][A-Za-z0-9_$]*)\s+(?:\\\S+|[A-Za-z_][\w$]*)\s*\(",
     re.MULTILINE)
 _MODULE_PORTS_RE = re.compile(
     r"^\s*module\s+([A-Za-z_][\w$]*)\s*\(([^;]*)\)\s*;", re.MULTILINE)
