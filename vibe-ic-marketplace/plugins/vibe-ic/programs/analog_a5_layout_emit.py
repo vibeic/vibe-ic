@@ -5361,6 +5361,10 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
         builder.write(work)
         (work / "top.v").write_text(builder.verilog(blockname, signal + [tap["net"] for tap in taps]))
         pin_layer = routing[pin_spec["ports"][signal[0]]["level"] - 1] if signal else routing[levels[0] - 1]
+        expanded = route.signal_via_lef(lef_text, args.family, net_classes)
+        if expanded != lef_text:
+            lef_path = str(work / "signal_vias.lef")
+            Path(lef_path).write_text(expanded)
         (work / "route.tcl").write_text(route.route_tcl(
             blockname, lef_path, cell_lef, site, pitch, routing, (die_w / route.DBU_PER_UM, die_h / route.DBU_PER_UM),
             macros, pins_at, pin_layer, cfg, net_classes, taps))
