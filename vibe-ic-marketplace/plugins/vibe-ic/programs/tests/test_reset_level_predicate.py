@@ -31,6 +31,25 @@ def test_assertion_level(subject, level, tail):
     assert emit(SERIES, text) == emit(SERIES, f"Synchronous active-{level} reset.")
 
 
+@pytest.mark.parametrize("lead", ["When deasserted,", "During normal operation,", "After reset release,",
+                                  "The output keeps counting when", "Do not clear the output when"])
+@pytest.mark.parametrize("subject", ["rst must be", "reset is", "it is"])
+@pytest.mark.parametrize("level", ["low", "high"])
+def test_condition_before_the_level(lead, subject, level):
+    if subject == "it is" and lead.endswith("when"):
+        pytest.skip("the pronoun names the output")
+    text = f"Use a synchronous reset. {lead} {subject} {level}."
+    assert reset_traits(text, "rst", default_high=True) == (False, None)
+    assert emit(SERIES, text) is None
+
+
+@pytest.mark.parametrize("lead", ["", "The ", "- ", "Clear the output when ", "The counter resets if ",
+                                  "The output is set to 0 while "])
+@pytest.mark.parametrize("level", ["low", "high"])
+def test_action_before_the_level(lead, level):
+    assert reset_traits(f"Synchronous reset.\n{lead}rst is {level}.", "rst") == (False, level == "high")
+
+
 @pytest.mark.parametrize("ports", ["clk, rst, not rst_n", "clk, not rst_n, rst",
                                    "clk, rst, not `rst_n`"])
 def test_local_exclusion(ports):

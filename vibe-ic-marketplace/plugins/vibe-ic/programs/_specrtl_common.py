@@ -2124,6 +2124,15 @@ def expand_reset_references(text: str, name=None, *, reset_only=False) -> str:
     return "".join(parts)
 
 
+# What precedes a bare level: nothing, or an action which that level performs.
+_ASSERTION_LEAD = re.compile(
+    r"\s*(?:(?:[-*+]|\d+\.)\s+)?(?:the\s+)?"
+    r"(?:(?!.*\b(?:not|no|never|unless|until|after|normal\w*|de-?assert\w*|inactive|idle|releas\w*)\b)"
+    r".*\b(?:re)?(?:sets?|clear\w*|initiali[sz]\w*|zero(?:es|ed)?|0)\b.*\b(?:when|whenever|while|if)\s+(?:the\s+)?)?")
+_RELEASE_LEVEL = re.compile(
+    r"\b(?:de-?assert\w*|inactive|idle|releas\w*|normal\w*)\b[^.;!?\n]*\b(?:high|low)\b")
+
+
 def reset_traits(text: str, name: Optional[str] = None, *,
                  default_async=None, default_high=None, edge_level=False
                  ) -> Tuple[Optional[bool], Optional[bool]]:
@@ -2223,7 +2232,11 @@ def reset_traits(text: str, name: Optional[str] = None, *,
         predicate = (rf"{signal}(?:\s+signal)?(?:\s+(?:polarity|level))?"
                      rf"(?:\s+(?:is|if|(?:must|shall|should)\s+be)\s+|\s*[:=]\s*)(high|low)\b")
         for m in re.finditer(predicate, text):
-            levels.add(m[1] == "high" if _ASSERTION_END.match(text, m.end()) else None)
+            start = max(text.rfind(mark, 0, m.start()) for mark in ".;!?\n") + 1
+            levels.add(m[1] == "high" if _ASSERTION_END.match(text, m.end())
+                       and _ASSERTION_LEAD.fullmatch(text, start, m.start()) else None)
+        if not levels and _RELEASE_LEVEL.search(text):
+            default_high = None
     if edge_level:
         for m in re.finditer(rf"\b(?:asynchronous\s+)?({edge})\s+(?:asynchronous\s+)?{signal}", text):
             levels.add(m[1].startswith("positive"))
