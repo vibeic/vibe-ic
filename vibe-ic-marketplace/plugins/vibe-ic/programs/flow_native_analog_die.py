@@ -517,13 +517,165 @@ def _antenna_macro_build(project, selected_path, state, selected_config):
     return build
 
 
+def _transient_values(output, keys):
+    """Read only the completed ngspice transient's measurement table."""
+    import re
+    before, sep, table = output.partition("Measurements for Transient Analysis")
+    if (not sep or sep in table or not re.search(r"(?m)^No[.] of Data Rows\s*:\s*[1-9]\d*\s*$", before)):
+        return {}
+    values = {}
+    for key, token in re.findall(r"(?m)^[ \t]*(\w+)[ \t]*=[ \t]*(\S+)", table):
+        if key in keys:
+            try:
+                number = float(token)
+            except ValueError:
+                return {}
+            if key in values or not isfinite(number):
+                return {}
+            values[key] = number
+    return values
+
+
+def _coupled_transient(project, directory, run, spef, setup, targets):
+    """Use the project's SPICE stimulus with the routed RC network and each sample aperture."""
+    import re
+    from analog_real_corner_sweep import _scan_analysis_failures
+    from glitch_noise import read_spef
+
+    bench = (project / setup["bench"]).resolve()
+    if not bench.is_relative_to(project.resolve()):
+        return _result("The signal integrity stimulus must be in the project.")
+    text = bench.read_text()
+    if (not re.search(r"(?im)^\s*\.tran\s", text) or re.search(r"(?im)^\s*\.control\b", text)
+            or not re.search(r"(?im)^\s*\.end\s*\Z", text)):
+        return _result("A batch transient stimulus ending in .end is required.")
+    nets = read_spef(spef)["nets"]
+    victims = setup["victims"]
+    ranges, activity = setup["ranges_V"], setup["activity"]
+    start, stop = setup["start_s"], setup["stop_s"]
+    if not (0 <= start < stop and isfinite(stop) and ranges and activity
+            and targets and set(victims) == set(targets)):
+        return _result("The extracted victim population or operating measurements are incomplete.")
+    lines = [re.sub(r"(?im)^\s*\.end\s*\Z", "", text)]
+    for name, net in nets.items():
+        if not net["complete"]:
+            return _result(f"Incomplete SPEF net {name}.")
+        for a, b, ohm in net["res"]:
+            lines.append(f"Rsi{len(lines)} {a} {b} {ohm}")
+        for a, cap in net["caps"]:
+            if cap:
+                lines.append(f"Csi{len(lines)} {a} 0 {cap}")
+        for a, b, other, cap in net["pairs"]:
+            if other not in nets:
+                return _result(f"Missing coupled net {other}.")
+            if cap and name < other:
+                lines.append(f"Csi{len(lines)} {a} {b} {cap}")
+
+    probes, crossings, rails = {}, {}, {}
+    for i, (signal, bounds) in enumerate(ranges.items()):
+        if not (isfinite(bounds["min"]) and isfinite(bounds["max"]) and bounds["min"] <= bounds["max"]):
+            return _result(f"Missing operating range for {signal}.")
+        for edge in ("min", "max"):
+            key = f"si_{edge}_{i}"
+            rails[key] = (signal, edge)
+            lines.append(f".meas tran {key} {edge} v({signal}) from={start} to={stop}")
+    for name, victim in victims.items():
+        net = nets.get(name, nets.get(name.removeprefix("core__"), {}))
+        pins = {pin["node"] for pin in net.get("sinks", [])}
+        samples = victim["samples"]
+        if not pins or set(samples) != pins or not all(samples.values()):
+            return _result(f"Missing sample windows for the extracted receivers of {name}.")
+        for pin, windows in samples.items():
+            node = f"si_difference_{len(probes)}"
+            lines.append(f"E{node} {node} 0 {pin} {victim['reference']} 1")
+            for window in windows:
+                key = f"si_error_{len(probes)}"
+                probes[key] = (name, pin, window)
+                lines.append(f".meas tran {key} find v({node}) {window}")
+    for event in dict.fromkeys([*activity, *(item[2] for item in probes.values())]):
+        if not re.fullmatch(r"when[ \t]+v\([^()\s]+\)\s*=\s*[^\r\n]+", event, re.I):
+            return _result("A physical crossing is required for each activity or sampling event.")
+        key = f"si_edge_{len(crossings)}"
+        crossings[key] = event
+        lines.append(f".meas tran {key} {event}")
+    deck = directory / "coupled.sp"
+    log = directory / "coupled.log"
+    deck.write_text("\n".join([*lines, ".end", ""]))
+    result = run("@ngspice", ["-b", "-o", str(log), str(deck)], cwd=bench.parent, outputs=[log])
+    reports = [spef, bench, deck, log]
+    output = log.read_text(errors="replace") if log.is_file() else ""
+    failed, missing, _ = _scan_analysis_failures(output)
+    if result["returncode"] or failed or "No. of Data Rows" not in output:
+        return _result("The coupled ngspice transient did not complete.", reports=reports, ran=True)
+    values = _transient_values(output, probes.keys() | crossings.keys() | rails.keys())
+    times = {event: values[key] for key, event in crossings.items()
+             if key in values and key not in missing and start <= values[key] <= stop}
+    signed = [{"net": name, "pin": pin, "time_s": times[window], "error_V": values[key]}
+              for key, (name, pin, window) in probes.items()
+              if key in values and key not in missing and window in times]
+    errors = {}
+    for name in targets:
+        found = [abs(row["error_V"]) for row in signed if row["net"] == name]
+        if found and len(found) == sum(item[0] == name for item in probes.values()):
+            errors[name] = max(found)
+    actual, violations = {}, []
+    for key, (signal, edge) in rails.items():
+        if key not in values or key in missing:
+            continue
+        actual.setdefault(signal, {})[edge] = values[key]
+        if not ranges[signal]["min"] <= values[key] <= ranges[signal]["max"]:
+            violations.append(f"{signal} {edge} = {values[key]} outside {ranges[signal]}")
+    metrics = {"analog_settling_error_V": errors, "settling_samples": signed,
+               "operating_ranges_V": actual, "activity_crossings_s": times}
+    if errors:
+        metrics["coupling_noise_delay_bounds"] = max(errors.values())
+    incomplete = (len(errors) != len(targets) or len(times) != len(crossings)
+                  or sum(map(len, actual.values())) != len(rails))
+    status = "FAIL" if violations else "NOT_MEASURED" if incomplete else "PASS"
+    detail = " ".join(violations) or ("Missing native measurements." if incomplete else
+                                      "Measured routed settling and declared operating conditions in ngspice.")
+    return _result(detail, metrics=metrics, reports=reports, ran=True, status=status)
+
+
+def _signal_integrity(project, directory, run, route):
+    selection = _read_json(project / "input/analog_flow.json").get("analog_top")
+    setup = selection.get("signal_integrity") if isinstance(selection, dict) else None
+    if not setup:
+        return _result("No coupled analog extraction and document-derived aggressor/victim transient testbench were produced by earlier steps.")
+    producer = "candidate_parasitic_extraction"
+    extraction = _read_json(project / "steps" / producer / "result.json")
+    if extraction.get("status") != "PASS" or extraction.get("tool_ran") is not True:
+        return _result("Current candidate extraction is unavailable.")
+    from analog_macro_top_rc import extract
+    from librelane.steps.openroad import GeneratePDN
+    from subprocess import CalledProcessError
+    state_path = state_path_for_rows(project, (producer,))
+    if not state_path:
+        return _result("Missing current candidate State.")
+    state = _read_json(state_path)
+    config = _read_json(state_path.with_name("config.json"))
+    declaration = _read_json(project / "requirements/analog_top_route/analog_sensitive_route_constraints.json")
+    try:
+        targets = declaration["per_net_derivation"]
+        if set(targets) != set(declaration.get("limits", targets)):
+            return _result("The sensitive route list and the derived target population disagree.")
+        wires = {name.removeprefix("core__") if route.get("delivery_target") == "ip_hardmacro"
+                 else name for name in targets}
+        rc = extract(state["odb"], directory, GeneratePDN.get_openroad_path(), config, selection, wires)
+        if rc.get("net_refusals") or set(rc["nets"]) != wires:
+            return _result("Incomplete coupled extraction of the candidate's sensitive nets.")
+        return _coupled_transient(project, directory, run, Path(rc["report"]), setup, targets)
+    except (KeyError, TypeError, ValueError, OSError, IndexError, CalledProcessError) as exc:
+        return _result(f"Cannot measure the coupled analog transient: {exc}")
+
+
 def execute(name, project, directory, run, *, state=None, config=None, route=None):
     project, directory = Path(project), Path(directory)
     config, route = config or {}, route or {}
     if name == "candidate_power_analysis":
         return _power(project)
     if name == "candidate_signal_integrity":
-        return _result("No coupled analog extraction and document-derived aggressor/victim transient testbench were produced by earlier steps.")
+        return _signal_integrity(project, directory, run, route)
     if name == "final_electrical_analysis":
         return _result("No final analog delivery SPICE mission testbench was generated from the L documents and final native parasitics.")
     rejected, selected = [], []
