@@ -3692,11 +3692,26 @@ def test_short_review_still_needs_a_bound_executable_challenge(tmp_path):
             (proof["prompt_evidence"][0], "excerpt", "assign y = b"),
             (proof, "sha256", "0" * 64),
             (review["override"], "program_limitation", "\n"),
+            (proof, "rationale", "<what the test proves and how>"),
+            (proof, "expected_behavior", "<the checked behavior>"),
+            (proof["prompt_evidence"][0], "supports", "<the claim it supports>"),
+            (review["semantic_review"], "rationale", "<the review basis>"),
+            (review["override"], "explanation", "<required when no prompt_evidence item verifies against the prompt>"),
             (review["override"], "explanation", 42)]:
         old, obj[field] = obj[field], bad
         _write_review(task, review)
         assert bd._validate_ai_review(task)["status"] == "REJECTED", field
         obj[field] = old
+
+
+def test_short_cjk_instruction_is_distinctive_evidence():
+    def kept(excerpt, prompt):
+        return bd._verified_prompt_evidence([{"excerpt": excerpt, "supports": "reason"}], prompt)
+    whole = "\u4fee\u6b63\u53cd\u76f8\u932f\u8aa4"
+    assert kept(whole, whole)
+    assert not kept(whole[0], whole)
+    assert not kept("invert", "invert the output")
+    assert not kept(whole, "invert the output")
 
 
 @_NEEDS_SIMULATOR

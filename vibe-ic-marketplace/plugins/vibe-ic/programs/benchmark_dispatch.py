@@ -1341,8 +1341,12 @@ def _sha256_text(text: str) -> str:
 
 
 def _actor_text(value: object) -> str:
-    """Require text without treating its length or language as evidence."""
-    return value.strip() if isinstance(value, str) else ""
+    """Require text without treating its length or language as evidence.
+
+    An issued `<instruction>` handed back as it was is no answer.
+    """
+    text = value.strip() if isinstance(value, str) else ""
+    return "" if re.fullmatch(r"<[^<>]*>", text) else text
 
 
 def _actor_model(actor: dict) -> str:
@@ -3225,8 +3229,9 @@ def _verified_prompt_evidence(items, prompt_text: str) -> list[dict]:
                 or not isinstance(item.get("supports"), str)):
             continue
         excerpt = re.sub(r"\s+", " ", item.get("excerpt")).strip()
-        supports = item.get("supports").strip()
-        if len(excerpt) >= 8 and excerpt in normalized_prompt and supports:
+        supports = _actor_text(item.get("supports"))
+        # Bytes, so a short CJK instruction is as distinctive as an English word.
+        if len(excerpt.encode()) >= 8 and excerpt in normalized_prompt and supports:
             verified.append({"excerpt": excerpt, "supports": supports})
     return verified
 
@@ -3790,7 +3795,7 @@ def _interface_proof_internal_reasons(proof, *, semantic_claim: bool = False) ->
                        + ", ".join(_DIRECTIONS))
     if not isinstance(width, int) or isinstance(width, bool) or width < 1:
         reasons.append("interface_proof.width must be a positive integer")
-    if len(excerpt) < 8:
+    if len(excerpt.encode()) < 8:
         reasons.append("interface_proof.excerpt is too short to be evidence")
         return reasons
     if port and not re.search(rf"\b{re.escape(port)}\b", excerpt):
