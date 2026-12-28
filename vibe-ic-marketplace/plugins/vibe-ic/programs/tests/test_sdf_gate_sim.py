@@ -187,4 +187,5 @@ def test_powered_netlist_rebinding_across_removed_instances():
     assert not sg._defines_module(text, "unit")
     assert sg._instances(text) == {"u": ("unit", {"a": "a"})}
     # Rewriters still own the full original statement including whitespace.
-    assert sg._INSTANCE_STMT_RE.search(text)[0] == gap + "  unit u (.a(a));"
+    statement, = [m[0] for m in sg._INSTANCE_STMT_RE.finditer(text) if m[2] == "u"]
+    assert statement == gap + "  unit u (.a(a));"
