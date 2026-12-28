@@ -1292,6 +1292,10 @@ def execute(project: Path, context: Optional[dict] = None, *,
         area = answers.get("die_area_um")
         if area in (None, missing):
             area = config.get("DIE_AREA")
+            # LibreLane coordinates are Decimal. The GDS reader and JSON use numbers in microns.
+            if isinstance(area, (list, tuple)):
+                from decimal import Decimal
+                area = [float(v) if isinstance(v, Decimal) else v for v in area]
         origin = answers.get("die_origin_um")
         if origin in (None, missing):
             origin = area[:2] if area else None
