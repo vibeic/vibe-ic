@@ -32,6 +32,7 @@ G9  the declaration refuses MALFORMED and passes UNANSWERED — the distinction
     the whole design rests on.
 """
 import json
+from decimal import Decimal
 import struct
 import sys
 from pathlib import Path
@@ -945,7 +946,8 @@ def test_unreadable_seal_step_layouts_excuse_no_cell(tmp_path):
 
 
 @pytest.mark.parametrize('stray', [None, (-5000, 20000)])
-def test_the_flow_precheck_entry_measures_the_die_on_the_seal_frame(tmp_path, monkeypatch, stray):
+@pytest.mark.parametrize('coordinate', [int, Decimal])
+def test_the_flow_precheck_entry_measures_the_die_on_the_seal_frame(tmp_path, monkeypatch, stray, coordinate):
     import tapeout_declaration_gen as declaration_gen
     import tapeout_precheck
 
@@ -956,8 +958,9 @@ def test_the_flow_precheck_entry_measures_the_die_on_the_seal_frame(tmp_path, mo
                         'bbox_um': geom['bbox_um'], 'width_um': geom['width_um'],
                         'height_um': geom['height_um']}})
     result = tapeout_precheck.execute(project, gds=project / 'final.gds',
-                                      config={'DESIGN_NAME': 'chip', 'DIE_AREA': [0, 0, 100, 80]},
+                                      config={'DESIGN_NAME': 'chip', 'DIE_AREA': list(map(coordinate, [0, 0, 100, 80]))},
                                       directory=tmp_path / 'out')
+    assert json.loads(Path(result['report']).read_text())['verdict'] == result['verdict']
     size = next(row for row in result['checks'] if row['check'] == 'die_origin_and_size')
     assert size['status'] == ('FAIL' if stray else 'PASS'), size['detail']['evidence']
     assert size['detail']['measured']['die_frame_um'] == [0.0, 0.0, 100.0, 80.0]
