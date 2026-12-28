@@ -179,6 +179,10 @@ def _reported_extraction(project, gds, active=None):
                     ext = path.parent / "extraction" / (path.stem + ".ext")
                     hashes = result.get("gate_evidence", {}).get("reports", {})
                     current = bound_files(project, [path, ext])
+                    if any(not (parts[:2] == ("steps", row) or
+                                (parts[:2] == ("reports", "native") and parts[3:4] == (row,)))
+                           for parts in (Path(key).parts for key in current)):
+                        continue
                     if all(hashes.get(key) == value for key, value in current.items()):
                         return path
         except (OSError, ValueError, AttributeError, TypeError):
