@@ -322,10 +322,10 @@ def _nearest_metric_for_pct(text: str, low: str, pct_start: int, pct_end: int
     # what keeps the first clause's forward scan ("...20% and wires...") from
     # reaching into the SECOND clause's metric word.
     fwd_end = min(len(text), pct_end + 56)
-    nxt = text.find("%", pct_end)
+    nxt = text.find("%", pct_end, fwd_end)
     if nxt != -1 and nxt < fwd_end:
         fwd_end = nxt
-    conn = re.search(r"[,;]|\b(?:and|or|either|while|whereas)\b",
+    conn = re.search(r"[,;.]|\b(?:and|or|either|while|whereas)\b",
                      text[pct_end:fwd_end], re.IGNORECASE)
     if conn is not None:
         fwd_end = pct_end + conn.start()
@@ -357,7 +357,7 @@ def _nearest_metric_for_pct(text: str, low: str, pct_start: int, pct_end: int
     # correct wire-only / cell-only optimization silently degraded to a
     # NOT-APPLICABLE no-enforcement verdict on a degenerate-but-correct design.
     bwd_start = max(0, pct_start - 60)
-    prev = text.rfind("%", 0, pct_start)
+    prev = text.rfind("%", bwd_start, pct_start)
     if prev != -1 and prev >= bwd_start:
         bwd_start = prev + 1
     bwd = text[bwd_start:pct_start]
@@ -395,63 +395,122 @@ def _nearest_metric_for_pct(text: str, low: str, pct_start: int, pct_end: int
     return _METRIC_CELLS if bc < bw else _METRIC_WIRES
 
 
-def parse_threshold_clauses_from_prompt(
-        prompt: str) -> Tuple[List[Tuple[float, str]], str]:
-    """Extract per-metric reduction clauses + their combinator from a prompt.
+def _threshold_groups(text, raw):
+    """Keep flat API for simple prompts. Nested groups reference clause indices."""
+    clauses = []
+    stack = [([], set())]
+    unclear = "ambiguous area reduction grouping; clarify with parentheses"
 
-    PURE — no I/O. Returns (clauses, combinator):
-      * clauses = [(threshold_pct, metric), ...] where metric ∈ {cells, wires,
-        both}; one entry per area-reduction '%' in the prompt, each bound to the
-        metric word NEAREST it (so '12% for wires or 8% for cells' → [(12,wires),
-        (8,cells)], NOT a single (12,both)).
-      * combinator ∈ {'or','and'}: 'or' iff an 'or'/'either' connective sits
-        between the clauses (a DISJUNCTION — ANY satisfied clause PASSes);
-        otherwise 'and' (the conservative default — ALL clauses must clear).
-    A clause whose '%' has no single nearby metric word falls back to a 'both'
-    bind for that clause (same conservative default as the single-tuple parse).
-    Raises ThresholdParseError when no area '%' is present (caller → NOT-
-    APPLICABLE). Deduplicates identical (pct,metric) clauses while preserving
-    order so a metric repeated in prose does not inflate the clause set."""
+    def close_group():
+        operands, operators = stack.pop()
+        if len(operators) > 1:
+            raise ThresholdParseError(unclear)
+        if len(operands) == 1:
+            return operands[0]
+        return (next(iter(operators), "and"), operands)
+
+    statements = []
+    previous = 0
+    for start, end, pct, metric in raw:
+        gap = text[previous:start]
+        # Only parentheses spanning a percentage group obligations. Ignore
+        # balanced asides wholly inside one gap.
+        opens = 0
+        for mark in re.finditer(r"[()]", gap):
+            if mark[0] == "(":
+                opens += 1
+            elif opens:
+                opens -= 1
+            elif len(stack) > 1:
+                node = close_group()
+                stack[-1][0].append(node)
+            elif previous:
+                raise ThresholdParseError(unclear)
+        if previous and len(stack) == 1 and re.search(r"[.;]\s+(?!or\b)|\bseparately\b", gap):
+            statements.append(close_group())
+            stack.append(([], set()))
+        elif previous:
+            words = set(re.findall(r"\b(?:or|and)\b", gap))
+            if len(words) > 1:
+                raise ThresholdParseError(unclear)
+            stack[-1][1].add("or" if "or" in words else "and")
+        if opens + len(stack) > 100:
+            raise ThresholdParseError(unclear)
+        stack.extend(([], set()) for _ in range(opens))
+        if isinstance(metric, tuple):
+            op, first, second = metric
+            stack[-1][0].append((op, [len(clauses), len(clauses) + 1]))
+            clauses.extend([(pct, first), (pct, second)])
+        else:
+            stack[-1][0].append(len(clauses))
+            clauses.append((pct, metric))
+        previous = end
+    if len(stack) - 1 > text[previous:].count(")"):
+        raise ThresholdParseError(unclear)
+    while len(stack) > 1:
+        node = close_group()
+        stack[-1][0].append(node)
+    root = close_group()
+    if statements:
+        root = ("and", statements + [root])
+    if isinstance(root, int):
+        return clauses, "and"
+    op, children = root
+    if all(isinstance(child, int) for child in children):
+        return list(dict.fromkeys(clauses)), op
+    return clauses, root
+
+
+_METRIC_PAIR = re.compile(
+    rf"({_CELL_TOKEN_RE.pattern}|{_WIRE_TOKEN_RE.pattern})\s+(?P<op>and|or)\s+"
+    rf"(?P<last>{_CELL_TOKEN_RE.pattern}|{_WIRE_TOKEN_RE.pattern})", re.I)
+
+
+def parse_threshold_clauses_from_prompt(prompt: str):
+    """Bind each area percentage locally, retaining explicit Boolean groups."""
     if not prompt or not prompt.strip():
         raise ThresholdParseError("empty prompt")
-    text = prompt
-    low = text.lower()
-    raw: List[Tuple[int, int, float, str]] = []   # (start, end, pct, metric)
-    for m in _PCT_RE.finditer(text):
-        pct = float(m.group(1))
-        a, b = max(0, m.start() - 60), min(len(text), m.end() + 60)
-        window = low[a:b]
-        if not any(w in window for w in _AREA_WORDS):
+    low = prompt.lower()
+    raw = []
+    for m in _PCT_RE.finditer(prompt):
+        a, b = max(0, m.start() - 60), m.end() + 60
+        if not any(w in low[a:b] for w in _AREA_WORDS):
             continue
-        metric = _nearest_metric_for_pct(text, low, m.start(), m.end())
-        if metric is None:
-            metric = _METRIC_BOTH   # conservative default for a bare % clause
-        raw.append((m.start(), m.end(), pct, metric))
+        if raw:
+            a = max(a, raw[-1][1])
+        before = low[a:m.start()]
+        after = low[m.end():b]
+        metric = _nearest_metric_for_pct(prompt, low, m.start(), m.end()) or _METRIC_BOTH
+        start, end = m.span()
+        # A shared bar is a local group. Consume its connective so it cannot
+        # join the neighbouring percentages as well.
+        pair = _METRIC_PAIR.search(before)
+        if pair and raw and re.search(r"\bfor\s*$", before[:pair.start()]):
+            metric = "cells" if _CELL_TOKEN_RE.fullmatch(pair["last"]) else "wires"
+            pair = None
+        if pair and re.fullmatch(r"\)?\s*(?:by\s+)?(?:(?:at least|>=|≥)\s*)?", before[pair.end():]):
+            start = a + pair.start()
+            if before[pair.end():].startswith(")") and start and low[start - 1] == "(":
+                start -= 1
+        else:
+            prefix = re.match(r"\s*(?:for\s+)?(?:(?:either|both)\s+)?", after)
+            pair = _METRIC_PAIR.match(after, prefix.end())
+            if pair and not re.match(r"\s*(?:by\s+)?(?:at least\s+)?\d", after[pair.end():]):
+                end += pair.end()
+            else:
+                pair = None
+        if pair:
+            first = "cells" if _CELL_TOKEN_RE.fullmatch(pair[1]) else "wires"
+            last = "cells" if _CELL_TOKEN_RE.fullmatch(pair["last"]) else "wires"
+            metric = first
+            if first != last:
+                metric = "both" if pair["op"] == "and" else ("or", first, last)
+        raw.append((start, end, float(m[1]), metric))
     if not raw:
         raise ThresholdParseError(
             "no area-reduction percentage found in the prompt (looked for a "
             "'<n>%' near a reduce/area/cell/wire word)")
-
-    # dedupe identical (pct, metric) clauses, preserve first-seen order.
-    clauses: List[Tuple[float, str]] = []
-    seen = set()
-    for _s, _e, pct, metric in raw:
-        key = (pct, metric)
-        if key not in seen:
-            seen.add(key)
-            clauses.append(key)
-
-    # combinator: look at the connective text BETWEEN the first two clause '%'s.
-    # An explicit 'or'/'either' between them ⇒ disjunction; an explicit 'and'/
-    # 'both' ⇒ conjunction; nothing ⇒ conservative 'and'.
-    combinator = _COMBINATOR_AND
-    if len(raw) >= 2:
-        gap = low[raw[0][1]:raw[1][0]]
-        if re.search(r"\bor\b|\beither\b", gap):
-            combinator = _COMBINATOR_OR
-        elif re.search(r"\band\b|\bboth\b", gap):
-            combinator = _COMBINATOR_AND
-    return clauses, combinator
+    return _threshold_groups(low, raw)
 
 
 def _metric_red(metric: str, cells_red: Optional[float],
@@ -480,15 +539,16 @@ def _clause_metrics(metric: str) -> List[str]:
 
 def decide_clauses(
         cells_red: Optional[float], wires_red: Optional[float],
-        clauses: List[Tuple[float, str]], combinator: str,
+        clauses: List[Tuple[float, str]], combinator,
         cells_red_generic: Optional[float] = None,
         wires_red_generic: Optional[float] = None,
         cells_red_ref_generic: Optional[float] = None,
         wires_red_ref_generic: Optional[float] = None,
         ) -> Tuple[str, str]:
     """Pure verdict for a LIST of per-metric (threshold, metric) clauses joined
-    by `combinator` ∈ {'or','and'}, with the SAME unreachable-target escape and
-    grown-design no-leak that single-clause decide() uses.
+    by a flat operator or nested (operator, children) groups. Leaf indices
+    reference clauses in source order. Preserve the same unreachable-target
+    escape and grown-design no-leak that single-clause decide() uses.
 
     DISJUNCTION ('or'): PASS as soon as ANY clause's bound MAPPED reduction is
     >= its own threshold. Only when EVERY clause is sub-threshold do we decide
@@ -505,6 +565,29 @@ def decide_clauses(
     NOT-satisfiable for OR (cannot prove it clears the bar) and NOT-APPLICABLE
     for AND — never a fabricated pass, never a false block.
     """
+    if isinstance(combinator, (tuple, list)):
+        # Keep the existing single-clause rules, including growth dominating
+        # every disjunction and an unmeasurable mandatory branch never passing.
+        for _, metric in clauses:
+            for single in _clause_metrics(metric):
+                reduction = _metric_red(single, cells_red, wires_red)
+                if reduction is not None and reduction < 0:
+                    return "BLOCK", f"{single} GREW ({reduction:g}%)"
+
+        def evaluate(node):
+            if isinstance(node, int):
+                return decide_clauses(cells_red, wires_red, [clauses[node]], "and",
+                                      cells_red_generic, wires_red_generic,
+                                      cells_red_ref_generic, wires_red_ref_generic)
+            op, children = node
+            results = [evaluate(child) for child in children]
+            priority = (["PASS", "BLOCK", "NOT_APPLICABLE"] if op == "or"
+                        else ["BLOCK", "NOT_APPLICABLE", "PASS"])
+            verdict = min((v for v, _ in results), key=priority.index)
+            return verdict, "(" + f" {op} ".join(reason for _, reason in results) + ")"
+
+        return evaluate(combinator)
+
     # evaluate each clause against its own bar.
     sat: List[str] = []          # clauses that PASS their own threshold
     failures: List[str] = []     # real, blockable sub-threshold (headroom) clauses
@@ -1284,8 +1367,7 @@ def run_ppa_area_threshold(
                 prompt_text)
         except ThresholdParseError as ex:
             report["verdict"] = "NOT_APPLICABLE"
-            report["reason"] = (f"unparseable threshold — {ex}; not blocking "
-                                f"(the prompt has no area-reduction target)")
+            report["reason"] = f"unparseable threshold — {ex}; not blocking"
             return 0, report
         # a --metric override on top of a parsed threshold pins EVERY clause to
         # that metric (caller explicitly overriding the parsed bind).
