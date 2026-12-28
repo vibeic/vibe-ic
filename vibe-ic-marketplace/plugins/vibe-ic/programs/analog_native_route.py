@@ -296,7 +296,10 @@ def signal_via_lef(tech: str, pdk, classes: Sequence[dict]) -> str:
         levels = list(group["rule"])
         for step, (lower, upper) in enumerate(zip(levels, levels[1:])):
             choices = list(generated_via_arrays(tech, pdk, lower, upper, group["current_ma"] / 1000))
-            if not choices or all(choice[1] == 1 for choice in choices):
+            if not choices:
+                group.setdefault("unrated_transitions", []).append([lower, upper])
+                continue
+            if all(choice[1] == 1 for choice in choices):
                 continue
             if len(choices) != 1:
                 raise RouteRefused("NET_CLASS_VIA", f"ambiguous via rule for {lower} to {upper}")

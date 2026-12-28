@@ -5362,6 +5362,9 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
         (work / "top.v").write_text(builder.verilog(blockname, signal + [tap["net"] for tap in taps]))
         pin_layer = routing[pin_spec["ports"][signal[0]]["level"] - 1] if signal else routing[levels[0] - 1]
         expanded = route.signal_via_lef(lef_text, args.family, net_classes)
+        unrated = {g["name"]: g["unrated_transitions"] for g in net_classes if g.get("unrated_transitions")}
+        if unrated:
+            report["unrated_signal_transitions"] = unrated
         if expanded != lef_text:
             lef_path = str(work / "signal_vias.lef")
             Path(lef_path).write_text(expanded)
