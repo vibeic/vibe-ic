@@ -375,3 +375,26 @@ def test_density_refusal_reason_is_reported(tmp_path, monkeypatch):
     assert result["density_ref"]["reason"] == "WHY_REFUSED"
     assert any("WHY_REFUSED" in row["message"] for row in result["findings"]
                if row["category"] == "DENSITY_REF")
+
+
+def test_fixed_via_keywords_ignore_case_but_layer_and_end_names_are_exact():
+    lef = """Layer cutA
+  Type Cut ;
+End cutA
+Via  linkA DEFAULT
+  Layer wire ;
+    Rect 0 0 3 3 ;
+  Layer cutA ;
+    Rect 0 0 1 1 ;
+    Rect 2 2 3 3 ;
+  End linkA
+via linkB
+  LAYER cuta ;
+    RECT 0 0 1 1 ;
+  END linkB
+Via linkC
+  LAYER cutA ;
+    RECT 0 0 1 1 ;
+  END linkc
+"""
+    assert DFM._lef_via_cut_counts(lef) == {"linkA": 2}

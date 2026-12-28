@@ -191,12 +191,13 @@ def _via_uses_from_nets(def_text: str) -> dict:
 # real measurement; when it is not, the uses stay UNRESOLVED and are disclosed
 # as such. "Undeclared therefore single-cut" would be a fabricated number and
 # is never inferred.
-_LEF_CUT_LAYER_RE = re.compile(r"\bLAYER\s+(\S+)\s+TYPE\s+CUT\s*;")
+# LEF keywords are case insensitive. Keep names and the END backreference exact.
+_LEF_CUT_LAYER_RE = re.compile(r"\b(?i:LAYER)\s+(\S+)\s+(?i:TYPE\s+CUT)\s*;")
 _LEF_VIA_RE = re.compile(
-    r"^[ \t]*VIA[ \t]+(\S+)[^\n]*\n(.*?)^[ \t]*END[ \t]+\1[ \t]*$",
+    r"^[ \t]*(?i:VIA)[ \t]+(\S+)[^\n]*\n(.*?)^[ \t]*(?i:END)[ \t]+\1[ \t]*$",
     re.MULTILINE | re.DOTALL)
-_LEF_VIA_LAYER_SPLIT_RE = re.compile(r"^\s*LAYER\s+(\S+)\s*;", re.MULTILINE)
-_LEF_CUT_SHAPE_RE = re.compile(r"^\s*(?:RECT|POLYGON)\b", re.MULTILINE)
+_LEF_VIA_LAYER_SPLIT_RE = re.compile(r"^\s*(?i:LAYER)\s+(\S+)\s*;", re.MULTILINE)
+_LEF_CUT_SHAPE_RE = re.compile(r"^\s*(?i:RECT|POLYGON)\b", re.MULTILINE)
 _MAX_LEF_FILES = 8
 _MAX_LEF_BYTES = 64 * 1024 * 1024
 # Bound the in-project sweep so a large run directory cannot turn this screen
