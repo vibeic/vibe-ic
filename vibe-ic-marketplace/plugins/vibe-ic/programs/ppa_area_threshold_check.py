@@ -301,6 +301,19 @@ _WIRE_TOKEN_RE = re.compile(
     r"\b(wire|wires|net|nets|interconnect|routing)\b", re.IGNORECASE)
 
 
+# Metric lookup and Boolean grouping must stop at the same clause boundaries.
+_REQUIRED_JOIN = (r"and|while|whilst|whereas|plus|but|also|additionally|as\s+well\s+as|"
+                  r"(?:along|together|in\s+conjunction)\s+with|in\s+addition\s+to")
+_ALTERNATIVE_JOIN = r"or|alternatively"
+_JOIN = re.compile(rf"\b(?:(?P<required>{_REQUIRED_JOIN})|{_ALTERNATIVE_JOIN})\b", re.I)
+_UNCERTAIN_JOIN = re.compile(r"\b(?:versus|vs|instead\s+of|if|unless)\b", re.I)
+_METRIC_BREAK = re.compile(
+    rf"[,;.]|{_JOIN.pattern}|{_UNCERTAIN_JOIN.pattern}|\beither\b", re.I)
+_NUMERIC_SUFFIX = re.compile(
+    r"\s+or\s+(?:more|better|less|greater|higher|lower|fewer|above|below|larger|smaller)\b"
+    r"(?!\s+(?:than|yet|still|cells?|wires?|gates?|nets?|luts?)\b)", re.I)
+
+
 def _nearest_metric_for_pct(text: str, low: str, pct_start: int, pct_end: int
                             ) -> Optional[str]:
     """Bind a single '%' (at [pct_start,pct_end)) to the metric word it names.
@@ -325,8 +338,7 @@ def _nearest_metric_for_pct(text: str, low: str, pct_start: int, pct_end: int
     nxt = text.find("%", pct_end, fwd_end)
     if nxt != -1 and nxt < fwd_end:
         fwd_end = nxt
-    conn = re.search(r"[,;.]|\b(?:and|or|either|while|whereas)\b",
-                     text[pct_end:fwd_end], re.IGNORECASE)
+    conn = _METRIC_BREAK.search(text[pct_end:fwd_end])
     if conn is not None:
         fwd_end = pct_end + conn.start()
     fwd = text[pct_end:fwd_end]
@@ -358,8 +370,14 @@ def _nearest_metric_for_pct(text: str, low: str, pct_start: int, pct_end: int
     # NOT-APPLICABLE no-enforcement verdict on a degenerate-but-correct design.
     bwd_start = max(0, pct_start - 60)
     prev = text.rfind("%", bwd_start, pct_start)
-    if prev != -1 and prev >= bwd_start:
-        bwd_start = prev + 1
+    if prev != -1:
+        # Skip the previous percentage's trailing metric, not a shared
+        # pair in the new clause. A numeric suffix is not the join.
+        suffix = _NUMERIC_SUFFIX.match(text, prev + 1, pct_start)
+        bwd_start = suffix.end() if suffix else prev + 1
+        join = _METRIC_BREAK.search(text, bwd_start, pct_start)
+        if join:
+            bwd_start = join.end()
     bwd = text[bwd_start:pct_start]
 
     def _closest_bwd(rx) -> Optional[int]:
@@ -385,8 +403,7 @@ def _nearest_metric_for_pct(text: str, low: str, pct_start: int, pct_end: int
     # forward-priority scan above before ever reaching here.)
     if bc is not None and bw is not None:
         near_off = len(bwd) - min(bc, bw)   # start offset of the NEARER token
-        if not re.search(r"[,;]|\b(?:and|or|either|while|whereas)\b",
-                         bwd[near_off:], re.IGNORECASE):
+        if not _METRIC_BREAK.search(bwd[near_off:]):
             return None
     if bw is None:
         return _METRIC_CELLS
@@ -428,14 +445,15 @@ def _threshold_groups(text, raw):
                 stack[-1][0].append(node)
             elif previous:
                 raise ThresholdParseError(_UNCLEAR_GROUPING)
-        if previous and len(stack) == 1 and re.search(r"[.;]\s+(?!or\b)|\bseparately\b", gap):
+        if previous and len(stack) == 1 and re.search(
+                rf"[.;]\s+(?!(?:{_ALTERNATIVE_JOIN})\b)|\bseparately\b", gap):
             statements.append(close_group())
             stack.append(([], set()))
         elif previous:
-            words = set(re.findall(r"\b(?:or|and)\b", gap))
-            if len(words) > 1:
+            joins = {"and" if match["required"] else "or" for match in _JOIN.finditer(gap)}
+            if _UNCERTAIN_JOIN.search(gap) or (not joins and not re.search(r"[,;\n]", gap)):
                 raise ThresholdParseError(_UNCLEAR_GROUPING)
-            stack[-1][1].add("or" if "or" in words else "and")
+            stack[-1][1].update(joins or {"and"})
         if opens + len(stack) > 100:
             raise ThresholdParseError(_UNCLEAR_GROUPING)
         stack.extend(([], set()) for _ in range(opens))
@@ -464,7 +482,7 @@ def _threshold_groups(text, raw):
 
 
 _METRIC_PAIR = re.compile(
-    rf"({_CELL_TOKEN_RE.pattern}|{_WIRE_TOKEN_RE.pattern})\s+(?P<op>and|or)\s+"
+    rf"({_CELL_TOKEN_RE.pattern}|{_WIRE_TOKEN_RE.pattern})\s+(?P<op>{_REQUIRED_JOIN}|or)\s+"
     rf"(?P<last>{_CELL_TOKEN_RE.pattern}|{_WIRE_TOKEN_RE.pattern})", re.I)
 
 
@@ -481,13 +499,18 @@ def parse_threshold_clauses_from_prompt(prompt: str):
         if raw:
             a = max(a, raw[-1][1])
         before = low[a:m.start()]
-        after = low[m.end():b]
-        metric = _nearest_metric_for_pct(prompt, low, m.start(), m.end()) or _METRIC_BOTH
         start, end = m.span()
+        # "10% or more for wires" still binds wires. Consume only the
+        # numeric modifier, leaving a subsequent real join in the gap.
+        suffix = _NUMERIC_SUFFIX.match(prompt, end)
+        if suffix:
+            end = suffix.end()
+        after = low[end:b]
+        metric = _nearest_metric_for_pct(prompt, low, start, end) or _METRIC_BOTH
         # A shared bar is a local group. Consume its connective so it cannot
         # join the neighbouring percentages as well.
         pair = _METRIC_PAIR.search(before)
-        if pair and raw and re.search(r"\bfor\s*$", before[:pair.start()]):
+        if pair and raw and re.search(r"(?:^|\bfor)\s*$", before[:pair.start()]):
             metric = "cells" if _CELL_TOKEN_RE.fullmatch(pair["last"]) else "wires"
             pair = None
         if pair and re.fullmatch(r"\)?\s*(?:by\s+)?(?:(?:at least|>=|≥)\s*)?", before[pair.end():]):
@@ -497,16 +520,21 @@ def parse_threshold_clauses_from_prompt(prompt: str):
         else:
             prefix = re.match(r"\s*(?:for\s+)?(?:(?:either|both)\s+)?", after)
             pair = _METRIC_PAIR.match(after, prefix.end())
-            if pair and not re.match(r"\s*(?:by\s+)?(?:at least\s+)?\d", after[pair.end():]):
-                end += pair.end()
-            else:
-                pair = None
+            if pair:
+                # "10% for wires plus cells" shares the bar, but "plus
+                # cells must drop by 20%" starts a separate obligation.
+                tail = after[pair.end():]
+                next_bar = _PCT_RE.search(tail)
+                if next_bar and not _METRIC_BREAK.search(tail[:next_bar.start()]):
+                    pair = None
+                else:
+                    end += pair.end()
         if pair:
             first = "cells" if _CELL_TOKEN_RE.fullmatch(pair[1]) else "wires"
             last = "cells" if _CELL_TOKEN_RE.fullmatch(pair["last"]) else "wires"
             metric = first
             if first != last:
-                metric = "both" if pair["op"] == "and" else ("or", first, last)
+                metric = ("or", first, last) if pair["op"] == "or" else "both"
         raw.append((start, end, float(m[1]), metric))
     if not raw:
         raise ThresholdParseError(
