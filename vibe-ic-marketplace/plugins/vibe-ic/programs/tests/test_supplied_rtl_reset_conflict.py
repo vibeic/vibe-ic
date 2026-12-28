@@ -98,16 +98,30 @@ def test_named_scopes_and_other_signals_stay_apart():
     assert explicit_conflict_review({"a": "If scanning, reset clr is synchronous.\n\n" + FROZEN, "b": ASYNC}) is None
 
 
-def test_public_original_input_reaches_the_ai_author(tmp_path):
-    import _path_layout as layout
-    from design_one_shot_runner import step_rtl_gen
-    for name, rtl, asked in (("opposed", ASYNC, True), ("agreed", SYNC, False)):
-        project = tmp_path / name
-        import benchmark_io_adapter as adapter
-        prompt = "Complete the design.\nReset signal clr is synchronous.\n\n" + FROZEN
-        (project / "input").mkdir(parents=True)
-        (project / "input/phase1_prompt.md").write_text(prompt)
-        adapter._stage_public_original(name, prompt, {"rtl/tally.sv": rtl}, project)
-        with layout.rtl_input_view(project, "original"):
-            result = step_rtl_gen(project, "digital")
-        assert ("spec_clarification" in result.extras) is asked, result
+@pytest.mark.parametrize("contract", ["original", "structured"])
+@pytest.mark.parametrize("rtl,asked", [(ASYNC, True), (SYNC, False)])
+def test_supplied_rtl_is_not_staged_over_an_opposing_requirement(tmp_path, monkeypatch, contract, rtl, asked):
+    import benchmark_io_adapter as adapter
+    import design_one_shot_runner as owner
+    import flow_engine_frontend as frontend
+    prompt = "Complete module tally.\nReset signal clr is synchronous.\n\n" + FROZEN
+    adapter._stage_public_original("neutral", prompt, {"rtl/tally.sv": rtl}, tmp_path)
+    for name, text in {"input/phase1_prompt.md": prompt, "input/docs/request.md": prompt,
+                       "input/rtl/tally.sv": rtl}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    plans = []
+    monkeypatch.setattr(frontend, "finish_frontend", lambda project, plan, *rest: plans.append(plan))
+    route = {"entry_step": "1", "verify_through": "1", "input_contract": contract, "top_name": "tally"}
+    frontend.rtl_owner(tmp_path, route)
+    row, = [row for row in plans[0] if row.name == "rtl_gen"]
+    staged = list(owner._pl.rtl_dir(tmp_path).rglob("*.sv"))
+    assert ("spec_clarification" in row.extras) is asked and bool(staged) is not asked, row
+    if asked:
+        # The author's own file is kept, whichever reading was selected.
+        target = owner._pl.rtl_dir(tmp_path) / "tally.sv"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(SYNC)
+        frontend.rtl_owner(tmp_path, route)
+        row, = [row for row in plans[1] if row.name == "rtl_gen"]
+        assert row.status == "PASS" and target.read_text() == SYNC

@@ -122,13 +122,16 @@ def rtl_owner(project, route):
         top = owner._phase1_declared_module_name(owner._gather_phase1_plain_spec_text(project).text) or top
     ic_class, evidence = owner.detect_ic_class(project)
     plan = []
-    staged = owner.step_reused_ip_consume(project, top)
-    if staged is not None:
-        plan.append(staged)
-    if first in {"1", "D09", "rtl_authoring"}:
+    authoring = first in {"1", "D09", "rtl_authoring"}
+    # The author answers an opposed reset first. Staging would choose the supplied RTL.
+    held = authoring and owner._opposed_supplied_rtl(project)
+    if not held:
+        plan.append(owner.step_reused_ip_consume(project, top))
+    if authoring:
         plan.append(owner.step_rtl_gen(project, ic_class, force_regen=True) if force
                     else owner.step_rtl_gen(project, ic_class))
-        plan.append(owner.step_reused_ip_consume(project, top))
+        if not held:
+            plan.append(owner.step_reused_ip_consume(project, top))
         plan.append(owner.step_reset_clock_variant_aliases(project, top))
     if last not in {"1", "D09", "rtl_authoring"}:
         categories = route.get("lint_error_categories")
