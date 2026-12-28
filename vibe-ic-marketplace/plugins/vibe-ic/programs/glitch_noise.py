@@ -1122,7 +1122,8 @@ def _macro_output(driver, connections, libs):
         _, cell = _cell(libs, name)
         direction = cell and cell["pins"].get(pin, {}).get("direction")
         if direction == "output" and output is None:
-            output = {**driver, "inst": f"{driver['inst']}/{inst}", "cell": name, "pin": pin}
+            output = {**driver, "sta_pin": f"{driver['inst']}/{driver['pin']}",
+                      "inst": f"{driver['inst']}/{inst}", "cell": name, "pin": pin}
         elif direction != "input":
             return None
     return output
@@ -4289,12 +4290,13 @@ proc arrival_domain {obj} {
 }
 """
     window = ("set v {}; foreach k {arrival_min_rise arrival_max_rise arrival_min_fall arrival_max_fall} "
-              "{ if {[catch {get_property $%s $k} x]} {set x NA}; lappend v $x }; "
-              "puts \"ARR [get_full_name $%s] $v\"; arrival_domain $%s")
+              "{ if {[catch {get_property %s $k} x]} {set x NA}; lappend v $x }; "
+              "puts \"ARR [get_full_name $%s] $v\"; arrival_domain %s")
     lines += [f"read_spef {{{spef_path}}}",
               "catch {report_checks -path_delay max}",
               "foreach clk [all_clocks] { puts \"CLK [get_name $clk] [get_property $clk period]\" }",
-              domain, "foreach port [all_inputs] { " + window % ("port", "port", "port") + " }",
+              domain, "foreach port [all_inputs] { " + window % (
+                  "[sta::get_port_pin $port]", "port", "[sta::get_port_pin $port]") + " }",
               "foreach pin [get_pins -hierarchical *] {",
               "  if {[catch {get_property $pin slew_min_rise} rise]} {set rise NA}",
               "  if {[catch {get_property $pin slew_min_fall} fall]} {set fall NA}",
@@ -4309,7 +4311,7 @@ proc arrival_domain {obj} {
               "      puts \"DRV [get_full_name $pin] $loads $ref\"",
               "      if {![catch {get_ports -of_objects $net} ps]} { foreach p $ps "
               "{ puts \"PORTPIN [get_full_name $p] [get_full_name $pin]\" } }",
-              "      " + window % ("pin", "pin", "pin"),
+              "      " + window % ("$pin", "pin", "$pin"),
               "    }",
               "  }",
               "}", "report_parasitic_annotation -report_unannotated",
@@ -4413,6 +4415,8 @@ def _sta_arrivals(transcript, time_s):
 
 def _window_driver_pin(net, spef):
     driver = (spef["nets"].get(net) or {}).get("driver") or {}
+    if driver.get("sta_pin"):
+        return _plain(driver["sta_pin"])
     return _plain(f"{driver['inst']}/{driver['pin']}" if driver.get("inst") else driver.get("node"))
 
 

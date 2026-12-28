@@ -214,6 +214,8 @@ def test_sta_slews_reads_clocks_and_arrival_windows(tmp_path):
     assert slews["u_a/Z"] == pytest.approx((0.1 * NS, 0.2 * NS))
     tcl = seen[0]
     assert 'puts "CLK_COUNT $clock_count"' in tcl
+    assert "get_property [sta::get_port_pin $port] $k" in tcl
+    assert "arrival_domain [sta::get_port_pin $port]" in tcl
     assert "foreach port [all_inputs] { set v {};" in tcl and "arrival_max_rise" in tcl
     assert re.search(r"^\s+set v \{\}; foreach k", tcl, re.M)  # inside the driver branch, not a braced word
 

@@ -2098,6 +2098,7 @@ def test_macro_output_deck_requires_unique_internal_driver(tmp_path, macro_deck,
         assert glitch.deck_gap(case, parsed, libs, ports)
         return
     assert entry["driver"]["node"] == node
+    assert glitch._window_driver_pin("victim" if victim else "aggr", parsed) == f"{driver['inst']}/out[3]"
     assert entry["driver"]["cell"] == "BUF" and entry["driver"]["pin"] == "Y"
     assert glitch.deck_gap(case, parsed, libs, ports) is None
     text, _, _ = glitch.deck(case, parsed, libs, "c", "m", "VDD", "VSS", ports, t_switch=6e-9, shifts={})
