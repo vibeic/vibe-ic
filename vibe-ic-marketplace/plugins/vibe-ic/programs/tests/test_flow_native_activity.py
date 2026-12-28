@@ -1157,3 +1157,24 @@ def test_native_activity_package_parameter(activity_case, value, expected):
         assert result["metrics"] == {}
     else:
         assert result["metrics"]["activity__annotated_pin_count"] > 0
+
+
+def test_native_activity_rejects_reversed_package_parameter_range(activity_case):
+    native_tools()
+    if not shutil.which("yosys"):
+        pytest.skip("Native RTL elaboration is required")
+    project, _, config, tool = activity_case
+    rtl = project / "phase2/stage1/rtl/unit.sv"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("package modes;\n`ifdef __pnr__\n"
+                   "typedef logic [1:0] mode_t;\n`else\n"
+                   "typedef logic [0:1] mode_t;\n`endif\nendpackage\n"
+                   "module unit #(parameter modes::mode_t MODE=2)(input a,output y);\n"
+                   "assign y=MODE[0] ? ~a : a; endmodule\n")
+    config.update(VERILOG_FILES=[str(rtl)], SYNTH_PARAMETERS=["MODE=2"])
+    bench = Path(tool["testbenches"][0])
+    bench.write_text(bench.read_text().replace("unit dut", "unit #(.MODE(2)) dut"))
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED", result
+    assert "native DUT binding differs" in result["detail"]
+    assert result["metrics"] == {}
