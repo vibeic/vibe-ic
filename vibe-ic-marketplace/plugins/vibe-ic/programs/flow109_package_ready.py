@@ -162,7 +162,10 @@ def _reported_extraction(project, gds, active=None):
 
     if not gds:
         return None
-    for row in ("final_physical_verification", "routed_candidate_physical_checks"):
+    rows = ("final_physical_verification", "routed_candidate_physical_checks")
+    if active:
+        rows += ("candidate_reliability_and_esd",)
+    for row in rows:
         try:
             result = json.loads((project / "steps" / row / "result.json").read_text())
             for report in result.get("reports", []):
