@@ -49,3 +49,30 @@ V_A8_clock_pin drive inside 0
     release._check_period(deck, 20)
     with pytest.raises(ValueError):
         release._check_period(deck, 40)
+
+
+def test_missing_abstract_preserves_existing_library_and_metrics(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from librelane.common import Path
+    from librelane.state import State
+    import flow_native_analog_die as die
+
+    monkeypatch.setattr(die, "this_run_implementation", lambda project: (None, {}))
+    odb = tmp_path / "unit.odb"
+    odb.touch()
+    lib = tmp_path / "unit.lib"
+    lib.touch()
+    state = State({"odb": Path(odb), "lib": {"typ": Path(lib)}}, metrics={"count": 13})
+    calls = []
+
+    def invoke(argv, *, input_text):
+        calls.append(argv[0])
+        assert "write_abstract_lef" in input_text
+        (tmp_path / "unit.lef").touch()
+        return SimpleNamespace(returncode=0)
+
+    derived = release._analog_top_views(tmp_path, tmp_path, state, {"DESIGN_NAME": "unit"},
+                                         SimpleNamespace(run=invoke))
+    assert calls == ["openroad"]
+    assert derived["lib"] == state["lib"] and derived.metrics["count"] == 13
+    assert not state.get("lef") and str(derived["lef"]) == str(tmp_path / "unit.lef")
