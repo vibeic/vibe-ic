@@ -290,14 +290,30 @@ def route_tcl(top: str, tech_lef: str, cell_lef: str, site: str,
         "set block [ord::get_db_block]",
         f"$block setDieArea [odb::new_Rect 0 0 {int(die[0] * DBU_PER_UM)} {int(die[1] * DBU_PER_UM)}]",
         "foreach r [$block getRows] { odb::dbRow_destroy $r }"]
+    # A wide access wire must clear the reservation for the later tap bridge.
+    access = {net: group["rule"][pin_layer] for group in net_classes
+              if pin_layer in group["rule"] for net in group["nets"]}
+
+    def pin_width(name):
+        return max(0.3, access.get(name, {}).get("width_um", 0))
+
+    def keepout(name):
+        width = pin_width(name)
+        return width / 2 + access[name]["space_um"] if width > 0.3 else 0.15
+
     for name, x, y in signal_pins:
         lines.append(f"place_pin -pin_name {name} -layer {pin_layer} -location [list {x} {y}] "
-                     "-pin_size {0.3 0.8}")
+                     f"-pin_size {{{pin_width(name)} 0.8}}")
     for tap in taps:
-        lines.append(f"place_pin -pin_name {tap['net']} -layer {pin_layer} -location [list {tap['x']} {tap['y']}] "
-                     "-pin_size {0.3 0.8}")
+        name = tap["net"]
+        left = um(tap["port_x"] + keepout(name.removesuffix("_div")))
+        right = um(tap["x"] - keepout(name))
+        if right <= left:
+            raise RouteRefused("TAP_CLEARANCE", f"{name} has no room for the bridge reservation")
+        lines.append(f"place_pin -pin_name {name} -layer {pin_layer} -location [list {tap['x']} {tap['y']}] "
+                     f"-pin_size {{{pin_width(name)} 0.8}}")
         lines.append(f"odb::dbObstruction_create $block [[ord::get_db_tech] findLayer {pin_layer}] "
-                     f"{um(tap['port_x'] + 0.15)} {um(tap['y'] - 0.4)} {um(tap['x'] - 0.15)} {um(tap['y'] - 0.1)}")
+                     f"{left} {um(tap['y'] - 0.4)} {right} {um(tap['y'] - 0.1)}")
     lines.append(f"set_routing_layers -signal {routing[low - 1]}-{routing[high - 1]}")
     for net_class in net_classes:
         rule = net_class["rule"]
