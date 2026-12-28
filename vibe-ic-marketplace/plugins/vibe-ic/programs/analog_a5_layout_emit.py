@@ -5246,14 +5246,23 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
                                        cfg["routing_layers"][1], item["spacing_factor"], supply_space,
                                        current_ma=item.get("current_ma"))}
             for item in cfg.get("net_classes", [])]
-        joined = {}
+
+        def shape_spacing(bar, neighbor):
+            def box(rect):
+                return (math.floor(rect.left * lam / 1000), math.floor(rect.bottom * lam / 1000),
+                        math.ceil(rect.right * lam / 1000), math.ceil(rect.top * lam / 1000))
+            return math.ceil(geo.metal_space("metal2", box(bar), box(neighbor)) * 1000 / lam)
+
+        joined, spacing = {}, {}
         for item, group in zip(cfg.get("net_classes", []), signals):
             if item.get("join_collinear") is True:
                 if group["current_ma"] is None or routing[1] not in group["rule"]:
                     raise route.RouteRefused("CONTACT_ACCESS", "joining pins needs a rated second routing layer")
                 for net in group["nets"]:
                     joined[net] = route.um(group["rule"][routing[1]]["width_um"])
-        rules = {"joined_widths": joined, "min_area_dbu2": int(geo.area_lam2[2] * (1000 // lam) ** 2 * 1.05),
+                    spacing[net] = math.ceil(group["rule"][routing[1]]["space_um"] * 1000)
+        rules = {"joined_widths": joined, "contact_spacing": spacing, "shape_spacing": shape_spacing,
+                 "min_area_dbu2": int(geo.area_lam2[2] * (1000 // lam) ** 2 * 1.05),
                  "space_dbu": geo.metal_space("metal2") * (1000 // lam) + 10}
         builder = route.MacroBuilder(kdb, [str(work / f"{name}.gds") for name in masters], numbers, routing, cuts, rules)
 

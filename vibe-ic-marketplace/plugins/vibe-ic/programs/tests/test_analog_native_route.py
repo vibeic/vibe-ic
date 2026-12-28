@@ -303,6 +303,8 @@ def test_rail_current_is_separate_from_local_access_current():
     layers = [{"name": "A", "dc_density": 1, "width": .1}, {"name": "B", "dc_density": 2, "width": .2}]
     rule = route.supply_rule(1.2, layers, ["A", "B"], 1, 2, lambda i, w: w / 2, local_current_ma=.4)
     assert rule == {"A": {"width_um": .4, "space_um": .2}, "B": {"width_um": .6, "space_um": .3}}
+    with pytest.raises(route.RouteRefused):
+        route.supply_rule(1., layers, ["A", "B"], 2, 2, lambda i, w: .2, local_current_ma=.4)
     for bad in [0, -1, True, float("nan")]:
         with pytest.raises(route.RouteRefused):
             route.supply_rule(1., layers, ["A", "B"], 1, 2, lambda i, w: .2, local_current_ma=bad)

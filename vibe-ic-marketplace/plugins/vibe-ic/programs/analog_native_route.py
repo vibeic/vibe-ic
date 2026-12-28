@@ -10,7 +10,8 @@ through the PDK's own layer map. Sign-off stays with the native A12 and A13 step
 Optional routing inputs: rail.continuous_access connects the stack pads on the
 routed layer. rail.trunk_current_ma sizes the supply trunk and its preferred
 via arrays. rail.local_current_ma is a separate routing budget for first-layer
-branches only, where measured demand can differ from the trunk. Neither
+wires of both rails, including shared segments. Use it only if the first
+layer is routed and its entire current demand is known. Neither
 changes electrical limits. rail.full_width_nets selects rails that must retain
 their width to the pin. A rated signal class can request join_collinear to
 connect aligned contacts of a single device before routing.
@@ -235,6 +236,8 @@ def supply_rule(current_ma: float, lef_layers: Sequence[dict], routing: Sequence
     if local_current_ma is not None and (type(local_current_ma) not in (int, float)
                                          or not math.isfinite(local_current_ma) or local_current_ma <= 0):
         raise RouteRefused("LOCAL_CURRENT", "local_current_ma must be positive and finite")
+    if local_current_ma is not None and low != 1:
+        raise RouteRefused("LOCAL_CURRENT", "local_current_ma requires the first routing layer")
     density = {layer["name"]: layer.get("dc_density") for layer in lef_layers}
     minimum = {layer["name"]: layer.get("width") for layer in lef_layers}
     rule = {}
@@ -558,14 +561,23 @@ class MacroBuilder:
             for box in boxes:
                 region.insert(box)
             bounds, size = region.bbox(), widths[net]
-            if bounds.width() >= size:
-                continue
             other = kdb.Region(cell.begin_shapes_rec(self.out(layer))) - region
-            clear = self.rules["space_dbu"]
-            # First cover the contacts, then try a side landing with a grid of overlap.
-            for right in (bounds.right, bounds.left + size, bounds.left + GRID, bounds.right + size - GRID):
+            clear = max(self.rules["space_dbu"], self.rules.get("contact_spacing", {}).get(net, 0))
+            spacing = self.rules.get("shape_spacing")
+            # Try full coverage, then all legal grid positions with at least one grid of overlap.
+            first = max(size, max(b.left for b in boxes) + GRID)
+            last = min(width, min(b.right for b in boxes) + size - GRID)
+            first = ((first + GRID - 1) // GRID) * GRID
+            middle = (bounds.center().x + size // 2) // GRID * GRID
+            preferred = [bounds.right, bounds.left + size, middle, first, last]
+            for right in dict.fromkeys([*preferred, *range(first, last + 1, GRID)]):
+                if not first <= right <= last or right % GRID:
+                    continue
                 bar = kdb.Box(right - size, bounds.bottom, right, bounds.top)
-                if bar.left < 0 or bar.right > width or not (other & kdb.Region(bar.enlarged(clear, clear))).is_empty():
+                if not (other & kdb.Region(bar.enlarged(clear, clear))).is_empty():
+                    continue
+                if spacing and any(not (kdb.Region(p) & kdb.Region(bar.enlarged(gap, gap))).is_empty()
+                                   for p in other.each() if (gap := spacing(bar, p.bbox())) > clear):
                     continue
                 joined = (region + kdb.Region(bar)).merged()
                 if joined.count() != 1:
