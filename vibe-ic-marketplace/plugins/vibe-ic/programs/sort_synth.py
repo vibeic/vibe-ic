@@ -161,6 +161,7 @@ module {top} #(
                     {done} <= 1'b1;
                     state <= IDLE;
                 end
+                default: state <= IDLE;
             endcase
         end
     end

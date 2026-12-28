@@ -159,3 +159,16 @@ def test_supplied_rtl_is_not_staged_over_an_opposing_requirement(tmp_path, monke
         frontend.rtl_owner(tmp_path, route)
         row, = [row for row in plans[1] if row.name == "rtl_gen"]
         assert row.status == "PASS" and target.read_text() == SYNC
+
+
+def test_package_import_needs_no_programs_directory_on_the_path(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    plugin = Path(__file__).resolve().parents[2]
+    text = "Reset signal clr is synchronous.\n\n" + FROZEN + ASYNC
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import programs._specrtl_common as common; "
+            "print(len(common.explicit_signal_conflicts(sys.argv[2])))")
+    done = subprocess.run([sys.executable, "-I", "-c", code, str(plugin), text], cwd=tmp_path,
+                          capture_output=True, text=True)
+    assert (done.returncode, done.stdout.strip()) == (0, "1"), done.stderr

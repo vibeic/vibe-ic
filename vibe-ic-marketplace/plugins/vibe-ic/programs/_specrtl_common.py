@@ -43,6 +43,17 @@ WIDTH_UNKNOWN = 0
 # ---------------------------------------------------------------------------
 # Comment stripping (preserves newlines for line tracking)
 # ---------------------------------------------------------------------------
+def _sibling(name: str):
+    """Import a neighbouring program, also when this file was loaded from a package."""
+    import importlib
+    import sys
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        sys.path.append(str(Path(__file__).resolve().parent))
+        return importlib.import_module(name)
+
+
 def strip_comments(src: str) -> str:
     out, i, n = [], 0, len(src)
     while i < n:
@@ -2078,7 +2089,7 @@ def expand_reset_references(text: str, name=None, *, reset_only=False) -> str:
     Keep separators intact for the ordinary declaration reader. An
     intervening subject ends the reference, including after a soft wrap.
     """
-    from _prose_polarity import is_denied
+    is_denied = _sibling("_prose_polarity").is_denied
 
     reference = re.compile(
         r"^(\s*)(?:(?:its|the)\s+)?(polarity|(?:active\s+)?level|timing|mode|signal|it)\b"
@@ -2213,7 +2224,7 @@ def reset_traits(text: str, name: Optional[str] = None, *,
     modifiers = rf"{word}(?:\s+(?:and\s+)?{word})?"
     unrelated = re.compile(
         rf"{_CONTROL_NAME}(?:\s+signal)?\s*(?:(?:is|(?:shall|must)\s+be)\s+|[:(]\s*){modifiers}|"
-        rf"{modifiers}\s+{_CONTROL_NAME}")
+        rf"{modifiers}\s+(?:{_CONTROL_NAME}|process\b)")
     for clause in re.split(boundary, text):
         subject = re.search(signal, clause)
         if not subject:
@@ -2695,8 +2706,8 @@ def _rtl_reset_semantics(region: str, signal: str) -> Optional[dict]:
     compilation or generation, a derived or gated reset, and blocks that differ
     from each other leave the meaning unproven.
     """
-    from _design_module_set import _module_scan_text
-    from rtl_hygiene_lint import _procedural_statement_end
+    _module_scan_text = _sibling("_design_module_set")._module_scan_text
+    _procedural_statement_end = _sibling("rtl_hygiene_lint")._procedural_statement_end
     code = _module_scan_text(region)
     name = rf"(?<![\w$.`]){re.escape(signal)}(?![\w$])"
     if (re.search(r"`(?:if|ifn|els|elsi|en)def?\b|`elsif\b|`else\b", code)
