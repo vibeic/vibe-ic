@@ -32,7 +32,9 @@ def test_assertion_level(subject, level, tail):
 
 
 @pytest.mark.parametrize("lead", ["When deasserted,", "During normal operation,", "After reset release,",
-                                  "The output keeps counting when", "Do not clear the output when"])
+                                  "The output keeps counting when", "Do not clear the output when",
+                                  "The design exits reset when", "Keep the circuit out of reset when",
+                                  "When deasserted,\n", "The output is not reset when", "The logic only resets out when"])
 @pytest.mark.parametrize("subject", ["rst must be", "reset is", "it is"])
 @pytest.mark.parametrize("level", ["low", "high"])
 def test_condition_before_the_level(lead, subject, level):

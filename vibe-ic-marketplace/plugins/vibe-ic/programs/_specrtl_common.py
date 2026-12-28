@@ -2124,13 +2124,22 @@ def expand_reset_references(text: str, name=None, *, reset_only=False) -> str:
     return "".join(parts)
 
 
-# What precedes a bare level: nothing, or an action which that level performs.
+# What precedes a bare level: nothing, or a plain statement that the design is
+# reset by it. Anything else can describe release, so it stays unproven.
+_RESET_ACTION = (r"(?:(?:is|are|gets?|must\s+be|shall\s+be|should\s+be)\s+)?"
+                 r"(?:resets?|clears?|cleared|initiali[sz]e[sd]?|(?:set|forced|driven|loaded)\s+to\s+(?:0|zero))")
 _ASSERTION_LEAD = re.compile(
     r"\s*(?:(?:[-*+]|\d+\.)\s+)?(?:the\s+)?"
-    r"(?:(?!.*\b(?:not|no|never|unless|until|after|normal\w*|de-?assert\w*|inactive|idle|releas\w*)\b)"
-    r".*\b(?:re)?(?:sets?|clear\w*|initiali[sz]\w*|zero(?:es|ed)?|0)\b.*\b(?:when|whenever|while|if)\s+(?:the\s+)?)?")
+    rf"(?:(?:(?:all\s+|the\s+)?\w+\s+)?{_RESET_ACTION}(?:\s+(?:all\s+|the\s+)?(?!not\b|only\b|out\b)\w+)?"
+    r"(?:\s+to\s+(?:0|zero))?,?\s+(?:when|whenever|while|if)\s+(?:the\s+)?)?")
 _RELEASE_LEVEL = re.compile(
-    r"\b(?:de-?assert\w*|inactive|idle|releas\w*|normal\w*)\b[^.;!?\n]*\b(?:high|low)\b")
+    r"\b(?:de-?assert\w*|inactive|idle|releas\w*|normal\w*|exit\w*|leav\w*|out\s+of)\b[^.;!?]*\b(?:high|low)\b")
+
+
+def _sentence_start(text: str, at: int) -> int:
+    """A line break ends a sentence only after punctuation, a blank line or before a bullet."""
+    ends = [m.end() for m in re.finditer(r"[.;!?]|:[ \t]*\n|\n[ \t]*\n|\n(?=[ \t]*(?:[-*+]|\d+\.)[ \t])", text[:at])]
+    return ends[-1] if ends else 0
 
 
 def reset_traits(text: str, name: Optional[str] = None, *,
@@ -2232,7 +2241,7 @@ def reset_traits(text: str, name: Optional[str] = None, *,
         predicate = (rf"{signal}(?:\s+signal)?(?:\s+(?:polarity|level))?"
                      rf"(?:\s+(?:is|if|(?:must|shall|should)\s+be)\s+|\s*[:=]\s*)(high|low)\b")
         for m in re.finditer(predicate, text):
-            start = max(text.rfind(mark, 0, m.start()) for mark in ".;!?\n") + 1
+            start = _sentence_start(text, m.start())
             levels.add(m[1] == "high" if _ASSERTION_END.match(text, m.end())
                        and _ASSERTION_LEAD.fullmatch(text, start, m.start()) else None)
         if not levels and _RELEASE_LEVEL.search(text):
