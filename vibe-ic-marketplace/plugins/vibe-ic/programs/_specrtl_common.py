@@ -2058,37 +2058,51 @@ def reset_traits(text: str, name: Optional[str] = None, *,
     """Return (asynchronous, active_high) for one reset. Missing facts keep
     the caller's convention. Conflicting declarations never use defaults.
     """
-    text = text.lower().replace("`", "")
+    # A table cell or an emphasized level is still a declaration.
+    text = text.lower().translate(str.maketrans("（），；：", "(),;:", "`*\""))
     port = (re.escape(name.lower()) if name else
             r"(?:\w+_)?[asn]?(?:rst|reset)(?:_?[nb]|_ni|_i|_in)?|por")
-    signal = rf"\b(?:reset|{port})\b"
+    signal = rf"\b(?:reset|{port})\b#?"
     mode = r"a?sync(?:hronous(?:ly)?)?"
     level = r"(?:active[\s_-]*|asserted\s+)(?:low|high)"
     word = rf"\b(?:{mode}|{level})\b"
     edge = r"(?:positive|negative)[-\s]edge[-\s]?triggered"
+    # A reset row may put direction, width or a check mark between the
+    # subject and its description. Keep the description and its boundaries.
+    row = (rf"(?m)^[ \t]*\|[ \t]*(?:{signal}|reset_(?:polarity|synchronicity|mode))"
+           r"[ \t]*\|(?:[ \t]*(?:input|output|in|out|\d+(?:[- ]?bits?)?|[^\w\s|]+)[ \t]*\|)*")
+    text = re.sub(row + r"(?:[ \t]*[^\x00-\x7f]+\()?", "reset: ", text)
+    # Structured reset entries carry named fields, unlike unrelated columns.
+    fields = (rf"\bresets?:\s*name:\s*{signal}"
+              rf"((?:\s*;\s*(?:polarity|sync|mode):\s*{word}){{1,2}})")
     # Match adjectives on the reset itself, never an entire line or sentence.
-    before = (rf"({word}(?:\s+{word})?)\s+(?:{edge}\s+)?"
-              rf"(?:global\s+|external\s+)?{signal}(?!\s+all\s+outputs\b)")
+    before = (rf"({word}(?:\s+(?:or\s+)?{word})?)\s+(?:{edge}\s+)?"
+              rf"(?:(?:global|external|functional|device|hardware)\s+)?{signal}(?!\s+all\s+outputs\b)")
     listed = rf"(?:^|[.;:!?]\s*|\ban?\s+)({word}(?:,\s*|\s+and\s+){word})\s+{signal}"
-    join = r"(?:\s*[,(]\s*|\s+(?:and\s+(?:is\s+)?)?)"
+    join = r"(?:\s*[,(|]\s*|\s+(?:(?:and|or)\s+(?:is\s+)?)?)"
     # Do not consume the next signal in "reset, active-low enable".
-    end = (r"(?=\s*(?:$|[.,;:)]|\n(?!\s*signals?\b)|"
-           r"\b(?:and|signal\s+that|input(?=[.,;]|$)|polarity|when\s+asserted|"
+    end = (r"(?=\s*(?:$|[.,;:)|(]|\n(?!\s*signals?\b)|"
+           r"\b(?:and|signal\s+that|input(?=[.,;]|$)|polarity|when\s+asserted|\w+\s+reset|"
            r"resettable|initializes?|resets?|clears?|to)\b))")
     after = (rf"{signal}(?:\s+(?:signal|input|resets?\s+into\s+state\s+\w+\s+and|"
              rf"is\s+registered\s+to\s+the\s+clock\s+and))?"
-             rf"\s*(?:(?:is|with|(?:shall|must|should)\s+be)\s+(?:(?:the|an?)\s+)?|[:,(]\s*)?"
+             rf"\s*(?:(?:is|with|(?:shall|must|should|can)\s+be)\s+|[:,(]\s*)?"
+             rf"(?:(?:the|an?|normally|asserted)\s+)?"
+             rf"(?:polarity(?:\s*(?:is|[:=]|[^\x00-\x7f]+))?\s*)?"
              rf"({word}(?:{join}{word}){{0,2}}){end}")
     modes, levels = set(), set()
-    for pattern in (before, listed, after):
+    for pattern in (before, listed, after, fields):
         for match in re.finditer(pattern, text):
-            for token in re.findall(word, match[1]):
+            for token in re.findall(word + r"(?!\s*:)", match[1]):
                 if token.endswith(("high", "low")):
                     levels.add(token.endswith("high"))
                 else:
                     modes.add(token.startswith("a"))
-    for m in re.finditer(rf"{signal}(?:\s+signal)?\s+(?:is|if)\s+(high|low)\b", text):
-        levels.add(m[1] == "high")
+    # A release condition can mention the opposite voltage. Use bare
+    # levels only if there is no explicit active-level declaration.
+    if not levels:
+        for m in re.finditer(rf"{signal}(?:\s+signal)?\s+(?:is|if)\s+(high|low)\b", text):
+            levels.add(m[1] == "high")
     if edge_level:
         for m in re.finditer(rf"\b(?:asynchronous\s+)?({edge})\s+(?:asynchronous\s+)?{signal}", text):
             levels.add(m[1].startswith("positive"))
