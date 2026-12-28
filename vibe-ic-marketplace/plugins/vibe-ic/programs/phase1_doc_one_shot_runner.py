@@ -120,6 +120,7 @@ import hashlib
 import heapq
 import json
 import re
+import _timing_literal as timing
 import shutil
 import subprocess
 import sys
@@ -2993,11 +2994,6 @@ def _is_fpga_platform_token_v1_6_317(name) -> bool:
 # carrying the literal value, normalised to MHz, with
 # `low_confidence=True` so downstream gates can audit the
 # provenance. Chip-AGNOSTIC: pure unit-suffix detection.
-_V1_6_380_RE_PROSE_FREQ_LITERAL = re.compile(
-    r"(?P<val>\d+(?:\.\d+)?)\s*(?P<unit>MHz|GHz|kHz)\b",
-    re.IGNORECASE,
-)
-
 
 def _v1_6_380_rescue_prose_fmax_from_fpga_row(
         row_text: str, evidence_path: str):
@@ -3013,15 +3009,13 @@ def _v1_6_380_rescue_prose_fmax_from_fpga_row(
 
     Chip-AGNOSTIC: structural frequency-unit detection only.
     """
-    m = _V1_6_380_RE_PROSE_FREQ_LITERAL.search(row_text or "")
+    m = next(timing.literals(row_text or ""), None)
     if not m:
         return None
-    val = float(m.group("val"))
-    unit = m.group("unit").upper()
-    if unit == "GHZ":
-        val *= 1000.0
-    elif unit == "KHZ":
-        val /= 1000.0
+    try:
+        val = timing.mhz(m[1], m[2])
+    except ValueError:
+        return None
     return {
         "name": "operating_frequency",
         "value": str(val) if val != int(val) else str(int(val)),
@@ -3056,8 +3050,7 @@ _V1_6_570_PROSE_FMAX_VERB_RE = re.compile(
     r"clocked?|works?|clock\s+speed|target(?:s|ing)?|"
     r"achieves?|reaches?|up\s+to|maximum|peak|nominal)\s+"
     r"(?:at|of|to|=|:)?\s*"
-    r"(?P<freq>\d+(?:\.\d+)?)\s*"
-    r"(?P<unit>[MGk]Hz)\b",
+    rf"(?P<freq>{timing.NUMBER})\s*(?P<unit>{timing.UNIT})",
     re.IGNORECASE,
 )
 
@@ -3075,16 +3068,10 @@ def _v1_6_570_iter_prose_fmax_matches(text: str):
         return
     for m in _V1_6_570_PROSE_FMAX_VERB_RE.finditer(text):
         try:
-            v = float(m.group("freq"))
+            unit = m.group("unit").upper()
+            v_mhz = timing.mhz(m.group("freq"), unit)
         except (TypeError, ValueError):
             continue
-        unit = (m.group("unit") or "").upper()
-        if unit == "GHZ":
-            v_mhz = v * 1000.0
-        elif unit == "KHZ":
-            v_mhz = v / 1000.0
-        else:
-            v_mhz = v
         if v_mhz <= 0:
             continue
         yield v_mhz, unit, m
@@ -21933,7 +21920,7 @@ _CLI_ROUTE: Optional[str] = None
 
 # A frequency or a period literal, with its unit, anywhere on a line.
 _PDK_ROW_FREQ_RE = re.compile(
-    r"(\d+(?:\.\d+)?)\s*(GHz|MHz|kHz|ns|ps|us)\b", re.IGNORECASE)
+    rf"{timing.START}({timing.NUMBER})\s*({timing.UNIT}|ns|ps|us)\b", re.IGNORECASE)
 # The row must be ABOUT the clock. Without this, a row that merely names the
 # process and happens to carry a time literal ("<pdk> setup time 3 ns") would
 # be read as a clock-period declaration. Same vocabulary the prose-fmax
@@ -21993,16 +21980,17 @@ def _rclk_pdk_scoped_clock_rows(project: Path):
                 if not toks:
                     continue
                 mhz = None
-                for fm in _PDK_ROW_FREQ_RE.finditer(row):
-                    val, unit = float(fm.group(1)), fm.group(2).lower()
+                for fm in timing.literals(row, _PDK_ROW_FREQ_RE):
+                    unit = fm[2].lower()
+                    try:
+                        val = (timing.mhz(fm[1], unit) if unit.endswith("hz")
+                               else timing.value(fm[1]))
+                    except ValueError:
+                        continue
                     if val <= 0:
                         continue
-                    if unit == "ghz":
-                        mhz = val * 1000.0
-                    elif unit == "mhz":
+                    if unit.endswith("hz"):
                         mhz = val
-                    elif unit == "khz":
-                        mhz = val / 1000.0
                     elif unit == "ns":
                         mhz = 1000.0 / val
                     elif unit == "us":
@@ -43906,7 +43894,7 @@ def _propagate_bound_clock_periods(project, clock_domains, bindings, rows):
         return
     identities = block_ports | {row["top_clock_pin"] for row in rows}
     claims = {name: [] for name in identities}
-    number = r"\d+(?:\.\d+)?"
+    number = timing.NUMBER
     alternatives = rf"(?P<value>{number})(?:\s*(?:-|to|and|–|—)\s*(?P<other>{number}))?"
     frequency = re.compile(
         alternatives + r"\s*(?P<unit>GHz|MHz|kHz|Hz|gigahertz|megahertz|kilohertz|hertz)(?!\w)",
@@ -43936,9 +43924,9 @@ def _propagate_bound_clock_periods(project, clock_domains, bindings, rows):
             literal = (period_literal if kind == "period" else frequency).match(fragment, position)
             if literal is None:
                 return [] if not any(values.values()) else finish_periods(values)
-            value = float(literal.group("value"))
+            value = float(timing.digits(literal.group("value")))
             other = literal.group("other")
-            if other is not None and float(other) != value:
+            if other is not None and float(timing.digits(other)) != value:
                 raise ValueError("LL_CLOCK_BINDING_AMBIGUOUS: clock declaration contains a range")
             if not 0 < value < float("inf"):
                 raise ValueError("LL_CLOCK_BINDING_AMBIGUOUS: clock declaration has an invalid value")
@@ -45620,7 +45608,7 @@ def _v1_6_395_push_l8_evidence(
 # own frequency literal is never dropped; it is recorded as an alternate
 # mention. chip-AGNOSTIC: units and row shape only, no design vocabulary.
 _RE_STATED_PERIOD_LITERAL = re.compile(
-    r"(?i)(?<![\w.])(?P<val>\d+(?:\.\d+)?)\s*"
+    rf"(?i){timing.START}(?P<val>{timing.NUMBER})\s*"
     r"(?P<unit>ns|ps|us|\u00b5s|\u03bcs|ms|nanoseconds?|picoseconds?|"
     r"microseconds?|milliseconds?)(?![\w])")
 
@@ -45657,13 +45645,13 @@ def _stated_period_ns_on_row(text: str, match_start: int, match_end: int,
     if row_end == -1:
         row_end = len(text)
     row = text[row_start:row_end]
-    for pm in _RE_STATED_PERIOD_LITERAL.finditer(row):
+    for pm in timing.literals(row, _RE_STATED_PERIOD_LITERAL):
         unit = (pm.group("unit") or "").lower()
         scale = _STATED_PERIOD_UNIT_NS.get(unit)
         if scale is None:
             continue
         try:
-            stated_ns = float(pm.group("val")) * scale
+            stated_ns = timing.value(pm.group("val")) * scale
         except (TypeError, ValueError):
             continue
         if stated_ns <= 0:
@@ -46324,12 +46312,12 @@ def gen_l8_timing_waveform(project: Path,
     # Replace each with per-source extraction.
     clock_mhz: Optional[float] = None
     _clock_re = re.compile(
-        r"(?i)clock\s*(?:freq|frequency)?\s*[:=]?\s*([0-9.]+)\s*MHz")
+        rf"(?i)clock\s*(?:freq|frequency)?\s*[:=]?\s*({timing.NUMBER})\s*(?!(?-i:mHz))MHz\b(?!/\w)")
     for fname, text in extracted.items():
         m = _clock_re.search(text)
         if m:
             try:
-                clock_mhz = float(m.group(1))
+                clock_mhz = timing.value(m.group(1))
             except ValueError:
                 continue
             evidence.setdefault(f"input/docs/{fname}", []).append({
@@ -46345,13 +46333,14 @@ def gen_l8_timing_waveform(project: Path,
     clock_domains: List[Dict[str, Any]] = []
     _domain_re = re.compile(
         r"(?im)^\s*(?:clock|domain)\s*[:=]?\s*"
-        r"([a-zA-Z_][a-zA-Z0-9_]{1,30})\s*[,@]?\s*([0-9.]+)\s*MHz")
+        r"([a-zA-Z_][a-zA-Z0-9_]{1,30})\s*[,@]?\s*"
+        rf"({timing.NUMBER})\s*(?!(?-i:mHz))MHz\b(?!/\w)")
     seen_domains: Set[str] = set()
     for fname, text in extracted.items():
         for m in _domain_re.finditer(text):
             nm = m.group(1).strip()
             try:
-                fr = float(m.group(2))
+                fr = timing.value(m.group(2))
             except ValueError:
                 continue
             if nm.lower() in seen_domains:
@@ -46406,9 +46395,9 @@ def gen_l8_timing_waveform(project: Path,
         r"operating[\s\-]?freq(?:uency)?)\b"
     )
     _RE_L2_FREQ_LITERAL = re.compile(
-        r"(?i)\b(?P<low>\d+(?:\.\d+)?)\s*"
-        r"(?:(?:-|to|and|–|—)\s*(?P<high>\d+(?:\.\d+)?))?\s*"
-        r"(?P<unit>megahertz|gigahertz|kilohertz|MHz|GHz|kHz)\b"
+        rf"(?i){timing.START}(?P<low>{timing.NUMBER})"
+        rf"(?:\s*(?:-|to|and|–|—)\s*(?P<high>{timing.NUMBER}))?\s*"
+        rf"(?P<unit>megahertz|gigahertz|kilohertz|hertz|{timing.UNIT})\b"
     )
     # v1.6.299 — for #199 ORGANIC. FPGA achievable-fmax benchmark
     # tables enumerate per-family / per-speed-grade synthesis-only
@@ -46473,16 +46462,16 @@ def gen_l8_timing_waveform(project: Path,
         if _v1_6_345_is_reference_doc_path(fname):
             _v1_6_345_excluded += 1
             continue
-        for m in _RE_L2_FREQ_LITERAL.finditer(text):
+        for m in timing.literals(text, _RE_L2_FREQ_LITERAL):
             try:
-                low = float(m.group("low"))
+                low = timing.value(m.group("low"))
             except (TypeError, ValueError):
                 continue
             high_s = m.group("high")
             try:
-                high = float(high_s) if high_s else None
+                high = timing.value(high_s) if high_s else None
             except (TypeError, ValueError):
-                high = None
+                continue
             unit = (m.group("unit") or "").lower()
             # Canonicalise to MHz for `freq_low_mhz` / `freq_high_mhz`.
             if unit in ("megahertz", "mhz"):
@@ -46494,6 +46483,9 @@ def gen_l8_timing_waveform(project: Path,
             elif unit in ("kilohertz", "khz"):
                 low_mhz = low / 1000.0
                 high_mhz = high / 1000.0 if high else None
+            elif unit in ("hz", "hertz"):
+                low_mhz = low / 1e6
+                high_mhz = high / 1e6 if high else None
             else:
                 continue
             # Clock-vocab co-occurrence in ±240 char window.
@@ -46831,8 +46823,6 @@ def gen_l8_timing_waveform(project: Path,
     # found <2 domains. chip-AGNOSTIC: only the structural keyword-
     # window filter is used (same vocabulary as the gate).
     if len(clock_domains) < 2:
-        _RE_FREQ_HZ_GATE = re.compile(
-            r"(\d+\.?\d*)\s*(MHz|kHz|GHz|Hz)\b", re.IGNORECASE)
         _RE_CLOCK_KW_GATE = re.compile(
             r"\b(?:clk|clock|oscillator|osc|xtal|crystal|freq|"
             r"frequency|periodic|tick|reference)\b", re.IGNORECASE)
@@ -46841,9 +46831,9 @@ def gen_l8_timing_waveform(project: Path,
         for fname, text in extracted.items():
             if not text:
                 continue
-            for m in _RE_FREQ_HZ_GATE.finditer(text):
+            for m in timing.literals(text):
                 try:
-                    raw = float(m.group(1))
+                    raw = timing.value(m.group(1))
                 except ValueError:
                     continue
                 unit = (m.group(2) or "").lower()
@@ -47056,7 +47046,7 @@ def gen_l8_timing_waveform(project: Path,
         # optional throughput "104 MB/s"
         r"(?:(\d+(?:\.\d+)?)\s*([MG][Bb]/s)\s*[,;]\s*)?"
         # required clock "208 MHz" / "402.83 GHz"
-        r"(\d+(?:\.\d+)?)\s*(MHz|GHz|kHz)"
+        rf"({timing.NUMBER})\s*({timing.UNIT})"
         # optional voltage tail ", 1.8 V"
         r"(?:[^,;\n]*?[,;]\s*(\d+(?:\.\d+)?)\s*V)?"
     )
@@ -47067,7 +47057,7 @@ def gen_l8_timing_waveform(project: Path,
         r"\d?A[FE]\d+\w+|MAX\d+\w*|"
         r"[A-Z]{2,4}\d{3,}[A-Z]*"
         r")\s*(?:-\d)?\s+at\s+"
-        r"(\d+(?:\.\d+)?)\s*(MHz|GHz|kHz)\b"
+        rf"({timing.NUMBER})\s*({timing.UNIT})"
     )
     # v1.6.160 (#67) — SerDes "linerate / bits @ ui_clock" form.
     # Example: "Up to 1.25Gbps linerate / 32 bits @ 31.25Mhz user
@@ -47082,11 +47072,11 @@ def gen_l8_timing_waveform(project: Path,
         r"\s+linerate"                                # 2 line rate unit
         r"(?:[^@]*?(\d+)\s*bits?)?"                  # 3 (optional) datapath bits
         r"\s+(?:@|at)\s+"
-        r"(\d+(?:\.\d+)?)\s*(MHz|GHz|kHz)"          # 4 user-interface freq
+        rf"({timing.NUMBER})\s*({timing.UNIT})"          # 4 user-interface freq
         r"(?:\s+user\s+interface)?"
     )
 
-    _MHZ_FACTOR = {"khz": 0.001, "mhz": 1.0, "ghz": 1000.0}
+    _MHZ_FACTOR = {"hz": 1e-6, "khz": 0.001, "mhz": 1.0, "ghz": 1000.0}
 
     def _record_named_clock(fname: str, name: str, freq_v: float,
                             unit: str, throughput=None,
@@ -47116,7 +47106,7 @@ def gen_l8_timing_waveform(project: Path,
     for fname, text in extracted.items():
         for m in _named_triplet_re.finditer(text):
             try:
-                fr = float(m.group(4))
+                fr = timing.value(m.group(4))
                 thr = float(m.group(2)) if m.group(2) else None
                 vlt = float(m.group(6)) if m.group(6) else None
             except (TypeError, ValueError):
@@ -47128,7 +47118,7 @@ def gen_l8_timing_waveform(project: Path,
             )
         for m in _vendor_dev_clock_re.finditer(text):
             try:
-                fr = float(m.group(2))
+                fr = timing.value(m.group(2))
             except (TypeError, ValueError):
                 continue
             _record_named_clock(
@@ -47140,7 +47130,7 @@ def gen_l8_timing_waveform(project: Path,
         for m in _serdes_linerate_uiclock_re.finditer(text):
             try:
                 line_val = float(m.group(1))
-                ui_val = float(m.group(4))
+                ui_val = timing.value(m.group(4))
             except (TypeError, ValueError):
                 continue
             line_unit = m.group(2).lower()
