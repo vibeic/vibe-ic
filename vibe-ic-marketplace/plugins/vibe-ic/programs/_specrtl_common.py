@@ -2129,7 +2129,7 @@ def expand_reset_references(text: str, name=None, *, reset_only=False) -> str:
 _RESET_ACTION = (r"(?:(?:is|are|gets?|must\s+be|shall\s+be|should\s+be)\s+)?"
                  r"(?:resets?|clears?|cleared|initiali[sz]e[sd]?|(?:set|forced|driven|loaded)\s+to\s+(?:0|zero))")
 _RESET_OBJECT = (r"(?:outputs?|registers?|flops?|flip-flops?|state|counters?|count|module|design|circuit|"
-                 r"logic|block|device|fsm|machine|core|everything|it)")
+                 r"logic|block|device|fsm|machine|core|everything)")
 _ASSERTION_LEAD = re.compile(
     r"\s*(?:(?:[-*+]|\d+\.)\s+)?(?:the\s+)?"
     rf"(?:(?:(?:all\s+)?{_RESET_OBJECT}\s+)?{_RESET_ACTION}(?:\s+(?:all\s+|the\s+)?{_RESET_OBJECT})?"
