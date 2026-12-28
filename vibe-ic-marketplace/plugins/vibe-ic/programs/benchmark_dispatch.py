@@ -2345,7 +2345,7 @@ def _make_ai_review_task(problem_id: str, project: Path, got: dict,
                 },
                 "semantic_review": {
                     "verdict": "<PASS, FAIL, or NEEDS_CLARIFICATION>",
-                    "findings": ["<list; must be non-empty when the verdict "
+                    "findings": ["<optional list; must be non-empty when the verdict "
                                  "is FAIL>"],
                     "rationale": "<the review basis>",
                     "prompt_evidence": [dict(evidence_item_shape)],
@@ -5034,20 +5034,12 @@ def _validate_ai_review(task: dict, *,
             reasons.append("OVERRIDE_PROGRAM needs prompt-bound evidence or an explanation")
         if not _actor_text(override.get("program_limitation")):
             reasons.append("OVERRIDE_PROGRAM must identify the program limitation")
-        proposed = override.get("proposed_program_enhancement")
-        if proposed is not None:
-            if not isinstance(proposed, dict):
-                reasons.append("proposed_program_enhancement must be an object")
-            elif not all(_actor_text(proposed.get(key)) for key in
-                         ("component", "proposal", "regression_fixture")):
-                reasons.append("proposed_program_enhancement must name a component, "
-                               "concrete proposal, and regression fixture")
     else:
         reasons.append("AI routing verdict must be AGREE or OVERRIDE_PROGRAM")
 
     semantic = review.get("semantic_review") or {}
     semantic_verdict = semantic.get("verdict")
-    findings = semantic.get("findings")
+    findings = semantic.get("findings", [])
     semantic_evidence = semantic.get("prompt_evidence") or []
     verified_semantic_evidence = _verified_prompt_evidence(
         semantic_evidence, prompt_text)

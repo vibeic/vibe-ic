@@ -3697,3 +3697,22 @@ def test_short_review_still_needs_a_bound_executable_challenge(tmp_path):
         _write_review(task, review)
         assert bd._validate_ai_review(task)["status"] == "REJECTED", field
         obj[field] = old
+
+
+@_NEEDS_SIMULATOR
+def test_optional_review_notes_do_not_block_resume(tmp_path, monkeypatch):
+    run, task, _ = _task(tmp_path)
+    _routed_solve_report(monkeypatch, run, task)
+    review = _override_review(task)
+    suggestion = {"proposal": "\u8fa8\u8b58\u76f4\u63a5\u6307\u6d3e"}
+    review["override"]["proposed_program_enhancement"] = suggestion
+    del review["semantic_review"]["findings"]
+    _write_review(task, review)
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 0
+    entry, = bd._read_jsonl(run / bd._ENHANCEMENT_WORKLIST)
+    assert entry["proposed_program_enhancement"] == suggestion
+    assert entry["blocking_acceptance"] is False
+    review["semantic_review"]["verdict"] = "FAIL"
+    _write_review(task, review)
+    verdict = bd._validate_ai_review(task)
+    assert any("actionable finding" in r for r in verdict["reasons"])

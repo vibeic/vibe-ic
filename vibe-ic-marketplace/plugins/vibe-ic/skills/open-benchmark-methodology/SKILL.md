@@ -82,6 +82,8 @@ where the dispatcher checks them against the visible input.
 For a route `OVERRIDE`, supply an allowed `ai_nature` and quote the visible
 input. Explain why the quote supports that route in any language. The claim
 need not repeat the route identifier.
+A semantic `FAIL` requires actionable findings. Other verdicts may omit an
+empty findings list. Program enhancement suggestions are optional notes.
 
 This is a sequence, not two independent racing solvers:
 
