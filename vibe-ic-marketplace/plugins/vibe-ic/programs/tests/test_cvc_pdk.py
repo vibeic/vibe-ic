@@ -674,7 +674,10 @@ def test_explicit_voltage_is_retained_even_when_supply_is_unused(tmp_path):
 
 
 def test_cvc_resistor_body_is_not_the_model_name(tmp_path):
-    models = "R sheet R=l/w*260\n"
+    directory = tmp_path / "libs.tech/ngspice/models"
+    directory.mkdir(parents=True)
+    (directory / "devices.lib").write_text(".subckt sheet 1 2 bn\n.ends\n.subckt tie 1 2\n.ends\n")
+    models = "R sheet R=l/w*260\nR tie R=200\n"
     source = (".subckt top p n bulk\n"
               "X1 p n bulk sheet w=1u l=2u\n"
               "X2 p n sub! sheet R=510 l=2u w=1u\n"
@@ -693,3 +696,11 @@ def test_cvc_resistor_body_is_not_the_model_name(tmp_path):
         "RX5 p n sheet w=1u l=2u $SUB=bulk",
         ".ends",
     ]
+
+
+@pytest.mark.parametrize("signature", ["1 2", "bn 1 2", "1 2 sense", "1 2 bn extra", None])
+def test_cvc_no_body_inference_from_resistor_model_alone(tmp_path, signature):
+    if signature:
+        primitive(tmp_path, "sense", f".subckt sense {signature}\n.ends\n")
+    result, _ = normalize_cdl("X1 p n extra sense A=1p\n", tmp_path, "R sense R=200\n")
+    assert result == "RX1 p n extra sense A=1p\n"
