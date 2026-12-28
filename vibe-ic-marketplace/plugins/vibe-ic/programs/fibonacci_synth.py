@@ -38,13 +38,6 @@ def _toplevel(record: dict) -> Optional[str]:
     return None
 
 
-def _port(prompt: str, *names) -> Optional[str]:
-    for n in names:
-        if re.search(rf"`?{n}`?\b", prompt):
-            return n
-    return None
-
-
 def _width(prompt: str) -> int:
     """The Fibonacci data width. A stated `N-bit Fibonacci` / `fib_out` [W-1:0] /
     'exceeds W bits' all agree in the CVDP spec; default 32."""
@@ -84,10 +77,12 @@ def solve(record: dict) -> Optional[str]:
         return None
 
     top = _toplevel(record) or "fibonacci_series"
-    clk = _port(prompt, "clk", "clock") or "clk"
-    rst = _port(prompt, "rst_n", "reset_n", "rst", "reset") or "rst"
-    fout = _port(prompt, "fib_out", "fibonacci_out", "fib", "data_out") or "fib_out"
-    oflow = _port(prompt, "overflow_flag", "overflow", "ovf") or "overflow_flag"
+    from record_prompt_context_bridge import record_port_names
+    ports = record_port_names(prompt, "clk clock", "rst_n reset_n rst reset",
+                              "fib_out fibonacci_out fib data_out", "overflow_flag overflow ovf")
+    if ports is None:
+        return None
+    clk, rst, fout, oflow = ports
     # A detection delay ("after one cycle") is not a flag duration.
     flag = r"\b(?:overflow(?:[ _-]flag)?|ovf)\b"
     cycle = r"\b(?:one|1|single)(?:[ -]clock)?[ -]cycle\b"
@@ -105,7 +100,10 @@ def solve(record: dict) -> Optional[str]:
     # "then" would drop the condition in "if enabled then clear ...".
     assertion = rf"(?:on overflow,? )?(?:set|assert|raise) (?:the )?{flag}(?: on overflow)?"
     boundary = rf"[.;!?]|\band (?=(?:rst|reset)\b(?! {target}))"
-    for clause in re.split(boundary, low.replace("`", "")):
+    # A reset continuation such as "It is low" does not clear the flag.
+    from _specrtl_common import expand_reset_references, reset_traits
+    prose = expand_reset_references(low.replace("`", ""), rst, reset_only=True)
+    for clause in re.split(boundary, prose):
         text = " ".join(clause.split())
         prefix = re.match(rf"{assertion}(?:,? (?:and(?: then)?|then) |, )", text)
         if prefix and re.search(r"\b(?:clear|de-?assert|reset|hold|keep|drive)\b", text[prefix.end():]):
@@ -148,7 +146,6 @@ def solve(record: dict) -> Optional[str]:
         return None
     clear = f"\n                {oflow} <= 1'b0;" if pulse else ""
     W = _width(prompt)
-    from _specrtl_common import reset_traits
     asynchronous, active_high = reset_traits(
         prompt, rst, default_async=False, default_high=not rst.lower().endswith("_n"))
     if asynchronous is not False or active_high is None:

@@ -2052,6 +2052,70 @@ def _soft_unwrap_sentences(text: str) -> List[str]:
     return [s for s in re.split(r'(?<=[.!?\n])', unwrapped) if s.strip()]
 
 
+_CONTROL_NAME = (r"\b(?:enabled?|status|valid|ready|button|indicator|interrupt|load|"
+                 r"start|flag|clock|clk|data|[a-z]\w*_\w+)\b")
+
+
+_RESET_MODE = r"a?sync(?:hronous(?:ly)?)?"
+_RESET_LEVEL = r"(?:active[\s_-]*|asserted\s+)(?:low|high)"
+_RESET_TRAIT = rf"\b(?:{_RESET_MODE}|{_RESET_LEVEL})\b"
+
+
+def _reset_subject(name):
+    port = (re.escape(name.lower()) if name else
+            r"(?:\w+_)?[asn]?(?:rst|reset)(?:_?[nb]|_ni|_i|_in)?|por")
+    return rf"\b(?:reset|{port})\b#?"
+
+
+def expand_reset_references(text: str, name=None, *, reset_only=False) -> str:
+    """Expand only a direct continuation of the last named signal.
+
+    Keep separators intact for the ordinary declaration reader. An
+    intervening subject ends the reference, including after a soft wrap.
+    """
+    from _prose_polarity import is_denied
+
+    reference = re.compile(
+        r"^(\s*)(?:(?:its|the)\s+)?(polarity|(?:active\s+)?level|timing|mode|signal|it)\b"
+        r"\s*(?:is\b|(?:must|shall|should)\s+be\b|:|=)\s*")
+    subject = re.compile(_reset_subject(name))
+    tail = re.compile(
+        rf"(?:\s|[,():-]|{_RESET_TRAIT}|\b(?:signal|input|is|a|an|must|shall|should|be|"
+        rf"normally|the|polarity|mode|timing|level)\b)*$")
+    parts = re.split(r"([.;!?\n]+)", text)
+    owner = None
+    for i in range(0, len(parts), 2):
+        sentence = parts[i]
+        follow = reference.match(sentence)
+        if follow and owner and is_denied(parts[i - 2]):
+            # An excluded port is not a proven antecedent.
+            owner = None
+        if follow and (not reset_only or owner == "reset"):
+            value = re.sub(r"^(high|low)\b(?![ -]active)", r"active-\1", sentence[follow.end():])
+            if owner:
+                label = {"level": "polarity", "active level": "polarity",
+                         "timing": "mode"}.get(follow[2], follow[2])
+                if owner == "reset" and label in ("polarity", "mode"):
+                    owner += " " + label
+                sentence = parts[i] = follow[1] + owner + ": " + value
+            elif value != sentence[follow.end():]:
+                sentence = parts[i] = follow[0] + value
+        if not sentence.strip():
+            continue
+        # A structured list of named fields is already scoped by its key.
+        owner = None
+        if re.search(r"\bresets?:\s*name:", sentence):
+            continue
+        for match in subject.finditer(sentence):
+            if tail.fullmatch(sentence, match.end()):
+                owner = "reset"
+        if not owner:
+            named = re.search(rf"({_CONTROL_NAME})(?:\s+signal)?\s+(?:is|must|shall)\b", sentence)
+            if named and not subject.fullmatch(named[1]):
+                owner = named[1]
+    return "".join(parts)
+
+
 def reset_traits(text: str, name: Optional[str] = None, *,
                  default_async=None, default_high=None, edge_level=False
                  ) -> Tuple[Optional[bool], Optional[bool]]:
@@ -2062,12 +2126,8 @@ def reset_traits(text: str, name: Optional[str] = None, *,
     text = text.lower().translate(str.maketrans("（），；：", "(),;:", "`*\""))
     text = re.sub(r"\b(high|low)[ -]active\b", r"active-\1", text)
     text = re.sub(r"\basserted\s+at\s+(?:a\s+)?(high|low)\s+level\b", r"asserted \1", text)
-    port = (re.escape(name.lower()) if name else
-            r"(?:\w+_)?[asn]?(?:rst|reset)(?:_?[nb]|_ni|_i|_in)?|por")
-    signal = rf"\b(?:reset|{port})\b#?"
-    mode = r"a?sync(?:hronous(?:ly)?)?"
-    level = r"(?:active[\s_-]*|asserted\s+)(?:low|high)"
-    word = rf"\b(?:{mode}|{level})\b"
+    signal = _reset_subject(name)
+    word = _RESET_TRAIT
     edge = r"(?:positive|negative)[-\s]edge[-\s]?triggered"
     # A reset row may put direction, width or a check mark between the
     # subject and its description. Keep the description and its boundaries.
@@ -2077,6 +2137,7 @@ def reset_traits(text: str, name: Optional[str] = None, *,
     # Structured reset entries carry named fields, unlike unrelated columns.
     fields = (rf"\bresets?:\s*name:\s*{signal}"
               rf"((?:\s*;\s*(?:polarity|sync|mode):\s*{word}){{1,2}})")
+    text = expand_reset_references(text, name)
     # Match adjectives on the reset itself, never an entire line or sentence.
     before = (rf"({word}(?:\s+(?:or\s+)?{word})?)\s+(?:{edge}\s+)?"
               rf"(?:(?:global|external|functional|device|hardware|system)\s+)*{signal}(?!\s+all\s+outputs\b)")
@@ -2105,7 +2166,8 @@ def reset_traits(text: str, name: Optional[str] = None, *,
 
     denied = {m.end() for m in re.finditer(
         rf"\b(?:not|no|without|never)\s+(?:an?\s+)?(?={word})", text)}
-    for pattern in (before, listed, after, fields, inverted):
+    verb = rf"\b({_RESET_MODE})\s+resets\s+to\b"
+    for pattern in (before, listed, after, fields, inverted, verb):
         for match in re.finditer(pattern, text):
             for token in qualifier.findall(match[1]):
                 values, value = trait(token)
@@ -2118,9 +2180,21 @@ def reset_traits(text: str, name: Optional[str] = None, *,
              rf"(?:\s+{word})?\s+(?!(?:at|with|on|when|during|for|input|polarity)\b)\w+)")
     boundary = (rf"[.;!?\n]|,(?!\s*(?:an?\b|which\b|and\b|{word}))|"
                 rf"(?:,|\b(?:and|but|with|whereas|when|while)\b)(?=\s*{other})")
+    # Unassigned modifiers outside a reset clause also preclude a
+    # convention. Only a positive link to another control exempts them.
+    modifiers = rf"{word}(?:\s+(?:and\s+)?{word})?"
+    unrelated = re.compile(
+        rf"{_CONTROL_NAME}(?:\s+signal)?\s*(?:(?:is|(?:shall|must)\s+be)\s+|[:(]\s*){modifiers}|"
+        rf"{modifiers}\s+{_CONTROL_NAME}")
     for clause in re.split(boundary, text):
         subject = re.search(signal, clause)
         if not subject:
+            for m in qualifier.finditer(unrelated.sub(" ", clause)):
+                values, _ = trait(m[0])
+                if values is levels:
+                    default_high = None
+                else:
+                    default_async = None
             continue
         if not levels and re.search(rf"{signal}\s+polarity\b", clause):
             default_high = None

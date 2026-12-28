@@ -1235,8 +1235,15 @@ def extract_enums(prompt: str) -> List[Dict]:
 
 def extract_reset(prompt: str) -> Dict:
     """Best-effort reset name + polarity from prose / decls (advisory)."""
-    names = re.findall(r'\b(rst_n|reset_n|rst|reset|clr|clear|nreset|por)\b',
-                       prompt, re.I)
+    from record_prompt_context_bridge import declared_record_names
+    from _prose_polarity import is_denied
+    reset = re.compile(r'\b(rst_n|reset_n|rst|reset|clr|clear|nreset|por)\b', re.I)
+    if not reset.search(prompt):
+        return {}
+    names = [n for n in declared_record_names(prompt) if reset.fullmatch(n)]
+    if not names:
+        names = [n for clause in re.split(r"[.!?;]", prompt) if not is_denied(clause)
+                 for n in reset.findall(clause)]
     if not names:
         return {}
     # A generic "reset" heading can precede the actual port declaration.
