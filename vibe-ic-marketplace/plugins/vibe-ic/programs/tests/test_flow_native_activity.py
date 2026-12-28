@@ -1120,3 +1120,82 @@ def test_wrapper_activity_preserves_top_level_wire_across_nested_scope(declarati
     body = f"{wire} {nested}" if declaration_first else f"{nested} {wire}"
     wrapper = f"module chip(); {body} unit u(.y(link)); endmodule"
     assert flow_activity._instance_port_nets(wrapper, "unit", "u", core) == {"y": "link"}
+
+
+def test_gate_package_parameters_keep_type_and_value_across_elaborations():
+    from sim_activity_dump import _parameter_members
+
+    def read(dtype, value="1", target="logic[1:0]"):
+        types = {dtype: {"kind": "TypeAlias", "target": target}}
+        return _parameter_members({"members": [
+            {"kind": "Parameter", "name": "MODE", "type": dtype, "value": value}]}, types)
+
+    actual = read("100342000864368 modes::mode_t")
+    assert actual == read("106025724644120 modes::mode_t")
+    assert actual != read("106025724644120 other::mode_t")
+    assert actual != read("106025724644120 modes::other_t")
+    assert actual != read("106025724644120 modes::mode_t", "0")
+    assert read("logic[7:0]") != read("logic[6:0]")
+    assert actual != read("106025724644120 modes::mode_t", target="logic[0:1]")
+
+
+def test_gate_enum_parameter_compares_native_members_and_base():
+    from sim_activity_dump import _package_types, _parameter_type
+
+    def resolve(addr, base="integer", value="1"):
+        members = [{"kind": "TypeAlias", "name": "mode_t", "addr": addr,
+                    "target": f"{addr+1} modes::mode_t"},
+                   {"kind": "EnumType", "name": "mode_t", "addr": addr+1, "baseType": base,
+                    "members": [{"kind": "EnumValue", "name": "on", "addr": addr+2, "value": value}]}]
+        package = {"kind": "Package", "name": "modes", "members": members}
+        types = _package_types({"members": [{"kind": "CompilationUnit", "members": [package]}]})
+        return _parameter_type(f"{addr} modes::mode_t", types)
+
+    assert resolve(101) == resolve(201)
+    assert resolve(101) != resolve(201, base="int")
+    assert resolve(101) != resolve(201, value="2")
+    with pytest.raises(ValueError, match="Unresolved"):
+        _parameter_type("101 modes::mode_t", {})
+
+
+@pytest.mark.parametrize("value,expected", [(0, "PASS"), (1, "NOT_MEASURED")])
+def test_native_activity_package_parameter(activity_case, value, expected):
+    native_tools()
+    if not shutil.which("yosys"):
+        pytest.skip("Native RTL elaboration is required")
+    project, _, config, tool = activity_case
+    rtl = project / "phase2/stage1/rtl/unit.sv"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("package modes; typedef logic [1:0] mode_t; endpackage\n"
+                   "module unit #(parameter modes::mode_t MODE=0)(input a,output y);\n"
+                   "assign y=MODE ? ~a : a; endmodule\n")
+    config.update(VERILOG_FILES=[str(rtl)], SYNTH_PARAMETERS=["MODE=0"])
+    bench = Path(tool["testbenches"][0])
+    bench.write_text(bench.read_text().replace("unit dut", f"unit #(.MODE({value})) dut"))
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == expected, result
+    if value:
+        assert result["metrics"] == {}
+    else:
+        assert result["metrics"]["activity__annotated_pin_count"] > 0
+
+
+def test_native_activity_rejects_reversed_package_parameter_range(activity_case):
+    native_tools()
+    if not shutil.which("yosys"):
+        pytest.skip("Native RTL elaboration is required")
+    project, _, config, tool = activity_case
+    rtl = project / "phase2/stage1/rtl/unit.sv"
+    rtl.parent.mkdir(parents=True)
+    rtl.write_text("package modes;\n`ifdef __pnr__\n"
+                   "typedef logic [1:0] mode_t;\n`else\n"
+                   "typedef logic [0:1] mode_t;\n`endif\nendpackage\n"
+                   "module unit #(parameter modes::mode_t MODE=2)(input a,output y);\n"
+                   "assign y=MODE[0] ? ~a : a; endmodule\n")
+    config.update(VERILOG_FILES=[str(rtl)], SYNTH_PARAMETERS=["MODE=2"])
+    bench = Path(tool["testbenches"][0])
+    bench.write_text(bench.read_text().replace("unit dut", "unit #(.MODE(2)) dut"))
+    result = run_case(activity_case)
+    assert evaluate(ToolResult(**result), []) == "NOT_MEASURED", result
+    assert "native DUT binding differs" in result["detail"]
+    assert result["metrics"] == {}
