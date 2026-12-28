@@ -4335,17 +4335,17 @@ def _window_spans(case, spef, slews):
     windows, clocks = (slews or {}).get("_windows"), (slews or {}).get("_clocks") or {}
     if not windows:
         return None, "no OpenSTA arrival windows"
+    runs = [sta for sta in (slews, slews.get("_measured"), slews.get("_io_measured")) if sta]
     clock = next(iter(clocks), None)
     if len(clocks) != 1:
         pins = {_window_driver_pin(a["net"], spef) for a in case["aggressors"]}
-        runs = [sta for sta in (slews, slews.get("_measured"), slews.get("_io_measured")) if sta]
         sources = {sta.get("_arrival_clocks", {}).get(pin) for sta in runs for pin in pins}
         if len(sources) != 1 or not sources <= clocks.keys():
             return None, f"{len(clocks)} clocks: arrival windows are not on one time base"
         clock = sources.pop()
-        if any(sta.get("_clocks", {}).get(clock) != clocks[clock]
-               or clock not in (sta.get("_propagated") or ()) for sta in runs[1:]):
-            return None, "inconsistent arrival clock across capacitance runs"
+    if any(sta.get("_clocks") != clocks or clock not in (sta.get("_propagated") or ())
+           for sta in runs[1:]):
+        return None, "inconsistent arrival clock across capacitance runs"
     period = clocks[clock]
     if not period or period <= 0:
         return None, "the clock has no period"
