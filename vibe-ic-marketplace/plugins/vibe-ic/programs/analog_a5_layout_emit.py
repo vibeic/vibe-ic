@@ -5253,12 +5253,28 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
                         math.ceil(rect.right * lam / 1000), math.ceil(rect.top * lam / 1000))
             return math.ceil(geo.metal_space("metal2", box(bar), box(neighbor)) * 1000 / lam)
 
-        joined, spacing = {}, {}
+        rail_cfg = cfg["rail"]
+        rail_nets = [net for net, spec in pin_spec["ports"].items() if spec.get("rail")]
+        if len(rail_nets) != 2:
+            raise route.RouteRefused("ROUTE_RAILS", f"expected two supply rails, got {rail_nets}")
+        declared = pin_spec["ports"][rail_nets[0]].get("em", {}).get("current_mA")
+        current = declared if declared else rail_cfg["current_ma"]
+
+        trunk = rail_cfg.get("trunk_current_ma")
+        if trunk is not None and (type(trunk) not in (int, float) or not math.isfinite(trunk)
+                                  or trunk <= 0 or trunk < current):
+            raise route.RouteRefused("RAIL_CURRENT", "trunk_current_ma must cover the declared current")
+        supply = route.supply_rule(trunk or current, facts.tech_lef or [], routing, cfg["routing_layers"][0],
+                                   cfg["routing_layers"][1], supply_space,
+                                   local_current_ma=rail_cfg.get("local_current_ma"))
+        supply_class = {"name": "SUPPLY", "nets": rail_nets, "rule": supply,
+                        "full_width_nets": rail_cfg.get("full_width_nets", [])}
+        if trunk is not None:
+            supply_class["current_ma"] = trunk
+        net_classes = [supply_class, *signals]
+        spacing = route.contact_spacing(net_classes, routing[1])
+        joined = {}
         for item, group in zip(cfg.get("net_classes", []), signals):
-            if routing[1] in group["rule"]:
-                gap = math.ceil(group["rule"][routing[1]]["space_um"] * 1000)
-                for net in group["nets"]:
-                    spacing[net] = max(spacing.get(net, 0), gap)
             if item.get("join_collinear") is True:
                 if group["current_ma"] is None or routing[1] not in group["rule"]:
                     raise route.RouteRefused("CONTACT_ACCESS", "joining pins needs a rated second routing layer")
@@ -5286,10 +5302,6 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
                                        route.um(cfg["macro_width_um"]), gap)
             for part, run in enumerate(runs):
                 macros.append(builder.device_macro(f"bank{index}_{part}", [member(n) for n in run], gap))
-        rail_cfg = cfg["rail"]
-        rail_nets = [net for net, spec in pin_spec["ports"].items() if spec.get("rail")]
-        if len(rail_nets) != 2:
-            raise route.RouteRefused("ROUTE_RAILS", f"expected two supply rails, got {rail_nets}")
         left = route.um(rail_cfg["width_um"] + rail_cfg["space_um"] + cfg["inset_um"])
         edge = route.um(cfg["edge_um"])
         held = len(route.wrap_by_width(groups[0], lambda n: builder.bbox(
@@ -5362,16 +5374,6 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
                 rails.append(builder.rail(net, x, die_h - plane_y, rail_cfg, stem, levels,
                                           suffix=f"_strap{pair}", y=plane_y))
         macros.extend(rails)
-        declared = pin_spec["ports"][rail_nets[0]].get("em", {}).get("current_mA")
-        current = declared if declared else rail_cfg["current_ma"]
-
-        trunk = rail_cfg.get("trunk_current_ma")
-        if trunk is not None and (type(trunk) not in (int, float) or not math.isfinite(trunk)
-                                  or trunk <= 0 or trunk < current):
-            raise route.RouteRefused("RAIL_CURRENT", "trunk_current_ma must cover the declared current")
-        supply = route.supply_rule(trunk or current, facts.tech_lef or [], routing, cfg["routing_layers"][0],
-                                   cfg["routing_layers"][1], supply_space,
-                                   local_current_ma=rail_cfg.get("local_current_ma"))
         report["supply"] = {"current_ma": current, "source": "block spec" if declared else "floorplan.routing.rail",
                             "layers": supply, "stacks_per_net": {
                                 net: sum(r["stacks"] for r in rails if r["net"] == net) for net in rail_nets},
@@ -5379,14 +5381,10 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
         report["common_centroid"] = [
             {"devices": sets, "centroid_distance_um": route.centroid_distance_um(sets, plate_centres)}
             for sets in matched]
-        supply_class = {"name": "SUPPLY", "nets": rail_nets, "rule": supply,
-                        "full_width_nets": rail_cfg.get("full_width_nets", [])}
         if trunk is not None:
-            supply_class["current_ma"] = trunk
             report["supply"]["trunk_current_ma"] = trunk
         if "local_current_ma" in rail_cfg:
             report["supply"]["local_current_ma"] = rail_cfg["local_current_ma"]
-        net_classes = [supply_class, *signals]
         signal = [p for p in ports if p not in rail_nets]
         pins_at = route.signal_pin_sites(signal, cfg.get("far_edge_ports", []), cfg["signal_pin_start_um"],
                                          cfg["signal_pin_pitch_um"], die_h / route.DBU_PER_UM)

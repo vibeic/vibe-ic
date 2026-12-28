@@ -279,6 +279,17 @@ def site_name(lef_text: str) -> Optional[str]:
     return found.group(1) if found else None
 
 
+def contact_spacing(net_classes, layer):
+    """Required clearances of all neighboring pins, including supply contacts."""
+    gaps = {}
+    for group in net_classes:
+        if layer in group["rule"]:
+            gap = math.ceil(group["rule"][layer]["space_um"] * DBU_PER_UM)
+            for net in group["nets"]:
+                gaps[net] = max(gaps.get(net, 0), gap)
+    return gaps
+
+
 def signal_widths(net_classes, layer):
     """Only current declarations change the signal terminal footprint."""
     return {net: max(0.3, math.ceil(group["rule"][layer]["width_um"] * 100) / 100)
