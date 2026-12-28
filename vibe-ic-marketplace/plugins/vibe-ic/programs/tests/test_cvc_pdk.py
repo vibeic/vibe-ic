@@ -671,3 +671,25 @@ def test_explicit_voltage_is_retained_even_when_supply_is_unused(tmp_path):
                "Xu0 CORE RET cell\n.ends\n")
     result = power_setup("CORE power 1.8\nRET power 0.0\n", config, netlist)
     assert "SPARE power 0.7" in result
+
+
+def test_cvc_resistor_body_is_not_the_model_name(tmp_path):
+    models = "R sheet R=l/w*260\n"
+    source = (".subckt top p n bulk\n"
+              "X1 p n bulk sheet w=1u l=2u\n"
+              "X2 p n sub! sheet R=510 l=2u w=1u\n"
+              "X3 p n sheet w=1u l=2u\n"
+              "X4 p n bulk unknown w=1u l=2u\n"
+              "X5 p n sheet w=1u l=2u $SUB=bulk\n"
+              ".ends\n")
+    result, table = normalize_cdl(source, tmp_path, models)
+    assert table == models
+    assert result.splitlines() == [
+        ".subckt top p n bulk",
+        "RX1 p n sheet w=1u l=2u $SUB=bulk",
+        "RX2 p n sheet R=510 l=2u w=1u $SUB=sub!",
+        "RX3 p n sheet w=1u l=2u",
+        "X4 p n bulk unknown w=1u l=2u",
+        "RX5 p n sheet w=1u l=2u $SUB=bulk",
+        ".ends",
+    ]
