@@ -1699,6 +1699,26 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
                 limit, source = convention_bound(check["metric"])
                 if source:
                     check = {**check, "limit_source": source}
+        if (check["metric"] == "coupling_noise_delay_bounds" and limit is None
+                and check.get("operator") == "within_declared_bounds" and project is not None
+                and features.get("analog_physical") and not features.get("digital_physical")):
+            from flow_native_analog_die import _read_json
+            declaration = _read_json(project / "requirements/analog_top_route/analog_sensitive_route_constraints.json")
+            if isinstance(declaration, dict) and declaration.get("bound_role") == "local_design_target":
+                targets = declaration.get("per_net_derivation")
+                values = metrics.get("analog_settling_error_V")
+                if isinstance(targets, dict) and targets:
+                    for net, data in targets.items():
+                        target = data.get("epsilon_V") if isinstance(data, dict) else None
+                        value = values.get(net) if isinstance(values, dict) else None
+                        measured = all(type(v) in (float, int, Decimal) and math.isfinite(v)
+                                       for v in (value, target)) and target > 0 and value >= 0
+                        observed.append({**check, "net": net, "value": value if measured else None,
+                                         "limit": None, "unit": "V", "design_target": target,
+                                         "status": "OBSERVED" if measured else "NOT_MEASURED",
+                                         **({"within_design_target": value <= target} if measured else
+                                            {"missing": f"Settling measurement or target missing for {net}"})})
+                    continue
         matches = {name: value for name, value in metrics.items()
                    if fnmatch.fnmatchcase(name, check["metric"])}
         corners = [corner for corner in config.get(check.get("corner_config"), []) or [] if corner]
