@@ -2351,15 +2351,17 @@ _RTL_FROZEN = [re.compile(pattern + r"(?:\s+(?:in\s+any\s+way|at\s+all))?\s*(?=[
     rf"^(?:[-*+]\s+)?{_RTL_OBJECT}\s+(?:is|are|(?:must|shall)\s+(?:be|remain|stay))\s+(?:authoritative\s+and\s+)?"
     r"(?:(?:left|kept|preserved)\s+)?(?:immutable|read-only|frozen|unchanged|unmodified|as[\s-]is|(?:not\s+(?:to\s+be\s+)?(?:modifiable|modified|changed)))",
     rf"\b(?:do\s+not|(?:must|may|shall)\s+not|cannot|never)\s+make\s+(?:any\s+)?(?:changes?|modifications?|edits?)\s+to\s+{_RTL_OBJECT}",
-    rf"(?<!not )(?<!not to )(?<!required to )(?<!need to )(?<!have to )\b(?:keep|preserve|leave)\s+{_RTL_OBJECT}\s+(?:unchanged|unmodified|verbatim|as[\s-]is|exactly\s+as\s+(?:is|given|supplied|provided))",
+    rf"(?<!not )(?<!not to )(?<!not required to )(?<!not need to )(?<!not have to )(?<!n't need to )(?<!n't have to )\b(?:keep|preserve|leave)\s+{_RTL_OBJECT}\s+(?:unchanged|unmodified|verbatim|as[\s-]is|exactly\s+as\s+(?:is|given|supplied|provided))",
 )]
 # Any permission to change the logic leaves the authority of the RTL unclear.
 _RTL_LOGIC = r"\b(?:rtl|resets?|logic|modules?|code|source|implementation|event\s+controls?|always)\b"
 _RTL_PERMISSION = re.compile(
-    rf"\b(?:may|can|should|must|shall|(?:allowed|free|permitted|need|required|have)\s+to)\s+(?:\w+ly\s+|also\s+)?"
-    rf"(?:{_RTL_EDIT}|fix|correct|repair|replace|convert)\b.*{_RTL_LOGIC}|"
-    rf"{_RTL_LOGIC}.*\b(?:may|can|should|must|shall)\s+(?:\w+ly\s+|also\s+)?be\s+(?:{_RTL_EDIT}|fixed|corrected|repaired|replaced|converted)\b|"
-    rf"^(?:[-*+]\s+)?(?:please\s+)?(?:{_RTL_EDIT}|fix|correct|repair|replace|convert)\b.*{_RTL_LOGIC}", re.I)
+    r"^(?!.*\b(?:test\s*bench|comments?|documentation)\b)(?:.*"
+    r"\b(?:may|can|should|must|shall|(?<!not )(?:allowed|free|permitted|need|required|have)\s+to)\s+(?:\w+ly\s+|also\s+)?"
+    rf"(?:{_RTL_EDIT}|update|revise|fix|correct|repair|replace|convert)\b.*{_RTL_LOGIC}|"
+    rf".*\b(?:changes?|modifications?|edits?|updates?)\s+to\b.*{_RTL_LOGIC}.*\b(?:is|are)\s+(?:allowed|permitted|acceptable|expected|required)\b|"
+    rf".*{_RTL_LOGIC}.*\b(?:may|can|should|must|shall)\s+(?:\w+ly\s+|also\s+)?be\s+(?:{_RTL_EDIT}|fixed|corrected|repaired|updated|revised|replaced|converted)\b|"
+    rf"(?:[-*+]\s+)?(?:please\s+)?(?:{_RTL_EDIT}|update|revise|fix|correct|repair|replace|convert)\b.*{_RTL_LOGIC})", re.I)
 _RTL_EXCEPTION = re.compile(r"\b(?:unless|except|(?<!-)only|other\s+than|besides|if|when|until|optional(?:ly)?|"
                             r"may\s+be|example|obsolete|superseded|deprecated|legacy|previous)\b", re.I)
 _SUPPLIED_MODULE_RE = re.compile(r"^[ \t]*module[ \t]+(?:(?:automatic|static)[ \t]+)?([A-Za-z_][\w$]*)"
@@ -2369,6 +2371,12 @@ _SUPPLIED_MODULE_RE = re.compile(r"^[ \t]*module[ \t]+(?:(?:automatic|static)[ \
 def _governing_offsets(text: str):
     """A test of whether the enclosing headings and introduction at an offset govern."""
     from bisect import bisect_right
+    comments = [m.span() for m in re.finditer(r"/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z)", text, re.S)]
+    opened = [start for start, _ in comments]
+
+    def commented(at: int) -> bool:
+        index = bisect_right(opened, at) - 1
+        return index >= 0 and at < comments[index][1]
     starts, states, offset = [], [], 0
     headings, fence, last = [], None, ""
     for raw in text.splitlines(keepends=True):
@@ -2376,6 +2384,8 @@ def _governing_offsets(text: str):
         states.append(not (any(_NON_GOVERNING_SECTION.search(title) for _, title in headings) or last.endswith(":")
                            and (_NON_GOVERNING_SECTION.search(last) or _NON_GOVERNING_PROSE.search(last))))
         offset += len(raw)
+        if commented(starts[-1]):
+            continue
         marker = re.match(r"^\s*(`{3,}|~{3,})", raw)
         heading = re.fullmatch(r"(#{1,6})\s+(.+)", raw.strip()) if fence is None else None
         if marker:
@@ -2386,13 +2396,10 @@ def _governing_offsets(text: str):
             last = ""
         elif fence is None and raw.strip():
             last = raw.strip()
-    comments = [m.span() for m in re.finditer(r"/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z)", text, re.S)]
-    opened = [start for start, _ in comments]
 
     def governs(at: int) -> bool:
-        comment = bisect_right(opened, at) - 1
         line = bisect_right(starts, at) - 1
-        return (line < 0 or states[line]) and not (comment >= 0 and at < comments[comment][1])
+        return (line < 0 or states[line]) and not commented(at)
     return governs
 
 
@@ -2465,8 +2472,11 @@ def _rtl_reset_semantics(region: str, signal: str) -> Optional[dict]:
             arms = [re.findall(r"<=\s*([^;]+);", part) for part in (code[lead.end():split], code[split:cursor])]
             loads = [[re.fullmatch(r"\(?\s*(?:\d*\s*'\s*(?:[sS]?[bodhBODH]\s*[\da-fA-F_]+|[01])|\d[\d_]*)\s*\)?", value.strip())
                       for value in arm] for arm in arms]
-            if not loads[0] or not all(loads[0]) or not loads[1] or all(loads[1]):
+            tested, other = (bool(arm) and all(arm) for arm in loads)
+            if not all(loads) or tested == other:
                 active = None
+            elif other:
+                active = "active-low" if active == "active-high" else "active-high"
         evidence.append(("asynchronous" if own else "synchronous", active, region[block.start():lead.end()]))
     rest.append(code[cursor:])
     outside = re.sub(r"\b(function|task)\b.*?\bend\1\b", " ", " ".join(rest), flags=re.S)
