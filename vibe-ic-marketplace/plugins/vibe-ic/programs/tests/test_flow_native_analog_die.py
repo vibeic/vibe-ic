@@ -1172,3 +1172,27 @@ def test_antenna_build_inference_uses_selected_config_not_external(
         assert calls == [["OpenROAD.CheckAntennas", "KLayout.Antenna", "Checker.KLayoutAntenna"]]
     else:
         assert not calls and result["status"] == "NOT_MEASURED" and not result["metrics"]
+
+
+@pytest.mark.parametrize("case", ["missing", "inherited", "absent_file", "truncated", "complete", "failure"])
+def test_native_rcx_needs_its_own_completed_spice(tmp_path, monkeypatch, case):
+    import flow_engine
+
+    folder = tmp_path / "magic_rcx"
+    folder.mkdir()
+    path = (tmp_path if case == "inherited" else folder) / "top.rcx.spice"
+    if case != "absent_file":
+        path.write_text(".subckt top a b\nR1 a b 4\nC1 a 0 1f\n" + ("" if case == "truncated" else ".ends top\n"))
+    state = {"spice": "layout.spice"} if case == "missing" else {"spice_rcx": str(path)}
+    (folder / "state_out.json").write_text(json.dumps(state))
+    code = int(case == "failure")
+
+    def execute(self, directory, tool):
+        return flow_engine.ToolResult(True, code, native_steps=[{
+            "name": "Magic.RCX", "reports": str(folder), "ran": True, "exit_code": code,
+            "status": "FAIL" if code else "PASS"}])
+
+    monkeypatch.setattr(flow_engine.NativeChain, "execute", execute)
+    result = die._native(tmp_path, tmp_path / "work", die.NATIVE["candidate_parasitic_extraction"],
+                         {"delivery_target": "shippable_gds"}, object(), {"DESIGN_NAME": "top"})
+    assert result["status"] == ("FAIL" if code else "PASS" if case == "complete" else "NOT_MEASURED")
