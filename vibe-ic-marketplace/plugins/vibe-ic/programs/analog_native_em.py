@@ -459,9 +459,11 @@ def _native_header(stream):
             return
         if remaining is not None:
             if text:
-                remaining -= 1
-                if remaining < 0:
+                fields = text.split(None, 2)
+                if (not remaining or len(fields) < 2 or not fields[0].isdigit()
+                        or int(fields[0]) != count - remaining):
                     raise ValueError('native raw variable indices differ')
+                remaining -= 1
         elif text.startswith('No. Variables:') and count is None:
             count = int(text.split(':', 1)[1])
         elif text == 'Variables:':
@@ -502,10 +504,8 @@ class NativeRaw:
             return int(value)
         n,m=count('No. Points'),count('No. Variables')
         begin=header.index('Variables:')
-        variables=[l.split() for l in header[begin+1:-1] if l]
-        if len(variables)!=m or [int(v[0]) for v in variables]!=list(range(m)):
-            raise ValueError('native raw variable indices differ')
-        self.names=[re.sub(r'^v\((.*)\)$',r'\1',v[1].lower()) for v in variables]
+        self.names=[re.sub(r'^v\((.*)\)$',r'\1',line.split()[1].lower()) for line in header[begin+1:-1]]
+        if len(self.names)!=m:raise ValueError('native raw variable indices differ')
         self.optional_vectors=set(optional_vectors)
         self.index,self.ambiguous_vectors=_capture_columns(self.names,self.optional_vectors)
         self.optional_columns=[i for i,name in enumerate(self.names) if name in self.optional_vectors]
