@@ -1200,6 +1200,113 @@ def emit(project: Path, out_dir: Path, kit: Kit,
     return written, derived, len(all_fields) - derived
 
 
+def _delivered_clock(deck, ports, clock):
+    """Return the delivered pulse period and slew between Liberty thresholds, in ns."""
+    from analog_a8_hardmacro_emit import _PULSE_RE, _SLEW_FRACTIONS, _a7
+    from math import isfinite
+
+    lines = [line.split(None, 3) for line in deck.splitlines()]
+    call, = [line.split() for line in deck.splitlines() if line.lower().split()[:1] == ["xdut"]]
+    if len(call) != len(ports) + 2:
+        raise ValueError("Delivered DUT port count differs from the block interface")
+    node = call[ports.index(clock) + 1].casefold()
+    source, = [s[3] for s in lines if len(s) == 4 and s[0][0].lower() == "v"
+               and s[1].casefold() == node and s[2] == "0"]
+    pulse = _PULSE_RE.match(source.strip())
+    values = [_a7.spice_number(v) for v in re.split(r"[\s,]+", pulse.group(1).strip())] if pulse else []
+    if len(values) != 7 or any(v is None or not isfinite(v) for v in values):
+        raise ValueError("Missing delivered clock pulse")
+    low, high, _, rise, fall, width, period = values
+    if high <= low or min(rise, fall, width) <= 0 or rise + fall + width >= period:
+        raise ValueError("Unsupported delivered clock pulse")
+    scale = 1e9 * (_SLEW_FRACTIONS[1] - _SLEW_FRACTIONS[0])
+    return period * 1e9, rise * scale, fall * scale
+
+
+def _edge_arcs(project, name, library):
+    kit = read_kit(project, name, {".lib": library})
+    arcs = set()
+    for pin in kit.liberty_ports():
+        for arc in pin.children:
+            if arc.id != "timing":
+                continue
+            attrs = {a.id: a.value.strip('"') for a in arc.children if a.id in ("related_pin", "timing_type")}
+            if (attrs.get("timing_type") in ("rising_edge", "falling_edge")
+                    and {"cell_rise", "cell_fall"} <= {a.id for a in arc.children}):
+                arcs.add((attrs["related_pin"], pin.args[0].strip('"'), attrs["timing_type"]))
+    return arcs
+
+
+def _analog_top_views(project, directory, state, config, commands):
+    """Build the nominal routed interface from the characterized block clocks."""
+    from filecmp import cmp
+    from analog_native_flow import missing_characterized_views
+    from flow_activity import _word
+    from flow_native_analog_die import this_run_implementation
+    from librelane.common import Path as NativePath
+    from librelane.state import State, DesignFormat
+
+    implementation = this_run_implementation(project)
+    if not implementation:
+        return state
+    path, run = implementation
+    views = _read_json(project / "steps/analog_characterized_views/result.json") or {}
+    if views.get("status") != "PASS" or missing_characterized_views(project, views.get("reports", [])):
+        return state
+    source = json.loads(path.read_text())
+    electrical = run.get("route_electrical") or {}
+    spef = electrical.get("report")
+    if (not spef or spef not in run["outputs"] or not Path(spef).is_file()
+            or electrical["corner"]["pdk_default_corner"] != config["DEFAULT_CORNER"]
+            or not all(source.get(k) and state.get(k) and cmp(source[k], state[k], shallow=False)
+                       for k in ("odb", "nl"))):
+        return state
+    name = config["DESIGN_NAME"]
+    l9 = json.loads((project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json").read_text())
+    scripts, clocks, expected = [], {}, set()
+    for layout in run["core_inputs"]:
+        block = Path(layout).stem
+        library = Path(layout).with_suffix(".lib")
+        scripts.append("read_liberty " + _word(library))
+        for clock, output, edge in _edge_arcs(project, block, library):
+            root = project / "phase3/analog" / block
+            ports = json.loads((root / "topology.json").read_text())["ports"]
+            pulse = _delivered_clock((root / f"tb_{block}.sp").read_text(), ports, clock)
+            for instance in l9["instances"]:
+                if instance["master"] != block:
+                    continue
+                pins = instance["connections"]
+                ck, out = pins[clock], pins[output]
+                if clocks.setdefault(ck, pulse) != pulse:
+                    raise ValueError(f"Inconsistent delivered clocks at {ck}")
+                expected.add((ck, out, edge))
+                expected.update((ck, pin, edge) for pin, net in l9.get("ties", {}).items() if net == out)
+    if not expected:
+        return state
+    lef, lib = directory / f"{name}.lef", directory / f"{name}.lib"
+    scripts.extend(["read_verilog " + _word(state["nl"]), "link_design " + _word(name),
+                    "read_spef " + _word(spef)])
+    for pin, (period, rise, fall) in clocks.items():
+        port = _word(pin)
+        scripts.extend([f"create_clock -name {port} -period {period} [get_ports {port}]",
+                        f"set_input_transition -rise {rise} [get_ports {port}]",
+                        f"set_input_transition -fall {fall} [get_ports {port}]"])
+    scripts += ["set_propagated_clock [all_clocks]", "report_parasitic_annotation -report_unannotated",
+                f"write_timing_model -library_name {_word(name)} -cell_name {_word(name)} {_word(lib)}"]
+    for tool, lines in [("openroad", ["read_db " + _word(state["odb"]),
+                                      "write_abstract_lef -bloat_occupied_layers " + _word(lef)]),
+                        ("sta", scripts)]:
+        result = commands.run([tool, "-no_init", "-threads", "1", "-exit", "/dev/stdin"],
+                              input_text="set exit_on_error 1\n" + "\n".join(lines) + "\n")
+        if result is None or result.returncode:
+            raise ValueError(f"{tool} could not export the routed interface")
+    if not expected <= _edge_arcs(project, name, lib):
+        raise ValueError("Missing routed clock-to-output timing arcs")
+    return State(state, overrides={DesignFormat.LEF: NativePath(lef),
+                                  DesignFormat.LIB: {config["DEFAULT_CORNER"]: NativePath(lib)}},
+                 metrics=state.metrics)
+
+
 def execute(project, directory, tool, route, *, state=None, config=None):
     import importlib
     import time
@@ -1229,6 +1336,15 @@ def execute(project, directory, tool, route, *, state=None, config=None):
     directory.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
     importlib.import_module("librelane.steps")
+    commands = Commands(directory)
+    if (route.get("delivery_target") == "ip_hardmacro" and not state.get("lef") and not state.get("lib")
+            and (project / "steps/analog_characterized_views/result.json").is_file()):
+        try:
+            state = _analog_top_views(project, directory, state, config, commands)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return ToolResult(detail=f"Analog IP views unavailable: {exc}",
+                              reports=[record["log"] for record in commands.records],
+                              tool_seconds=commands.seconds).__dict__
     chain = NativeChain(project, route)
     chain.state, chain.config = state, config
     result = chain.snapshot(directory, tool)
@@ -1258,7 +1374,6 @@ def execute(project, directory, tool, route, *, state=None, config=None):
         "set master [[ord::get_db] findMaster " + _word(name) + "]",
         'if {$master ne "NULL"} { puts "MACRO [$master getName] FROZEN [$master isFrozen]" }',
     ])
-    commands = Commands(directory)
     read = commands.run(["openroad", "-no_init", "-threads", "1", "-exit", "/dev/stdin"],
                         input_text=script + "\n")
     logs = [record["log"] for record in commands.records]
