@@ -203,6 +203,26 @@ def extraction_config(project, tool, route, config):
     return config
 
 
+def _rcx_top(path, name):
+    """Read the generated top without loading a die-sized parasitic netlist."""
+    active = populated = False
+    with path.open(errors="replace") as lines:
+        for line in lines:
+            tokens = line.partition(";")[0].split()
+            if not tokens or tokens[0].startswith(("*", "+")):
+                continue
+            key = tokens[0].lower()
+            if key == ".subckt":
+                if active:
+                    return False
+                active = tokens[1:2] == [name]
+            elif active and key == ".ends":
+                return populated and tokens[1:] in ([], [name])
+            elif active and key[0].isalpha() and len(tokens) >= 4:
+                populated = True
+    return False
+
+
 def _native(project, directory, tool, route, state, config):
     from librelane.common import Toolbox
     from librelane.config import Config
@@ -220,6 +240,19 @@ def _native(project, directory, tool, route, state, config):
     chain.state, chain.config = state, dict(config)
     chain.toolbox = Toolbox(str(directory / "tool_tmp"))
     result = chain.execute(directory, tool)
+    for call in result.native_steps:
+        if call["name"] != "Magic.RCX" or call.get("status") != "PASS":
+            continue
+        folder = Path(call["reports"])
+        view = _read_json(folder / "state_out.json").get("spice_rcx")
+        try:
+            if (isinstance(view, str) and Path(view).resolve().is_relative_to(folder.resolve())
+                    and Path(view).is_file() and _rcx_top(Path(view), config["DESIGN_NAME"])):
+                continue
+        except (OSError, ValueError):
+            pass
+        result.detail = "Magic.RCX produced no complete extracted SPICE for the current top."
+        call.update(status="NOT_MEASURED", detail=result.detail)
     return {**_result(result.detail or "Native physical result against the unchanged row limits.",
                    metrics=result.metrics, reports=result.reports, ran=result.ran,
                    status=evaluate(result, [])), "exit_code": result.exit_code,
