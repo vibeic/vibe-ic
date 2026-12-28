@@ -821,6 +821,8 @@ def declared_record_names(prompt: str) -> List[str]:
     """
     from _prose_polarity import is_denied
 
+    # A negated list item does not negate its neighbours.
+    prompt = re.sub(r",\s*not\s+[`*]*\w+[`*]*(?=\s*(?:[,.;!?\n]|$))", "", prompt, flags=re.I)
     # Filter negative port statements before either reader sees them.
     prompt = "".join(part for part in re.split(r"([.!?;\n])", prompt)
                      if not is_denied(part))
