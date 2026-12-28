@@ -2067,6 +2067,11 @@ def _reset_subject(name):
     return rf"\b(?:reset|{port})\b#?"
 
 
+# A bare voltage may describe normal operation or release instead of assertion.
+_ASSERTION_END = re.compile(
+    r"(?:[ \t]+(?:when\s+asserted|during\s+reset|to\s+reset))?[ \t]*(?:[.;!?\n]|$)")
+
+
 def expand_reset_references(text: str, name=None, *, reset_only=False) -> str:
     """Expand only a direct continuation of the last named signal.
 
@@ -2091,7 +2096,10 @@ def expand_reset_references(text: str, name=None, *, reset_only=False) -> str:
             # An excluded port is not a proven antecedent.
             owner = None
         if follow and (not reset_only or owner == "reset"):
-            value = re.sub(r"^(high|low)\b(?![ -]active)", r"active-\1", sentence[follow.end():])
+            value = sentence[follow.end():]
+            bare = re.match(r"(high|low)\b(?![ -]active)", value)
+            if bare and _ASSERTION_END.match(value, bare.end()):
+                value = "active-" + value
             if owner:
                 label = {"level": "polarity", "active level": "polarity",
                          "timing": "mode"}.get(follow[2], follow[2])
@@ -2212,8 +2220,10 @@ def reset_traits(text: str, name: Optional[str] = None, *,
     # A release condition can mention the opposite voltage. Use bare
     # levels only if there is no explicit active-level declaration.
     if not levels:
-        for m in re.finditer(rf"{signal}(?:\s+signal)?\s+(?:is|if)\s+(high|low)\b", text):
-            levels.add(m[1] == "high")
+        predicate = (rf"{signal}(?:\s+signal)?(?:\s+(?:polarity|level))?"
+                     rf"(?:\s+(?:is|if|(?:must|shall|should)\s+be)\s+|\s*[:=]\s*)(high|low)\b")
+        for m in re.finditer(predicate, text):
+            levels.add(m[1] == "high" if _ASSERTION_END.match(text, m.end()) else None)
     if edge_level:
         for m in re.finditer(rf"\b(?:asynchronous\s+)?({edge})\s+(?:asynchronous\s+)?{signal}", text):
             levels.add(m[1].startswith("positive"))
