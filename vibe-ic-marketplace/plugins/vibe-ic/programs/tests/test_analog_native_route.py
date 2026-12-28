@@ -186,3 +186,19 @@ def test_streamout_places_device_contacts_in_the_routing_parent(tmp_path):
     parent = result.top_cell()
     assert (kdb.Region(parent.begin_shapes_rec(result.layer(7, 0))) ^ expected).is_empty()
     assert [result.cell(i).name for i in parent.each_child_cell()] == ["device"]
+
+
+def test_current_carrying_signal_uses_actual_wire_width_for_spacing():
+    layers = [{"name": "M1", "width": .2, "dc_density": 1.0},
+              {"name": "M2", "width": .3, "dc_density": 5.0}]
+    rule = route.spaced_rule(layers, ["M1", "M2"], 1, 2, 2,
+                             lambda level, width: .3 if width >= .5 else .2, current_ma=.9)
+    assert rule["M1"] == {"width_um": .9, "space_um": .6}
+    assert rule["M2"] == {"width_um": .3, "space_um": .4}
+
+
+@pytest.mark.parametrize("current", [0, -1, True, float("nan"), float("inf")])
+def test_invalid_signal_current_is_refused(current):
+    with pytest.raises(route.RouteRefused):
+        route.spaced_rule(LEF_LAYERS, ["M1", "M2"], 1, 2, 1,
+                          lambda level, width: .24, current_ma=current)
