@@ -1504,3 +1504,18 @@ def test_windows_require_exact_propagation_and_complete_clocks(tmp_path, target,
     assert search.box(_case(["a", "port_agg"]), _spef("a"), slews)[0] is None
     if other == "other clock 10":
         assert slews["_clocks"]["other clock"] == 10 * NS
+
+
+@pytest.mark.parametrize("key", ["_measured", "_io_measured"])
+def test_windows_keep_one_time_base_across_capacitance_runs(key):
+    import glitch_legal_search as search
+
+    case, spef = _case(["a", "b"]), _spef("a", "b")
+    primary = _slews({"u_a/Z": (0, 0), "u_b/Z": (2 * NS, 2 * NS)})
+    primary["_clock_uncertainty_s"] = 0
+    other = {"u_a/Z": (0, 0), "u_b/Z": (3 * NS, 3 * NS)}
+    primary[key] = _slews(other)
+    assert search.box(case, spef, primary) == (({"a": (0, 0), "b": (2 * NS, 3 * NS)}, PERIOD), None)
+    for clocks in ({"clk": 3 * NS}, {"other": PERIOD}, {"clk": PERIOD, "other": PERIOD}):
+        primary[key] = _slews(other, clocks)
+        assert search.box(case, spef, primary)[0] is None
