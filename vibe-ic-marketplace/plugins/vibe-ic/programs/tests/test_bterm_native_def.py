@@ -133,3 +133,88 @@ def test_pin_on_supply_net_follows_native_net_use(tmp_path: Path, net_use, pin_u
     assert report['routed_supply_pins'] == [{
         'pin': 'signal', 'net': 'signal', 'use': net_use, 'source': 'DEF net USE',
         'supply_pad_terminals': [{'instance': 'pad', 'terminal': 'PAD', 'master': 'bond_pad'}]}]
+
+
+@pytest.mark.parametrize("case", ["direct", "resistor", "open", "no_source", "input", "wrong_layout",
+                                  "wrong_master", "missing_terminal", "wrong_net", "no_bond", "status", "mislabeled"])
+def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case):
+    docs = tmp_path / "phase1/generated_docs"
+    docs.mkdir(parents=True)
+    source = {"name": "source", "master": "supply", "block_type": "ldo",
+              "connections": {"out": "rail" if case != "wrong_net" else "other"}}
+    pad = {"name": "bond", "master": "analog_pad", "terminal": "direct",
+           "connections": {"direct": "rail", "protected": "rail"}}
+    if case == "mislabeled":
+        pad["terminal"] = "protected"
+    lib = tmp_path / "bond.lib"
+    lib.write_text('library (io) { cell (analog_pad) { pin (direct) { direction : inout; is_pad : true; }'
+                   ' pin (protected) { direction : inout; } } }')
+    (tmp_path / "config.json").write_text(json.dumps({"PAD_LIBS": {"*": [str(lib)]}}))
+    (docs / "L9_INTEGRATION_SPEC.json").write_text(json.dumps({
+        "instances": [] if case == "no_source" else [source], "pad_instances": [pad]}))
+    design = tmp_path / "phase3/analog/supply"
+    design.mkdir(parents=True)
+    (design / "topology.json").write_text(json.dumps({
+        "block_type": "ldo", "port_binding": {"library_ports": ["vout", "status"],
+        "renamed": {"vout": "regulated" if case == "status" else "out"}},
+        "interface_pins": [{"name": "out", "direction": "input" if case == "input" else "output"}]}))
+    spice = tmp_path / "bond_top.spice"
+    spice.write_text(".subckt bond_top rail\n.ends\n")
+    gds = tmp_path / "bond_top.gds"
+    gds.touch()
+    (tmp_path / "state_in.json").write_text(json.dumps({"gds": str(gds) if case != "wrong_layout" else "other.gds"}))
+    folder = tmp_path / "extraction"
+    folder.mkdir()
+    ext = ('use analog_pad bond 1 0 0 0 1 0\nuse supply u_core__source 1 0 0 0 1 0\n'
+           'port "rail" 1 2 2 3 3 m1\nmerge "rail" "u_core__source/out"\n')
+    if case in ("resistor", "mislabeled"):
+        ext += 'merge "rail" "bond/protected"\nresist "bond/direct" "bond/protected" 10000\n'
+    elif case != "open":
+        ext += 'merge "u_core__source/out" "bond/direct"\n'
+    (folder / "bond_top.ext").write_text(ext)
+    terminals = {("u_core__source", "supply", "out"), ("bond", "analog_pad", "protected")}
+    if case != "missing_terminal":
+        terminals.add(("bond", "other" if case == "wrong_master" else "analog_pad", "direct"))
+    proof = coincidence.generated_supply(tmp_path, spice, gds, "rail", terminals,
+                                         [] if case == "no_bond" else ["analog_pad/" + pad["terminal"]])
+    assert bool(proof) == (case == "direct")
+
+
+@pytest.mark.parametrize("case", ["current", "wrong_gds", "unreported", "wrong_spice", "missing",
+                                  "swapped_ext", "swapped_spice", "no_hash"])
+def test_package_uses_only_matching_native_report(tmp_path, case, monkeypatch):
+    import flow109_package_ready as package
+
+    folder = tmp_path / "steps/routed_candidate_physical_checks"
+    folder.mkdir(parents=True)
+    spice, gds = folder / "top.spice", folder / "top.gds"
+    gds.touch()
+    spice.touch()
+    (folder / "state_out.json").write_text(json.dumps({
+        "gds": str(gds) if case != "wrong_gds" else "other.gds",
+        "spice": str(spice) if case != "wrong_spice" else "other.spice"}))
+    from flow_engine_evidence import bound_files
+    ext = folder / "extraction/top.ext"
+    ext.parent.mkdir()
+    ext.write_text('port "rail" 1 0 0 1 1 m1\n')
+    hashes = bound_files(tmp_path, [spice, ext])
+    if case == "swapped_ext":
+        ext.write_text('merge "rail" "bond/direct"\n')
+    if case == "swapped_spice":
+        spice.write_text("R1 protected direct 10000\n")
+    if case != "missing":
+        (folder / "result.json").write_text(json.dumps({
+            "gate_evidence": {"reports": {} if case == "no_hash" else hashes},
+            "reports": [] if case == "unreported" else [str(spice)]}))
+    actual = package._reported_extraction(tmp_path, gds)
+    assert actual == (spice if case == "current" else None)
+
+    selected = []
+    monkeypatch.setattr(package, "observations", lambda *_: [])
+    monkeypatch.setattr(package.pad_side_constraint_check, "check", lambda *_: {})
+    monkeypatch.setattr(package, "_bond_pads", lambda *_: [])
+    monkeypatch.setattr(coincidence, "run", lambda *a, **kw: (0, selected.append(kw["spice"]) or {}))
+    for active in (spice, folder / "unrelated.spice"):
+        package.execute(tmp_path, def_path="top.def", tech_lef="tech.lef", io_lefs=["pads.lef"],
+                        gds_path=gds, spice_path=active)
+    assert selected == [actual, None]
