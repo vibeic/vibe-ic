@@ -264,6 +264,27 @@ def site_name(lef_text: str) -> Optional[str]:
     return found.group(1) if found else None
 
 
+def signal_widths(net_classes, layer):
+    """Only current declarations change the signal terminal footprint."""
+    return {net: max(0.3, math.ceil(group["rule"][layer]["width_um"] * 100) / 100)
+            for group in net_classes if group.get("current_ma") is not None and layer in group["rule"]
+            for net in group["nets"]}
+
+
+def signal_box(name, x, y, widths):
+    half = widths.get(name, 0.3) / 2
+    return [x - half, y - 0.4, x + half, y + 0.4]
+
+
+def bridge_box(tap, widths):
+    """The tap wire crosses the bridge to reach the parent port."""
+    bottom = tap["y"] - 0.4
+    width = widths.get(tap["net"], 0.3)
+    if width > 0.8:
+        raise RouteRefused("TAP_CLEARANCE", "tap bridge exceeds the pin height")
+    return (um(tap["port_x"] - 0.15), um(bottom), um(tap["x"] + 0.15), um(bottom + width))
+
+
 def route_tcl(top: str, tech_lef: str, cell_lef: str, site: str,
               pitch: Dict[str, Tuple[float, float]], routing: Sequence[str],
               die: Tuple[float, float], macros: Sequence[dict], signal_pins: Sequence[Tuple[str, float, float]],
@@ -291,29 +312,29 @@ def route_tcl(top: str, tech_lef: str, cell_lef: str, site: str,
         f"$block setDieArea [odb::new_Rect 0 0 {int(die[0] * DBU_PER_UM)} {int(die[1] * DBU_PER_UM)}]",
         "foreach r [$block getRows] { odb::dbRow_destroy $r }"]
     # A wide access wire must clear the reservation for the later tap bridge.
-    access = {net: group["rule"][pin_layer] for group in net_classes
-              if pin_layer in group["rule"] for net in group["nets"]}
-
-    def pin_width(name):
-        return max(0.3, access.get(name, {}).get("width_um", 0))
+    sizes = signal_widths(net_classes, pin_layer)
+    # Keep the bridge protected even where class spacing exceeds the base spacing.
+    clearance = {net: group["rule"][pin_layer]["space_um"] / max(1, group.get("spacing_factor", 1))
+                 for group in net_classes if pin_layer in group["rule"] for net in group["nets"]}
 
     def keepout(name):
-        width = pin_width(name)
-        return width / 2 + access[name]["space_um"] if width > 0.3 else 0.15
+        width = sizes.get(name, 0.3)
+        return width / 2 + clearance[name] if width > 0.3 else 0.15
 
     for name, x, y in signal_pins:
         lines.append(f"place_pin -pin_name {name} -layer {pin_layer} -location [list {x} {y}] "
-                     f"-pin_size {{{pin_width(name)} 0.8}}")
+                     f"-pin_size {{{sizes.get(name, 0.3)} 0.8}}")
     for tap in taps:
         name = tap["net"]
+        _, bottom, _, top_y = bridge_box(tap, sizes)
         left = um(tap["port_x"] + keepout(name.removesuffix("_div")))
         right = um(tap["x"] - keepout(name))
         if right <= left:
             raise RouteRefused("TAP_CLEARANCE", f"{name} has no room for the bridge reservation")
         lines.append(f"place_pin -pin_name {name} -layer {pin_layer} -location [list {tap['x']} {tap['y']}] "
-                     f"-pin_size {{{pin_width(name)} 0.8}}")
+                     f"-pin_size {{{sizes.get(name, 0.3)} 0.8}}")
         lines.append(f"odb::dbObstruction_create $block [[ord::get_db_tech] findLayer {pin_layer}] "
-                     f"{left} {um(tap['y'] - 0.4)} {right} {um(tap['y'] - 0.1)}")
+                     f"{left} {bottom} {right} {top_y}")
     lines.append(f"set_routing_layers -signal {routing[low - 1]}-{routing[high - 1]}")
     for net_class in net_classes:
         rule = net_class["rule"]
@@ -621,7 +642,7 @@ class MacroBuilder:
 
 def merge_routed(kdb, directory: Path, tech_lef: str, map_file: str, top_name: str, output: Path,
                  rails: Sequence[dict], pin_layer_for: str, die_top: int, numbers,
-                 taps: Sequence[dict] = (), signal_layer: str = "") -> dict:
+                 taps: Sequence[dict] = (), signal_layer: str = "", widths=None) -> dict:
     """Routed DEF plus macro GDS into one GDS, on the PDK's own layer map."""
     config = kdb.LEFDEFReaderConfiguration()
     config.map_file = map_file
@@ -643,8 +664,7 @@ def merge_routed(kdb, directory: Path, tech_lef: str, map_file: str, top_name: s
     if taps:
         metal = layout.layer(*numbers[signal_layer])
         for tap in taps:
-            top.shapes(metal).insert(kdb.Box(um(tap["port_x"] - 0.15), um(tap["y"] - 0.4),
-                                             um(tap["x"] + 0.15), um(tap["y"] - 0.1)))
+            top.shapes(metal).insert(kdb.Box(*bridge_box(tap, widths or {})))
         names = {tap["net"] for tap in taps}
         for index in layout.layer_indexes():
             for shape in list(top.shapes(index).each()):
