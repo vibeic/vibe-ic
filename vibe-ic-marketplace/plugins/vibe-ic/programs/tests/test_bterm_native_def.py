@@ -178,3 +178,22 @@ def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case
     proof = coincidence.generated_supply(tmp_path, spice, gds, "rail", terminals,
                                          [] if case == "no_bond" else ["analog_pad/" + pad["terminal"]])
     assert bool(proof) == (case == "direct")
+
+
+@pytest.mark.parametrize("case", ["current", "wrong_gds", "unreported", "wrong_spice", "missing"])
+def test_package_state_without_spice_uses_only_matching_native_report(tmp_path, case):
+    import flow109_package_ready as package
+
+    folder = tmp_path / "steps/routed_candidate_physical_checks"
+    folder.mkdir(parents=True)
+    spice, gds = folder / "top.spice", folder / "top.gds"
+    gds.touch()
+    spice.touch()
+    (folder / "state_out.json").write_text(json.dumps({
+        "gds": str(gds) if case != "wrong_gds" else "other.gds",
+        "spice": str(spice) if case != "wrong_spice" else "other.spice"}))
+    if case != "missing":
+        (folder / "result.json").write_text(json.dumps({
+            "reports": [] if case == "unreported" else [str(spice)]}))
+    actual = package._reported_extraction(tmp_path, gds)
+    assert actual == (spice if case == "current" else None)
