@@ -180,7 +180,8 @@ def test_generated_rail_requires_direct_extracted_bond_and_source(tmp_path, case
     assert bool(proof) == (case == "direct")
 
 
-@pytest.mark.parametrize("case", ["current", "wrong_gds", "unreported", "wrong_spice", "missing"])
+@pytest.mark.parametrize("case", ["current", "wrong_gds", "unreported", "wrong_spice", "missing",
+                                  "swapped_ext", "swapped_spice", "no_hash"])
 def test_package_state_without_spice_uses_only_matching_native_report(tmp_path, case):
     import flow109_package_ready as package
 
@@ -192,8 +193,18 @@ def test_package_state_without_spice_uses_only_matching_native_report(tmp_path, 
     (folder / "state_out.json").write_text(json.dumps({
         "gds": str(gds) if case != "wrong_gds" else "other.gds",
         "spice": str(spice) if case != "wrong_spice" else "other.spice"}))
+    from flow_engine_evidence import bound_files
+    ext = folder / "extraction/top.ext"
+    ext.parent.mkdir()
+    ext.write_text('port "rail" 1 0 0 1 1 m1\n')
+    hashes = bound_files(tmp_path, [spice, ext])
+    if case == "swapped_ext":
+        ext.write_text('merge "rail" "bond/direct"\n')
+    if case == "swapped_spice":
+        spice.write_text("R1 protected direct 10000\n")
     if case != "missing":
         (folder / "result.json").write_text(json.dumps({
+            "gate_evidence": {"reports": {} if case == "no_hash" else hashes},
             "reports": [] if case == "unreported" else [str(spice)]}))
     actual = package._reported_extraction(tmp_path, gds)
     assert actual == (spice if case == "current" else None)
