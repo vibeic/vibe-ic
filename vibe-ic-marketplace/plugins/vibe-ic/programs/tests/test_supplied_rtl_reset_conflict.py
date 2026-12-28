@@ -62,6 +62,8 @@ def test_recognized_immutability(sentence):
     "The testbench must not be modified.", "Do not modify the ports of the supplied RTL.",
     "You are not required to keep the supplied RTL unchanged.", "You do not need to keep the RTL unchanged.",
     "Do not modify the RTL. You may change the reset logic.",
+    "Do not modify the RTL. You may change the reset logic and the testbench.",
+    "Do not modify the RTL. You may update the reset logic and its documentation.",
     "Do not modify the RTL. Changes to the reset logic are allowed.", "Do not modify the RTL. You may update the reset logic.", "Do not modify the RTL.\n\nFix the reset of the module.",
     "The legacy RTL must not be modified.", "The supplied RTL is authoritative for port names.",
 ])
@@ -100,6 +102,10 @@ def test_the_loaded_constant_decides_which_level_resets():
     assert readings({"a": "Reset clr is active-low.\n\n" + FROZEN, "b": SYNC}) == [["active-low", "active-high"]]
     assert readings({"a": "Reset clr is active-high.\n\n" + FROZEN, "b": inverted}) == [["active-high", "active-low"]]
     assert readings({"a": "Reset clr is asynchronous.\n\n" + FROZEN, "b": inverted})
+    named = SYNC.replace("  always", "  localparam ZERO = 1'b0;\n  always").replace("q <= 1'b0", "q <= ZERO")
+    for rtl in (named.replace("q <= d", "q <= 1'b1"), named.replace("  localparam ZERO = 1'b0;\n", "")):
+        assert explicit_conflict_review({"a": "Reset clr is active-high.\n\n" + FROZEN, "b": rtl}) is None
+    assert readings({"a": "Reset clr is active-low.\n\n" + FROZEN, "b": named}) == [["active-low", "active-high"]]
     both = SYNC.replace("else q <= d;", "else q <= 1'b1;")
     assert explicit_conflict_review({"a": "Reset clr is active-low.\n\n" + FROZEN, "b": both}) is None
 

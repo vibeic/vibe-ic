@@ -2356,12 +2356,13 @@ _RTL_FROZEN = [re.compile(pattern + r"(?:\s+(?:in\s+any\s+way|at\s+all))?\s*(?=[
 # Any permission to change the logic leaves the authority of the RTL unclear.
 _RTL_LOGIC = r"\b(?:rtl|resets?|logic|modules?|code|source|implementation|event\s+controls?|always)\b"
 _RTL_PERMISSION = re.compile(
-    r"^(?!.*\b(?:test\s*bench|comments?|documentation)\b)(?:.*"
+    r"^(?:.*"
     r"\b(?:may|can|should|must|shall|(?<!not )(?:allowed|free|permitted|need|required|have)\s+to)\s+(?:\w+ly\s+|also\s+)?"
     rf"(?:{_RTL_EDIT}|update|revise|fix|correct|repair|replace|convert)\b.*{_RTL_LOGIC}|"
     rf".*\b(?:changes?|modifications?|edits?|updates?)\s+to\b.*{_RTL_LOGIC}.*\b(?:is|are)\s+(?:allowed|permitted|acceptable|expected|required)\b|"
     rf".*{_RTL_LOGIC}.*\b(?:may|can|should|must|shall)\s+(?:\w+ly\s+|also\s+)?be\s+(?:{_RTL_EDIT}|fixed|corrected|repaired|updated|revised|replaced|converted)\b|"
     rf"(?:[-*+]\s+)?(?:please\s+)?(?:{_RTL_EDIT}|update|revise|fix|correct|repair|replace|convert)\b.*{_RTL_LOGIC})", re.I)
+_RTL_UNRELATED = re.compile(r"\b(?:test\s*bench(?:es)?|documentation)(?:\s+(?:code|modules?|source|logic|rtl))?\b", re.I)
 _RTL_EXCEPTION = re.compile(r"\b(?:unless|except|(?<!-)only|other\s+than|besides|if|when|until|optional(?:ly)?|"
                             r"may\s+be|example|obsolete|superseded|deprecated|legacy|previous)\b", re.I)
 _SUPPLIED_MODULE_RE = re.compile(r"^[ \t]*module[ \t]+(?:(?:automatic|static)[ \t]+)?([A-Za-z_][\w$]*)"
@@ -2415,7 +2416,7 @@ def _frozen_rtl_names(text: str) -> Set[Optional[str]]:
         sentence = " ".join(match[0].split())
         if not sentence or sentence.startswith((">", '"', "'", "//", "#")):
             continue
-        if _RTL_PERMISSION.search(sentence):
+        if _RTL_PERMISSION.search(_RTL_UNRELATED.sub("", sentence)):
             return set()
         found = next(filter(None, (pattern.search(sentence) for pattern in _RTL_FROZEN)), None)
         if found is None or _RTL_EXCEPTION.search(sentence) or _NON_GOVERNING_PROSE.search(sentence):
@@ -2469,14 +2470,22 @@ def _rtl_reset_semantics(region: str, signal: str) -> Optional[dict]:
             # Without a reset edge, only constant loading in the tested arm shows
             # which level resets; `if (r) q <= d; else q <= 0;` is the opposite one.
             split = _procedural_statement_end(code, lead.end())
-            arms = [re.findall(r"<=\s*([^;]+);", part) for part in (code[lead.end():split], code[split:cursor])]
-            loads = [[re.fullmatch(r"\(?\s*(?:\d*\s*'\s*(?:[sS]?[bodhBODH]\s*[\da-fA-F_]+|[01])|\d[\d_]*)\s*\)?", value.strip())
-                      for value in arm] for arm in arms]
-            tested, other = (bool(arm) and all(arm) for arm in loads)
-            if not all(loads) or tested == other:
-                active = None
-            elif other:
+            constant = re.compile(r"\(?\s*(?:\d*\s*'\s*(?:[sS]?[bodhBODH]\s*[\da-fA-F_]+|[01])|\d[\d_]*|(?P<name>[A-Za-z_]\w*))\s*\)?")
+            fixed = set(re.findall(r"\b([A-Za-z_]\w*)\s*=(?!=)", " ".join(
+                re.findall(r"\b(?:localparam|parameter)\b[^;]*", code))))
+            signals = set(re.findall(r"[A-Za-z_]\w*", " ".join(
+                re.findall(r"\b(?:input|output|inout|reg|logic|wire)\b[^;)]*", code)))) - fixed
+            loads = []
+            for part in (code[lead.end():split], code[split:cursor]):
+                values = [value.strip() for value in re.findall(r"<=\s*([^;]+);", part)]
+                plain = [constant.fullmatch(value) for value in values]
+                loads.append("constant" if values and all(m and (not m["name"] or m["name"] in fixed) for m in plain)
+                             else "data" if any(signals & set(re.findall(r"[A-Za-z_]\w*", value)) for value in values)
+                             else "unknown")
+            if loads == ["data", "constant"]:
                 active = "active-low" if active == "active-high" else "active-high"
+            elif loads != ["constant", "data"]:
+                active = None
         evidence.append(("asynchronous" if own else "synchronous", active, region[block.start():lead.end()]))
     rest.append(code[cursor:])
     outside = re.sub(r"\b(function|task)\b.*?\bend\1\b", " ", " ".join(rest), flags=re.S)
