@@ -1143,8 +1143,8 @@ def test_a_decode_latency_contradiction_is_already_supersedable(tmp_path):
          "must name an inherited challenge"),
         (lambda item: item.update(prompt_evidence=[]),
          "needs prompt-bound evidence"),
-        (lambda item: item.update(rationale="too short"),
-         "rationale must be at least 80"),
+        (lambda item: item.update(rationale=" "),
+         "rationale must explain the supersession"),
     ],
 )
 @_NEEDS_SIMULATOR
@@ -2516,8 +2516,10 @@ def test_resume_existing_review_cannot_rebind_invalid_repair_record(
     elif field == "unreadable":
         record_path.write_text("{")
     else:
-        record[field] = ({"kind": "AI", "model": "unknown"}
-                         if field == "author" else "invalid")
+        record[field] = {
+            "author": {"kind": "AI", "model": "unknown"},
+            "rationale": " ",
+        }.get(field, "invalid")
         record_path.write_text(json.dumps(record))
     review_bytes = Path(task["review_path"]).read_bytes()
 
@@ -2725,7 +2727,7 @@ def test_invalid_inherited_test_still_blocks_semantic_pass(tmp_path):
 @pytest.mark.parametrize(
     "mutate, expected",
     [
-        (lambda r: r["reviewer"].update(model="unknown"), "name the AI model"),
+        (lambda r: r["reviewer"].update(kind="PROGRAM"), "reviewer.kind"),
         (lambda r: r["blind"].update(oracle_accessed=True), "must be false"),
         (lambda r: r["routing"].update(verdict="DISAGREE"),
          "AGREE or OVERRIDE_PROGRAM"),
@@ -2804,7 +2806,7 @@ def test_unexplained_program_override_is_rejected(tmp_path):
     _, task, _ = _task(tmp_path)
     review = _override_review(task)
     review["override"]["prompt_evidence"] = []
-    review["override"]["explanation"] = "AI disagrees."
+    review["override"]["explanation"] = "  "
     _write_review(task, review)
     verdict = bd._validate_ai_review(task)
     assert verdict["status"] == "REJECTED"
@@ -3004,7 +3006,7 @@ def test_a_malformed_review_outranks_an_unrunnable_proof(tmp_path, monkeypatch):
     defects to hide."""
     _, task, _ = _task(tmp_path)
     review = _proven_fail_review(task)
-    review["semantic_review"]["rationale"] = "no"          # too short: a defect
+    review["semantic_review"]["rationale"] = "  "
     _write_review(task, review)
     _no_simulator(monkeypatch)
 
@@ -3638,3 +3640,79 @@ def test_source_upgrade_recovers_only_unscored_false_acceptance(tmp_path, monkey
     monkeypatch.setenv("VIBEIC_FLOW_ENGINE", engine)
     _write_review(task, _valid_review(task))
     assert bd._validate_ai_review(task)['challenge_result']['status'] == 'PASS'
+
+
+@_NEEDS_SIMULATOR
+@pytest.mark.parametrize("metadata", [{}, {"model": " UNKNOWN "}, {"model": ""}])
+def test_review_without_disclosure_still_runs_challenge(tmp_path, monkeypatch, metadata):
+    monkeypatch.setenv("VIBEIC_CHALLENGE_BACKEND", "host")
+    run, task, _ = _task(tmp_path)
+    _routed_solve_report(monkeypatch, run, task)
+    review = _valid_review(task)
+    review["reviewer"] = {"kind": "AI", **metadata}
+    _write_review(task, review)
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 0
+    solve = json.loads((run / "solve_report.json").read_text())
+    result = solve["results"][0]["phases"]["phase3_verifying"]["ai_semantic_review"]
+    assert result["actor"] == "not disclosed"
+    assert result["functional_confirmation_result"] == "PASS"
+
+
+def test_repair_without_model_still_binds_author(tmp_path):
+    run, task, _ = _task(tmp_path)
+    challenge = {"sha256": "a" * 64}
+    record = _write_ai_repair_record(run, task, challenge)
+    path = bd._repair_record_path(run, task)
+    del record["author"]["model"]
+    record["rationale"] = "Restore direct assignment."
+    path.write_text(json.dumps(record))
+    args = path, task, record["repaired_rtl_sha256"], challenge
+    assert bd._validate_repair_record(*args)[1] == []
+    record["repair_contract"]["author"] = {"kind": "PROGRAM"}
+    path.write_text(json.dumps(record))
+    assert bd._validate_repair_record(*args)[1]
+
+
+@_NEEDS_SIMULATOR
+def test_short_review_still_needs_a_bound_executable_challenge(tmp_path):
+    _, task, _ = _task(tmp_path)
+    review = _override_review(task)
+    review["override"].update(prompt_evidence=[], explanation="\u7d14\u7d44\u5408\u908f\u8f2f",
+                              program_limitation="\u8aa4\u5224\u6642\u5e8f")
+    review["semantic_review"]["rationale"] = "\u8f38\u51fa\u7b49\u65bc\u8f38\u5165"
+    proof = review["verification_test"]
+    proof.update(rationale="\u6e2c\u5169\u503c", expected_behavior="y=a")
+    proof["prompt_evidence"][0]["supports"] = "\u76f4\u63a5\u6307\u6d3e"
+    _write_review(task, review)
+    assert bd._validate_ai_review(task)["status"] == "ACCEPTED"
+    for obj, field, bad in [
+            (proof, "rationale", " \t"), (proof, "expected_behavior", []),
+            (proof["prompt_evidence"][0], "supports", " "),
+            (proof["prompt_evidence"][0], "excerpt", "y"),
+            (proof["prompt_evidence"][0], "excerpt", "assign y = b"),
+            (proof, "sha256", "0" * 64),
+            (review["override"], "program_limitation", "\n"),
+            (review["override"], "explanation", 42)]:
+        old, obj[field] = obj[field], bad
+        _write_review(task, review)
+        assert bd._validate_ai_review(task)["status"] == "REJECTED", field
+        obj[field] = old
+
+
+@_NEEDS_SIMULATOR
+def test_optional_review_notes_do_not_block_resume(tmp_path, monkeypatch):
+    run, task, _ = _task(tmp_path)
+    _routed_solve_report(monkeypatch, run, task)
+    review = _override_review(task)
+    suggestion = {"proposal": "\u8fa8\u8b58\u76f4\u63a5\u6307\u6d3e"}
+    review["override"]["proposed_program_enhancement"] = suggestion
+    del review["semantic_review"]["findings"]
+    _write_review(task, review)
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 0
+    entry, = bd._read_jsonl(run / bd._ENHANCEMENT_WORKLIST)
+    assert entry["proposed_program_enhancement"] == suggestion
+    assert entry["blocking_acceptance"] is False
+    review["semantic_review"]["verdict"] = "FAIL"
+    _write_review(task, review)
+    verdict = bd._validate_ai_review(task)
+    assert any("actionable finding" in r for r in verdict["reasons"])

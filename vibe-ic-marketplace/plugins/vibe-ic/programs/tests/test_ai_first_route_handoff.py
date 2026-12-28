@@ -159,7 +159,7 @@ def test_no_ai_route_means_no_design_runner(tmp_path, monkeypatch):
     assert json.loads((run / "solve_report.json").read_text())["routing_phase"] == "PENDING"
 
 
-@pytest.mark.parametrize("tamper", ["prompt_hash", "model", "oracle", "nature"])
+@pytest.mark.parametrize("tamper", ["prompt_hash", "kind", "oracle", "nature"])
 def test_invalid_ai_route_still_launches_no_runner(tmp_path, monkeypatch, tamper):
     dataset, run = _dataset(tmp_path), tmp_path / "run"
     calls = []
@@ -169,8 +169,8 @@ def test_invalid_ai_route_still_launches_no_runner(tmp_path, monkeypatch, tamper
     answer = _answer(task, task["program_proposal"]["entry_nature"])
     if tamper == "prompt_hash":
         answer["prompt_sha256"] = "0" * 64
-    elif tamper == "model":
-        answer["author"]["model"] = "unknown"
+    elif tamper == "kind":
+        answer["author"]["kind"] = "PROGRAM"
     elif tamper == "oracle":
         answer["blind"]["oracle_accessed"] = True
     else:
@@ -457,7 +457,7 @@ def _override_run(tmp_path, monkeypatch, prompt: str):
                    "supports": "The user asks to debug an existing module."}],
                  id="excerpt_not_in_prompt"),
     pytest.param([{"excerpt": "pulse_in",
-                   "supports": "x"}], id="claim_too_short"),
+                   "supports": " "}], id="blank_claim"),
 ])
 def test_override_without_verified_evidence_stays_pending(
         tmp_path, monkeypatch, evidence):
@@ -480,12 +480,9 @@ def test_override_without_verified_evidence_stays_pending(
         "routing_phase"] == "PENDING"
 
 
-def test_override_evidence_must_be_cited_for_the_selected_nature(
-        tmp_path, monkeypatch):
-    # A real excerpt whose claim argues for some other route does not ground
-    # the nature the response selects.
+def test_override_evidence_still_needs_a_product_nature(tmp_path, monkeypatch):
     dataset, run, calls, task = _override_run(tmp_path, monkeypatch, PROMPT)
-    answer = _answer(task, "debug", "OVERRIDE")
+    answer = _answer(task, "unknown_route", "OVERRIDE")
     answer["prompt_evidence"] = [{
         "excerpt": "Design a pulse stretcher named top_module",
         "supports": "The user requests a brand-new module from prose.",
@@ -494,7 +491,7 @@ def test_override_evidence_must_be_cited_for_the_selected_nature(
     _write_answer(task, answer)
     decision, reasons = bd._validate_ai_route(task, run)
     assert decision is None
-    assert any("no verified evidence claim names the selected ai_nature 'debug'" in r
+    assert any("ai_nature is not a product nature" in r
                for r in reasons), reasons
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
     assert calls == []
@@ -513,7 +510,7 @@ def test_grounded_override_with_short_rationale_is_accepted(tmp_path,
     answer["rationale"] = "Supplied RTL must be repaired."
     answer["prompt_evidence"] = [{
         "excerpt": "Fix the incorrect output inversion in this supplied module",
-        "supports": "Repairing supplied RTL is the debug route.",
+        "supports": "修正輸出反相",
     }]
     _write_answer(task, answer)
     decision, reasons = bd._validate_ai_route(task, run)
@@ -983,3 +980,27 @@ def test_changed_committed_route_is_not_reused_or_run(tmp_path, monkeypatch, cap
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
     assert calls == [first["id"]]
     assert json.loads((run / "solve_report.json").read_text())["routing_phase"] == "PENDING"
+
+
+def test_route_without_model_still_needs_blind_ai(tmp_path, monkeypatch):
+    _, run, _, task = _route_response_run(tmp_path, monkeypatch)
+    answer = _answer(task, "spec_generation")
+    del answer["author"]["model"]
+    _write_answer(task, answer)
+    decision, reasons = bd._validate_ai_route(task, run)
+    assert not reasons
+    assert decision["author_model"] == "not disclosed"
+
+
+def test_confirmation_accepts_short_text_but_not_blank(tmp_path, monkeypatch):
+    _, run, _, task = _route_response_run(tmp_path, monkeypatch)
+    answer = _answer(task, task["program_proposal"]["entry_nature"])
+    answer.pop("prompt_evidence")
+    for text in ("\u65b0\u5efa\u6a21\u7d44", "\u3000", 7):
+        answer["rationale"] = text
+        _write_answer(task, answer)
+        decision, reasons = bd._validate_ai_route(task, run)
+        if isinstance(text, str) and text.strip():
+            assert decision and not reasons
+        else:
+            assert decision is None and reasons

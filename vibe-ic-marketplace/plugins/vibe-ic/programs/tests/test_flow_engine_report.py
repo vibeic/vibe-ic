@@ -59,3 +59,24 @@ def test_a_retained_row_without_the_record_stays_readable(tmp_path):
     assert engine.retained_step_result(path) == {"name": "old", "status": "PASS"}
     engine.record_review(tmp_path, "old", 1.0)
     assert "produced_by" not in engine.read_json(path)
+
+
+def test_untimed_review_preserves_native_failure_and_unknown_total(tmp_path, monkeypatch):
+    import sys
+
+    path = tmp_path / "steps/neutral/result.json"
+    engine.write_json(path, {"name": "neutral", "status": "FAIL", "tool_exit_code": 1})
+    args = ["flow_engine.py", "review", "--project", str(tmp_path), "--step", "neutral"]
+    monkeypatch.setattr(sys, "argv", args + ["--finding", "Incorrect output"])
+    assert engine.main() == 0
+    row = engine.read_json(path)
+    assert row["ai_review"] == "FINDING" and row["ai_finding"] == "Incorrect output"
+    assert row["status"] == "FAIL" and row["tool_exit_code"] == 1
+    assert row["ai_seconds"] is None
+    engine.record_review(tmp_path, "neutral", 3.0)
+    assert engine.read_json(path)["ai_seconds"] is None
+    monkeypatch.setattr(sys, "argv", args + ["--seconds", "nan"])
+    assert engine.main() == 2
+    monkeypatch.setattr(sys, "argv", args + ["--step", "absent"])
+    assert engine.main() == 2
+    assert not (tmp_path / "steps/absent/result.json").exists()

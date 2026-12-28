@@ -259,7 +259,7 @@ def test_shape_d_route_refusals(tmp_path,monkeypatch,mutation):
     task=tasks[0];answer=_shape_d_answer(task)
     if mutation.endswith('_hash'):answer[{'prompt_hash':'prompt_sha256','source_hash':'source_sha256','contract_hash':'routing_contract_sha256'}[mutation]]='0'*64
     if mutation=='nature':answer['ai_nature']='invented_product_class'
-    if mutation=='unattributed':answer['author']['model']='unknown'
+    if mutation=='unattributed':answer['author'].pop('kind')
     if mutation=='oracle':answer['blind']['oracle_accessed']=True
     if mutation=='ungrounded_override':
         answer.update(disposition='OVERRIDE',ai_nature='debug',prompt_evidence=[],rationale='Ungrounded filler rationale. '*10)

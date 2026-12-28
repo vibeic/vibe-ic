@@ -239,17 +239,16 @@ def test_a_discriminating_test_disposes_of_it(tmp_path):
     review = {"gate_escalation_dispositions": [{
         "obligation_id": oid,
         "disposition": "DISCRIMINATED",
-        "how": ("writes until wfull asserts, then checks the flag rises on the "
-                "same edge as the final write rather than one cycle earlier"),
+        "how": "Check full on last push",
     }]}
     assert B._gate_escalation_disposition_reasons(task, review, _PROMPT) == []
 
 
 def test_a_disposition_without_substance_is_refused(tmp_path):
-    """'covered' is not a disposition. The reviewer must say what differs."""
+    """The reviewer must say what differs."""
     task, oid = _task_with_escalation(tmp_path)
     review = {"gate_escalation_dispositions": [{
-        "obligation_id": oid, "disposition": "DISCRIMINATED", "how": "covered"}]}
+        "obligation_id": oid, "disposition": "DISCRIMINATED", "how": " "}]}
     assert B._gate_escalation_disposition_reasons(task, review, _PROMPT)
 
 
