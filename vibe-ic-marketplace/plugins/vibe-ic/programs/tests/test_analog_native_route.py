@@ -289,3 +289,11 @@ END LIBRARY
     text = route.route_tcl("top", "tech", "cell", "Site", {}, ["M1", "M2"], (10, 10), [],
                            [("out", 2, .4)], "M2", cfg, [group], [])
     assert f"create_ndr -name OUT -via {{{via}}}" in text
+
+
+def test_missing_signal_via_rating_reports_affected_transition():
+    group = {"name": "BIAS", "current_ma": .1, "rule": {"M1": {}, "M2": {}}}
+    tech = "END LIBRARY\n"
+    assert route.signal_via_lef(tech, None, [group]) == tech
+    assert group["unrated_transitions"] == [["M1", "M2"]]
+    assert "vias" not in group
