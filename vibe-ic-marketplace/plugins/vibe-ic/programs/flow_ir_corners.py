@@ -297,8 +297,14 @@ def every_corner(step, report_class, state_in, kwargs, pad_supply=None, merge_ne
 
     def solve(corner):
         config = step.config.copy(DEFAULT_CORNER=corner)
-        libraries = step.toolbox.filter_views(config, config["LIB"])
+        views = [step.toolbox.filter_views(config, config[key])
+                 for key in ("CELL_LIBS", "LIB") if config.get(key)]
+        libraries = views[0] if views else []
         voltage = step.toolbox.get_lib_voltage(str(libraries[0])) if libraries else None
+        if len(views) == 2 and (set(libraries) != set(views[1]) or (
+                libraries and libraries[0] != views[1][0]
+                and voltage != step.toolbox.get_lib_voltage(str(views[1][0])))):
+            raise StepException(f"NOT_MEASURED: native CELL_LIBS and LIB disagree for {corner}")
         if voltage is None or not math.isfinite(float(voltage)) or voltage <= 0:
             raise StepException(f"NOT_MEASURED: supply voltage is missing for {corner}")
         destination = root / corner
