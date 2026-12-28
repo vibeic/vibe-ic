@@ -5284,8 +5284,8 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
 
         rail_cfg = cfg["rail"]
         rail_nets = [net for net, spec in pin_spec["ports"].items() if spec.get("rail")]
-        if len(rail_nets) != 2:
-            raise route.RouteRefused("ROUTE_RAILS", f"expected two supply rails, got {rail_nets}")
+        offsets = route.rail_offsets(rail_nets, pin_spec["ports"], route.um(rail_cfg["width_um"]),
+                                     route.um(rail_cfg["space_um"]))
         declared = pin_spec["ports"][rail_nets[0]].get("em", {}).get("current_mA")
         current = declared if declared else rail_cfg["current_ma"]
 
@@ -5312,7 +5312,8 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
                         joined[net] = route.um(group["rule"][routing[1]]["width_um"])
             builder, macros = build_banks({"joined_widths": joined, "contact_spacing": spacing,
                                            "shape_spacing": shape_spacing})
-        left = route.um(rail_cfg["width_um"] + rail_cfg["space_um"] + cfg["inset_um"])
+        # The last rail stays on the far edge. Reserve the others before packing devices.
+        left = offsets[-2] + route.um(rail_cfg["width_um"] + rail_cfg["space_um"] + cfg["inset_um"])
         edge = route.um(cfg["edge_um"])
         held = len(route.wrap_by_width(groups[0], lambda n: builder.bbox(
             cells[config_key(by_name[n])]["cell"]).width(), route.um(cfg["macro_width_um"]), gap)) \
@@ -5368,8 +5369,8 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
             x += column_w
             if index in gaps:
                 x += strap_clear
-                strap_at.append((x, x + strap_w + route.um(rail_cfg["space_um"])))
-                x += 2 * strap_w + route.um(rail_cfg["space_um"]) + strap_clear
+                strap_at.append([x + dx for dx in offsets])
+                x += offsets[-1] + strap_w + strap_clear
             else:
                 x += route.um(cfg["plane_column_gap_um"])
             right = max(right, macro["x"] + macro["w"])
@@ -5377,7 +5378,7 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
         die_w = right + route.um(cfg["inset_um"] + rail_cfg["space_um"] + rail_cfg["width_um"])
         die_h = dev_top + edge
         rails = []
-        for net, x in zip(rail_nets, (0, die_w - route.um(rail_cfg["width_um"]))):
+        for net, x in zip(rail_nets, [*offsets[:-1], die_w - strap_w]):
             rails.append(builder.rail(net, x, die_h, rail_cfg, stem, levels))
         for pair, xs in enumerate(strap_at):
             for net, x in zip(rail_nets, xs):

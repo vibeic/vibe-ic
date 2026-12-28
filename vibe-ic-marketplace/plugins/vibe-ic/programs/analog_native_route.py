@@ -10,7 +10,7 @@ through the PDK's own layer map. Sign-off stays with the native A12 and A13 step
 Optional routing inputs: rail.continuous_access connects the stack pads on the
 routed layer. rail.trunk_current_ma sizes the supply trunk and its preferred
 via arrays. rail.local_current_ma is a separate routing budget for first-layer
-wires of both rails, including shared segments. Use it only if the first
+wires of the supply rails, including shared segments. Use it only if the first
 layer is routed and its entire current demand is known. Neither
 changes electrical limits. rail.full_width_nets selects rails that must retain
 their width to the pin. A rated signal class can request join_collinear to
@@ -259,6 +259,15 @@ def spaced_rule(lef_layers: Sequence[dict], routing: Sequence[str], low: int, hi
     width = {layer["name"]: layer["width"] for layer in lef_layers}
     return {name: {"width_um": width[name], "space_um": round(space_um(index, width[name]) * factor, 3)}
             for index, name in enumerate(routing[low - 1:high], low)}
+
+
+def rail_offsets(nets: Sequence[str], ports: dict, width: int, space: int) -> List[int]:
+    """One track per net in port order, including the second voltage domain."""
+    if len(nets) != 2:
+        uses = [ports[n].get("use") for n in nets]
+        if len(nets) != 3 or uses.count("power") != 2 or uses.count("ground") != 1:
+            raise RouteRefused("ROUTE_RAILS", f"expected a rail pair or two supplies and ground, got {nets}")
+    return [i * (width + space) for i in range(len(nets))]
 
 
 def strap_gaps(columns: int, pairs: int) -> List[int]:
