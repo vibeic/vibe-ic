@@ -177,3 +177,14 @@ def test_netlist_line_scans_skip_blank_prefixes(pattern, line):
     text = "module top();\n" + gap + "\tbuf_cell\n\\u_core/u0 (.a(a));\ntap u1 ();\nendmodule"
     assert sg.netlist_used_cells(text) == {"buf_cell", "tap"}
     assert sg.missing_empty_cell_stubs(text, {"buf_cell", "tap"}, "") == ["tap"]
+
+
+def test_powered_netlist_rebinding_across_removed_instances():
+    gap = "\n" * 128
+    text = gap + "module outer(a);\n" + gap + "  unit u (.a(a));\n" + gap + "endmodule"
+    assert sg._MODULE_PORTS_RE.search(text).start() == len(gap)
+    assert sg._netlist_top(text) == ("outer", ["a"])
+    assert not sg._defines_module(text, "unit")
+    assert sg._instances(text) == {"u": ("unit", {"a": "a"})}
+    # Rewriters still own the full original statement including whitespace.
+    assert sg._INSTANCE_STMT_RE.search(text)[0] == gap + "  unit u (.a(a));"
