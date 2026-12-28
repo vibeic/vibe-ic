@@ -435,19 +435,52 @@ def material_map(technology: str) -> tuple[dict,set]:
     return aliases,set(identity.canon)
 
 
+def _native_header(stream):
+    """Bound metadata and individual lines, not the sum of declared vector names."""
+    limit = 4 * 1024 * 1024
+    metadata = 0
+    count = remaining = None
+    while True:
+        try:
+            line = stream.readline(limit + 1)
+        except EOFError as exc:
+            raise ValueError('compressed native raw stream truncated') from exc
+        if not line or len(line) > limit:
+            raise ValueError('native raw header incomplete')
+        text = line.decode('utf-8').strip()
+        if remaining is None or not text:
+            metadata += len(line)
+            if metadata > limit:
+                raise ValueError('native raw header incomplete')
+        if text in ('Binary:', 'Values:'):
+            if remaining != 0:
+                raise ValueError('native raw variable indices differ')
+            yield text
+            return
+        if remaining is not None:
+            if text:
+                fields = text.split(None, 2)
+                if (not remaining or len(fields) < 2 or not fields[0].isdigit()
+                        or int(fields[0]) != count - remaining):
+                    raise ValueError('native raw variable indices differ')
+                remaining -= 1
+        elif text.startswith('No. Variables:') and count is None:
+            count = int(text.split(':', 1)[1])
+        elif text == 'Variables:':
+            if count is None or count < 1:
+                raise ValueError('native raw dimensions absent')
+            remaining = count
+        if text:
+            yield text
+
+
 class NativeRaw:
     def __init__(self, path, *, optional_vectors=()):
-        self.path=Path(path);header=[]
+        self.path=Path(path)
         compressed=self.path.suffix=='.gz'
         with (gzip.open(self.path,'rb') if compressed else self.path.open('rb')) as stream:
-            while True:
-                try:line=stream.readline(4*1024*1024+1)
-                except EOFError as exc:raise ValueError('compressed native raw stream truncated') from exc
-                if not line or stream.tell()>4*1024*1024:
-                    raise ValueError('native raw header incomplete')
-                decoded=line.decode('utf-8').strip();header.append(decoded)
-                if decoded in ('Binary:','Values:'):
-                    offset=stream.tell();mode=decoded;break
+            header = list(_native_header(stream))
+            offset, mode = stream.tell(), header[-1]
             if compressed:
                 if mode!='Binary:':raise ValueError('compressed native raw must have a binary payload')
                 def dimension(key):
@@ -471,10 +504,8 @@ class NativeRaw:
             return int(value)
         n,m=count('No. Points'),count('No. Variables')
         begin=header.index('Variables:')
-        variables=[l.split() for l in header[begin+1:-1] if l]
-        if len(variables)!=m or [int(v[0]) for v in variables]!=list(range(m)):
-            raise ValueError('native raw variable indices differ')
-        self.names=[re.sub(r'^v\((.*)\)$',r'\1',v[1].lower()) for v in variables]
+        self.names=[re.sub(r'^v\((.*)\)$',r'\1',line.split()[1].lower()) for line in header[begin+1:-1]]
+        if len(self.names)!=m:raise ValueError('native raw variable indices differ')
         self.optional_vectors=set(optional_vectors)
         self.index,self.ambiguous_vectors=_capture_columns(self.names,self.optional_vectors)
         self.optional_columns=[i for i,name in enumerate(self.names) if name in self.optional_vectors]
@@ -686,7 +717,7 @@ def read_op_capture(path: Path, *, optional_vectors=()) -> dict:
             raise ValueError('native OP capture must contain one point')
         return raw.row()
     with path.open('rb') as src:
-        binary=b'Binary:' in src.read(4*1024*1024)
+        binary = any(line == 'Binary:' for line in _native_header(src))
     if binary:
         raw=NativeRaw(path,optional_vectors=optional_vectors)
         if raw.plot!='Operating Point' or raw.shape[0]!=1:
