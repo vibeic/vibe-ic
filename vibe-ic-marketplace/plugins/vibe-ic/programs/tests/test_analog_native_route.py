@@ -297,3 +297,64 @@ def test_missing_signal_via_rating_reports_affected_transition():
     assert route.signal_via_lef(tech, None, [group]) == tech
     assert group["unrated_transitions"] == [["M1", "M2"]]
     assert "vias" not in group
+
+
+def test_rail_current_is_separate_from_local_access_current():
+    layers = [{"name": "A", "dc_density": 1, "width": .1}, {"name": "B", "dc_density": 2, "width": .2}]
+    rule = route.supply_rule(1.2, layers, ["A", "B"], 1, 2, lambda i, w: w / 2, local_current_ma=.4)
+    assert rule == {"A": {"width_um": .4, "space_um": .2}, "B": {"width_um": .6, "space_um": .3}}
+    for bad in [0, -1, True, float("nan")]:
+        with pytest.raises(route.RouteRefused):
+            route.supply_rule(1., layers, ["A", "B"], 1, 2, lambda i, w: .2, local_current_ma=bad)
+
+
+def test_only_selected_rail_keeps_full_width():
+    cfg = {**ROUTING, "routing_layers": [1, 2]}
+    group = {"name": "SUPPLY", "nets": ["vp", "vn"], "rule": {"M1": {"width_um": .5, "space_um": .2}},
+             "full_width_nets": ["vp"]}
+    args = ("top", "a", "b", "site", {}, ["M1", "M2"], (10, 10), [], [], "M2", cfg, [group])
+    text = route.route_tcl(*args)
+    assert text.count("set_routing_auto_taper") == 1
+    assert text.index("assign_ndr") < text.index("set_routing_auto_taper -net vp -disable") < text.index("global_route ")
+    group["full_width_nets"] = ["other"]
+    with pytest.raises(route.RouteRefused):
+        route.route_tcl(*args)
+
+
+def _access_builder():
+    kdb = pytest.importorskip("klayout.db")
+    layers = ["M1", "M2", "M3", "M4", "M5", "M6"]
+    cuts = ["V1", "V2", "V3", "V4", "V5"]
+    return route.MacroBuilder(kdb, [], {s: (i, 0) for i, s in enumerate(layers + cuts, 1)},
+                              layers, cuts, {"space_dbu": 200})
+
+
+def test_continuous_access_joins_stack_pads_and_keeps_all_cuts():
+    b = _access_builder()
+    stem = {"top_via_um": .42, "island_um": .62, "lower_via_um": .19, "top_pad_um": .4}
+    rail = b.rail("p", 0, 130000, dict(ROUTING["rail"], continuous_access=True), stem, (4, 5, 6))
+    cell = b.layout.cell(rail["name"])
+    assert len(b.instances[0][1]) == 1
+    assert cell.shapes(b.out("V4")).size() == cell.shapes(b.out("V5")).size() == rail["stacks"] == 3
+    metal = b.kdb.Region(cell.begin_shapes_rec(b.out("M4"))).merged()
+    assert metal.count() == 1 and metal.bbox().width() == 1640
+
+
+def test_collinear_access_stays_with_one_device_and_avoids_other_metal():
+    b = _access_builder()
+    k = b.kdb
+    cell = b.layout.create_cell("bank")
+    metal = cell.shapes(b.out("M2"))
+    pins = {}
+    for key, y in [("a__t0", 0), ("a__t1", 1000), ("b__t0", 2000)]:
+        box = k.Box(500, y, 700, y + 300)
+        metal.insert(box)
+        pins[key] = ("out", {"M2": [box]})
+    obstruction = metal.insert(k.Box(0, 500, 1200, 700))
+    with pytest.raises(route.RouteRefused):
+        b.join_contacts(cell, 1200, pins, {"out": 500})
+    metal.erase(obstruction)
+    b.join_contacts(cell, 1200, pins, {"out": 500})
+    assert set(pins) == {"a__t0", "b__t0"}
+    joined = k.Region(cell.begin_shapes_rec(b.out("M2"))).merged()
+    assert joined.count() == 2 and joined.bbox().width() >= 500
