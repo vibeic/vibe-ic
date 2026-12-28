@@ -202,3 +202,18 @@ def test_invalid_signal_current_is_refused(current):
     with pytest.raises(route.RouteRefused):
         route.spaced_rule(LEF_LAYERS, ["M1", "M2"], 1, 2, 1,
                           lambda level, width: .24, current_ma=current)
+
+
+@pytest.mark.parametrize("nets,edges", [(["sense"], "2500 0 3850 300"),
+                                        (["sense_div"], "2150 0 3500 300"),
+                                        (["sense", "sense_div"], "2500 0 3500 300")])
+def test_current_sized_tap_routes_clear_the_bridge_obstruction(nets, edges):
+    sites = [("sense", 2, .4)]
+    taps = route.tap_sites([{"rail": "sense", "tap_device": "r0"}], sites, 2)
+    classes = [{"name": "BIAS", "nets": nets, "rule": {"M2": {"width_um": .5, "space_um": .25}}}]
+    text = route.route_tcl("top", "tech", "cell", "Site", {}, ["M1", "M2"], (10, 10), [], sites, "M2",
+                           {**ROUTING, "routing_layers": [1, 2]}, classes, taps)
+    assert f"findLayer M2] {edges}" in text
+    for name in ("sense", "sense_div"):
+        line, = [s for s in text.splitlines() if s.startswith(f"place_pin -pin_name {name} ")]
+        assert line.endswith("-pin_size {0.5 0.8}" if name in nets else "-pin_size {0.3 0.8}")
