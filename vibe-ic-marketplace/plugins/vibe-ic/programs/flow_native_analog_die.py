@@ -517,13 +517,129 @@ def _antenna_macro_build(project, selected_path, state, selected_config):
     return build
 
 
+def _coupled_transient(project, directory, run, spef, setup, targets):
+    """Use the project's SPICE stimulus with the routed RC network and each sample aperture."""
+    import re
+    from analog_real_corner_sweep import _scan_analysis_failures
+    from glitch_noise import read_spef
+
+    bench = (project / setup["bench"]).resolve()
+    if not bench.is_relative_to(project.resolve()):
+        return _result("The signal integrity stimulus must be in the project.")
+    text = bench.read_text()
+    if (not re.search(r"(?im)^\s*\.tran\s", text) or re.search(r"(?im)^\s*\.control\b", text)
+            or not re.search(r"(?im)^\s*\.end\s*\Z", text)):
+        return _result("A batch transient stimulus ending in .end is required.")
+    nets = read_spef(spef)["nets"]
+    victims = setup["victims"]
+    checks = setup["checks"]
+    if not targets or set(victims) != set(targets) or not checks:
+        return _result("The extracted victim population or operating measurements are incomplete.")
+    lines = [re.sub(r"(?im)^\s*\.end\s*\Z", "", text)]
+    for name, net in nets.items():
+        if not net["complete"]:
+            return _result(f"Incomplete SPEF net {name}.")
+        for a, b, ohm in net["res"]:
+            lines.append(f"Rsi{len(lines)} {a} {b} {ohm}")
+        for a, cap in net["caps"]:
+            if cap:
+                lines.append(f"Csi{len(lines)} {a} 0 {cap}")
+        for a, b, other, cap in net["pairs"]:
+            if other not in nets:
+                return _result(f"Missing coupled net {other}.")
+            if cap and name < other:
+                lines.append(f"Csi{len(lines)} {a} {b} {cap}")
+
+    probes = {}
+    for name, victim in victims.items():
+        net = nets.get(name, nets.get(name.removeprefix("core__"), {}))
+        pins = {pin["node"] for pin in net.get("sinks", [])}
+        samples = victim["samples"]
+        if not pins or set(samples) != pins or not all(samples.values()):
+            return _result(f"Missing sample windows for the extracted receivers of {name}.")
+        for pin, windows in samples.items():
+            for window in windows:
+                key = f"si_error_{len(probes)}"
+                probes[key] = name
+                lines.append(f".meas tran {key} find par('v({pin})-v({victim['reference']})') {window}")
+    deck = directory / "coupled.sp"
+    log = directory / "coupled.log"
+    deck.write_text("\n".join([*lines, ".end", ""]))
+    result = run("@ngspice", ["-b", "-o", str(log), str(deck)], cwd=bench.parent, outputs=[log])
+    reports = [spef, bench, deck, log]
+    output = log.read_text(errors="replace") if log.is_file() else ""
+    failed, missing, _ = _scan_analysis_failures(output)
+    if result["returncode"] or failed or "No. of Data Rows" not in output:
+        return _result("The coupled ngspice transient did not complete.", reports=reports, ran=True)
+    values = {}
+    for key, value in re.findall(r"(?im)^\s*(\w+)\s*=\s*([-+.\deE]+)(?=\s|$)", output):
+        if key in probes or key in checks:
+            if key in values or not isfinite(float(value)):
+                return _result(f"Ambiguous transient measurement {key}.", reports=reports, ran=True)
+            values[key] = float(value)
+    errors = {}
+    for name in targets:
+        keys = [key for key, net in probes.items() if net == name]
+        if all(key in values and key not in missing for key in keys):
+            errors[name] = max(abs(values[key]) for key in keys)
+    metrics = {"analog_settling_error_V": errors}
+    if errors:
+        metrics["coupling_noise_delay_bounds"] = max(errors.values())
+    incomplete = set(errors) != set(targets)
+    violations = []
+    for key, bounds in checks.items():
+        if key not in values or key in missing:
+            incomplete = True
+            continue
+        metrics[key] = values[key]
+        if (("min" in bounds and values[key] < bounds["min"])
+                or ("max" in bounds and values[key] > bounds["max"])):
+            violations.append(f"{key} = {values[key]} outside {bounds}")
+    status = "FAIL" if violations else "NOT_MEASURED" if incomplete else "PASS"
+    detail = " ".join(violations) or ("Missing native measurements." if incomplete else
+                                      "Measured routed settling and declared operating conditions in ngspice.")
+    return _result(detail, metrics=metrics, reports=reports, ran=True, status=status)
+
+
+def _signal_integrity(project, directory, run, route):
+    setup = _read_json(project / "input/analog_flow.json").get("analog_top", {}).get("signal_integrity")
+    if not setup:
+        return _result("No coupled analog extraction and document-derived aggressor/victim transient testbench were produced by earlier steps.")
+    producer = "candidate_parasitic_extraction"
+    extraction = _read_json(project / "steps" / producer / "result.json")
+    if extraction.get("status") != "PASS" or extraction.get("tool_ran") is not True:
+        return _result("Current candidate extraction is unavailable.")
+    import filecmp
+    state_path = state_path_for_rows(project, (producer,))
+    implementation = this_run_implementation(project, consumer="routed_candidate_physical_checks")
+    if not state_path or not implementation:
+        return _result("Missing current candidate or macro-top State.")
+    path, record = implementation
+    original, extracted = _read_json(path), _read_json(state_path)
+    if not _current_a18_route_owner(project, original, route):
+        return _result("No current macro-top extraction for this routed candidate.")
+    # Native physical checks can copy the routed views into a new attempt.
+    for view in ("odb", "nl", "def"):
+        if not all(isinstance(s.get(view), str) and Path(s[view]).is_file() for s in (original, extracted)) or not (
+                filecmp.cmp(original[view], extracted[view], shallow=False)):
+            return _result(f"Coupled extraction does not match the candidate {view}.")
+    report = record.get("route_electrical", {}).get("report")
+    if not report or report not in record.get("outputs", []) or not Path(report).is_file():
+        return _result("Missing coupled route SPEF from the current implementation.")
+    declaration = _read_json(project / "requirements/analog_top_route/analog_sensitive_route_constraints.json")
+    try:
+        return _coupled_transient(project, directory, run, Path(report), setup, declaration["per_net_derivation"])
+    except (KeyError, TypeError, ValueError, OSError, IndexError) as exc:
+        return _result(f"Cannot measure the coupled analog transient: {exc}")
+
+
 def execute(name, project, directory, run, *, state=None, config=None, route=None):
     project, directory = Path(project), Path(directory)
     config, route = config or {}, route or {}
     if name == "candidate_power_analysis":
         return _power(project)
     if name == "candidate_signal_integrity":
-        return _result("No coupled analog extraction and document-derived aggressor/victim transient testbench were produced by earlier steps.")
+        return _signal_integrity(project, directory, run, route)
     if name == "final_electrical_analysis":
         return _result("No final analog delivery SPICE mission testbench was generated from the L documents and final native parasitics.")
     rejected, selected = [], []
