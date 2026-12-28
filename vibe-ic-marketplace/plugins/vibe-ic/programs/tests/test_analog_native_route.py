@@ -358,3 +358,33 @@ def test_collinear_access_stays_with_one_device_and_avoids_other_metal():
     assert set(pins) == {"a__t0", "b__t0"}
     joined = k.Region(cell.begin_shapes_rec(b.out("M2"))).merged()
     assert joined.count() == 2 and joined.bbox().width() >= 500
+
+
+@pytest.mark.parametrize("size", [200, 1000])
+def test_bar_can_equal_contact_width_or_span_both_sides(size):
+    b = _access_builder()
+    cell = b.layout.create_cell("bank")
+    pins = {}
+    for i, y in enumerate([0, 1000]):
+        box = b.kdb.Box(500, y, 700, y + 300)
+        cell.shapes(b.out("M2")).insert(box)
+        pins[f"a__t{i}"] = ("out", {"M2": [box]})
+    b.join_contacts(cell, 1200, pins, {"out": size})
+    assert len(pins) == 1
+    assert b.kdb.Region(cell.begin_shapes_rec(b.out("M2"))).merged().bbox().width() == size
+
+
+@pytest.mark.parametrize("rated,shape", [(420, 200), (200, 420)])
+def test_bar_respects_class_and_parallel_spacing(rated, shape):
+    b = _access_builder()
+    b.rules["contact_spacing"] = {"out": rated}
+    b.rules["shape_spacing"] = lambda bar, other: shape
+    cell = b.layout.create_cell("bank")
+    pins = {}
+    for i, y in enumerate([0, 2000]):
+        box = b.kdb.Box(0, y, 200, y + 300)
+        cell.shapes(b.out("M2")).insert(box)
+        pins[f"a__t{i}"] = ("out", {"M2": [box]})
+    cell.shapes(b.out("M2")).insert(b.kdb.Box(800, 800, 1100, 1500))
+    with pytest.raises(route.RouteRefused):
+        b.join_contacts(cell, 1200, pins, {"out": 500})
