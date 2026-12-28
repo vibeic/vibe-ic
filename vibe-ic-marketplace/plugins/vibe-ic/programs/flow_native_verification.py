@@ -1282,7 +1282,7 @@ def eqy(project, directory, tool, commands, *, state, config, route=None):
                            "traced to TCK.")
     result = commands.result(metrics, [script, *earlier_reports, *reports, *wrapper_reports],
                              (detail + " " + wrapper_detail).strip())
-    if refinement:
+    if refinement or (register_cut and status == "PASS"):
         result["exit_code"] = completed.returncode
     result["native_steps"] = [{"name": "Yosys.EQY.Core" if pad_types else "Yosys.EQY", "ran": True,
                                "exit_code": completed.returncode, "status": status,
