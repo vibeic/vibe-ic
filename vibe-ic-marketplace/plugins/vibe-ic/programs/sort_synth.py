@@ -60,7 +60,7 @@ def _param_default(prompt: str, name: str) -> Optional[int]:
 
 def _find_port(prompt: str, *names) -> Optional[str]:
     for n in names:
-        if re.search(rf"`?{n}`?", prompt):
+        if re.search(rf"\b{n}\b", prompt):
             return n
     return None
 
@@ -101,7 +101,7 @@ def solve(record: dict) -> Optional[str]:
 
     top = _toplevel(record) or "sorting_engine"
     clk = _find_port(prompt, "clk", "clock") or "clk"
-    rst = _find_port(prompt, "rst", "reset") or "rst"
+    rst = _find_port(prompt, "rst_n", "reset_n", "rst", "reset") or "rst"
     start = _find_port(prompt, "start") or "start"
     din = _find_port(prompt, "in_data", "data_in") or "in_data"
     dout = _find_port(prompt, "out_data", "data_out") or "out_data"
@@ -111,8 +111,9 @@ def solve(record: dict) -> Optional[str]:
         not re.search(r"ascending|smallest.*at\s+index\s*0", low)
     cmp_op = "<" if descending else ">"  # swap when out of order for the wanted direction
     from _specrtl_common import reset_traits
-    _, active_high = reset_traits(prompt, rst, default_high=not rst.lower().endswith("_n"))
-    if active_high is None:
+    asynchronous, active_high = reset_traits(
+        prompt, rst, default_async=True, default_high=not rst.lower().endswith("_n"))
+    if asynchronous is not True or active_high is None:
         return None
     rst_edge = "posedge" if active_high else "negedge"
     rst_test = rst if active_high else f"!{rst}"

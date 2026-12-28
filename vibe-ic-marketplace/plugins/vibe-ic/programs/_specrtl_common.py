@@ -2056,10 +2056,12 @@ def reset_traits(text: str, name: Optional[str] = None, *,
                  default_async=None, default_high=None, edge_level=False
                  ) -> Tuple[Optional[bool], Optional[bool]]:
     """Return (asynchronous, active_high) for one reset. Missing facts keep
-    the caller's convention. Conflicting declarations never use defaults.
+    the caller's convention. Unresolved or conflicting claims never do.
     """
     # A table cell or an emphasized level is still a declaration.
     text = text.lower().translate(str.maketrans("（），；：", "(),;:", "`*\""))
+    text = re.sub(r"\b(high|low)[ -]active\b", r"active-\1", text)
+    text = re.sub(r"\basserted\s+at\s+(?:a\s+)?(high|low)\s+level\b", r"asserted \1", text)
     port = (re.escape(name.lower()) if name else
             r"(?:\w+_)?[asn]?(?:rst|reset)(?:_?[nb]|_ni|_i|_in)?|por")
     signal = rf"\b(?:reset|{port})\b#?"
@@ -2077,27 +2079,62 @@ def reset_traits(text: str, name: Optional[str] = None, *,
               rf"((?:\s*;\s*(?:polarity|sync|mode):\s*{word}){{1,2}})")
     # Match adjectives on the reset itself, never an entire line or sentence.
     before = (rf"({word}(?:\s+(?:or\s+)?{word})?)\s+(?:{edge}\s+)?"
-              rf"(?:(?:global|external|functional|device|hardware)\s+)?{signal}(?!\s+all\s+outputs\b)")
+              rf"(?:(?:global|external|functional|device|hardware|system)\s+)*{signal}(?!\s+all\s+outputs\b)")
     listed = rf"(?:^|[.;:!?]\s*|\ban?\s+)({word}(?:,\s*|\s+and\s+){word})\s+{signal}"
-    join = r"(?:\s*[,(|]\s*|\s+(?:(?:and|or)\s+(?:is\s+)?)?)"
+    join = (r"(?:\s*[(|]\s*|(?:\s*,\s*|\s+)(?:(?:and|or|with)\s+)?"
+            r"(?:(?:is|(?:must|shall|should)\s+be)\s+)?)")
     # Do not consume the next signal in "reset, active-low enable".
     end = (r"(?=\s*(?:$|[.,;:)|(]|\n(?!\s*signals?\b)|"
-           r"\b(?:and|signal\s+that|input(?=[.,;]|$)|polarity|when\s+asserted|\w+\s+reset|"
+           r"\b(?:and|at|with|by|during|for|on|in|when|while|before|after|until|if|"
+           r"signal\s+that|input(?=[.,;]|$)|polarity|\w+\s+reset|"
            r"resettable|initializes?|resets?|clears?|to)\b))")
     after = (rf"{signal}(?:\s+(?:signal|input|resets?\s+into\s+state\s+\w+\s+and|"
              rf"is\s+registered\s+to\s+the\s+clock\s+and))?"
-             rf"\s*(?:(?:is|with|(?:shall|must|should|can)\s+be)\s+|[:,(]\s*)?"
+             rf"\s*(?:(?:is|with|,\s*which\s+is|(?:shall|must|should|can)\s+be)\s+|[:,(]\s*)?"
              rf"(?:(?:the|an?|normally|asserted)\s+)?"
-             rf"(?:polarity(?:\s*(?:is|[:=]|[^\x00-\x7f]+))?\s*)?"
+             rf"(?:(?:polarity|timing|mode)(?:\s*(?:is|[:=]|[^\x00-\x7f]+))?\s*)?"
              rf"({word}(?:{join}{word}){{0,2}}){end}")
+    inverted = rf"({word})\s+is\s+the\s+(?:polarity|mode|timing)\s+of\s+{signal}"
     modes, levels = set(), set()
-    for pattern in (before, listed, after, fields):
+    qualifier = re.compile(word + r"(?!\s*:)")  # omit the key in "sync: asynchronous"
+
+    def trait(token):
+        if token.endswith(("high", "low")):
+            return levels, token.endswith("high")
+        return modes, token.startswith("a")
+
+    denied = {m.end() for m in re.finditer(
+        rf"\b(?:not|no|without|never)\s+(?:an?\s+)?(?={word})", text)}
+    for pattern in (before, listed, after, fields, inverted):
         for match in re.finditer(pattern, text):
-            for token in re.findall(word + r"(?!\s*:)", match[1]):
-                if token.endswith(("high", "low")):
-                    levels.add(token.endswith("high"))
-                else:
-                    modes.add(token.startswith("a"))
+            for token in qualifier.findall(match[1]):
+                values, value = trait(token)
+                values.add(None if match.start(1) in denied else value)
+
+    # A missing trait can use the caller's convention. A qualifier in
+    # the reset clause that we could not bind must instead go to the author.
+    # Keep dependent phrases, but split off a new subject or control.
+    other = (rf"(?:(?:the\s+)?\w+\s+(?:is|are|shall|must)\b|(?:an?\s+)?{word}"
+             rf"(?:\s+{word})?\s+(?!(?:at|with|on|when|during|for|input|polarity)\b)\w+)")
+    boundary = (rf"[.;!?\n]|,(?!\s*(?:an?\b|which\b|and\b|{word}))|"
+                rf"(?:,|\b(?:and|but|with|whereas|when|while)\b)(?=\s*{other})")
+    for clause in re.split(boundary, text):
+        subject = re.search(signal, clause)
+        if not subject:
+            continue
+        if not levels and re.search(rf"{signal}\s+polarity\b", clause):
+            default_high = None
+        if not modes and re.search(rf"{signal}\s+(?:timing|mode)\b", clause):
+            default_async = None
+        # Do not attach "active-low enable controls reset" to reset.
+        prefix = clause[:subject.start()]
+        other_predicate = re.search(r"\b(?:is|are|controls|clears|drives|gates)\b", prefix)
+        for m in qualifier.finditer(clause):
+            values, value = trait(m[0])
+            if value in values or (m.start() < subject.start() and other_predicate):
+                continue
+            values.add(None)
+
     # A release condition can mention the opposite voltage. Use bare
     # levels only if there is no explicit active-level declaration.
     if not levels:

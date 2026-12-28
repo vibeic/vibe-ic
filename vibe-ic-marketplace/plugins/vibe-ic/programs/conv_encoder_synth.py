@@ -193,7 +193,7 @@ def solve(record: dict) -> Optional[str]:
     top = _toplevel(record) or "convolutional_encoder"
     # port names: the harness uses clk / rst / data_in / encoded_bitN + shift_reg.
     clk = _find_port(prompt, r"\b(clk|clock)\b") or "clk"
-    rst = _find_port(prompt, r"\b(rst|reset)\b") or "rst"
+    rst = _find_port(prompt, r"\b(rst_n|reset_n|rst)\b", r"\b(reset)\b") or "rst"
     din = _find_port(prompt, r"\b(data_in|din)\b") or "data_in"
     # output names encoded_bit1.. (match the stated identifiers if present).
     outs = re.findall(r"\b(encoded_bit\d+)\b", prompt)
@@ -208,8 +208,9 @@ def solve(record: dict) -> Optional[str]:
 
     sr_bits = K - 1  # shift register holds previous K-1 input bits
     from _specrtl_common import reset_traits
-    _, active_high = reset_traits(prompt, rst, default_high=not rst.lower().endswith("_n"))
-    if active_high is None:
+    asynchronous, active_high = reset_traits(
+        prompt, rst, default_async=True, default_high=not rst.lower().endswith("_n"))
+    if asynchronous is not True or active_high is None:
         return None
     rst_edge = "posedge" if active_high else "negedge"
     rst_test = rst if active_high else f"!{rst}"

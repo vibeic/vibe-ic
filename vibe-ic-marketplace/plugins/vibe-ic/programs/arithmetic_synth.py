@@ -818,6 +818,9 @@ def _recognize_multiplier(text: str, ins, outs) -> Optional[Dict]:
     )
     if not all(re.search(rule, text, re.I) for rule in rules):
         return None
+    from _specrtl_common import reset_traits
+    if reset_traits(text, rst[0]) != (True, True):
+        return None
     return {"op": "mult_seq_done", "a": a[0], "b": b[0], "prod": prod[0],
             "aw": a[1], "bw": b[1], "pw": prod[1], "clk": clk[0],
             "rst": rst[0], "rst_active_high": True, "start": start[0],

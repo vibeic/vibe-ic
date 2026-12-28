@@ -648,8 +648,9 @@ def _dia_johnson(prompt, ins, outs, top):
     # Johnson next state is FULLY pinned by the prose's Q[0] rule (no guess):
     #   Q[0]==0 -> shift right, append 1 at MSB; Q[0]==1 -> append 0 at MSB.
     from _specrtl_common import reset_traits
-    _, high = reset_traits(prompt, rst, default_high=not rst.lower().endswith(("_n", "resetn")))
-    if high is not False:
+    asynchronous, high = reset_traits(
+        prompt, rst, default_async=True, default_high=not rst.lower().endswith(("_n", "resetn")))
+    if asynchronous is not True or high is not False:
         return None
     if not re.search(r"least\s+significant\s+bit|q\[0\]", low):
         return None
@@ -709,7 +710,7 @@ def _dia_ring(prompt, ins, outs, top):
         return None
     # reset is stated active-high (reset is high) -> async posedge.
     from _specrtl_common import reset_traits
-    if not reset_traits(prompt, rst)[1]:
+    if reset_traits(prompt, rst, default_async=True) != (True, True):
         return None
     body = (
         f"  always @(posedge {clk} or posedge {rst}) begin\n"
@@ -760,8 +761,9 @@ def _dia_modulo(prompt, ins, outs, top):
     if extra:
         return None
     from _specrtl_common import reset_traits
-    _, high = reset_traits(prompt, rst, default_high=not rst.lower().endswith(("_n", "resetn")))
-    if high is None:
+    asynchronous, high = reset_traits(
+        prompt, rst, default_async=True, default_high=not rst.lower().endswith(("_n", "resetn")))
+    if asynchronous is not True or high is None:
         return None
     active_low = not high
     rst_edge = f"negedge {rst}" if active_low else f"posedge {rst}"

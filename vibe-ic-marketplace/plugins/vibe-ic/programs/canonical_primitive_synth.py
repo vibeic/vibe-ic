@@ -818,6 +818,10 @@ def _unsigned_division_observation(desc_text: str) -> Tuple[Optional[Dict], List
     valid_text = " ".join(record["text"] for record in records
                             if re.search(r"\b(?:valid|done|completion|complete)\w*\b",
                                          record["name"] + " " + record["text"], re.I))
+    from _specrtl_common import reset_traits
+    if ("reset" in selected and
+            reset_traits(desc_text, selected["reset"]["name"]) != (True, False)):
+        unresolved.append("reset declaration conflicts with the required asynchronous active-low port")
     if _contains_any(reset_text, (
             r"\b(?:not|isn't|is\s+not)\s+active[- ]low\b",
             r"\bactive[- ]high\b",
@@ -2033,6 +2037,12 @@ def extract_handshake_contract(desc_text: str) -> Optional[HandshakeContract]:
         c.unresolved.append("reset port (not stated)")
     elif c.reset_active_low is None:
         c.unresolved.append("reset polarity (not stated)")
+    elif c.reset_sync is None:
+        # The emitter historically uses async for an omitted mode. A
+        # conflicting or unreadable mode cannot take that path.
+        from _specrtl_common import reset_traits
+        if reset_traits(desc_text, c.reset, default_async=True)[0] is None:
+            c.unresolved.append("reset timing (ambiguous)")
     return c
 
 

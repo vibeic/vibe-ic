@@ -85,7 +85,7 @@ def solve(record: dict) -> Optional[str]:
 
     top = _toplevel(record) or "fibonacci_series"
     clk = _port(prompt, "clk", "clock") or "clk"
-    rst = _port(prompt, "rst", "reset") or "rst"
+    rst = _port(prompt, "rst_n", "reset_n", "rst", "reset") or "rst"
     fout = _port(prompt, "fib_out", "fibonacci_out", "fib", "data_out") or "fib_out"
     oflow = _port(prompt, "overflow_flag", "overflow", "ovf") or "overflow_flag"
     # A detection delay ("after one cycle") is not a flag duration.
@@ -114,8 +114,9 @@ def solve(record: dict) -> Optional[str]:
     clear = f"\n                {oflow} <= 1'b0;" if pulse else ""
     W = _width(prompt)
     from _specrtl_common import reset_traits
-    _, active_high = reset_traits(prompt, rst, default_high=not rst.lower().endswith("_n"))
-    if active_high is None:
+    asynchronous, active_high = reset_traits(
+        prompt, rst, default_async=False, default_high=not rst.lower().endswith("_n"))
+    if asynchronous is not False or active_high is None:
         return None
     rst_test = rst if active_high else f"!{rst}"
 

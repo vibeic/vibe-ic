@@ -88,12 +88,13 @@ def solve(record: dict) -> Optional[str]:
     # Reset-port binding: the name and polarity come ONLY from the prompt prose
     # (the hidden cocotb TB is an OFF-LIMITS oracle). Prefer an explicit `reset_n`
     # spelling, then `reset`/`rst`; polarity is read from the prose ("active LOW").
-    rst = _find_port(prompt, "reset_n", "reset", "rst") or "reset"
+    rst = _find_port(prompt, "reset_n", "rst_n", "rst", "reset") or "reset"
     button = _find_port(prompt, "button", "btn", "roll") or "button"
     dval = _find_port(prompt, "dice_value", "dice", "value", "result") or "dice_value"
     from _specrtl_common import reset_traits
-    _, active_high = reset_traits(prompt, rst, default_high=True)
-    if active_high is None:
+    asynchronous, active_high = reset_traits(
+        prompt, rst, default_async=True, default_high=True)
+    if asynchronous is not True or active_high is None:
         return None
     rst_edge = "posedge" if active_high else "negedge"
     rst_test = rst if active_high else f"!{rst}"

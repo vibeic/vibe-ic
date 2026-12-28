@@ -1239,7 +1239,10 @@ def extract_reset(prompt: str) -> Dict:
                        prompt, re.I)
     if not names:
         return {}
+    # A generic "reset" heading can precede the actual port declaration.
     nm = names[0]
+    if nm.lower() == "reset":
+        nm = next((n for n in names if n.lower() in ("rst", "rst_n", "reset_n")), nm)
     from _specrtl_common import reset_traits
     default_low = nm.lower().endswith("_n") or re.search(
         rf"\bnegedge\s+{re.escape(nm)}\b", prompt, re.I)
