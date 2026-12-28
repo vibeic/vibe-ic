@@ -2848,15 +2848,18 @@ def _run(project: Path | str, *, table: dict | None = None, route: dict | None =
     return write_summary()
 
 
-def record_review(project: Path, name: str, seconds: float, finding: str | None = None) -> None:
-    """Record a timed concurrent expert reading without changing native verdicts."""
-    if not math.isfinite(seconds) or seconds < 0:
+def record_review(project: Path, name: str, seconds: float | None = None, finding: str | None = None) -> None:
+    """Record expert review without requiring a timer or changing native verdicts."""
+    if seconds is not None and (not math.isfinite(seconds) or seconds < 0):
         raise ValueError("Review duration must be measured nonnegative seconds")
     path = project / "steps" / name / "result.json"
     result = read_json(path)
     if not result:
         raise FileNotFoundError(path)
-    result.update(ai_seconds=(result.get("ai_seconds") or 0) + seconds,
+    # An unmeasured review leaves the cumulative duration unknown.
+    untimed = result.get("ai_review") in {"REVIEWED", "FINDING"} and result.get("ai_seconds") is None
+    total = None if seconds is None or untimed else (result.get("ai_seconds") or 0) + seconds
+    result.update(ai_seconds=total,
                   ai_review="FINDING" if finding else "REVIEWED",
                   ai_finding=finding)
     write_json(path, result)
@@ -2905,7 +2908,7 @@ RUN_PARSER.add_argument("--with-known-fails", dest="known_fails", type=Path, hel
 _REVIEW_PARSER = _COMMANDS.add_parser("review")
 _REVIEW_PARSER.add_argument("--project", type=Path, required=True)
 _REVIEW_PARSER.add_argument("--step", required=True)
-_REVIEW_PARSER.add_argument("--seconds", type=float, required=True)
+_REVIEW_PARSER.add_argument("--seconds", type=float, help="Measured review duration, if known")
 _REVIEW_PARSER.add_argument("--finding")
 _REPORT_PARSER = _COMMANDS.add_parser("report")
 _REPORT_PARSER.add_argument("--project", type=Path, required=True)
