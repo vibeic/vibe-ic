@@ -79,7 +79,14 @@ def _parameter_members(body):
         if member.get("kind") == "TypeParameter":
             raise ValueError("Native scalar parameter values are unavailable for a type parameter.")
         if member.get("kind") == "Parameter":
-            members[member["name"]] = (member["type"], member["value"])
+            dtype = member["type"]
+            # Slang prefixes references to package typedefs with a process-local
+            # address. Compare the qualified name across separate elaborations.
+            if isinstance(dtype, str):
+                named = re.fullmatch(r"[0-9]+ ([A-Za-z_][\w$]*::[A-Za-z_][\w$]*)", dtype)
+                if named:
+                    dtype = named[1]
+            members[member["name"]] = (dtype, member["value"])
     return members
 
 
