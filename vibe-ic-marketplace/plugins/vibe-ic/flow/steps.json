@@ -2408,7 +2408,7 @@
             }
           },
           {
-            "when": "ic and not fixed_pinout_wrapper",
+            "when": "ic and not fixed_pinout_wrapper and not core_only_die",
             "tool": {
               "kind": "librelane",
               "steps": [
@@ -2679,7 +2679,7 @@
         "kind": "profiles",
         "profiles": [
           {
-            "when": "ic",
+            "when": "ic and not core_only_die",
             "tool": {
               "kind": "librelane",
               "steps": [

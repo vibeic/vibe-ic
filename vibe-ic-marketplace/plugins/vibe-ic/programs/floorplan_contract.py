@@ -993,6 +993,43 @@ def native_top_def_template(project: Path, top: str) -> tuple[Path, str] | None:
     return next(iter(templates.items()), None)
 
 
+def native_core_flow(project: Path, top: str, pdk: Optional[str]) -> Optional[str]:
+    """Why this die is LibreLane's Classic core with pins on its edge, or None.
+
+    Two facts are needed: the platform ships no IO cells (`io_library` is null in the PDK
+    registry), so no pad ring can be built for any design, and the top's own LibreLane
+    configuration names the Classic flow. On a platform with IO cells a chip keeps its ring.
+    """
+    from flow_config import _load, _pdk_name, declared_platform
+
+    try:
+        config = json.loads((project / "input/librelane.json").read_text())
+    except (OSError, ValueError):
+        return None
+    meta = config.get("meta") if isinstance(config, dict) else None
+    if not isinstance(meta, dict) or meta.get("flow") != "Classic" or config.get("DESIGN_NAME") != top:
+        return None
+    overrides = _load(project / "work/flow/native_overrides.json")
+    l19 = _load(project / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json")
+    pdk = overrides.get("PDK", declared_platform(project, pdk, l19, {}))
+    if not pdk or any(view.get(key) for view in (config, overrides) for key in ("PAD_LIBS", "PAD_LEFS")):
+        return None
+    if overrides.get("DESIGN_NAME", top) != top:
+        return None
+    registry = json.loads(Path(__file__).with_name("pdk_registry.json").read_text())["pdks"]
+    if not any(row.get("name") == _pdk_name(pdk) and row.get("io_library", "") is None for row in registry):
+        return None
+    from flow_config import _select_rtl_inputs
+
+    try:
+        _, native_top = _select_rtl_inputs(project, {})
+    except FileNotFoundError:
+        return None
+    if native_top != top:
+        return None
+    return f"input/librelane.json#/meta/flow=Classic; {_pdk_name(pdk)} ships no IO cells (pdk_registry.json#/io_library)"
+
+
 def is_fixed_pinout_wrapper(project: Path,
                             top_module: Optional[str] = None
                             ) -> Tuple[bool, Dict[str, Any]]:

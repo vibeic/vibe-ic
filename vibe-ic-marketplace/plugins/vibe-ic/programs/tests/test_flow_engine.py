@@ -4,6 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 import sys
 import subprocess
+import types
 from decimal import Decimal
 
 import pytest
@@ -2179,6 +2180,128 @@ def test_parent_slot_with_explicit_local_package_interface_keeps_esd(tmp_path):
     features = engine.design_features(tmp_path, {"delivery_target": "shippable_gds", "top_name": "top"}, table)
     assert features["package_interface"]
     assert not features["parent_checks_pad_esd"]
+
+
+_CLASSIC = {"meta": {"version": 2, "flow": "Classic"}, "DESIGN_NAME": "top"}
+
+
+def _declared_core_top(project):
+    engine.write_json(project / "phase1/generated_docs/L9_INTEGRATION_SPEC.json", {"top_module": "top"})
+    rtl = project / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "top.v").write_text("module top(); endmodule\n")
+
+
+@pytest.mark.parametrize("source", ["input/librelane.json", "work/flow/native_overrides.json"])
+def test_explicit_pad_views_keep_the_chip_ring(tmp_path, source):
+    engine.write_json(tmp_path / "input/librelane.json", _CLASSIC)
+    engine.write_json(tmp_path / source, {**engine.read_json(tmp_path / source), "PAD_LIBS": {"*": ["pads.lib"]}})
+    _declared_core_top(tmp_path)
+    route = {"delivery_target": "shippable_gds", "top_name": "top", "pdk": "nangate45"}
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, route, table, pdk=route["pdk"])
+    assert not features["core_only_die"]
+    floorplan = next(row["tool"] for row in table["steps"] if row["name"] == "die_floorplan_and_macros")
+    assert "OpenROAD.PadRing" in engine.choose_tool(floorplan, features)["steps"]
+
+
+@pytest.mark.parametrize("cli,override", [("sky130A", None), (None, "sky130A")])
+def test_explicit_pad_views_follow_native_platform(tmp_path, cli, override):
+    engine.write_json(tmp_path / "input/librelane.json", _CLASSIC)
+    engine.write_json(tmp_path / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json",
+                      {"fields": {"pdk_target": "nangate45"}})
+    if override:
+        engine.write_json(tmp_path / "work/flow/native_overrides.json", {"PDK": override})
+    _declared_core_top(tmp_path)
+    route = {"delivery_target": "shippable_gds", "top_name": "top"}
+    features = engine.design_features(tmp_path, route, engine.read_json(engine.TABLE),
+                                      **({"pdk": cli} if cli else {}))
+    assert not features["core_only_die"]
+
+
+def test_explicit_pad_views_ignore_archived_constraints(tmp_path):
+    engine.write_json(tmp_path / "input/librelane.json", _CLASSIC)
+    docs = tmp_path / "phase1/generated_docs"
+    engine.write_json(docs / "L19_ARCHIVE.json", {"fields": {"pdk_target": "nangate45"}})
+    engine.write_json(docs / "L19_CONSTRAINTS_PDK.json", {"fields": {"pdk_target": "sky130A"}})
+    _declared_core_top(tmp_path)
+    route = {"delivery_target": "shippable_gds", "top_name": "top"}
+    assert not engine.design_features(tmp_path, route, engine.read_json(engine.TABLE))["core_only_die"]
+
+
+def test_explicit_pad_views_ignore_archived_child(tmp_path):
+    engine.write_json(tmp_path / "input/librelane.json", {**_CLASSIC, "DESIGN_NAME": "child"})
+    docs = tmp_path / "phase1/generated_docs"
+    engine.write_json(docs / "L9_ARCHIVE.json", {"top_module": "child"})
+    engine.write_json(docs / "L9_INTEGRATION_SPEC.json", {"top_module": "top"})
+    route = {"delivery_target": "shippable_gds"}
+    table = engine.read_json(engine.TABLE)
+    assert not engine.design_features(tmp_path, route, table, pdk="nangate45")["core_only_die"]
+    rtl = tmp_path / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "top.v").write_text("module child(); endmodule\nmodule top(); child u(); endmodule\n")
+    route = {"delivery_target": "shippable_gds"}
+    table = engine.read_json(engine.TABLE)
+    features = engine.design_features(tmp_path, route, table, pdk="nangate45")
+    assert not features["core_only_die"]
+
+
+@pytest.mark.parametrize("config,pdk,own_ring,core_only", [
+    (_CLASSIC, "nangate45", False, True),
+    (_CLASSIC, "nangate45", True, False),
+    (_CLASSIC, "sky130A", False, False),
+    (_CLASSIC, "gf180mcuD", False, False),
+    (_CLASSIC, "asap7", False, False),
+    (_CLASSIC, None, False, False),
+    ({**_CLASSIC, "DESIGN_NAME": "child"}, "nangate45", False, False),
+    ({**_CLASSIC, "meta": {"version": 2, "flow": "Chip"}}, "nangate45", False, False),
+    ({"DESIGN_NAME": "top"}, "nangate45", False, False),
+    (None, "nangate45", False, False),
+])
+def test_only_a_platform_without_io_cells_builds_a_classic_die(tmp_path, monkeypatch, config, pdk, own_ring, core_only):
+    import flow_config
+    from _tapeout_declaration import SELF_TAPEOUT_REL
+
+    if config is not None:
+        engine.write_json(tmp_path / "input/librelane.json", config)
+    engine.write_json(tmp_path / "phase1/generated_docs/L19_CONSTRAINTS_PDK.json", {"fields": {"pdk_target": pdk}})
+    if own_ring:
+        declaration = tmp_path / SELF_TAPEOUT_REL
+        declaration.parent.mkdir(parents=True, exist_ok=True)
+        declaration.write_text("Self tapeout\n")
+    table = engine.read_json(engine.TABLE)
+    _declared_core_top(tmp_path)
+    route = {"delivery_target": "shippable_gds", "top_name": "top"}
+    sources = {}
+    features = engine.design_features(tmp_path, route, table, sources=sources)
+    assert features["ic"] and features["core_only_die"] is core_only
+    if core_only:
+        assert sources["core_only_die"].startswith("input/librelane.json#/meta/flow=Classic; nangate45 ships no IO")
+    tools = {row["name"]: row["tool"] for row in table["steps"]}
+    floorplan = engine.choose_tool(tools["die_floorplan_and_macros"], features)["steps"]
+    placement = engine.choose_tool(tools["placement_and_optimization"], features)["steps"]
+    assert ("OpenROAD.PadRing" in floorplan) == (not core_only)
+    assert ("OpenROAD.IOPlacement" in placement) == core_only
+
+    built = []
+    monkeypatch.setitem(sys.modules, "librelane", types.ModuleType("librelane"))
+    for name, attribute in (("librelane.state", "State"), ("librelane.common", "Toolbox")):
+        module = types.ModuleType(name)
+        setattr(module, attribute, object)
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(flow_config, "build_native_config",
+                        lambda project, *, route, **options: built.append(route) or {"DESIGN_NAME": "top"})
+
+    def create(kind, *args, **options):
+        built.append(kind)
+        raise ValueError("stop after the native flow is chosen")
+
+    monkeypatch.setattr(flow_config, "create_native_flow", create)
+    chain = engine.NativeChain(tmp_path, route)
+    chain.core_only_die = features["core_only_die"]
+    with pytest.raises(ValueError, match="stop after"):
+        chain.initialize()
+    assert built == (["ip", "Classic"] if core_only else ["ic", "Chip"])
 
 
 def test_fixed_wrapper_floorplan_does_not_measure_die_pad_placement(tmp_path, monkeypatch):
