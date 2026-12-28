@@ -164,6 +164,7 @@ def _emit_validation_window(project, argv, rc):
     })
     flow_engine.write_json(project / "steps" / name / "result.json", {
         "name": name, "status": "FAIL" if rc else "PASS",
+        "review_skills": flow_engine.review_skills(name),
     })
     flow_engine.refresh_report(project)
 
@@ -2170,3 +2171,14 @@ def test_a_project_holding_an_unsupported_file_kind_is_refused(
     os.mkfifo(Path(stuck["project"]) / "a_named_pipe")
     assert _resume(run, path) == 2
     assert "unsupported project file" in _refusal(capsys)
+
+
+def test_regate_without_model_keeps_review_pending(tmp_path, monkeypatch):
+    run, stuck, signed, _, _ = _stuck(tmp_path, monkeypatch)
+    path, _ = _request(run, stuck, signed, author={"kind": "AI"})
+    _gate(monkeypatch, _SIGNED_RTL, native=False)
+    assert _resume(run, path) == 2
+    new, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert new["program_regate"]["author_model"] == "not disclosed"
+    assert new["review_path"] != stuck["review_path"]
+    assert not Path(new["response_path"]).exists()

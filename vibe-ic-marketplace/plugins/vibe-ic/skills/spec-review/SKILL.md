@@ -112,7 +112,7 @@ resolve earlier vague wording.
 Valid findings go to the existing AI_BACKUP author, through a real authoring
 WAIVE or review `NEEDS_CLARIFICATION`. Do not fabricate a failing test or silently
 accept a Program choice. Preserve original input, Program result, candidate,
-review and failed challenges. The named AI chooses a compatible reading,
+review and failed challenges. The AI author chooses a compatible reading,
 actually authors the candidate and records the choice before native gates and
 fresh independent review. Review the selected behavior without requeueing the
 same original ambiguity. An erroneous finding still uses the existing

@@ -204,7 +204,7 @@ def test_supersession_after_correction_still_requires_complete_coverage(tmp_path
     ("prompt_sha256", "0" * 64), ("rtl_sha256", "0" * 64),
     ("review_sha256", "0" * 64), ("challenge_sha256", "0" * 64),
     ("author", {"kind": "Program", "model": "test"}),
-    ("author", {"kind": "AI", "model": "unknown"}),
+    ("author", {}),
     ("blind", {"oracle_accessed": True}), ("rationale", "short"),
     ("prompt_evidence", [{"excerpt": "invented requirement", "supports": "unfounded statement"}]),
 ])
@@ -699,3 +699,16 @@ def test_question_supplemental_drift_between_snapshot_and_hash_is_refused(tmp_pa
     assert changed
     assert "REVIEW_CORRECTION_REFUSED" in capsys.readouterr().err
     assert (run / bd._REVIEW_WORKLIST).read_bytes() == before
+
+
+@fixtures._NEEDS_SIMULATOR
+def test_correction_without_model_requires_fresh_review(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEIC_CHALLENGE_BACKEND", "host")
+    run, old, path, request = _case(tmp_path)
+    del request["author"]["model"]
+    path.write_text(json.dumps(request))
+    assert _resume(run, path) == 2
+    new, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    assert new["review_path"] != old["review_path"]
+    assert new["review_correction"]["author_model"] == "not disclosed"
+    assert not Path(new["response_path"]).exists()

@@ -2725,7 +2725,7 @@ def test_invalid_inherited_test_still_blocks_semantic_pass(tmp_path):
 @pytest.mark.parametrize(
     "mutate, expected",
     [
-        (lambda r: r["reviewer"].update(model="unknown"), "name the AI model"),
+        (lambda r: r["reviewer"].update(kind="PROGRAM"), "reviewer.kind"),
         (lambda r: r["blind"].update(oracle_accessed=True), "must be false"),
         (lambda r: r["routing"].update(verdict="DISAGREE"),
          "AGREE or OVERRIDE_PROGRAM"),
@@ -3638,3 +3638,33 @@ def test_source_upgrade_recovers_only_unscored_false_acceptance(tmp_path, monkey
     monkeypatch.setenv("VIBEIC_FLOW_ENGINE", engine)
     _write_review(task, _valid_review(task))
     assert bd._validate_ai_review(task)['challenge_result']['status'] == 'PASS'
+
+
+@_NEEDS_SIMULATOR
+@pytest.mark.parametrize("metadata", [{}, {"model": " UNKNOWN "}, {"model": ""}])
+def test_review_without_disclosure_still_runs_challenge(tmp_path, monkeypatch, metadata):
+    monkeypatch.setenv("VIBEIC_CHALLENGE_BACKEND", "host")
+    run, task, _ = _task(tmp_path)
+    _routed_solve_report(monkeypatch, run, task)
+    review = _valid_review(task)
+    review["reviewer"] = {"kind": "AI", **metadata}
+    _write_review(task, review)
+    assert bd.cmd_resume("rtllm", "/unused", str(run)) == 0
+    solve = json.loads((run / "solve_report.json").read_text())
+    result = solve["results"][0]["phases"]["phase3_verifying"]["ai_semantic_review"]
+    assert result["actor"] == "not disclosed"
+    assert result["functional_confirmation_result"] == "PASS"
+
+
+def test_repair_without_model_still_binds_author(tmp_path):
+    run, task, _ = _task(tmp_path)
+    challenge = {"sha256": "a" * 64}
+    record = _write_ai_repair_record(run, task, challenge)
+    path = bd._repair_record_path(run, task)
+    del record["author"]["model"]
+    path.write_text(json.dumps(record))
+    args = path, task, record["repaired_rtl_sha256"], challenge
+    assert bd._validate_repair_record(*args)[1] == []
+    record["repair_contract"]["author"] = {"kind": "PROGRAM"}
+    path.write_text(json.dumps(record))
+    assert bd._validate_repair_record(*args)[1]

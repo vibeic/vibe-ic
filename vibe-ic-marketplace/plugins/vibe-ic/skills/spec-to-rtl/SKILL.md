@@ -46,8 +46,9 @@ For an existing AI_BACKUP task carrying `spec_clarification`, read the complete
 original input and its two source-bound observable readings. Choose one
 source-compatible reading for each request and actually author the RTL in
 `write_rtl_to`. Record `selected_readings` as one integer 0 or 1 per request,
-with source quotes, rationale and the named AI author in the normal completion
-record. Do not relabel preserved Program RTL as AI work. Fresh authoring may
+with source quotes, rationale and the AI author in the normal completion
+record. Include the model if known, otherwise use `not disclosed`. Do not
+relabel preserved Program RTL as AI work. Fresh authoring may
 produce identical bytes. The coordinator preserves the original Program result,
 candidate, review and tests; it retires only its mutable RTL workcopy. Reenter
 the existing native gates and fresh independent review before acceptance. The

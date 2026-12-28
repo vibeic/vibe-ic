@@ -324,3 +324,28 @@ def test_public_stage_never_reads_non_input_values(tmp_path):
 def test_public_role_does_not_authorize_path_escape(tmp_path, path):
     with pytest.raises(ValueError, match="PUBLIC_INPUT_PATH_INVALID"):
         _public_task(tmp_path, {path: ORIGINAL})
+
+
+@pytest.mark.parametrize("metadata, expected", [
+    ({"model": "named-control"}, "named-control"),
+    ({"model": "unknown"}, "not disclosed"),
+    ({"model": "  "}, "not disclosed"),
+    ({}, "not disclosed"),
+])
+@review_fixture._NEEDS_SIMULATOR
+def test_backup_model_disclosure_is_optional(tmp_path, monkeypatch, metadata, expected):
+    monkeypatch.setenv("VIBEIC_CHALLENGE_BACKEND", "host")
+    with monkeypatch.context() as setup:
+        dataset, run, item, _ = _backup(tmp_path, setup)
+    path, record = _complete(item)
+    record["author"] = {"kind": "AI", **metadata}
+    path.write_text(json.dumps(record))
+    signed = path.read_bytes()
+    assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
+    task, = bd._read_jsonl(run / bd._REVIEW_WORKLIST)
+    provenance = task["backup_provenance"]
+    assert provenance["author_record"]["record_sha256"] == hashlib.sha256(signed).hexdigest()
+    assert provenance["author_record"]["author"] == record["author"]
+    assert provenance["author_model"] == expected
+    assert task["rtl_sha256"] == record["rtl_sha256"]
+    assert not Path(task["response_path"]).exists()

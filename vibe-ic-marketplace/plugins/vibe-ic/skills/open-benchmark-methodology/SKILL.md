@@ -73,6 +73,10 @@ solver or reviewer and must refuse ambiguous file/module mappings.
 
 ## Program First, AI Backup, AI authority
 
+Record the model in `author.model` or `reviewer.model` when known. Otherwise
+omit it or use `not disclosed`. The host must arrange independent review.
+Matching or different model names cannot establish who performed the review.
+
 This is a sequence, not two independent racing solvers:
 
 1. AI confirms or overrides the input-only task routing before any design
@@ -193,7 +197,7 @@ WAIVE. When independent review detects it, use `NEEDS_CLARIFICATION` without a
 fabricated failing test. Both paths go to the existing AI_BACKUP author. Review
 handoff preserves the original Program result, candidate, review and tests; it
 does not turn Program PASS into a fake WAIVE or AI_REPAIR. Only the coordinator's
-mutable RTL workcopy retires so a named AI can freshly author the chosen reading.
+mutable RTL workcopy retires so an AI can freshly author the chosen reading.
 
 The actual AI author reads the complete input, records `selected_readings` as
 one 0 or 1 per request plus rationale and source evidence, writes the RTL and
@@ -395,7 +399,7 @@ The request is a JSON object with these fields:
 | `input_manifest_path`, `input_manifest_sha256` | Preserved input manifest and its exact file hash |
 | `program_version_before`, `program_version_after` | The declared version pair; `_after` must be the running Program |
 | `program_identity` | Current `benchmark_dispatch._program_source_identity()` object |
-| `author`, `blind` | Attributed blind AI author (`kind: "AI"`, a named `model`, `oracle_accessed: false`) |
+| `author`, `blind` | Attributed blind AI author (`kind: "AI"`, optional `model` (use `not disclosed` when unavailable), `oracle_accessed: false`) |
 | `rationale` | Explanation of the re-entry, at least 80 characters (legacy spelling `reason` also accepted) |
 | `review_sha256`, `challenge_sha256` | Exact current proof file hashes if a current review/test exists; otherwise omit or use null |
 

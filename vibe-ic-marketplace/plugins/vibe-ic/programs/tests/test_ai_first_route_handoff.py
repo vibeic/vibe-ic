@@ -159,7 +159,7 @@ def test_no_ai_route_means_no_design_runner(tmp_path, monkeypatch):
     assert json.loads((run / "solve_report.json").read_text())["routing_phase"] == "PENDING"
 
 
-@pytest.mark.parametrize("tamper", ["prompt_hash", "model", "oracle", "nature"])
+@pytest.mark.parametrize("tamper", ["prompt_hash", "kind", "oracle", "nature"])
 def test_invalid_ai_route_still_launches_no_runner(tmp_path, monkeypatch, tamper):
     dataset, run = _dataset(tmp_path), tmp_path / "run"
     calls = []
@@ -169,8 +169,8 @@ def test_invalid_ai_route_still_launches_no_runner(tmp_path, monkeypatch, tamper
     answer = _answer(task, task["program_proposal"]["entry_nature"])
     if tamper == "prompt_hash":
         answer["prompt_sha256"] = "0" * 64
-    elif tamper == "model":
-        answer["author"]["model"] = "unknown"
+    elif tamper == "kind":
+        answer["author"]["kind"] = "PROGRAM"
     elif tamper == "oracle":
         answer["blind"]["oracle_accessed"] = True
     else:
@@ -983,3 +983,13 @@ def test_changed_committed_route_is_not_reused_or_run(tmp_path, monkeypatch, cap
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
     assert calls == [first["id"]]
     assert json.loads((run / "solve_report.json").read_text())["routing_phase"] == "PENDING"
+
+
+def test_route_without_model_still_needs_blind_ai(tmp_path, monkeypatch):
+    _, run, _, task = _route_response_run(tmp_path, monkeypatch)
+    answer = _answer(task, "spec_generation")
+    del answer["author"]["model"]
+    _write_answer(task, answer)
+    decision, reasons = bd._validate_ai_route(task, run)
+    assert not reasons
+    assert decision["author_model"] == "not disclosed"
