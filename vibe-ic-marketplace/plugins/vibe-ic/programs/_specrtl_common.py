@@ -2130,7 +2130,7 @@ _RESET_ACTION = (r"(?:(?:is|are|gets?|must\s+be|shall\s+be|should\s+be)\s+)?"
                  r"(?:resets?|clears?|cleared|initiali[sz]e[sd]?|(?:set|forced|driven|loaded)\s+to\s+(?:0|zero))")
 _ASSERTION_LEAD = re.compile(
     r"\s*(?:(?:[-*+]|\d+\.)\s+)?(?:the\s+)?"
-    rf"(?:(?:(?:all\s+|the\s+)?\w+\s+)?{_RESET_ACTION}(?:\s+(?:all\s+|the\s+)?(?!not\b|only\b|out\b)\w+)?"
+    rf"(?:(?:(?:(?:all|the)\s+)?(?<=the )\w+\s+|all\s+\w+\s+)?{_RESET_ACTION}(?:\s+(?:all\s+|the\s+)?(?!not\b|only\b|out\b)\w+)?"
     r"(?:\s+to\s+(?:0|zero))?,?\s+(?:when|whenever|while|if)\s+(?:the\s+)?)?")
 _RELEASE_LEVEL = re.compile(
     r"\b(?:de-?assert\w*|inactive|idle|releas\w*|normal\w*|exit\w*|leav\w*|out\s+of)\b[^.;!?]*\b(?:high|low)\b")
@@ -2243,7 +2243,8 @@ def reset_traits(text: str, name: Optional[str] = None, *,
         for m in re.finditer(predicate, text):
             start = _sentence_start(text, m.start())
             levels.add(m[1] == "high" if _ASSERTION_END.match(text, m.end())
-                       and _ASSERTION_LEAD.fullmatch(text, start, m.start()) else None)
+                       and _ASSERTION_LEAD.fullmatch(text, start, m.start())
+                       and not _RELEASE_LEVEL.search(text, start, m.end()) else None)
         if not levels and _RELEASE_LEVEL.search(text):
             default_high = None
     if edge_level:
