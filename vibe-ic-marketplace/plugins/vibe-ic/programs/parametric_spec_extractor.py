@@ -83,13 +83,57 @@ def extract_sequence_detector_v2(text: str) -> Optional[Dict]:
             "moore": bool(re.search(r"\bMoore\b", text, re.I))}
 
 
+_EDGE = r"(?P<edge>rising|falling|positive|negative|any)\s+edge\b"
+_SIGNAL = r"`?(?P<signal>[a-z_]\w*)`?"
+_DETECT = re.compile(
+    rf"\b(?:detect(?:s|ing)?|(?:pulse|assert|set|raise)\s+\w+\s+(?:on|at))\s+(?:(?:the|a|an)\s+)?{_EDGE}"
+    rf"(?:\s+(?:of|on)\s+(?:the\s+)?(?:input\s+)?(?:signal\s+)?{_SIGNAL})?", re.I)
+_CHANGE = re.compile(
+    rf"\b(?P<input_role>input\s+)?{_SIGNAL}\s+changes?\s+from\s+(?P<before>0|1|low|high)"
+    r"(?:\s+in\s+one\s+clock\s+cycle)?\s+to\s+(?P<after>0|1|low|high)\b", re.I)
+_CLOCK = re.compile(r"(?:^|_)(?:clk|clock|rst|reset)\d*(?:_|$)", re.I)
+
+
+_SAMPLE = re.compile(
+    rf"\b(?:sample(?:d|s)?|triggered)\s+on\s+(?:the\s+)?{_EDGE}\s+of\s+(?:the\s+)?{_SIGNAL}", re.I)
+_OTHER_EDGE = re.compile(
+    r"\s+(?:clock|clk|or|and\s+(?:the\s+)?(?:rising|falling|positive|negative))\b", re.I)
+_ON_EVENT = re.compile(
+    rf"\b(?:on|at)\s+(?:the\s+)?{_EDGE}\s+of\s+(?:the\s+)?{_SIGNAL}"
+    r"\s*,?\s+(?:assert|pulse|set|raise)\s+\w+\b", re.I)
+
+
 def extract_edge_detector(text: str) -> Optional[Dict]:
-    if not re.search(r"edge\s+detect|detect\w*\s+(?:the\s+)?edge|changes?\s+from\s+0\s+to\s+1|"
-                     r"rising\s+edge|falling\s+edge", text, re.I):
+    """Only the detected event supplies polarity. A sampling clause cannot vote."""
+    from _prose_polarity import is_denied
+    clocks = {m["signal"] for m in _SAMPLE.finditer(text)}
+    events = set()
+    for clause in re.split(r"[.;!?\n]", text):
+        if is_denied(clause, ignore_bracketed=False):
+            continue
+        clause = clause.rstrip()
+        for pattern in (_DETECT, _ON_EVENT):
+            for match in pattern.finditer(clause):
+                signal = match["signal"] or ""
+                if (signal in clocks or _CLOCK.search(signal)
+                        or (not signal and match.end() != len(clause))
+                        or _OTHER_EDGE.match(clause, match.end())):
+                    continue
+                edge = match["edge"].lower()
+                events.add((signal, {"positive": "rising", "negative": "falling"}.get(edge, edge)))
+        if not re.search(r"\b(?:detect|pulse|assert|set|output|raise)\b", clause, re.I):
+            continue
+        for match in _CHANGE.finditer(clause):
+            signal = match["signal"]
+            if (signal in clocks or _CLOCK.search(signal)
+                    or (signal.lower() in ("signal", "bit") and not match["input_role"])):
+                continue
+            start, end = (v.lower() in ("1", "high") for v in match.group("before", "after"))
+            if start != end:
+                events.add((signal, "falling" if start else "rising"))
+    if len(events) != 1:
         return None
-    edge = ("rising" if re.search(r"0\s+to\s+1|rising|low\s+to\s+high", text, re.I)
-            else "falling" if re.search(r"1\s+to\s+0|falling|high\s+to\s+low", text, re.I) else "any")
-    return {"detect": "edge", "edge": edge}
+    return {"detect": "edge", "edge": events.pop()[1]}
 
 
 def extract_pulse_detector(text: str) -> Optional[Dict]:

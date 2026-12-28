@@ -128,7 +128,10 @@ def test_byte_enable_register():
 
 
 def test_positive_edge_detect():
-    rtl = M.synth(_prompt("Prob054_edgedetect"))
+    prompt = _prompt("Prob054_edgedetect")
+    # The comparison names the data edge only. Sampling needs its own edge.
+    assert M.synth(prompt) is None
+    rtl = M.synth(prompt + "\nSample on the positive edge of clk.")
     assert rtl is not None
     assert "reg [7:0] d_last;" in rtl
     assert "d_last <= in;" in rtl
