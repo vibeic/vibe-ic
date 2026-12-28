@@ -26,10 +26,20 @@ CONFLICTS = {
                        extra="  localparam [1:0] GO = 2'd1, RUN = 2'b01;\n"),
     "same_name": unit("      GO: y = 4'd2;\n      GO: if (a) y = 4'd9;\n      default: ;",
                       extra="  parameter GO = 1;\n"),
+    "signed_positive": unit("      2'sd1: y = 4'd2;\n      2'd1: y = 4'd9;\n      default: ;"),
+    "same_string": unit("      \"A\": y = 4'd2;\n      \"A\": y = 4'd9;\n      default: ;"),
     "nested": unit("      2'd0: case (a) 1'b0: y = 1; 1'b0: y = 2; default: ; endcase\n      default: ;"),
 }
 ALLOWED = {
     "distinct": unit(FULL),
+    "strings": unit("      \"A\": y = 4'd2;\n      \"B\": y = 4'd9;\n      default: ;"),
+    "truncated_localparam": unit("      A: y = 4'd2;\n      4: y = 4'd9;\n      default: ;",
+                                 extra="  localparam [1:0] A = 4;\n"),
+    "typed_localparam": unit("      A: y = 4'd2;\n      256: y = 4'd9;\n      default: ;",
+                             extra="  localparam byte A = 256;\n"),
+    "huge_constant": unit("      2'd1: y = 4'd2;\n      2'd2: y = 4'd9;\n      default: ;",
+                          extra="  localparam X = " + "1" * 4400 + ";\n"),
+    "signed_negative": unit("      2'sd3: y = 4'd2;\n      3'd3: y = 4'd9;\n      default: ;"),
     "same_branch": unit("      2'd1: y = 4'd2;\n      2'b01: begin y = 4'b0010; end // again\n      default: ;"),
     "overlapping_wildcards": unit("      2'b1?: y = 4'd2;\n      2'b11: y = 4'd9;\n      2'b?1: y = 4'd3;\n"
                                   "      default: ;", "casez (s)"),
@@ -49,7 +59,7 @@ ALLOWED = {
 @pytest.mark.parametrize("name", CONFLICTS)
 def test_opposing_branches_of_one_item_are_reported(name):
     finding, = hits(CONFLICTS[name])
-    assert finding.severity == "WARN" and "never executes" in finding.message
+    assert finding.severity == "WARN" and "never selects" in finding.message
 
 
 @pytest.mark.parametrize("name", ALLOWED)

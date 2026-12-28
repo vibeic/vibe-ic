@@ -1128,14 +1128,20 @@ def _case_number(match, dont_care: str = '') -> tuple:
     width. X and Z digits stay a pattern, `?` is Z, and casez/casex join only the
     digits which that keyword ignores."""
     size, signed, base, digits, plain = match.groups()
+    if len(plain or digits) > 1000:
+        return ('text', match.group(0))
     if plain:
         return ('value', int(plain.replace('_', '')))
     base, digits = base.lower(), digits.replace('_', '').lower().replace('?', 'z')
     bits = {'b': 1, 'o': 3, 'h': 4}.get(base)
-    if not signed and not set(digits) & set('xz'):
-        value = int(digits, {'b': 2, 'o': 8, 'd': 10, 'h': 16}[base])
-        return ('value', value % (1 << int(size.replace('_', ''))) if size else value)
-    if bits and size and not signed:
+    if not set(digits) & set('xz'):
+        value, width = int(digits, {'b': 2, 'o': 8, 'd': 10, 'h': 16}[base]), int((size or '32').replace('_', ''))
+        if width <= 4096:
+            value = value % (1 << width) if size else value
+            # A negative item extends by its sign, so its value depends on the selector.
+            if not signed or value < 1 << max(width - 1, 0):
+                return ('value', value)
+    if bits and size and not signed and len(size) < 5:
         width = int(size.replace('_', ''))
         text = ''.join(d * bits if d in 'xz' else format(int(d, 16), f'0{bits}b') for d in digits)
         text = text.rjust(width, text[0] if text[0] in 'xz' else '0')[-width:]
@@ -1144,12 +1150,18 @@ def _case_number(match, dont_care: str = '') -> tuple:
 
 
 def _literal_localparams(scan: str) -> Dict[str, tuple]:
-    """Names declared once in the file, by a localparam that is one plain literal."""
+    """Names declared once in the file, by a localparam whose type holds its plain literal."""
     found: Dict[str, list] = {}
     for block in re.finditer(r'\blocalparam\b[^;]*', scan):
+        kind = re.match(r'localparam\s*(?:(?:logic|bit|reg)\s*(?=\[))?(?:\[\s*(\d{1,4})\s*:\s*(\d{1,4})\s*\])?'
+                        r'\s*(?=[A-Za-z_]\w*\s*=)', block.group(0))
+        limit = kind and kind.group(1) and 1 << (abs(int(kind.group(1)) - int(kind.group(2))) + 1)
         for m in re.finditer(r'([A-Za-z_]\w*)\s*=\s*([^,;)]+)', block.group(0)):
             number = _CASE_NUMBER_RE.fullmatch(m.group(2).strip())
-            found.setdefault(m.group(1), []).append(_case_number(number) if number else None)
+            value = _case_number(number) if number and kind else None
+            if value and value[0] == 'value' and limit and value[1] >= limit:
+                value = None  # the declared width truncates it
+            found.setdefault(m.group(1), []).append(value)
     return {name: values[0] for name, values in found.items()
             if len(values) == 1 and values[0] and values[0][0] == 'value'
             and len(re.findall(r'\b' + name + r'\s*=(?!=)', scan)) == 1}
@@ -1158,8 +1170,8 @@ def _literal_localparams(scan: str) -> Dict[str, tuple]:
 def rule_case_duplicate_conflict(src: str, path: str) -> List[Finding]:
     """One case statement gives the same item two different branches.
 
-    The first match wins, so the later branch never executes although the case
-    may still cover every value. Only equal items count: overlapping wildcard
+    The first match wins, so that item never reaches the later branch although the
+    case may still cover every value. Only equal items count: overlapping wildcard
     patterns are ordinary priority matching, `priority case` states the intent,
     and equal branches lose nothing. An unresolved item proves nothing."""
     findings: List[Finding] = []
@@ -1179,7 +1191,8 @@ def rule_case_duplicate_conflict(src: str, path: str) -> List[Finding]:
         if item in names:
             return names[item]
         # A call can return a different value each time it is evaluated.
-        return None if re.search(r'[$(]|\+\+|--', item) else ('text', re.sub(r'\s+', '', item))
+        return (None if re.search(r'[$(]|\+\+|--', item)
+                else ('text', item if '"' in item else re.sub(r'\s+', '', item)))
 
     def branch(lo: int, hi: int) -> str:
         text = _CASE_NUMBER_RE.sub(lambda m: f"{m.group(1) or ''}'{_case_number(m)}", code[lo:hi]).strip()
@@ -1211,10 +1224,10 @@ def rule_case_duplicate_conflict(src: str, path: str) -> List[Finding]:
                 if depth < 0 or c == ';':
                     break
                 if depth == 0 and c == ',':
-                    items.append(scan[begin:i].strip())
+                    items.append(code[begin:i].strip())
                     begin = i + 1
                 elif depth == 0 and c == ':' and ':' not in (scan[i + 1:i + 2], scan[i - 1:i]):
-                    items.append(scan[begin:i].strip())
+                    items.append(code[begin:i].strip())
                     colon = i
                     break
             if colon is None:
@@ -1232,7 +1245,7 @@ def rule_case_duplicate_conflict(src: str, path: str) -> List[Finding]:
                     findings.append(Finding(
                         path, line, 'WARN', 'case-duplicate-conflict', item,
                         f"case item {item} repeats the item of line {first[1]} with a different "
-                        "branch. The first match wins, so this branch never executes."))
+                        "branch. The first match wins, so this item never selects this branch."))
             cursor = end
     return findings
 
