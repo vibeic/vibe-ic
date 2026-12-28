@@ -5235,6 +5235,35 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
             ["drc off"] + [line for name in masters for line in (f"load {name}", f"gds write {name}.gds")]
             + ['puts "A5_DEVICES_OK"', "quit -noprompt"]), "a5devices", "A5_DEVICES_OK")
 
+        def member(name):
+            dev = by_name[name]
+            cell = cells[config_key(dev)]
+            tmap, _ring, unmapped = terminal_map(dev, cell)
+            missing = [t for t in unmapped
+                       if not (dev.get("guard_off") and t.endswith("->" + dev["nets"][-1]))]
+            if missing:
+                raise route.RouteRefused("TERMINAL_UNMAPPED", f"{name}: {missing}")
+            return {"name": name, "cell": cell["cell"], "labels": tmap, "sections": cell["sections"]}
+
+        gap = route.um(cfg["macro_gap_um"])
+
+        def build_banks(access):
+            rules = {"min_area_dbu2": int(geo.area_lam2[2] * (1000 // lam) ** 2 * 1.05),
+                     "space_dbu": geo.metal_space("metal2") * (1000 // lam) + 10, **access}
+            builder = route.MacroBuilder(kdb, [str(work / f"{name}.gds") for name in masters], numbers, routing, cuts, rules)
+            macros = []
+            for index, names in enumerate(groups):
+                runs = route.wrap_by_width(names, lambda n: builder.bbox(cells[config_key(by_name[n])]["cell"]).width(),
+                                           route.um(cfg["macro_width_um"]), gap)
+                for part, run in enumerate(runs):
+                    macros.append(builder.device_macro(f"bank{index}_{part}", [member(n) for n in run], gap))
+            return builder, macros
+
+        # Only joined contacts need the routing classes before bank formation.
+        joining = any(item.get("join_collinear") is True for item in cfg.get("net_classes", []))
+        if not joining:
+            builder, macros = build_banks({})
+
         def supply_space(level, width):
             layer = f"metal{level}"
             box = (0, 0, round(width * lam), 10 * lam)
@@ -5272,36 +5301,17 @@ def _emit_native_routed(project: Path, block: str, blockname: str, stage: Stage,
         if trunk is not None:
             supply_class["current_ma"] = trunk
         net_classes = [supply_class, *signals]
-        spacing = route.contact_spacing(net_classes, routing[1])
-        joined = {}
-        for item, group in zip(cfg.get("net_classes", []), signals):
-            if item.get("join_collinear") is True:
-                if group["current_ma"] is None or routing[1] not in group["rule"]:
-                    raise route.RouteRefused("CONTACT_ACCESS", "joining pins needs a rated second routing layer")
-                for net in group["nets"]:
-                    joined[net] = route.um(group["rule"][routing[1]]["width_um"])
-        rules = {"joined_widths": joined, "contact_spacing": spacing, "shape_spacing": shape_spacing,
-                 "min_area_dbu2": int(geo.area_lam2[2] * (1000 // lam) ** 2 * 1.05),
-                 "space_dbu": geo.metal_space("metal2") * (1000 // lam) + 10}
-        builder = route.MacroBuilder(kdb, [str(work / f"{name}.gds") for name in masters], numbers, routing, cuts, rules)
-
-        def member(name):
-            dev = by_name[name]
-            cell = cells[config_key(dev)]
-            tmap, _ring, unmapped = terminal_map(dev, cell)
-            missing = [t for t in unmapped
-                       if not (dev.get("guard_off") and t.endswith("->" + dev["nets"][-1]))]
-            if missing:
-                raise route.RouteRefused("TERMINAL_UNMAPPED", f"{name}: {missing}")
-            return {"name": name, "cell": cell["cell"], "labels": tmap, "sections": cell["sections"]}
-
-        gap = route.um(cfg["macro_gap_um"])
-        macros = []
-        for index, names in enumerate(groups):
-            runs = route.wrap_by_width(names, lambda n: builder.bbox(cells[config_key(by_name[n])]["cell"]).width(),
-                                       route.um(cfg["macro_width_um"]), gap)
-            for part, run in enumerate(runs):
-                macros.append(builder.device_macro(f"bank{index}_{part}", [member(n) for n in run], gap))
+        if joining:
+            spacing = route.contact_spacing(net_classes, routing[1])
+            joined = {}
+            for item, group in zip(cfg.get("net_classes", []), signals):
+                if item.get("join_collinear") is True:
+                    if group["current_ma"] is None or routing[1] not in group["rule"]:
+                        raise route.RouteRefused("CONTACT_ACCESS", "joining pins needs a rated second routing layer")
+                    for net in group["nets"]:
+                        joined[net] = route.um(group["rule"][routing[1]]["width_um"])
+            builder, macros = build_banks({"joined_widths": joined, "contact_spacing": spacing,
+                                           "shape_spacing": shape_spacing})
         left = route.um(rail_cfg["width_um"] + rail_cfg["space_um"] + cfg["inset_um"])
         edge = route.um(cfg["edge_um"])
         held = len(route.wrap_by_width(groups[0], lambda n: builder.bbox(
