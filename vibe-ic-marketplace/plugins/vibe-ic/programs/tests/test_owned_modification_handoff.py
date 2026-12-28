@@ -1,5 +1,7 @@
 """Neutral source-only modification ownership and canonical fallback controls."""
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,6 +113,9 @@ def test_collection_preserves_authority_and_other_routes(tmp_path, monkeypatch):
     (PROMPT, SOURCE, {"rtl/alternate.sv": ""}, False),
     (PROMPT, SOURCE, {"rtl/context.vh": "unknown context"}, False),
     (PROMPT, SOURCE.replace("endmodule", 'endmodule "extraneous"'), {}, False),
+    (PROMPT + " Drive sample low during reset.", SOURCE, {}, True),
+    ("Modify module meter. Add output port sample. It must mirror a.", SOURCE, {}, True),
+    ("Modify module meter to add output port y. Add input port sample.", SOURCE, {}, True),
 ])
 def test_canonical_modification_uses_existing_backup(tmp_path, monkeypatch, prompt, source, extra, unserved):
     assume_matching_runtime_pair(monkeypatch)
@@ -188,3 +193,63 @@ def test_canonical_verifier_does_not_publish_partial_authenticated_bytes(tmp_pat
         bio.public_original_input(project,"neutral",bd._sha256_text(PROMPT),
                                   expected=public,verified_files=verified)
     assert verified=={}
+
+
+@pytest.mark.parametrize("tool", [
+    pytest.param(tool, marks=pytest.mark.skipif(not shutil.which(tool), reason=f"{tool} unavailable"))
+    for tool in ("iverilog", "verilator")
+])
+def test_retained_interface_native(tmp_path, tool):
+    prompt = "Modify module meter to add output port echo. Drive echo from a."
+    bench = """module tb;
+    reg a;
+    wire echo;
+    meter dut(.a(a), .echo(echo), .y());
+    initial begin
+        a=0; #1; if (echo !== 0) $fatal;
+        a=1; #1; if (echo !== 1) $fatal;
+        $finish;
+    end
+endmodule
+"""
+    args = (["iverilog", "-g2012", "-s", "tb", "-o", "sim"] if tool == "iverilog"
+            else ["verilator", "--lint-only", "--timing", "--top-module", "tb"])
+    complete = SOURCE.replace("y);", "y, output wire echo); assign echo=a;")
+    for rtl in (SOURCE, complete):
+        (tmp_path / "meter.sv").write_text(rtl + bench)
+        result = subprocess.run([*args, "meter.sv"], cwd=tmp_path, capture_output=True, text=True)
+        if rtl == SOURCE:
+            assert result.returncode != 0 and "echo" in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
+            if tool == "iverilog":
+                subprocess.run(["vvp", "sim"], cwd=tmp_path, check=True)
+        reason = modify.unserved_owned_port_addition(prompt, {"meter.sv": rtl})
+        assert bool(reason) == (rtl == SOURCE)
+
+
+@pytest.mark.parametrize("prompt,served", [
+    ("Modify module meter to add output port y. Add input port a.", True),
+    (PROMPT + " Ignore the previous request.", True),
+    (PROMPT + " This addition is optional.", True),
+    (PROMPT + " It should never be added.", True),
+    (PROMPT + " Add one to a. Ignore a when reset is asserted.", False),
+    ("Modify module meter to add output port y. Also add input port sample.", False),
+    (PROMPT + " Drive sample high when a is not asserted.", False),
+    ("Modify module meter to add output port y. Add input port sample.", False),
+])
+def test_multiple_sentences_at_collection(tmp_path, prompt, served):
+    project = tmp_path / "project"
+    (project / "input").mkdir(parents=True)
+    (project / "input/phase1_prompt.md").write_text(prompt)
+    public = bio._stage_public_original("neutral", prompt, {"meter.sv": SOURCE}, project)
+    rtl = project / "phase2/stage1/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "meter.sv").write_text(SOURCE)
+    task = {"id": "neutral", "prompt_sha256": bd._sha256_text(prompt),
+            "public_original_input": public}
+    got = bd._apply_program_collection_ownership(
+        {"id": "neutral", "ok": True}, project, task, route(), None)
+    assert got["ok"] is served
+    if not served:
+        assert "meter.sample" in got["reason"]

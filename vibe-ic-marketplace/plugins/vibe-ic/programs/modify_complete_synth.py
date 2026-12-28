@@ -35,7 +35,17 @@ _ADDED_PORT = (r"(?:(?:a|an)\s+)?(?:(?:new|required)\s+)*"
 _DIRECT_ADDITION = re.compile(
     r"^modify\s+" + _OWNED_TARGET +
     r"(?:\s+to\s+add\s+|\s*[.!]\s+add\s+)" +
-    _ADDED_PORT + r"\s*[.!]?$", re.IGNORECASE)
+    _ADDED_PORT + r"\s*(?:[.!](?=\s|$)|$)", re.IGNORECASE)
+_FURTHER_ADDITION = re.compile(
+    r"(?:also\s+)?add\s+" + _ADDED_PORT + r"\s*[.!]?", re.IGNORECASE)
+# Do not treat a qualified or superseded instruction as unconditional.
+_QUALIFIED_ADDITION = re.compile(
+    r"\b(?:withdraw\w*|withdrew|cancelled|canceled|optional|retracted|"
+    r"example|illustration|hypothetical|instead|"
+    r"(?:ignore|disregard|omit|skip|cancel|retract)\s+(?:(?:the|this|that)\s+)?"
+    r"(?:it|previous|above|prior|request|requirement|addition|port|change)|"
+    r"(?:do not|don't|never) add|(?:not|never) (?:be )?(?:added|needed|required))\b|"
+    r"^(?:modify\s+(?:the\s+)?module|(?:also\s+)?add\b.*\bport)\b|\?", re.IGNORECASE)
 
 # Raw outside-module text may contain actual whitespace/comments only. The
 # module parser's lexical mask also hides strings and attributes, so its
@@ -46,14 +56,25 @@ _MODULE_TRIVIA = r"(?:\s|//[^\r\n]*(?:\r?\n|$)|/\*(?:[^*]|\*(?!/))*\*/)*"
 def unserved_owned_port_addition(prompt: str, sources: Dict[str, str]) -> Optional[str]:
     """Return an unserved explicit addition only for a unique original owner.
 
-    Deliberately decline prose beyond the closed grammar, multi-owner inputs,
-    preprocessing, malformed HDL, or an already declared port. No synthesized
-    declaration, inferred width, candidate correctness claim or native waiver.
+    A behavioral sentence cannot supply a missing formal. Keep the owner
+    anchored to the original instruction and decline conflicting additions.
     """
-    match = _DIRECT_ADDITION.fullmatch(" ".join(prompt.split()))
+    text = " ".join(prompt.split())
+    match = _DIRECT_ADDITION.match(text)
     if match is None:
         return None
-    module, port, direction = match.group("module", "port", "direction")
+    module = match["module"]
+    additions = {match["port"]: match["direction"].lower()}
+    for sentence in re.split(r"(?<=[.!])\s+", text[match.end():].strip()):
+        extra = _DIRECT_ADDITION.fullmatch(sentence) or _FURTHER_ADDITION.fullmatch(sentence)
+        if extra:
+            if extra.groupdict().get("module", module) != module:
+                return None
+            direction = extra["direction"].lower()
+            if additions.setdefault(extra["port"], direction) != direction:
+                return None
+        elif _QUALIFIED_ADDITION.search(sentence):
+            return None
     # This narrow lane cannot establish a complete multi-file compilation
     # context. Never silently discard a malformed or empty secondary source.
     if len(sources) != 1:
@@ -82,10 +103,11 @@ def unserved_owned_port_addition(prompt: str, sources: Dict[str, str]) -> Option
         return None
     if len(owners) != 1 or owners[0].name != module or owners[0].discovery_issues:
         return None
-    if port in owners[0].ports:
-        return None
-    return (f"Explicit modification requests a new {direction.lower()} port "
-            f"{module}.{port}; the retained source does not declare it.")
+    for port, direction in additions.items():
+        if port not in owners[0].ports:
+            return (f"Explicit modification requests a new {direction} port "
+                    f"{module}.{port}; the retained source does not declare it.")
+    return None
 
 
 # --------------------------------------------------------------------------- #
