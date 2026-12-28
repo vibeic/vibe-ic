@@ -79,7 +79,7 @@ def test_rtl_quoted_in_the_prompt_needs_a_rationale_and_no_contract(tmp_path, ro
     assert reasons == [] and accepted
     path = bd._repair_record_path(run, task)
     record = bd._strict_json_loads(path.read_text())
-    record["rationale"] = "Fixed."
+    record["rationale"] = "  "
     bd._atomic_write_json(path, record)
     accepted, reasons = bd._validate_repair_record(
         path, task, record["repaired_rtl_sha256"], {"sha256": "c" * 64})
