@@ -2261,3 +2261,23 @@ def test_a_pad_neighbour_of_a_net_held_low_gets_later_edges_at_once(tmp_path, dr
     case, ends = _settle_beside_a_pad(tmp_path, "low", driver, 0.0)
     assert set(ends) == {end}
     assert min(case["simulation"]["aggressor_crossings_s"].values()) >= end - 14e-9
+
+
+@pytest.mark.parametrize("loads,static", [
+    ([("tie", "TIEL", "Y"), ("load", "INV", "A")], True),
+    ([("tie", "TIEL", "Y"), ("other", "INV", "Y")], False),
+    ([("tie", "TIEL", "Y"), ("other", "UNKNOWN", "A")], False),
+    ([("buf", "INV", "Y")], False),
+    ([], False),
+])
+def test_macro_tie_neighbour_requires_single_proven_constant(tmp_path, loads, static):
+    path = tmp_path / "macro.spef"
+    path.write_text(SPEF.replace("*I *5:Y O *D INV", "*I *5:Y O *D CHILD"))
+    parsed = glitch.read_spef(path)
+    cases = glitch.victims(parsed, [library(tmp_path)], connections={("CHILD", "Y", "output"): loads})
+    victim = [c for c in cases if c["net"] == "victim"]
+    assert victim and all(bool(c["aggressors"]) != static for c in victim)
+    assert all(c["static_neighbours"] == (["aggr"] if static else []) for c in victim)
+    assert parsed["nets"]["aggr"]["driver"]["cell"] == "CHILD"
+    assert all(c["total_f"] == pytest.approx(c["ground_f"] + sum(a["cc_f"] for a in c["aggressors"]),
+                                             abs=1e-21) for c in victim)

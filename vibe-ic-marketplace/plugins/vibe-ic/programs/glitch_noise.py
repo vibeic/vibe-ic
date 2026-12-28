@@ -721,7 +721,7 @@ def gate_path_gaps(case, input_nets, spef, libs):
             **_driver_input_gaps(case, input_nets, spef, libs)}
 
 
-def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset()):
+def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=frozenset(), *, connections=None):
     """Per victim and hold state: the inputs of the SI2 engine for each aggressor, tagged with
     the net's scope. `holding` {(cell, pin, state): ohm} from the PDK cell's DC output
     characteristic wins over the Liberty delay slope; `slews` {instance/pin: (min rise s, min
@@ -769,6 +769,15 @@ def victims(spef, libs, holding=None, slews=None, pads=frozenset(), unannotated=
                 odrv = (nets.get(other) or {}).get("driver") or {}
                 alib, acell = _cell(libs, odrv.get("cell"))
                 apin = acell["pins"].get(odrv.get("pin")) if acell else None
+                # A bus output may be absent from the scalar Liberty pin map. Use
+                # the routed child only to identify ties, preserving the STA endpoint.
+                resolved = _macro_output(odrv, connections, libs) if apin is None else None
+                if resolved:
+                    _, internal = _cell(libs, resolved["cell"])
+                    pin = internal["pins"][resolved["pin"]]
+                    if not pin.get("three_state") and held_states(pin) != HOLD_STATES:
+                        static.append(other)
+                        continue
                 if apin is not None and held_states(apin) != HOLD_STATES:
                     static.append(other)
                     continue
@@ -1104,23 +1113,27 @@ def _internal_receivers(sink, connections, libs, *, include_loads=False):
         yield name, pin, lib, cell, port
 
 
+def _macro_output(driver, connections, libs):
+    """Resolve a single output only when all other terminals are known inputs."""
+    if not connections or not driver or not driver.get("inst"):
+        return None
+    output = None
+    for inst, name, pin in connections.get((driver["cell"], _plain(driver["pin"]), "output"), ()):
+        _, cell = _cell(libs, name)
+        direction = cell and cell["pins"].get(pin, {}).get("direction")
+        if direction == "output" and output is None:
+            output = {**driver, "inst": f"{driver['inst']}/{inst}", "cell": name, "pin": pin}
+        elif direction != "input":
+            return None
+    return output
+
+
 def _macro_deck_loads(spef, connections, libs):
     """Keep extracted nodes and STA slews. Resolve internal cells only for transistor decks."""
     for entry in spef["nets"].values():
-        driver = entry.get("driver")
-        if driver and driver.get("inst"):
-            outputs = []
-            for inst, name, pin in connections.get((driver["cell"], _plain(driver["pin"]), "output"), ()):
-                _, cell = _cell(libs, name)
-                direction = cell and cell["pins"].get(pin, {}).get("direction")
-                if direction == "output":
-                    outputs.append((inst, name, pin))
-                elif direction != "input":
-                    break  # Unknown pins and bidirectional cells could also drive the bit.
-            else:
-                if len(outputs) == 1:
-                    inst, name, pin = outputs[0]
-                    entry["driver"] = {**driver, "inst": f"{driver['inst']}/{inst}", "cell": name, "pin": pin}
+        output = _macro_output(entry.get("driver"), connections, libs)
+        if output:
+            entry["driver"] = output
         loads = []
         for sink in entry["sinks"]:
             key = sink["cell"], _plain(sink["pin"])
@@ -4209,7 +4222,7 @@ def liberty_receiver_copy(path, caps, cap_f, destination):
 def needs(spef, libs, pads=frozenset(), connections=None):
     """Core receiver pins whose library states no margin, and every core victim driver's held state."""
     receivers, drivers, supply = set(), set(), core_supply(libs)
-    for case in victims(spef, libs, pads=pads):
+    for case in victims(spef, libs, pads=pads, connections=connections):
         if case["scope"] != "core" or not case["aggressors"]:
             continue
         dlib, dcell = _cell(libs, case["driver"])
@@ -5669,7 +5682,7 @@ def analyze_corner(spef_path, libs, run, directory, characterization=None, slews
     if characterization is not None:
         margins, holding, detail = characterization(*needs(spef, libs, pads, connections))
     unannotated = (slews or {}).get("_unannotated")
-    cases = victims(spef, libs, holding, slews, pads, unannotated or frozenset())
+    cases = victims(spef, libs, holding, slews, pads, unannotated or frozenset(), connections=connections)
     attach_holding_vectors(cases, ((detail or {}).get("holding") or {}).get("drivers") or {})
     tcl = directory / "glitch_engine.tcl"
     engine_tcl(cases, tcl)
