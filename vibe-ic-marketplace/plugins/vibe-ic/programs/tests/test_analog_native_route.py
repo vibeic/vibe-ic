@@ -205,15 +205,51 @@ def test_invalid_signal_current_is_refused(current):
 
 
 @pytest.mark.parametrize("nets,edges", [(["sense"], "2500 0 3850 300"),
-                                        (["sense_div"], "2150 0 3500 300"),
-                                        (["sense", "sense_div"], "2500 0 3500 300")])
+                                        (["sense_div"], "2150 0 3500 500"),
+                                        (["sense", "sense_div"], "2500 0 3500 500")])
 def test_current_sized_tap_routes_clear_the_bridge_obstruction(nets, edges):
     sites = [("sense", 2, .4)]
     taps = route.tap_sites([{"rail": "sense", "tap_device": "r0"}], sites, 2)
-    classes = [{"name": "BIAS", "nets": nets, "rule": {"M2": {"width_um": .5, "space_um": .25}}}]
+    classes = [{"name": "BIAS", "nets": nets, "current_ma": 1, "rule": {"M2": {"width_um": .5, "space_um": .25}}}]
     text = route.route_tcl("top", "tech", "cell", "Site", {}, ["M1", "M2"], (10, 10), [], sites, "M2",
                            {**ROUTING, "routing_layers": [1, 2]}, classes, taps)
     assert f"findLayer M2] {edges}" in text
     for name in ("sense", "sense_div"):
         line, = [s for s in text.splitlines() if s.startswith(f"place_pin -pin_name {name} ")]
         assert line.endswith("-pin_size {0.5 0.8}" if name in nets else "-pin_size {0.3 0.8}")
+
+
+def test_only_declared_current_widens_signal_access():
+    cfg = {**ROUTING, "routing_layers": [1, 2]}
+    classes = [{"name": "S", "nets": ["ref", "ref_div"], "rule": {"M2": {"width_um": .5, "space_um": 1.0}}}]
+    sites = [("ref", 2, .4)]
+    taps = route.tap_sites([{"rail": "ref", "tap_device": "r0"}], sites, .96)
+    text = route.route_tcl("top", "tech", "cell", "Site", {}, ["M1", "M2"], (10, 10), [], sites, "M2",
+                           cfg, classes, taps)
+    assert text.count("-pin_size {0.3 0.8}") == 2
+    assert "findLayer M2] 2150 0 2810 300" in text
+
+
+def test_tap_bridge_matches_access_and_signal_report(tmp_path):
+    kdb = pytest.importorskip("klayout.db")
+    classes = [{"name": "B", "nets": ["ref", "ref_div"], "current_ma": 1, "spacing_factor": 4,
+                "rule": {"M2": {"width_um": .5, "space_um": 1.0}}}]
+    sites = [("ref", 2, .4)]
+    taps = route.tap_sites([{"rail": "ref", "tap_device": "r0"}], sites, 2)
+    text = route.route_tcl("top", "tech", "cell", "Site", {}, ["M1", "M2"], (10, 10), [], sites, "M2",
+                           {**ROUTING, "routing_layers": [1, 2]}, classes, taps)
+    assert "findLayer M2] 2500 0 3500 500" in text
+    widths = route.signal_widths(classes, "M2")
+    assert route.signal_box("ref", 2, .4, widths) == [1.75, 0, 2.25, .8]
+    layout = kdb.Layout()
+    top = layout.create_cell("block")
+    top.shapes(layout.layer(7, 0)).insert(kdb.Box(1750, 0, 2250, 800))
+    layout.write(str(tmp_path / "resolved.gds"))
+    (tmp_path / "resolved.gds").rename(tmp_path / "routed.def")
+    output = tmp_path / "block.gds"
+    route.merge_routed(kdb, tmp_path, "", "", "block", output, [], "M2", 10000,
+                       {"M2": (7, 0)}, taps, "M2", widths)
+    result = kdb.Layout()
+    result.read(str(output))
+    region = kdb.Region(result.top_cell().begin_shapes_rec(result.layer(7, 0)))
+    assert (kdb.Region(kdb.Box(2000, 0, 4000, 500)) - region).is_empty()
