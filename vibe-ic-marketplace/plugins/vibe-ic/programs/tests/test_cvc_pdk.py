@@ -717,3 +717,36 @@ def test_explicit_macro_view_precedes_unselected_pad_helpers(tmp_path):
     result = assemble_cdl(die, config, tmp_path, "", source)
     assert "Xh G P clamp" in result
     assert ".subckt clamp G P\nD1 P G diode" in result
+
+
+def test_cvc_resistor_body_is_not_the_model_name(tmp_path):
+    directory = tmp_path / "libs.tech/ngspice/models"
+    directory.mkdir(parents=True)
+    (directory / "devices.lib").write_text(".subckt sheet 1 2 bn\n.ends\n.subckt tie 1 2\n.ends\n")
+    models = "R sheet R=l/w*260\nR tie R=200\n"
+    source = (".subckt top p n bulk\n"
+              "X1 p n bulk sheet w=1u l=2u\n"
+              "X2 p n sub! sheet R=510 l=2u w=1u\n"
+              "X3 p n sheet w=1u l=2u\n"
+              "X4 p n bulk unknown w=1u l=2u\n"
+              "X5 p n sheet w=1u l=2u $SUB=bulk\n"
+              ".ends\n")
+    result, table = normalize_cdl(source, tmp_path, models)
+    assert table == models
+    assert result.splitlines() == [
+        ".subckt top p n bulk",
+        "RX1 p n sheet w=1u l=2u $SUB=bulk",
+        "RX2 p n sheet R=510 l=2u w=1u $SUB=sub!",
+        "RX3 p n sheet w=1u l=2u",
+        "X4 p n bulk unknown w=1u l=2u",
+        "RX5 p n sheet w=1u l=2u $SUB=bulk",
+        ".ends",
+    ]
+
+
+@pytest.mark.parametrize("signature", ["1 2", "bn 1 2", "1 2 sense", "1 2 bn extra", None])
+def test_cvc_no_body_inference_from_resistor_model_alone(tmp_path, signature):
+    if signature:
+        primitive(tmp_path, "sense", f".subckt sense {signature}\n.ends\n")
+    result, _ = normalize_cdl("X1 p n extra sense A=1p\n", tmp_path, "R sense R=200\n")
+    assert result == "RX1 p n extra sense A=1p\n"
