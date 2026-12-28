@@ -65,10 +65,10 @@ def test_coupled_transient_uses_every_receiver_and_real_operating_limit(tmp_path
     bench.write_text("""Coupled route test
 Vexcite kick 0 pulse(0 1 1n 10p 10p 3n 8n)
 Vrail rail 0 1.05
+Vgate gate 0 pulse(0 1 1.015n 10p 10p 0.5n 2n)
 Vref ideal 0 0
 Rsrc ideal sense 1k
 .tran 1p 2n
-.meas tran regulated min v(rail) from=1n to=2n
 .end
 """)
     spef = tmp_path / "route.spef"
@@ -102,16 +102,39 @@ Rsrc ideal sense 1k
         child = subprocess.run([exe, *argv], cwd=cwd, capture_output=True, text=True)
         return {"returncode": child.returncode, "stdout": child.stdout, "stderr": child.stderr}
 
-    samples = {"a:in": ["at=1.02n"], "b:in": ["at=1.02n"]}
-    setup = {"bench": "input/stimulus.sp", "checks": {"regulated": {"min": 1.1, "max": 1.3}},
+    samples = {pin: ["when v(gate)=0.5 rise=1", "when v(gate)=0.5 fall=1"] for pin in ("a:in", "b:in")}
+    setup = {"bench": "input/stimulus.sp", "start_s": 1e-9, "stop_s": 2e-9,
+             "ranges_V": {"rail": {"min": 1.1, "max": 1.3}},
+             "activity": ["when v(gate)=0.5 rise=1", "when v(gate)=0.5 fall=1"],
              "victims": {"sense": {"reference": "ideal", "samples": samples}}}
     target = {"sense": {"epsilon_V": 2e-6}}
-    result = die._coupled_transient(tmp_path, tmp_path, run, spef, setup, target)
+
+    def measure():
+        return die._coupled_transient(tmp_path, tmp_path, run, spef, setup, target)
+
+    result = measure()
     assert result["status"] == "FAIL"
     assert result["metrics"]["analog_settling_error_V"]["sense"] > 0.1
-    assert result["metrics"]["regulated"] == pytest.approx(1.05)
+    assert result["metrics"]["operating_ranges_V"]["rail"]["min"] == pytest.approx(1.05)
     assert sum(line.startswith("Csi") for line in (tmp_path / "coupled.sp").read_text().splitlines()) == 3
-    bench.write_text(bench.read_text().replace("1.05", "1.20"))
-    assert die._coupled_transient(tmp_path, tmp_path, run, spef, setup, target)["status"] == "PASS"
+    original = bench.read_text()
+    bench.write_text(original.replace("1.05", "PWL(0 1.2 1n 1.2 2n 1.4)"))
+    assert measure()["status"] == "FAIL"
+    good = original.replace("1.05", "1.20")
+    bench.write_text(good)
+    assert measure()["status"] == "PASS"
+    bench.write_text(good.replace("pulse(0 1 1.015n", "pulse(0 0 1.015n"))
+    assert measure()["status"] == "NOT_MEASURED"
+    bench.write_text(good)
     del samples["b:in"]
-    assert die._coupled_transient(tmp_path, tmp_path, run, spef, setup, target)["status"] == "NOT_MEASURED"
+    assert measure()["status"] == "NOT_MEASURED"
+
+
+@pytest.mark.parametrize("log", [
+    "No. of Data Rows : 0\nMeasurements for Transient Analysis\nsi_error_0 = 0.1",
+    "No. of Data Rows : 15\nsi_error_0 = 0.1",
+    "No. of Data Rows : 10\nMeasurements for Transient Analysis\nsi_error_0 = nan\nsi_error_0 = 0.1",
+])
+def test_incomplete_transient_or_ambiguous_value_is_missing(log):
+    from flow_native_analog_die import _transient_values
+    assert not _transient_values(log, {"si_error_0"})
