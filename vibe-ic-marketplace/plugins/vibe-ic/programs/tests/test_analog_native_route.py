@@ -426,3 +426,14 @@ def test_nonjoining_supply_still_requires_its_own_clearance():
     b.join_contacts(cell, 2000, pins, {"out": 500})
     assert set(pins) == {"a__t0", "b__t0"}
     assert min(box.left for box in pins["b__t0"][1]["M2"]) >= 700 + 420
+
+
+def test_dual_voltage_rail_offsets_preserve_each_declared_supply():
+    ports = {"low": {"use": "power"}, "high": {"use": "power"},
+             "return": {"use": "ground"}, "sense": {"use": "signal"}}
+    assert route.rail_offsets(["low", "return"], ports, 1900, 1640) == [0, 3540]
+    assert route.rail_offsets(["low", "high", "return"], ports, 1900, 1640) == [0, 3540, 7080]
+    with pytest.raises(route.RouteRefused, match="ROUTE_RAILS"):
+        route.rail_offsets(["low", "high", "sense"], ports, 1900, 1640)
+    with pytest.raises(route.RouteRefused, match="ROUTE_RAILS"):
+        route.rail_offsets(["low"], ports, 1900, 1640)
