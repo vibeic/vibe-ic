@@ -242,3 +242,11 @@ def test_raw_header_still_bounds_metadata_and_unterminated_lines(tmp_path):
         path.write_bytes(start + b'x' * (4 * 1024 * 1024))
         with pytest.raises(ValueError, match='header'):
             NativeRaw(path)
+
+
+@pytest.mark.parametrize('bad', [b'0\n', b'1 v(a) voltage\n', b'Binary:\n'])
+def test_native_header_rejects_bad_vector_before_reading_more(tmp_path, bad):
+    path = tmp_path / 'bad.raw.gz'
+    path.write_bytes(gzip.compress(b'No. Variables: 2\nVariables:\n' + bad + b'\xff\n'))
+    with pytest.raises(ValueError, match='variable'):
+        NativeRaw(path)
