@@ -437,3 +437,20 @@ def test_a_ground_net_alone_gets_the_power_net_voltages_before_it_is_solved(tmp_
     assert script == tmp_path / "irdrop_net.tcl"
     assert "set_pdnsim_net_voltage -net $net -voltage $::env(LIB_VOLTAGE)" in text
     assert text.rstrip().endswith(f"source {ir.IRDropReport.get_script_path(step)}")
+
+
+def test_native_cell_library_map_supplies_each_corner_voltage(setup):
+    step, calls, _ = setup
+    step.config["CELL_LIBS"] = step.config.pop("LIB")
+    _, metrics = step.run(object())
+    assert len(calls) == 5
+    assert metrics["ir__drop__worst__pct__corner:max_ss"] == pytest.approx(5)
+    assert metrics["ir__drop__worst__pct__corner:max_ff"] == pytest.approx(100 * .25 / 5.5)
+
+
+def test_conflicting_core_libraries_do_not_silently_select_a_voltage(setup):
+    step, calls, _ = setup
+    step.config["CELL_LIBS"] = dict(step.config["LIB"], min_ss="fast.lib")
+    with pytest.raises(ir.StepException, match="CELL_LIBS and LIB disagree"):
+        step.run(object())
+    assert not calls
