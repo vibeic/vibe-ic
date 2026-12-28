@@ -480,12 +480,9 @@ def test_override_without_verified_evidence_stays_pending(
         "routing_phase"] == "PENDING"
 
 
-def test_override_evidence_must_be_cited_for_the_selected_nature(
-        tmp_path, monkeypatch):
-    # A real excerpt whose claim argues for some other route does not ground
-    # the nature the response selects.
+def test_override_evidence_still_needs_a_product_nature(tmp_path, monkeypatch):
     dataset, run, calls, task = _override_run(tmp_path, monkeypatch, PROMPT)
-    answer = _answer(task, "debug", "OVERRIDE")
+    answer = _answer(task, "unknown_route", "OVERRIDE")
     answer["prompt_evidence"] = [{
         "excerpt": "Design a pulse stretcher named top_module",
         "supports": "The user requests a brand-new module from prose.",
@@ -494,7 +491,7 @@ def test_override_evidence_must_be_cited_for_the_selected_nature(
     _write_answer(task, answer)
     decision, reasons = bd._validate_ai_route(task, run)
     assert decision is None
-    assert any("no verified evidence claim names the selected ai_nature 'debug'" in r
+    assert any("ai_nature is not a product nature" in r
                for r in reasons), reasons
     assert bd.cmd_resume("verilogeval-human", str(dataset), str(run)) == 2
     assert calls == []
@@ -513,7 +510,7 @@ def test_grounded_override_with_short_rationale_is_accepted(tmp_path,
     answer["rationale"] = "Supplied RTL must be repaired."
     answer["prompt_evidence"] = [{
         "excerpt": "Fix the incorrect output inversion in this supplied module",
-        "supports": "Repairing supplied RTL is the debug route.",
+        "supports": "修正輸出反相",
     }]
     _write_answer(task, answer)
     decision, reasons = bd._validate_ai_route(task, run)

@@ -79,6 +79,9 @@ Matching or different model names cannot establish who performed the review.
 Write reasons and claims in any language. Required text must be nonblank.
 Keep exact prompt evidence excerpts of at least eight normalized characters
 where the dispatcher checks them against the visible input.
+For a route `OVERRIDE`, supply an allowed `ai_nature` and quote the visible
+input. Explain why the quote supports that route in any language. The claim
+need not repeat the route identifier.
 
 This is a sequence, not two independent racing solvers:
 

@@ -7561,8 +7561,8 @@ def _make_ai_route_task(problem_id: str, project: Path, staged: dict,
             "author": {"kind": "AI", "model": "not disclosed"},
             "blind": {"oracle_accessed": False},
             "prompt_evidence": ("excerpt/supports records from visible input "
-                                "only; OVERRIDE needs >=1 exact excerpt whose "
-                                "supports claim names ai_nature"),
+                                "only; OVERRIDE needs an exact excerpt and "
+                                "a claim explaining the selected route"),
             "rationale": "<why the selected route applies>",
             "semantic_decision": {
                 "nature": "one allowed_natures member",
@@ -7787,12 +7787,6 @@ def _require_route_admission(run_p: Path, task: dict, receipt: dict) -> None:
     if receipt != sealed.get("route_receipt"):
         raise ValueError("ROUTE_ADMISSION_ROUTE_OR_MODE_REPLACED")
 
-def _claim_names_nature(claim: str, nature: str) -> bool:
-    """True when an evidence claim cites `nature` (``_`` and space alike)."""
-    def norm(text: str) -> str:
-        return " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
-    return f" {norm(nature)} " in f" {norm(claim)} "
-
 
 def _issued_route_task_format(task: dict, run_p: Path) -> str:
     """Read the I/O protocol from the existing hash-bound coordinator issue."""
@@ -7960,23 +7954,12 @@ def _validate_ai_route(task: dict, run_p: Path, *,
             evidence = _verified_prompt_evidence(
                 response.get("prompt_evidence"), prompt_text)
             if disposition == "OVERRIDE":
-                # A route CHANGE departs from the Program's input-derived
-                # proposal, so it must be grounded in the visible input
-                # itself: at least one exact excerpt whose claim is cited for
-                # the nature selected.  Rationale length is never a
-                # substitute (review wave 52: 160 characters of filler routed
-                # a generation prompt to debug with zero excerpts).
+                # The typed nature selects the route. Claims may be in any language.
                 if not evidence:
                     reasons.append(
                         "AI_ROUTE_INVALID: OVERRIDE requires verified prompt "
                         "evidence (exact visible-input excerpt + claim); "
                         "rationale length is not evidence")
-                elif (nature in tnr.NATURE_ENTRY
-                        and not any(_claim_names_nature(item["supports"], nature)
-                                    for item in evidence)):
-                    reasons.append(
-                        "AI_ROUTE_INVALID: no verified evidence claim names "
-                        f"the selected ai_nature {nature!r}")
         if reasons:
             return None, reasons
         if disposition in _TERMINAL_SOURCE_DISPOSITIONS:
