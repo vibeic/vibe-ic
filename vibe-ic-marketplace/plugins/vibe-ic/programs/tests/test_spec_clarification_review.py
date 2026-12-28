@@ -261,3 +261,11 @@ def test_short_question_still_needs_two_distinct_bound_readings():
     assert _validate(review)["status"] == "SPEC_CLARIFICATION_REQUIRED"
     request["readings"][1] = request["readings"][0]
     assert _validate(review)["status"] == "INVALID"
+
+
+@pytest.mark.parametrize("field", ["missing_information", "question", "supports"])
+def test_unchanged_template_instruction_is_no_answer(field):
+    review = _review()
+    request = review["requests"][0]
+    (request["readings"][1] if field == "supports" else request)[field] = "<concrete description of the case>"
+    assert _validate(review)["status"] == "INVALID"
