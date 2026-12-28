@@ -1762,3 +1762,22 @@ port 1 nsew
     assert {net: labels[0]['name'] for net, labels in mapping.items()} == {
         'a': 'A', 'b': 'B'}
     assert missing == []
+
+
+def test_repeated_multifinger_mos_maps_both_indices_to_the_same_terminal():
+    def contacts(names):
+        text = 'magic\n<< labels >>\n' + ''.join(
+            f'rlabel metal1 {i} 0 {i} 0 0 {name}\n' for i, name in enumerate(names))
+        return A5E.terminal_map(
+            {'class': 'mosfet', 'nets': ['out', 'gate', 'supply', 'supply']},
+            A5E.parse_cell(text + '<< end >>\n'))
+
+    mapping, _, missing = contacts(
+        ['B', 'D0_0', 'G0', 'D0_1', 'S1_0', 'G1', 'S1_1', 'D10_12'])
+    assert missing == []
+    assert {net: [label['name'] for label in labels]
+            for net, labels in mapping.items()} == {
+        'out': ['D0_0', 'D0_1', 'D10_12'], 'gate': ['G0', 'G1'],
+        'supply': ['S1_0', 'S1_1', 'B']}
+    _, _, missing = contacts(['B', 'G0', 'D_0', 'D0_1_2', 'S1_x', 'S0_'])
+    assert missing == ['D->out', 'S->supply']
