@@ -189,3 +189,18 @@ def test_header_redeclare_not_flagged_as_duplicate(tmp_path):
 # Integration: step_yosys_synth PRE-synth gate FAILs on the duplicate
 # defect with the #639 diagnostic BEFORE the expensive yosys elaborate.
 # ===========================================================================
+
+
+def test_declaration_indentation_stays_on_one_line(tmp_path):
+    from testbench_gen import package_first_order
+
+    gap = "\r\n" * 128
+    text = gap + "\t`define MAKE leaf u (.x(x))\nother v ();\n"
+    match = R._DEFINE_RE.search(text)
+    assert match.start() == len(gap) and match[1] == "MAKE"
+    assert R._macro_body_module_refs(text) == {"MAKE": {"leaf"}}
+    provider = tmp_path / "types.sv"
+    consumer = tmp_path / "uses.sv"
+    provider.write_text(gap + "\tpackage types; endpackage\n")
+    consumer.write_text("package uses; import types::*; endpackage\n")
+    assert package_first_order([consumer, provider]) == [provider, consumer]
