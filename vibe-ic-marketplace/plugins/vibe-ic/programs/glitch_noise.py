@@ -53,7 +53,7 @@ ASSUMPTIONS = [
     "bounded window may be at any time. A response older than one period counts at most its value "
     "at the period's end. An input port's window is the constraints' set_input_delay, and every net "
     "timed from that port (e.g. a reset buffer tree) carries that delay plus its path; aggressors "
-    "driven directly by a port are listed (port_windows_from_set_input_delay). Without windows, on several clocks, with a clock the constraints "
+    "driven directly by a port are listed (port_windows_from_set_input_delay). Without windows, with no common aggressor clock, with a clock the constraints "
     "do not propagate, or without the linear network, the all-aligned result stands.",
     "Holding resistance: the chord resistance of the driving PDK cell's output forced HOLD_DEVIATION x VDD "
     "from its rail (the largest over the input sets that hold it); a tier-1 pass needs the bound at the "
@@ -4181,13 +4181,31 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
     if sdc:
         lines.append(f"read_sdc {{{sdc}}}")
     resolved = directory / "glitch_resolved.sdc"
+    # Keep the unrounded property values. Only a single report row proves a unique
+    # launch clock here. Never pick the first path of a multi-clock fan-in.
+    domain = r"""
+set clock_count [llength [all_clocks]]
+puts "CLK_COUNT $clock_count"
+set multiple_clocks [expr {$clock_count > 1}]
+proc arrival_domain {obj} {
+    if {!$::multiple_clocks} {return}
+    sta::redirect_string_begin
+    set failed [catch {report_arrival $obj}]
+    set rows [string trim [sta::redirect_string_end]]
+    set clock {}
+    if {!$failed && [regexp {^\((\S+) [\^v]\) r \S+:\S+ f \S+:\S+$} $rows -> name]} {
+        set clock $name
+    }
+    puts "DOMAIN [get_full_name $obj] $clock"
+}
+"""
     window = ("set v {}; foreach k {arrival_min_rise arrival_max_rise arrival_min_fall arrival_max_fall} "
               "{ if {[catch {get_property $%s $k} x]} {set x NA}; lappend v $x }; "
-              "puts \"ARR [get_full_name $%s] $v\"")
+              "puts \"ARR [get_full_name $%s] $v\"; arrival_domain $%s")
     lines += [f"read_spef {{{spef_path}}}",
               "catch {report_checks -path_delay max}",
               "foreach clk [all_clocks] { puts \"CLK [get_name $clk] [get_property $clk period]\" }",
-              "foreach port [all_inputs] { " + window % ("port", "port") + " }",
+              domain, "foreach port [all_inputs] { " + window % ("port", "port", "port") + " }",
               "foreach pin [get_pins -hierarchical *] {",
               "  if {[catch {get_property $pin slew_min_rise} rise]} {set rise NA}",
               "  if {[catch {get_property $pin slew_min_fall} fall]} {set fall NA}",
@@ -4202,7 +4220,7 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
               "      puts \"DRV [get_full_name $pin] $loads $ref\"",
               "      if {![catch {get_ports -of_objects $net} ps]} { foreach p $ps "
               "{ puts \"PORTPIN [get_full_name $p] [get_full_name $pin]\" } }",
-              "      " + window % ("pin", "pin"),
+              "      " + window % ("pin", "pin", "pin"),
               "    }",
               "  }",
               "}", "report_parasitic_annotation -report_unannotated",
@@ -4219,8 +4237,22 @@ def sta_slews(lib_paths, netlist, sdc, spef_path, top, time_s, run, directory):
              "_port_loads": resolved_sdc_loads(readback) if readback else {},
              "_port_pins": {_plain(pin): _plain(port) for port, pin
                             in re.findall(r"^PORTPIN (\S+) (\S+)$", process.stdout, re.M)}}
-    slews["_clocks"] = {name: float(period) * time_s
-                        for name, period in re.findall(r"^CLK (\S+) ([-+\d.eE]+)$", process.stdout, re.M)}
+    # A missed clock must never turn a multiclock run into a single-clock run.
+    clocks = {}
+    for name, period in re.findall(r"^CLK (.+) (\S+)$", process.stdout, re.M):
+        try:
+            value = float(period) * time_s
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            clocks[name] = value
+    counts = re.findall(r"^CLK_COUNT (.*)$", process.stdout, re.M)
+    slews["_clocks"] = clocks if counts == [str(len(clocks))] else {}
+    domains = {}
+    for pin, clock in re.findall(r"^DOMAIN (\S+) ([^\n]*)$", process.stdout, re.M):
+        key = _plain(pin)
+        domains[key] = clock if key not in domains and clock in slews["_clocks"] else None
+    slews["_arrival_clocks"] = domains
     slews["_propagated"] = propagated_clocks(readback, slews["_clocks"]) if readback else None
     slews["_clock_uncertainty_s"] = resolved_sdc_uncertainty(readback) * time_s if readback else None
     slews["_windows"], slews["_unbounded_arrival_pins"] = _sta_arrivals(process.stdout, time_s)
@@ -4237,10 +4269,15 @@ def propagated_clocks(sdc, clocks):
     """Clock names the constraints propagate through their tree (set_propagated_clock), so that
     OpenSTA's arrivals include the clock tree; [all_clocks] names every clock."""
     found = set()
-    for target in re.findall(r"^\s*set_propagated_clock\s+(.*)$", sdc, re.M):
-        if "all_clocks" in target:
-            found |= set(clocks)
-        found |= set(re.findall(r"[\w\[\].$/-]+", " ".join(re.findall(r"get_clocks\s+\{?([^}\]]*)", target))))
+    for target in re.findall(r"^[ \t]*set_propagated_clock[ \t]+(.+)$", sdc, re.M):
+        target = target.strip()
+        if target == "[all_clocks]":
+            return set(clocks)
+        match = re.fullmatch(r"\[get_clocks\s+(?:\{([^{}]+)\}|([\w./:-]+))\]", target)
+        if match:
+            name = match[1] or match[2]
+            if name in clocks:
+                found.add(name)
     return found
 
 
@@ -4298,12 +4335,21 @@ def _window_spans(case, spef, slews):
     windows, clocks = (slews or {}).get("_windows"), (slews or {}).get("_clocks") or {}
     if not windows:
         return None, "no OpenSTA arrival windows"
+    runs = [sta for sta in (slews, slews.get("_measured"), slews.get("_io_measured")) if sta]
+    clock = next(iter(clocks), None)
     if len(clocks) != 1:
-        return None, f"{len(clocks)} clocks: arrival windows are not on one time base"
-    period = next(iter(clocks.values()))
+        pins = {_window_driver_pin(a["net"], spef) for a in case["aggressors"]}
+        sources = {sta.get("_arrival_clocks", {}).get(pin) for sta in runs for pin in pins}
+        if len(sources) != 1 or not sources <= clocks.keys():
+            return None, f"{len(clocks)} clocks: arrival windows are not on one time base"
+        clock = sources.pop()
+    if any(sta.get("_clocks") != clocks or clock not in (sta.get("_propagated") or ())
+           for sta in runs[1:]):
+        return None, "inconsistent arrival clock across capacitance runs"
+    period = clocks[clock]
     if not period or period <= 0:
         return None, "the clock has no period"
-    if next(iter(clocks)) not in ((slews or {}).get("_propagated") or set()):
+    if clock not in ((slews or {}).get("_propagated") or set()):
         return None, "the clock is not propagated (no set_propagated_clock): arrivals would omit its tree"
     edge = "rise" if case["state"] == "low" else "fall"
     spans = {}

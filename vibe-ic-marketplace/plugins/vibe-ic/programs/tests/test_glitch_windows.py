@@ -198,7 +198,7 @@ def test_arrival_window_reads_openSTA_values():
 
 
 def test_sta_slews_reads_clocks_and_arrival_windows(tmp_path):
-    out = ("CLK core_clock_0 40.000000\nARR rst_n 8.000000 8.000000 8.000000 8.000000\n"
+    out = ("CLK_COUNT 1\nCLK core_clock_0 40.000000\nARR rst_n 8.000000 8.000000 8.000000 8.000000\n"
            "SLEW u_a/Z 0.1 0.2\nDRV u_a/Z 2 INV\nARR u_a/Z 2.5 3.0 NA NA\n"
            "Found 0 unannotated drivers.\n")
     seen = []
@@ -213,6 +213,7 @@ def test_sta_slews_reads_clocks_and_arrival_windows(tmp_path):
     assert slews["_windows"]["u_a/Z"]["fall"] is None
     assert slews["u_a/Z"] == pytest.approx((0.1 * NS, 0.2 * NS))
     tcl = seen[0]
+    assert 'puts "CLK_COUNT $clock_count"' in tcl
     assert "foreach port [all_inputs] { set v {};" in tcl and "arrival_max_rise" in tcl
     assert re.search(r"^\s+set v \{\}; foreach k", tcl, re.M)  # inside the driver branch, not a braced word
 
@@ -1452,3 +1453,69 @@ def test_the_recorded_window_sample_is_legal_whenever_every_window_is_bounded(se
     record = _wl_decision(case, spans, period, screen)
     flags = {s["sample"]: s["legal"] for s in record["samples"]}
     assert flags.get("linear_worst_window", True) is True  # absent only when it repeats an earlier sample
+
+
+def test_multiclock_windows_follow_the_aggressors_not_the_clock_count(tmp_path):
+    import glitch_legal_search as search
+
+    case, spef = _case(["a", "port_agg"]), _spef("a")
+    out = ("CLK_COUNT 2\nCLK other 10\nCLK launch 4\nARR u_a/Z 0 1 0 1\nARR rst_n 2 3 2 3\n"
+           "DOMAIN u_a/Z launch\nDOMAIN rst_n launch\n")
+
+    def run(argv, cwd):
+        (cwd / "glitch_resolved.sdc").write_text("set_propagated_clock [get_clocks {launch}]\n")
+        return SimpleNamespace(returncode=0, stdout=out)
+
+    slews = glitch.sta_slews([], "n.v", "n.sdc", "n.spef", "top", NS, run, tmp_path)
+    slews["_clock_uncertainty_s"] = 0
+    found, why = search.box(case, spef, slews)
+    assert why is None
+    spans, period = found
+    assert period == PERIOD and spans["port_agg"] == (2 * NS, 3 * NS)
+    assert not glitch._windows_admit(spans, period, {"a": 0, "port_agg": 0})
+
+    slews["_clocks"]["other"] = PERIOD
+    slews["_propagated"].add("other")
+    for source in ("other", None):
+        slews["_arrival_clocks"]["rst_n"] = source
+        assert search.box(case, spef, slews)[0] is None
+
+    slews["_arrival_clocks"]["rst_n"] = "launch"
+    slews["_measured"] = {**slews, "_arrival_clocks": {"rst_n": "other", "u_a/Z": "other"}}
+    assert search.box(case, spef, slews)[0] is None
+
+
+@pytest.mark.parametrize("target,other,domain", [
+    ("other_all_clocks", "other_all_clocks 10", "launch"),
+    ("launch:aux", "launch:aux 10", "launch"),
+    ("launch", "other clock 10", ""),
+    ("launch", "other invalid", "launch"),
+])
+def test_windows_require_exact_propagation_and_complete_clocks(tmp_path, target, other, domain):
+    import glitch_legal_search as search
+
+    def run(argv, cwd):
+        (cwd / "glitch_resolved.sdc").write_text(f"set_propagated_clock [get_clocks {{{target}}}]\n")
+        out = (f"CLK_COUNT 2\nCLK launch 4\nCLK {other}\nARR u_a/Z 0 1 0 1\nARR rst_n 2 3 2 3\n"
+               f"DOMAIN u_a/Z launch\nDOMAIN rst_n {domain}\n")
+        return SimpleNamespace(returncode=0, stdout=out)
+
+    slews = glitch.sta_slews([], "n.v", "n.sdc", "n.spef", "top", NS, run, tmp_path)
+    assert search.box(_case(["a", "port_agg"]), _spef("a"), slews)[0] is None
+    if other == "other clock 10":
+        assert slews["_clocks"]["other clock"] == 10 * NS
+
+
+@pytest.mark.parametrize("key", ["_measured", "_io_measured"])
+def test_windows_keep_one_time_base_across_capacitance_runs(key):
+    import glitch_legal_search as search
+
+    case, spef = _case(["a", "b"]), _spef("a", "b")
+    primary = _slews({"u_a/Z": (0, 0), "u_b/Z": (2 * NS, 2 * NS)})
+    primary["_clock_uncertainty_s"] = 0
+    other = {"u_a/Z": (0, 0), "u_b/Z": (3 * NS, 3 * NS)}
+    primary[key] = _slews(other)
+    assert search.box(case, spef, primary) == (({"a": (0, 0), "b": (2 * NS, 3 * NS)}, PERIOD), None)
+    for clocks in ({"clk": 3 * NS}, {"other": PERIOD}, {"clk": PERIOD, "other": PERIOD}):
+        primary[key] = _slews(other, clocks)
+        assert search.box(case, spef, primary)[0] is None
