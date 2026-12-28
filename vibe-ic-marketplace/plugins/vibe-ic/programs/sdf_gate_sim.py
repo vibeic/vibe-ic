@@ -2156,7 +2156,7 @@ def connect_missing_functional_inputs(tb_text: str, dut_module: str, dut_instanc
 
 def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
                         inputs: Dict[str, int], netlist_text: str,
-                        input_delays: Optional[Dict[str, str]] = None
+                        input_delays: Optional[Dict[str, str]] = None, *, launch_clock=None
                         ) -> Tuple[str, Dict[str, str]]:
     """Drive a native input boundary from its existing functional stimulus."""
     from _specrtl_common import parse_rtl_ports
@@ -2169,6 +2169,11 @@ def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
         raise ValueError(f"No native DUT instance {dut_instance!r} for input boundary bridging.")
     connections = instance[3]
     declarations, bridges = [], {}
+    if launch_clock:
+        declarations.append(f"""realtime flow_launch = -1, flow_case_start = 0;
+reg flow_case_toggle = 0;
+always @(flow_case_toggle) flow_case_start = $realtime;
+always @(posedge {launch_clock}) flow_launch = $realtime;""")
     for port, width in inputs.items():
         if port not in physical:
             continue
@@ -2185,7 +2190,24 @@ def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
             wire = f"flow_input_{index}"
         dimensions = f"[{width - 1}:0] " if width > 1 else ""
         delay = f"#({input_delays[port]}) " if input_delays and port in input_delays else ""
-        declarations.append(f"wire {dimensions}{wire};\nassign {delay}{wire} = {connection[2].strip()};")
+        if delay and launch_clock:
+            # An SDC input delay is measured from the launching edge. A
+            # driver may already spend part of that interval preparing data.
+            # Never coalesce two transitions at the same arrival deadline.
+            declarations.append(f"""reg {dimensions}{wire};
+realtime {wire}_due = -1;
+always @({connection[2].strip()}) begin
+  #0;
+  if ($realtime < {wire}_due) $fatal(1, "Overlapping input launches on {port}");
+  {wire}_due = (flow_launch < flow_case_start) ? $realtime : flow_launch + {input_delays[port]};
+  if ({wire}_due < $realtime) $fatal(1, "Late input launch on {port}");
+  if ({wire}_due > $realtime)
+    {wire} <= #({wire}_due - $realtime) {connection[2].strip()};
+  else
+    {wire} <= {connection[2].strip()};
+end""")
+        else:
+            declarations.append(f"wire {dimensions}{wire};\nassign {delay}{wire} = {connection[2].strip()};")
         connections = pattern.sub(lambda match: match[1] + wire + match[3], connections, count=1)
         bridges[port] = wire
     if not bridges:
@@ -2381,7 +2403,7 @@ def bind_bench_output_samples(tb_text: str, dut_instance: str, clocks: dict,
             edits.append((match.start(2), match.end(2), value))
             observations[port] = {'sample_offset': value, 'bench_default': match[2],
                                   'basis': schedule['basis']}
-    for a, b, value in sorted(edits, reverse=True):
+    for a, b, value in sorted(set(edits), reverse=True):
         tb_text = tb_text[:a] + value + tb_text[b:]
     if producer_text:
         from reset_invariant_oracle_tb_gen import (
@@ -2551,6 +2573,226 @@ def cocotb_clock_settings(bench: Path, periods: Dict[str, str]) -> Dict[str, dic
                for other, entry in bound.items()):
             return {}
     return bound
+
+
+def mark_cocotb_case_starts(bench: Path, work: Path):
+    """A new test initializes inputs before its first clock, in the same simulator."""
+    import ast
+
+    local = work / bench.name
+    source = (local if local.exists() else bench).read_bytes()
+    lines = source.splitlines(keepends=True)
+    for fn in reversed(ast.parse(source).body):
+        if not isinstance(fn, ast.AsyncFunctionDef) or not fn.args.args:
+            continue
+        decorators = [d.func if isinstance(d, ast.Call) else d for d in fn.decorator_list]
+        if not any(isinstance(d, ast.Attribute) and d.attr == "test"
+                   and isinstance(d.value, ast.Name) and d.value.id == "cocotb" for d in decorators):
+            continue
+        first = fn.body[1] if len(fn.body) > 1 and ast.get_docstring(fn) is not None else fn.body[0]
+        if first.lineno == fn.lineno:
+            continue
+        at = first.lineno - 1
+        signal = fn.args.args[0].arg + ".flow_case_toggle.value"
+        lines[at] = (lines[at][:first.col_offset] + f"{signal} = 1 - int({signal})\n".encode()
+                     + lines[at])
+    local.write_bytes(b"".join(lines))
+
+
+def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str]):
+    """Bind literal Clock(dut.pin, period, unit=...) in a simulation-local copy only.
+
+    Keep the unbound-clock observation path so the actual waveform decides.
+    """
+    import ast
+    from decimal import Decimal
+
+    source = bench.read_bytes()
+    tree = ast.parse(source)
+    names = {alias.asname or alias.name for node in tree.body
+             if isinstance(node, ast.ImportFrom) and node.module == "cocotb.clock"
+             for alias in node.names if alias.name == "Clock"}
+    names -= {node.id for node in ast.walk(tree)
+              if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    names -= {node.arg for node in ast.walk(tree) if isinstance(node, ast.arg)}
+    startup = {}
+    edits = []
+    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+        if not (isinstance(call.func, ast.Name) and call.func.id in names
+                and 2 <= len(call.args) <= 3):
+            continue
+        pin, period = call.args[:2]
+        if not (isinstance(pin, ast.Attribute) and pin.attr in periods
+                and isinstance(pin.value, ast.Name) and pin.value.id == "dut"
+                and isinstance(period, ast.Constant) and type(period.value) in (int, float)
+                and period.value > 0 and period.lineno == period.end_lineno):
+            continue
+        unit = call.args[2] if len(call.args) == 3 else next(
+            (k.value for k in call.keywords if k.arg in {"unit", "units"}), None)
+        if not isinstance(unit, ast.Constant) or unit.value not in _UNIT_S:
+            continue
+        value = Decimal(periods[pin.attr]) * Decimal("1e-9") / Decimal(str(_UNIT_S[unit.value]))
+        edits.append((period.lineno - 1, period.col_offset, period.end_col_offset, format(value, "f")))
+    # An explicit 0 -> 1 -> 0 cycle with known equal halves lets us move
+    # the edges without moving observations relative to the preceding edge.
+    if len(periods) == 1 and not edits:
+        pin, period = next(iter(periods.items()))
+        half = Decimal(period) / 2
+        timers = {a.asname or a.name for n in tree.body if isinstance(n, ast.ImportFrom)
+                  and n.module == "cocotb.triggers" for a in n.names if a.name == "Timer"}
+        timers -= {node.id for node in ast.walk(tree)
+                   if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+        timers -= {node.arg for node in ast.walk(tree) if isinstance(node, ast.arg)}
+
+        def delay(stmt):
+            if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Await):
+                return None
+            call = stmt.value.value
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id in timers and len(call.args) == 1
+                    and isinstance(call.args[0], ast.Constant)
+                    and type(call.args[0].value) in (int, float) and call.args[0].value > 0
+                    and any(k.arg in {"unit", "units"} and isinstance(k.value, ast.Constant)
+                            and k.value.value == "ns" for k in call.keywords)):
+                return call.args[0]
+
+        sampled = {}
+
+        def cycle(body):
+            levels, intervals = [], []
+            edge_indices, wait_indices = [], []
+            for index, stmt in enumerate(body):
+                target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else None
+                if (isinstance(target, ast.Attribute) and target.attr == "value"
+                        and isinstance(target.value, ast.Attribute) and target.value.attr == pin):
+                    if not isinstance(stmt.value, ast.Constant) or stmt.value.value not in (0, 1):
+                        return
+                    obj = target.value.value
+                    if not ((isinstance(obj, ast.Name) and obj.id == "dut") or
+                            (isinstance(obj, ast.Attribute) and obj.attr == "dut"
+                             and isinstance(obj.value, ast.Name) and obj.value.id == "self")):
+                        return
+                    levels.append(stmt.value.value)
+                    edge_indices.append(index)
+                    intervals.append([])
+                    wait_indices.append(None)
+                elif levels:
+                    literal = delay(stmt)
+                    if literal is not None:
+                        intervals[-1].append(literal)
+                        wait_indices[-1] = index
+                    elif any(isinstance(n, ast.Name) and n.id in timers for n in ast.walk(stmt)):
+                        return
+                    elif any(isinstance(n, (ast.Return, ast.Break, ast.Continue)) for n in ast.walk(stmt)):
+                        # A completed cycle may end the stimulus loop. A
+                        # conditional exit in either half is not bindable.
+                        if len(intervals) != 2 or not intervals[-1]:
+                            return
+                        break
+            if levels in ([0, 1, 0], [1, 0, 1]) and not intervals[-1]:
+                intervals.pop()
+            elif levels not in ([1, 0], [0, 1]):
+                return
+            if any(wait_indices[i - 1] != idx - 1 for i, idx in enumerate(edge_indices) if i):
+                return
+            if len(levels) == 2:
+                if wait_indices[1] is None:
+                    return
+                for tail in body[wait_indices[1] + 1:]:
+                    if not (isinstance(tail, ast.If) and not tail.orelse and len(tail.body) == 1
+                            and isinstance(tail.body[0], ast.Break)):
+                        return
+                    # A longer low phase must not move a sample of the DUT.
+                    test = tail.test
+                    if not (isinstance(test, ast.Name)
+                            or (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
+                                and len(test.comparators) == 1
+                                and isinstance(test.comparators[0], ast.Constant))):
+                        # Evaluate a conditional exit at the original offset,
+                        # then finish the low phase on either outcome.
+                        wait = body[wait_indices[1]]
+                        flag = f"_flow_exit_{tail.lineno}"
+                        if (levels != [1, 0] or tail is not body[-1]
+                                or tail.lineno != test.end_lineno or flag.encode() in source
+                                or b":" not in source.splitlines()[tail.lineno - 1][test.end_col_offset:]
+                                or any(isinstance(n, (ast.Await, ast.NamedExpr))
+                                       or isinstance(n, ast.Attribute) and n.attr == "value"
+                                       for n in ast.walk(test))):
+                            return
+                        sampled[intervals[-1][-1]] = (tail, wait, flag)
+            first, second = [sum(Decimal(str(n.value)) for n in group) for group in intervals]
+            if first == second and first:
+                return first, [group[-1] for group in intervals]
+
+        for block in ast.walk(tree):
+            if not isinstance(block, (ast.AsyncFunctionDef, ast.For, ast.While, ast.If)):
+                continue
+            candidates = [cycle(block.body)]
+            if isinstance(block, ast.If):
+                candidates.append(cycle(block.orelse))
+            if not all(candidates) or len({c[0] for c in candidates}) != 1:
+                continue
+            original = candidates[0][0]
+            last = [n for _, ends in candidates for n in ends]
+            # A single leading half-cycle before the first branch starts
+            # the clock low. Never change a wait elsewhere in the loop.
+            for loop in ast.walk(tree):
+                if isinstance(loop, (ast.For, ast.While)) and block in loop.body:
+                    before = loop.body[:loop.body.index(block)]
+                    starts = []
+                    if before:
+                        adjacent = before[-1]
+                        if isinstance(adjacent, ast.If) and len(adjacent.body) == 1 and not adjacent.orelse:
+                            adjacent = adjacent.body[0]
+                        if (literal := delay(adjacent)) is not None:
+                            starts.append(literal)
+                    if len(starts) == 1 and Decimal(str(starts[0].value)) == original:
+                        last.append(starts[0])
+                        # A continuous driver already spent the low half
+                        # on the preceding falling edge. Apply the initial
+                        # wait only before the first of consecutive bursts.
+                        if (adjacent is before[-1] and isinstance(block, ast.For)
+                                and not any(isinstance(n, ast.Attribute)
+                                            and isinstance(n.ctx, ast.Store)
+                                            and isinstance(n.value, ast.Attribute)
+                                            and n.value.attr == pin
+                                            for s in before for n in ast.walk(s))
+                                and any(isinstance(s, ast.For) and cycle(s.body)
+                                        for s in loop.body[loop.body.index(block) + 1:])):
+                            startup[loop] = adjacent
+            delta = half - original
+            if all((delta > 0 if n in sampled else Decimal(str(n.value)) + delta > 0) for n in last):
+                for n in last:
+                    if n in sampled:
+                        tail, wait, flag = sampled[n]
+                        indent = source.splitlines()[tail.lineno - 1][:tail.col_offset].decode()
+                        timer = wait.value.value.func.id
+                        unit = next(k.arg for k in wait.value.value.keywords if k.arg in {"unit", "units"})
+                        value = (f"{flag} = True if ({ast.unparse(tail.test)}) else False\n"
+                                 f"{indent}await {timer}({delta:f}, {unit}='ns')\n{indent}if {flag}")
+                        end = source.splitlines()[tail.lineno - 1].index(b":", tail.test.end_col_offset)
+                        edits.append((tail.lineno - 1, tail.col_offset, end, value))
+                        continue
+                    value = Decimal(str(n.value)) + delta
+                    edits.append((n.lineno - 1, n.col_offset, n.end_col_offset, format(value, "f")))
+    if edits:
+        lines = source.splitlines(keepends=True)
+        for index, start, end, value in sorted(set(edits), reverse=True):
+            lines[index] = lines[index][:start] + value.encode() + lines[index][end:]
+        for loop, wait in startup.items():
+            flag = f"_flow_initial_half_{loop.lineno}".encode()
+            if flag in source or wait.lineno != wait.end_lineno:
+                continue
+            at = loop.lineno - 1
+            indent = lines[at][:loop.col_offset]
+            lines[at] = indent + flag + b" = True\n" + lines[at]
+            at = wait.lineno - 1
+            indent = lines[at][:wait.col_offset]
+            lines[at] = (indent + b"if " + flag + b":\n" + indent + b"    " + flag
+                         + b" = False\n    " + lines[at])
+        (work / bench.name).write_bytes(b"".join(lines))
+        return True
+    return False
 
 
 def manual_cocotb_clock(bench: Path, periods: Dict[str, str]) -> Optional[str]:

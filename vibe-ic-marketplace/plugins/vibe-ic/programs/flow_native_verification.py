@@ -2135,8 +2135,20 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             wrapper = cocotb_shim_wrapper(top, ports, driver_inputs, interface,
                                           native.declared_functional_values(project))
             try:
+                clocks = {}
+                arrivals = {}
+                if sdc and arm.owns_timing:
+                    from sdc_constraints import without_reset_window
+                    clocks = native.declared_sdc_clocks(Path(sdc), [Path(sdf).read_text()])
+                    if len(clocks["clocks_s"]) == 1:
+                        arrivals = native.bench_input_delays("`timescale 1ns/1ps", clocks,
+                            without_reset_window(Path(sdc).read_text(), project))
+                        if arrivals:
+                            wrapper = "`timescale 1ns/1ps\n" + wrapper
+                            row["input_arrivals"] = arrivals
                 wrapper, row["input_driver_bridges"] = native.bridge_bench_inputs(
-                    wrapper, top, "dut", driver_inputs, signal_text)
+                    wrapper, top, "dut", driver_inputs, signal_text, arrivals,
+                    launch_clock=next(iter(clocks["clocks_s"])) if arrivals else None)
                 if power_up is not None:
                     wrapper, row["power_up"] = bind_power_up("dut", wrapper, sdf)
             except (OSError, ValueError, KeyError) as exc:
@@ -2146,15 +2158,13 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             sources = " ".join(shlex.quote(path).replace("$", "$$") for path in [*models, str(shim)])
             compile_flags = " ".join(shlex.quote(flag).replace("$", "$$") for flag in flags)
             module = shlex.quote(bench.stem).replace("$", "$$")
-            if sdc and arm.owns_timing:
-                try:
-                    clocks = native.declared_sdc_clocks(Path(sdc), [Path(sdf).read_text()])
-                except (OSError, ValueError) as exc:
-                    row["detail"] = str(exc)
-                    return lambda: (row, reports, commands)
+            if clocks:
                 if clocks["clocks_s"]:
                     periods = {name: format(Decimal(str(value)) / Decimal("1e-9"), "f")
                                for name, value in clocks["clocks_s"].items()}
+                    row["clock_driver_retimed"] = native.bind_literal_cocotb_clock(bench, work, periods)
+                    if arrivals:
+                        native.mark_cocotb_case_starts(bench, work)
                     manual_clock = native.manual_cocotb_clock(bench, periods)
                     clock_settings = native.cocotb_clock_settings(bench, periods)
                     entry = work / "flow_clocked_suite.py"
@@ -2262,7 +2272,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         first_stages, first_stages.get("names", []), first_stage_list)
                 clock_unmeasured = (completed is not None and "COCOTB_CLOCK_UNBOUND:" in
                                     completed.stdout + completed.stderr)
-                if clock_unmeasured:
+                if clock_unmeasured or (row.get("clock_driver_retimed") and completed is not None):
                     row["clock_observation"] = _observe_gls_clocks(
                         clock_trace, row.get("clock", {}).get("clocks_s", {}),
                         completed.stdout + completed.stderr, work / "results.xml")

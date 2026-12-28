@@ -49,3 +49,318 @@ def test_pwm4_documented_clock_driver_is_bindable(tmp_path):
         'async def start(dut):\n    Clock(dut.clk,CLOCK_NS,unit="ns").start()\n')
     assert native.cocotb_clock_settings(bench, {'clk': '40'}) == {
         'clk': {'constant': 'CLOCK_NS', 'unit_s': '1e-09'}}
+
+
+@pytest.mark.parametrize("launch", [0, 2])
+def test_inline_clock_and_sdc_arrival_at_physical_boundary(tmp_path, launch):
+    if not all(shutil.which(name) for name in ('iverilog', 'vvp', 'cocotb-config')):
+        pytest.skip('Native Icarus and cocotb are required')
+    project, directory = tmp_path / 'project', tmp_path / 'run'
+    directory.mkdir()
+    state, config = gls_fixture(project, cocotb=True)
+    netlist = Path(state['nl'])
+    netlist.write_text(netlist.read_text().replace('input a', 'input clk, input a'))
+    sdc = project / 'clock.sdc'
+    sdc.write_text('create_clock -period 28 [get_ports clk]\n'
+                   'set_input_delay 5.6 -clock [get_clocks clk] [get_ports {a}]\n')
+    state['sdc'] = str(sdc)
+    bench = project / 'phase2/stage1/sim/tb_unit.py'
+    bench.write_text('import cocotb\nfrom cocotb.clock import Clock as DriverClock\n'
+        'from cocotb.triggers import RisingEdge, Timer\n'
+        'from cocotb.utils import get_sim_time\n'
+        '@cocotb.test()\nasync def check(dut):\n'
+        '    dut.a.value=0\n'
+        '    cocotb.start_soon(DriverClock(dut.clk, 10, unit="ns").start(start_high=False))\n'
+        '    await RisingEdge(dut.clk)\n    first=get_sim_time(unit="ps")\n'
+        + (f'    await Timer({launch},unit="ns")\n' if launch else '') +
+        '    dut.a.value=1\n    await Timer(1,unit="ns")\n'
+        '    assert int(dut.dut.a.value)==0\n'
+        '    await RisingEdge(dut.dut.a)\n'
+        '    assert get_sim_time(unit="ps")-first==5600\n'
+        '    await RisingEdge(dut.clk)\n'
+        '    assert get_sim_time(unit="ps")-first==28000\n'
+        '    await RisingEdge(dut.clk)\n')
+    original = bench.read_bytes()
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert bench.read_bytes() == original
+    assert result['native_steps'][0]['status'] == 'PASS', result
+
+
+def test_literal_manual_edges_keep_observation_offsets_and_other_waits(tmp_path):
+    bench = tmp_path / "tb.py"
+    work = tmp_path / "work"
+    work.mkdir()
+    text = """from cocotb.triggers import Timer
+async def cycle(dut):
+    dut.clk.value = 0
+    await Timer(5, unit="ns")
+    dut.clk.value = 1
+    await Timer(2, unit="ns")
+    dut.a.value = 1
+    await Timer(3, unit="ns")
+    dut.clk.value = 0
+async def unrelated():
+    await Timer(5, unit="ns")
+"""
+    bench.write_text(text)
+    native.bind_literal_cocotb_clock(bench, work, {"clk": "28"})
+    assert (work / bench.name).read_text() == text.replace("Timer(5,", "Timer(14,", 1).replace("Timer(3,", "Timer(12,")
+    assert bench.read_text() == text
+
+
+@pytest.mark.parametrize("wait", ["other", "3", "5 + 1"])
+def test_unproven_manual_period_is_left_for_waveform_measurement(tmp_path, wait):
+    bench = tmp_path / "tb.py"
+    work = tmp_path / "work"
+    work.mkdir()
+    bench.write_text(f"""from cocotb.triggers import Timer
+async def cycle(dut):
+    dut.clk.value = 0
+    await Timer(5, unit="ns")
+    dut.clk.value = 1
+    await Timer({wait}, unit="ns")
+    dut.clk.value = 0
+""")
+    native.bind_literal_cocotb_clock(bench, work, {"clk": "28"})
+    assert not (work / bench.name).exists()
+
+
+def test_manual_clock_repeating_branch_keeps_both_halves_and_start_phase(tmp_path):
+    bench = tmp_path / "tb.py"
+    work = tmp_path / "work"
+    work.mkdir()
+    text = """from cocotb.triggers import Timer
+async def drive(dut, enabled):
+    for i in range(30):
+        if not i:
+            await Timer(5, unit="ns")
+        if enabled:
+            dut.clk.value = 1
+            await Timer(5, unit="ns")
+            dut.clk.value = 0
+            await Timer(5, unit="ns")
+        else:
+            dut.clk.value = 1
+            await Timer(2, unit="ns")
+            await Timer(3, unit="ns")
+            dut.clk.value = 0
+            await Timer(3, unit="ns")
+            await observe()
+            await Timer(2, unit="ns")
+"""
+    bench.write_text(text)
+    native.bind_literal_cocotb_clock(bench, work, {"clk": "28"})
+    expected = text.replace("Timer(5,", "Timer(14,").replace("Timer(3,", "Timer(12,", 1)
+    assert (work / bench.name).read_text() == expected.rsplit("Timer(2,", 1)[0] + 'Timer(11, unit="ns")\n'
+    assert bench.read_text() == text
+
+
+def test_separate_reset_and_traffic_loops_bind_before_early_exit(tmp_path):
+    bench = tmp_path / "tb.py"
+    work = tmp_path / "work"
+    work.mkdir()
+    text = """from cocotb.triggers import Timer
+async def drive(dut, enabled):
+    for request in enabled:
+        dut.clk.value = 0
+        await Timer(5, unit="ns")
+        for i in range(4):
+            dut.clk.value = 1
+            await Timer(5, unit="ns")
+            dut.clk.value = 0
+            await Timer(5, unit="ns")
+        for i in range(25):
+            dut.clk.value = 1
+            await Timer(2, unit="ns")
+            await Timer(3, unit="ns")
+            dut.clk.value = 0
+            await Timer(3, unit="ns")
+            await observe()
+            await Timer(2, unit="ns")
+            if request:
+                break
+"""
+    bench.write_text(text)
+    native.bind_literal_cocotb_clock(bench, work, {"clk": "28"})
+    expected = text.replace("Timer(5,", "Timer(14,").replace("Timer(3,", "Timer(12,", 1)
+    prefix, suffix = expected.rsplit("Timer(2,", 1)
+    assert (work / bench.name).read_text() == prefix + "Timer(11," + suffix
+    assert bench.read_text() == text
+
+
+@pytest.mark.parametrize("extra", ["    assert int(dut.a.value) == 1\n", "    dut.a.value = 0\n"])
+def test_manual_binding_never_moves_a_check_or_drive(tmp_path, extra):
+    bench, work = tmp_path / "tb.py", tmp_path / "work"
+    work.mkdir()
+    bench.write_text("from cocotb.triggers import Timer\nasync def cycle(dut):\n"
+                     "    dut.clk.value = 0\n    await Timer(5, unit='ns')\n" + extra +
+                     "    dut.clk.value = 1\n    await Timer(5, unit='ns')\n    dut.clk.value = 0\n")
+    native.bind_literal_cocotb_clock(bench, work, {"clk": "28"})
+    assert not (work / bench.name).exists()
+
+
+def test_continuous_driver_has_no_extra_half_on_restart(tmp_path, monkeypatch):
+    import asyncio
+    import types
+    import sys
+
+    bench = tmp_path / "tb.py"
+    work = tmp_path / "work"
+    work.mkdir()
+    bench.write_text("""from cocotb.triggers import Timer
+async def drive(dut):
+    dut.clk.value = 0
+    for burst in range(3):
+        await Timer(5, unit="ns")
+        for i in range(4):
+            dut.clk.value = 1
+            await Timer(5, unit="ns")
+            dut.clk.value = 0
+            await Timer(5, unit="ns")
+        for i in range(25):
+            dut.clk.value = 1
+            await Timer(2, unit="ns")
+            await Timer(3, unit="ns")
+            dut.clk.value = 0
+            await Timer(3, unit="ns")
+            await Timer(2, unit="ns")
+            if i == 2:
+                break
+""")
+    now = 0
+    edges = []
+
+    async def wait(value, *, unit):
+        nonlocal now
+        assert unit == 'ns'
+        now += value
+
+    class Pin:
+        def __setattr__(self, name, value):
+            if name == 'value' and value:
+                edges.append(now)
+
+    monkeypatch.setitem(sys.modules, 'cocotb.triggers', types.SimpleNamespace(Timer=wait))
+    native.bind_literal_cocotb_clock(bench, work, {"clk": "28"})
+    env = {}
+    exec((work / bench.name).read_text(), env)
+    asyncio.run(env['drive'](types.SimpleNamespace(clk=Pin())))
+    assert edges == [14 + 28 * index for index in range(21)]
+
+
+def test_shifted_wait_does_not_resample_a_response(tmp_path):
+    bench, work = tmp_path / "tb.py", tmp_path / "work"
+    work.mkdir()
+    bench.write_text("""from cocotb.triggers import Timer
+async def drive(dut):
+    for i in range(4):
+        dut.clk.value = 1
+        await Timer(5, unit='ns')
+        dut.clk.value = 0
+        await Timer(5, unit='ns')
+        if int(dut.done.value):
+            break
+""")
+    native.bind_literal_cocotb_clock(bench, work, {"clk": "28"})
+    assert not (work / bench.name).exists()
+
+
+def test_bridge_rejects_a_write_after_the_sdc_arrival(tmp_path):
+    import subprocess
+    if not all(shutil.which(name) for name in ("iverilog", "vvp")):
+        pytest.skip("Icarus required")
+    netlist = "module unit(input a); endmodule"
+    text = """`timescale 1ns/1ps
+module tb;
+  reg clk = 0, a = 0;
+  unit dut (.a(a));
+  initial begin #14 clk = 1; #7 a = 1; #1 $finish; end
+endmodule
+"""
+    bound, _ = native.bridge_bench_inputs(text, "unit", "dut", {"a": 1}, netlist,
+                                          {"a": "5.6"}, launch_clock="clk")
+    (tmp_path / "bridge.v").write_text(bound + netlist)
+    subprocess.run(["iverilog", "-g2012", "bridge.v"], check=True, cwd=tmp_path)
+    result = subprocess.run(["vvp", "a.out"], cwd=tmp_path, text=True, capture_output=True)
+    assert result.returncode != 0 and "Late input launch on a" in result.stdout
+
+
+def test_loop_exit_decision_keeps_the_original_sample_time(tmp_path):
+    bench, work = tmp_path / "tb.py", tmp_path / "work"
+    work.mkdir()
+    bench.write_text("""from cocotb.triggers import Timer
+async def drive(dut, sample):
+    for i in range(4):
+        dut.clk.value = 1
+        await Timer(5, unit='ns')
+        dut.clk.value = 0
+        await Timer(5, unit='ns')
+        if sample():
+            break
+""")
+    assert native.bind_literal_cocotb_clock(bench, work, {"clk": "28"})
+    import asyncio
+    import types
+    events = []
+    now = 0
+
+    async def wait(value, *, unit):
+        nonlocal now
+        now += value
+
+    def sample():
+        events.append(now)
+        return len(events) == 2
+
+    scope = {}
+    exec((work / bench.name).read_text(), scope)
+    scope["Timer"] = wait
+    asyncio.run(scope["drive"](types.SimpleNamespace(clk=types.SimpleNamespace()), sample))
+    assert events == [19, 47] and now == 56
+
+
+def test_next_test_initialization_is_not_a_late_previous_launch(tmp_path):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config")):
+        pytest.skip("Icarus and cocotb required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project, cocotb=True)
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text().replace("input a", "input clk, input a"))
+    sdc = project / "clock.sdc"
+    sdc.write_text("create_clock -period 28 [get_ports clk]\n"
+                   "set_input_delay 5.6 -clock [get_clocks clk] [get_ports {a}]\n")
+    state["sdc"] = str(sdc)
+    bench = project / "phase2/stage1/sim/tb_unit.py"
+    bench.write_text("""import cocotb
+from cocotb.triggers import Timer
+from cocotb.utils import get_sim_time
+
+async def drive(dut):
+    dut.clk.value = 0
+    dut.a.value = 0
+    await Timer(14, unit="ns")
+    assert int(dut.dut.a.value) == 0
+    for i in range(3):
+        dut.clk.value = 1
+        dut.a.value = 1
+        await Timer(2, unit="ns")
+        if not i:
+            assert int(dut.dut.a.value) == 0
+        await Timer(12, unit="ns")
+        assert int(dut.dut.a.value) == 1
+        dut.clk.value = 0
+        await Timer(14, unit="ns")
+
+@cocotb.test()
+async def first(dut):
+    await drive(dut)
+
+@cocotb.test()
+async def second(dut):
+    await drive(dut)
+""")
+    original = bench.read_bytes()
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert original == bench.read_bytes()
+    assert result["native_steps"][0]["status"] == "PASS", result
