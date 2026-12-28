@@ -635,8 +635,19 @@ class DensityTopUp(Density):
         input_gds.symlink_to(Path(str(state_in[DesignFormat.GDS])).resolve())
         kwargs, environment = self.extract_env(kwargs)
         environment.update(PDK=str(self.config["PDK"]), PDK_ROOT=str(self.config["PDK_ROOT"]))
+        # The helper's -dist mode uses a default multiprocessing pool. Its
+        # host CPU count can exceed both the container quota and our grant.
+        from flow_native_adapters import container_cpus
+
+        budget = container_cpus()
+        if threads := environment.get("VIBEIC_EDA_THREADS") or os.environ.get("VIBEIC_EDA_THREADS"):
+            budget = min(budget, int(threads))
+        visible = os.cpu_count()
+        command = ["python3", str((helpers / "generate_fill.py").resolve()), input_gds.name]
+        if visible is not None and visible <= budget:
+            command.append("-dist")
         self.run_subprocess(
-            ["python3", str((helpers / "generate_fill.py").resolve()), input_gds.name, "-dist"],
+            command,
             log_to=work / "fill.log", env=environment, **{**kwargs, "cwd": str(fill_dir)})
         pattern = fill_dir / f"{name}_fill_pattern.gds.gz"
         if not pattern.is_file() or not pattern.stat().st_size:
