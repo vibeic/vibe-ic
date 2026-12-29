@@ -2659,12 +2659,10 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str], 
 
         sampled = {}
         split = {}
-        deadline = {}
-        if sdc:
-            from sdc_constraints import bench_output_deadline
-            deadline = bench_output_deadline(sdc.read_text(), None, pin, float(period))
+        deadline = None
 
         def cycle(body):
+            nonlocal deadline
             levels, intervals = [], []
             edge_indices, wait_indices = [], []
             for index, stmt in enumerate(body):
@@ -2728,10 +2726,9 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str], 
                         sampled[intervals[-1][-1]] = (tail, wait, flag)
             first, second = [sum(Decimal(str(n.value)) for n in group) for group in intervals]
             if first == second and first:
-                if deadline and half > first:
+                if sdc and half > first:
                     # Split the stretch around a receiver read, preserving both
                     # clock edges and the launch side of the cycle.
-                    point = Decimal(str(deadline["sample_offset_ns"]))
                     for level, group in zip(levels, intervals):
                         if len(group) < 2 or group[-1] in sampled:
                             continue
@@ -2745,6 +2742,12 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str], 
                         if any(isinstance(n, ast.Attribute) and n.attr == "value"
                                and isinstance(n.ctx, ast.Store) for n in between):
                             continue
+                        if deadline is None:
+                            from sdc_constraints import bench_output_deadline
+                            deadline = bench_output_deadline(sdc.read_text(), None, pin, float(period))
+                        if not deadline:
+                            continue
+                        point = Decimal(str(deadline["sample_offset_ns"]))
                         target = point if level else point - half
                         if not 0 < target < half:
                             raise ValueError("SDC output sample is outside the observed clock phase")

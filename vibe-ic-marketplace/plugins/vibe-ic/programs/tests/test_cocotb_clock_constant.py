@@ -508,3 +508,27 @@ async def run(dut):
     assert observed["sdc_line"] == 4
     assert observed["sdc_statement"] == sdc.read_text().splitlines()[3]
     assert f'Timer({offset - 14 * (1-level)}.0, unit="ns")' in (work / bench.name).read_text()
+
+
+def test_clock_only_loop_does_not_require_supported_output_collection(tmp_path):
+    sdc = tmp_path / "clock.sdc"
+    sdc.write_text("create_clock -period 28 [get_ports clk]\n"
+                   "set_output_delay 5 -clock clk [get_ports -filter {direction == out}]\n")
+    bench = tmp_path / "tb.py"
+    work = tmp_path / "work"
+    work.mkdir()
+    text = """from cocotb.triggers import Timer
+async def drive(dut):
+    for i in range(2):
+        dut.clk.value = 1
+        await Timer(5, unit="ns")
+        dut.clk.value = 0
+        await Timer(3, unit="ns")
+        await Timer(2, unit="ns")
+"""
+    bench.write_text(text)
+    assert native.bind_literal_cocotb_clock(bench, work, {"clk": "28"}, sdc=sdc)
+    assert (work / bench.name).read_text() == text.replace("Timer(5,", "Timer(14,").replace("Timer(2,", "Timer(11,")
+    bench.write_text(text.replace("        await Timer(2,", "        seen = dut.y.value\n        await Timer(2,"))
+    with pytest.raises(ValueError, match="port collection"):
+        native.bind_literal_cocotb_clock(bench, work, {"clk": "28"}, sdc=sdc)
