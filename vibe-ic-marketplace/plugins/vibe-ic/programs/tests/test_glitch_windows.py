@@ -1519,3 +1519,34 @@ def test_windows_keep_one_time_base_across_capacitance_runs(key):
     for clocks in ({"clk": 3 * NS}, {"other": PERIOD}, {"clk": PERIOD, "other": PERIOD}):
         primary[key] = _slews(other, clocks)
         assert search.box(case, spef, primary)[0] is None
+
+
+@pytest.mark.parametrize("last, verdict", [(0.4, "PASS"), (1.1, "FAIL"), (None, "NOT_MEASURED")])
+def test_decision_shared_launch_retains_each_peak_and_measured_skew(last, verdict):
+    case = _wl_case(["a", "b", "c"])
+    spef, slews = _wl_views({"a": (1e-9, 5e-9), "b": (3e-9, 6e-9), "c": (0, 1e-9)}, 20e-9)
+    for net in ("a", "b"):
+        spef["nets"][net]["driver"].update(inst="pair", pin=net)
+        slews["_windows"]["pair/" + net] = slews["_windows"].pop(net)
+    calls = []
+
+    def deck(offsets, shifts=None):
+        if offsets.get("a", 0) != offsets.get("b", 0):
+            return {"error": "shared driver outputs require one stimulus time", "reason": "no_deck", "passes": []}
+        calls.append(offsets)
+        level = last if abs(offsets.get("a", 0) - 4.5e-9) < 1e-15 else 0.4
+        if level is None:
+            return {"error": "missing waveform", "passes": []}
+        return {"receivers_level_v": {"u_r/A": level}, "receivers_v": {"u_r/A": level}, "shifts": {},
+                "passes": [], "aggressor_crossings_s": {
+                    n: 7e-9 + offsets.get(n, 0) - (1e-9 if n == "a" else 0) for n in "abc"}}
+
+    aligned = deck({})
+    unresolved = glitch._distributed_window(case, aligned, deck, spef, slews)
+    result = glitch.standard_b_decision(case, aligned, unresolved, deck, spef, slews,
+                                        {"offsets_all_s": {"a": 2e-9, "b": 4.5e-9, "c": 0}},
+                                        {"g_align_v": 0.05})["standard_b"]
+    assert result["verdict"] == verdict
+    assert {round(x["a"] * 1e12) for x in calls[1:]} >= {3500, 4000, 3000, 4500}
+    assert all(x["a"] == x["b"] for x in calls[1:])
+    assert [x["offsets_s"] for x in result["samples"]] == calls

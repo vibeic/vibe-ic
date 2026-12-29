@@ -4545,6 +4545,31 @@ def window_bound(case, spef, slews, waves, reach, stepped=frozenset()):
             "aggressors": len(case["aggressors"]), "offsets_s": offsets}, None
 
 
+def _launches(case, spef, aligned, offsets, spans=None):
+    """A shared cell has one stimulus. Aim each output in turn, keeping the other
+    outputs at their measured skew. Also try the centre of the common launch
+    window when it exists. Legality still uses each new waveform's crossings."""
+    plans = [offsets]
+    crossings = aligned.get("aggressor_crossings_s") or {}
+    for group in _shared_aggressors(case, spef).values():
+        if len({offsets.get(n, 0) for n in group}) == 1:
+            continue
+        if not all(n in crossings and math.isfinite(crossings[n]) for n in group):
+            return [offsets]  # simulate_case refuses conflicting times
+        last = max(crossings[n] for n in group)
+        aims = {n: offsets.get(n, 0) + (last - crossings[n]) for n in group}
+        times = []
+        if spans is not None:
+            widths = {n: (spans[n][1] - spans[n][0]) / 2 for n in group}
+            lo = max(aims[n] - widths[n] for n in group)
+            hi = min(aims[n] + widths[n] for n in group)
+            if lo <= hi:
+                times.append((lo + hi) / 2)
+        times.extend(aims.values())
+        plans = [{**plan, **dict.fromkeys(group, t)} for plan in plans for t in dict.fromkeys(times)]
+    return plans
+
+
 def _distributed_window(case, aligned, simulate, spef, slews):
     """Use the native aligned failure without timing constraints, or a legal timed witness."""
 
@@ -4594,6 +4619,7 @@ def _distributed_window(case, aligned, simulate, spef, slews):
     centers = {net: (lo + hi) / 2 for net, (lo, hi) in spans.items()}
     first = min(centers.values())
     offsets = {net: center - first for net, center in centers.items()}
+    offsets = _launches(case, spef, aligned, offsets, spans)[0]
     result = simulate(offsets, aligned.get("shifts"))
     if not legal(result):
         return unresolved("no complete native sample with crossings inside the arrival windows", result)
@@ -5478,9 +5504,13 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
     if timed is not None:
         found, _ = _window_spans(case, spef, slews)
         centres = {net: (lo + hi) / 2 for net, (lo, hi) in found[0].items()}
-        samples.append(("window_centres", {net: c - min(centres.values()) for net, c in centres.items()}, timed))
+        centre_offsets = {net: c - min(centres.values()) for net, c in centres.items()}
+        launches = _launches(case, spef, aligned, centre_offsets, found[0])
+        samples.append(("window_centres", launches[0], timed))
     passes = list(unresolved.get("passes", ()))
-    plans = _linear_offsets(screen, samples[1][1] if timed is not None else None)
+    plans = [("window_centres", offsets) for offsets in launches[1:]] if timed is not None else []
+    for name, offsets in _linear_offsets(screen, centre_offsets if timed is not None else None):
+        plans.extend((name, plan) for plan in _launches(case, spef, aligned, offsets))
     shifts = aligned.get("shifts")
     results = None
     if len(plans) == 2 and simulate_pair is not None and shifts is not None:
