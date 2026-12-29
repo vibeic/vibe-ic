@@ -2599,7 +2599,8 @@ def mark_cocotb_case_starts(bench: Path, work: Path):
     local.write_bytes(b"".join(lines))
 
 
-def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str]):
+def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str], *,
+                              sdc: Optional[Path] = None, observation=None):
     """Bind literal Clock(dut.pin, period, unit=...) in a simulation-local copy only.
 
     Keep the unbound-clock observation path so the actual waveform decides.
@@ -2657,6 +2658,11 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str]):
                 return call.args[0]
 
         sampled = {}
+        split = {}
+        deadline = {}
+        if sdc:
+            from sdc_constraints import bench_output_deadline
+            deadline = bench_output_deadline(sdc.read_text(), None, pin, float(period))
 
         def cycle(body):
             levels, intervals = [], []
@@ -2722,6 +2728,30 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str]):
                         sampled[intervals[-1][-1]] = (tail, wait, flag)
             first, second = [sum(Decimal(str(n.value)) for n in group) for group in intervals]
             if first == second and first:
+                if deadline and half > first:
+                    # Split the stretch around a receiver read, preserving both
+                    # clock edges and the launch side of the cycle.
+                    point = Decimal(str(deadline["sample_offset_ns"]))
+                    for level, group in zip(levels, intervals):
+                        if len(group) < 2 or group[-1] in sampled:
+                            continue
+                        left, right = group[-2:]
+                        between = [n for stmt in body if left.lineno < stmt.lineno < right.lineno
+                                   for n in ast.walk(stmt)]
+                        if not any(isinstance(n, ast.Await) or
+                                   (isinstance(n, ast.Attribute) and n.attr == "value"
+                                    and isinstance(n.ctx, ast.Load)) for n in between):
+                            continue
+                        if any(isinstance(n, ast.Attribute) and n.attr == "value"
+                               and isinstance(n.ctx, ast.Store) for n in between):
+                            continue
+                        target = point if level else point - half
+                        if not 0 < target < half:
+                            raise ValueError("SDC output sample is outside the observed clock phase")
+                        before = target - sum(Decimal(str(n.value)) for n in group[:-2])
+                        if before <= 0:
+                            raise ValueError("SDC output sample precedes a fixed wait")
+                        split[right] = left, before, half - target
                 return first, [group[-1] for group in intervals]
 
         for block in ast.walk(tree):
@@ -2777,6 +2807,11 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str]):
                         edits.append((tail.lineno - 1, tail.col_offset, end, value))
                         continue
                     value = Decimal(str(n.value)) + delta
+                    if n in split:
+                        left, before, value = split[n]
+                        edits.append((left.lineno - 1, left.col_offset, left.end_col_offset, format(before, "f")))
+                        if observation is not None:
+                            observation.update(deadline, sdc=str(sdc))
                     edits.append((n.lineno - 1, n.col_offset, n.end_col_offset, format(value, "f")))
     if edits:
         lines = source.splitlines(keepends=True)

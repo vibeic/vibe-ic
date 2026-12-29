@@ -318,10 +318,11 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-def bench_output_deadline(text: str, output: str, clock_port: str,
+def bench_output_deadline(text: str, output: Optional[str], clock_port: str,
                           period_ns: float) -> dict:
     """External receiver's capture deadline, at the bench's 1 ps precision.
 
+    With output=None, return the earliest bound deadline for a shared read.
     SDC output delay is subtracted from its capturing edge. Clock uncertainty
     remains STA's margin; it does not move the external receiver's capture.
     """
@@ -339,15 +340,19 @@ def bench_output_deadline(text: str, output: str, clock_port: str,
             period_ns = selected[0]['period_ns'] * factor
     period = Decimal(str(period_ns)).quantize(Decimal('.000000001'))
     values, base_values, bits = [], [], set()
-    base = re.sub(r'\[\d+\]$', '', output)
-    for line in text.splitlines():
+    source = {}
+    base = re.sub(r'\[\d+\]$', '', output or '')
+    for line_no, line in enumerate(text.splitlines(), 1):
         if not re.match(r"\s*set_output_delay\b", line) or re.search(r"(?:^|\s)-min(?:\s|$)", line):
             continue
         ports = re.search(r"\[get_ports\s+(?:\{([^}]+)\}|([A-Za-z_][\w$]*(?:\[\d+\])?))\]", line)
-        if ports is None:
+        if output is None and '[all_outputs]' in line:
+            named_ports = ['*']
+        elif ports is None:
             raise ValueError('output delay has no supported explicit port collection')
-        named_ports = (ports[1] or ports[2]).split()
-        matching = [p for p in named_ports if p == output or p == base
+        else:
+            named_ports = (ports[1] or ports[2]).split()
+        matching = named_ports if output is None else [p for p in named_ports if p == output or p == base
                     or '[' not in output and re.sub(r'\[\d+\]$', '', p) == output]
         if not matching:
             continue
@@ -370,11 +375,12 @@ def bench_output_deadline(text: str, output: str, clock_port: str,
         value = Decimal(str(float(number[1]) * factor))
         if '-clock_fall' in line:
             value += period - capture
+        source.setdefault(value, (line_no, line.strip()))
         values.append(value)
         if base in matching:
             base_values.append(value)
         bits.update(int(p[len(base)+1:-1]) for p in matching if p.startswith(base+'['))
-    if '[' not in output and bits:
+    if output is not None and '[' not in output and bits:
         offsets = {str(bit): bench_output_deadline(text, f'{output}[{bit}]', clock_port,
                                                   period_ns)['sample_offset_ns'] for bit in sorted(bits)}
         fallback = period - (Decimal(str(max(base_values))) if base_values else Decimal('.001'))
@@ -386,6 +392,12 @@ def bench_output_deadline(text: str, output: str, clock_port: str,
     if not 0 < sample <= period:
         raise ValueError('SDC output deadline is not inside the capture cycle')
     sample = sample.quantize(Decimal('.001'), rounding=ROUND_FLOOR)
+    if output is None:
+        if not values:
+            return {}
+        number, statement = source[max(values)]
+        return {'sample_offset_ns': float(sample), 'clock': clock_port,
+                'sdc_line': number, 'sdc_statement': statement}
     return {'sample_offset_ns': float(sample), 'clock_period_ns': period_ns,
             'clock': clock_port, 'output': output,
             'basis': 'SDC capturing edge - set_output_delay -max' if values

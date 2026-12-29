@@ -480,3 +480,31 @@ async def receive(dut):
     else:
         assert result["native_steps"][0]["status"] != "PASS"
         assert "receiver saw old output" in logs
+
+
+@pytest.mark.parametrize("level,delay,offset", [(0, 6, 22), (1, 18, 10)])
+def test_shared_receiver_uses_earliest_maximum(tmp_path, level, delay, offset):
+    sdc = tmp_path / "resolved.sdc"
+    sdc.write_text("create_clock -name io -period 28 [get_ports clk]\n"
+                   "set_output_delay 2 -clock [get_clocks io] [get_ports {y[0]}]\n"
+                   "set_output_delay 24 -clock [get_clocks io] -min [get_ports {y[1]}]\n"
+                   f"set_output_delay {delay} -clock [get_clocks io] -max [get_ports {{y[1]}}]\n")
+    bench = tmp_path / "tb.py"
+    work = tmp_path / "work"
+    work.mkdir()
+    bench.write_text(f"""from cocotb.triggers import Timer
+async def run(dut):
+    for i in range(3):
+        dut.clk.value = {1-level}
+        await Timer(5, unit="ns")
+        dut.clk.value = {level}
+        await Timer(3, unit="ns")
+        seen = dut.y.value
+        await Timer(2, unit="ns")
+""")
+    observed = {}
+    assert native.bind_literal_cocotb_clock(bench, work, {"clk": "28"}, sdc=sdc, observation=observed)
+    assert observed["sample_offset_ns"] == offset
+    assert observed["sdc_line"] == 4
+    assert observed["sdc_statement"] == sdc.read_text().splitlines()[3]
+    assert f'Timer({offset - 14 * (1-level)}.0, unit="ns")' in (work / bench.name).read_text()

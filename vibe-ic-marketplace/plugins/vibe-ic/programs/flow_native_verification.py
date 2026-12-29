@@ -2162,7 +2162,15 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 if clocks["clocks_s"]:
                     periods = {name: format(Decimal(str(value)) / Decimal("1e-9"), "f")
                                for name, value in clocks["clocks_s"].items()}
-                    row["clock_driver_retimed"] = native.bind_literal_cocotb_clock(bench, work, periods)
+                    observation = {}
+                    try:
+                        row["clock_driver_retimed"] = native.bind_literal_cocotb_clock(
+                            bench, work, periods, sdc=Path(sdc), observation=observation)
+                    except ValueError as exc:
+                        row["detail"] = str(exc)
+                        return lambda: (row, reports, commands)
+                    if observation:
+                        row["manual_output_sample"] = observation
                     if arrivals:
                         native.mark_cocotb_case_starts(bench, work)
                     manual_clock = native.manual_cocotb_clock(bench, periods)
