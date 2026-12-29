@@ -364,3 +364,57 @@ async def second(dut):
     result = gls(project, directory, {}, Commands(directory), state=state, config=config)
     assert original == bench.read_bytes()
     assert result["native_steps"][0]["status"] == "PASS", result
+
+
+@pytest.mark.parametrize("period", [28, 48])
+def test_adjacent_driver_calls_continue_clock_within_one_case(tmp_path, period):
+    if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config")):
+        pytest.skip("Icarus and cocotb required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    state, config = gls_fixture(project, cocotb=True)
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text().replace("input a", "input clk, input a"))
+    sdc = project / "clock.sdc"
+    sdc.write_text(f"create_clock -period {period} [get_ports clk]\n"
+                   f"set_input_delay {period / 5} -clock [get_clocks clk] [get_ports {{a}}]\n")
+    state["sdc"] = str(sdc)
+    bench = project / "phase2/stage1/sim/tb_unit.py"
+    bench.write_text(f"""import cocotb
+from cocotb.triggers import Timer
+from cocotb.utils import get_sim_time
+
+async def drive(dut):
+    dut.clk.value = 0
+    for burst in range(2):
+        dut.a.value = 0
+        await Timer(5, unit="ns")
+        for i in range(2):
+            dut.clk.value = 1
+            await Timer(5, unit="ns")
+            dut.clk.value = 0
+            await Timer(5, unit="ns")
+        for i in range(2):
+            dut.clk.value = 1
+            dut.a.value = 1
+            await Timer(5, unit="ns")
+            dut.clk.value = 0
+            await Timer(5, unit="ns")
+
+@cocotb.test()
+async def first(dut):
+    start = get_sim_time(unit="ps")
+    await drive(dut)
+    await drive(dut)
+    assert get_sim_time(unit="ps") - start == {period * 16500}
+
+@cocotb.test()
+async def second(dut):
+    start = get_sim_time(unit="ps")
+    await drive(dut)
+    assert get_sim_time(unit="ps") - start == {period * 8500}
+""")
+    original = bench.read_bytes()
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert original == bench.read_bytes()
+    assert result["native_steps"][0]["status"] == "PASS", result
