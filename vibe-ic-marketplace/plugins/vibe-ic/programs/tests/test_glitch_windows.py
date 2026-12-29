@@ -1522,9 +1522,12 @@ def test_windows_keep_one_time_base_across_capacitance_runs(key):
 
 
 @pytest.mark.parametrize("last, verdict", [(0.4, "PASS"), (1.1, "FAIL"), (None, "NOT_MEASURED")])
-def test_decision_shared_launch_retains_each_peak_and_measured_skew(last, verdict):
+@pytest.mark.parametrize("equal", [False, True])
+def test_decision_shared_launch_retains_each_peak_and_measured_skew(last, verdict, equal):
     case = _wl_case(["a", "b", "c"])
-    spef, slews = _wl_views({"a": (1e-9, 5e-9), "b": (3e-9, 6e-9), "c": (0, 1e-9)}, 20e-9)
+    span = (2e-9, 5e-9)
+    spef, slews = _wl_views({"a": span if equal else (1e-9, 5e-9), "b": span if equal else (3e-9, 6e-9),
+                             "c": (0, 1e-9)}, 20e-9)
     for net in ("a", "b"):
         spef["nets"][net]["driver"].update(inst="pair", pin=net)
         slews["_windows"]["pair/" + net] = slews["_windows"].pop(net)
@@ -1534,7 +1537,7 @@ def test_decision_shared_launch_retains_each_peak_and_measured_skew(last, verdic
         if offsets.get("a", 0) != offsets.get("b", 0):
             return {"error": "shared driver outputs require one stimulus time", "reason": "no_deck", "passes": []}
         calls.append(offsets)
-        level = last if abs(offsets.get("a", 0) - 4.5e-9) < 1e-15 else 0.4
+        level = last if abs(offsets.get("a", 0) - (4e-9 if equal else 4.5e-9)) < 1e-15 else 0.4
         if level is None:
             return {"error": "missing waveform", "passes": []}
         return {"receivers_level_v": {"u_r/A": level}, "receivers_v": {"u_r/A": level}, "shifts": {},
@@ -1544,9 +1547,10 @@ def test_decision_shared_launch_retains_each_peak_and_measured_skew(last, verdic
     aligned = deck({})
     unresolved = glitch._distributed_window(case, aligned, deck, spef, slews)
     result = glitch.standard_b_decision(case, aligned, unresolved, deck, spef, slews,
-                                        {"offsets_all_s": {"a": 2e-9, "b": 4.5e-9, "c": 0}},
+                                        {"offsets_all_s": {"a": 2e-9, "b": 2e-9 if equal else 4.5e-9, "c": 0}},
                                         {"g_align_v": 0.05})["standard_b"]
     assert result["verdict"] == verdict
-    assert {round(x["a"] * 1e12) for x in calls[1:]} >= {3500, 4000, 3000, 4500}
+    expected = {3000, 3500, 4000, 2000} if equal else {3500, 4000, 3000, 4500}
+    assert {round(x["a"] * 1e12) for x in calls[1:]} >= expected
     assert all(x["a"] == x["b"] for x in calls[1:])
     assert [x["offsets_s"] for x in result["samples"]] == calls

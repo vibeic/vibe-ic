@@ -4552,8 +4552,6 @@ def _launches(case, spef, aligned, offsets, spans=None):
     plans = [offsets]
     crossings = aligned.get("aggressor_crossings_s") or {}
     for group in _shared_aggressors(case, spef).values():
-        if len({offsets.get(n, 0) for n in group}) == 1:
-            continue
         if not all(n in crossings and math.isfinite(crossings[n]) for n in group):
             return [offsets]  # simulate_case refuses conflicting times
         last = max(crossings[n] for n in group)
