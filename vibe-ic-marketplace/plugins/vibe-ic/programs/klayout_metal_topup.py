@@ -55,6 +55,13 @@ def phases(pitch, grid):
     return [(0, 0), (half, 0), (0, half), (half, half)]
 
 
+def fill_origins(pitch, grid):
+    """Keep the base placements, then try the intervening quarter pitches."""
+    origins = phases(pitch, grid)
+    offsets = sorted({snap_up(i * pitch // 4, grid) % pitch for i in range(4)})
+    return origins + [(x, y) for y in offsets for x in offsets if (x, y) not in origins]
+
+
 def cut_positions(low, high, origin, pitch, side, period):
     """Coordinates that split the room every `period` lattice steps.
 
@@ -196,7 +203,7 @@ def fill_layer(layout, top, spec, grid):
     square.shapes(target).insert(pya.Box(0, 0, side, side))
     footprint = pya.Box(0, 0, side, side)
     placed = pya.Region()
-    for ox, oy in phases(pitch, grid):
+    for ox, oy in fill_origins(pitch, grid):
         room = (zone - blocked - placed.sized(space, space, 5)).merged()
         if room.is_empty():
             break
