@@ -4876,17 +4876,18 @@ def _pin_capacitance(libs, sink):
 
 
 def full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None, *, split=False,
-                        responses=None, large_combined_solver="sparse"):
+                        responses=None, large_combined_solver="sparse", shared=False):
     """The screen tier's linear worst case (see _full_network_screen). Missing or malformed network data is a screen
     error (the case then takes the decision tier), never an exception that stops the step. `split` runs the copies
-    one per ngspice deck (see SCREEN_DECK_COPIES) instead of all in one deck. A `responses` list receives the linear
+    one per ngspice deck (see SCREEN_DECK_COPIES) instead of all in one deck; `shared` solves the same network once for
+    all copies without a deck (glitch_linear_screen). A `responses` list receives the linear
     responses themselves, (h {aggressor: {node: samples}}, dt, lag), for glitch_legal_search.starts()."""
     try:
         if large_combined_solver not in ("sparse", "klu"):
             raise ValueError("unknown large combined screen solver")
         return _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing, split, responses,
-                                    large_combined_solver)
-    except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError) as exc:
+                                    large_combined_solver, shared)
+    except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, ImportError, MemoryError) as exc:
         return {"error": f"screen: {type(exc).__name__}: {exc}"}
 
 
@@ -5028,7 +5029,7 @@ def _screen_deck_lines(setup, elements, copies=None):
 
 
 def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing=None, split=False,
-                         responses=None, large_combined_solver="sparse"):
+                         responses=None, large_combined_solver="sparse", shared=False):
     """The screen tier's linear worst case (calibration lane definition U_lin, v1 2026-12-09).
 
     One linear ngspice deck with one copy per aggressor j: the victim and every non-stepped
@@ -5063,7 +5064,13 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
         if copies * len(resistive) >= SCREEN_LARGE_NODES:
             solver = " klu"
     tables = []
-    for first in range(0, copies, size):
+    if shared:
+        import glitch_linear_screen
+        table, apart = glitch_linear_screen.responses(setup, elements, count)
+        tables.append(table)
+        if timing is not None:
+            timing["screen_shared"] = timing.get("screen_shared", 0.0) + time.monotonic() - began
+    for first in () if shared else range(0, copies, size):
         lines, columns = _screen_deck_lines(setup, elements, None if size >= copies else range(first, first + size))
         name = "screen" if size >= copies else f"screen_{first}"
         wave, deck_path = folder / f"{name}.txt", folder / f"{name}.sp"
@@ -5107,6 +5114,8 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
     facts = _screen_facts(setup, _screen_element_count(setup, elements), copies * nodes)
     if solver:
         facts["screen_solver_requested"] = "KLU"  # not a solver attestation
+    if shared:
+        facts["screen_decks"], facts["contours_apart"] = "none: one shared factorisation", apart
     return _screen_values(case, spef, slews, h, dt, lag, setup["root"], facts)
 
 
@@ -5413,20 +5422,63 @@ def _split_io_screen(case, spef, libs, ports, chords, folder, run, slews, timing
             "measured_screen": measured_screen}
 
 
+def shared_screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None, *,
+                       large_combined_solver="sparse"):
+    """screen_tier() on the linear network solved once for all aggressors (glitch_linear_screen). The ngspice decks
+    decide, as before, where that solution fails or clears a receiver by less than SCREEN_SPLIT_BAND of its values. A
+    value over a limit refuses at once: that only sends the case to the transistor decks."""
+    context, found = (case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach), []
+    screen, cleared = _screen_tier(*context, found, shared=True)
+    models = [screen, *([screen["measured_screen"]] if screen.get("measured_screen") else [])]
+    # The measured loads move the peaks: only the aligned sum counts there, as in screen_tier().
+    judged = [screen, *({**model, "U_win_v": None} for model in models[1:])]
+    if not any(model.get("error") for model in models) and (not cleared or all(
+            _within_split_band(case, model, spef, guards, reach) for model in judged)):
+        for model in models:
+            model["split_band"] = SCREEN_SPLIT_BAND
+        if responses is not None:
+            responses += found
+        return screen, cleared
+    return screen_tier(*context, responses, large_combined_solver=large_combined_solver)
+
+
+def _within_split_band(case, screen, spef, guards, reach):
+    """True when the screen still clears every receiver with each of its values raised by SCREEN_SPLIT_BAND."""
+    raised = {**screen, **{key: {node: value * (1 + SCREEN_SPLIT_BAND) for node, value in screen[key].items()}
+                           for key in ("U_all_v", "U_win_v") if screen.get(key)}}
+    if screen.get("io_sink_nets"):
+        return _all_within_limits(case, raised, spef, guards, reach)
+    return screen_clears(case, raised, guards, reach)
+
+
 def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None, *,
                 large_combined_solver="sparse"):
+    """The screen tier on ngspice decks."""
+    return _screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses,
+                        large_combined_solver=large_combined_solver)
+
+
+def _screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None, *,
+                 large_combined_solver="sparse", shared=False):
     """Keep the Liberty screen and its decision offsets. Measured receivers add a second necessary test. A `responses`
     list receives the linear responses of the one-deck Liberty screen where that ran."""
     if large_combined_solver not in ("sparse", "klu"):
         raise ValueError("unknown large combined screen solver")
     solver_options = {"large_combined_solver": large_combined_solver} if large_combined_solver != "sparse" else {}
-    if case.get("pad_sink_nets") and len(case["aggressors"]) >= IO_SPLIT_COPIES:
+    if shared:
+        solver_options = {"shared": True}
+    elif case.get("pad_sink_nets") and len(case["aggressors"]) >= IO_SPLIT_COPIES:
         with suppress(KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
             quick = _split_io_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach)
             if quick is not None:
                 return quick, True
-    screen, cleared = _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach,
-                                      *([responses] if responses is not None else []), **solver_options)
+    if shared:
+        screen = full_network_screen(case, spef, libs, ports, chords, folder, run, slews, timing, responses=responses,
+                                     **solver_options)
+        cleared = screen_clears(case, screen, guards, reach)
+    else:
+        screen, cleared = _liberty_screen(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach,
+                                          *([responses] if responses is not None else []), **solver_options)
     io = screen.get("io_sink_nets")
     if io:
         if (not _qualified_io_aggressors(case, spef, libs, slews or {}, screen)
@@ -5447,7 +5499,7 @@ def screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, gua
     # result or a failed split must still run the original one-deck measurement.
     # The existing split band authorizes only a widened clearance, not a
     # reverse numerical bound proving that a split refusal remains a refusal.
-    if not io and len(case["aggressors"]) >= MEASURED_SPLIT_COPIES:
+    if not shared and not io and len(case["aggressors"]) >= MEASURED_SPLIT_COPIES:
         quick = full_network_screen(measured_case, spef, libs, ports, chords, measured_dir / "split",
                                     run, slews, timing, split=True)
         values = quick.get("U_all_v")
@@ -6482,9 +6534,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         reach = HOLD_DEVIATION * core_supply(libs)
         screen, screen_responses = None, []
         if guards is not None and distributed and len(case["aggressors"]) > 1:
-            screen, cleared = screen_tier(case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}),
-                                          deck_dir / "screen", run, slews, timing, guards, reach, screen_responses,
-                                          **solver_options)
+            screen, cleared = shared_screen_tier(
+                case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}), deck_dir / "screen", run, slews,
+                timing, guards, reach, screen_responses, **solver_options)
             if cleared:
                 return {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": guards,
                                        "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(screen, r["node"])

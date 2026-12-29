@@ -719,7 +719,7 @@ def test_settle_searches_with_its_own_decks_and_keeps_their_journal(tmp_path, mo
     case = {**_case(margin), "bound_v": 2.0, "margin_v": margin, "endpoint_gaps": {"a": {}},
             "holding_ohm": 100, "holding_basis": glitch.HOLDING_LABEL}
     monkeypatch.setattr(glitch, "declared_guards", lambda: GUARD)
-    monkeypatch.setattr(glitch, "screen_tier", lambda *args: ({"U_all_v": {"r": 2.0}}, False))
+    monkeypatch.setattr(glitch, "shared_screen_tier", lambda *args: ({"U_all_v": {"r": 2.0}}, False))
     monkeypatch.setattr(glitch, "full_network_screen", screen)
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
     monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
@@ -810,7 +810,7 @@ def test_parallel_deck_errors_take_the_same_fallback_as_serial(tmp_path, monkeyp
     starts = [{"targets": plan, "range": {}, "always": True} for plan in (together, first, last)]
     monkeypatch.setattr(search, "starts", lambda *a, **kw: (starts, []))
     monkeypatch.setattr(glitch, "declared_guards", lambda: GUARD)
-    monkeypatch.setattr(glitch, "screen_tier", screen_tier)
+    monkeypatch.setattr(glitch, "shared_screen_tier", screen_tier)
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
     monkeypatch.setattr(glitch, "io_pad_aggressors", lambda *args: {"a"})
     monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
@@ -860,7 +860,7 @@ def test_the_reference_numerics_never_pass_a_violation_the_candidate_search_met(
         return {}
     for name, value in (("declared_guards", lambda: GUARD), ("full_network_screen", screen),
                         ("deck_gap", lambda *a: None), ("simulate_case", simulate),
-                        ("screen_tier", lambda *a: ({"U_all_v": {"r": 2.0}}, False)),
+                        ("shared_screen_tier", lambda *a: ({"U_all_v": {"r": 2.0}}, False)),
                         ("stepped_aggressors", lambda *a: set())):
         monkeypatch.setattr(glitch, name, value)
     case = {**_case(margin), "bound_v": 2.0, "margin_v": margin, "endpoint_gaps": {"a": {}}, "holding_ohm": 100,

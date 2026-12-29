@@ -406,7 +406,7 @@ def test_distributed_reference_retry_source(monkeypatch, tmp_path, peak, retried
     spef, slews = _windows()
     case = {**_case(), "bound_v": 1.8, "margin_v": 1.0}
     monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
-    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (SCREEN, False))
+    monkeypatch.setattr(glitch, "shared_screen_tier", lambda *args: (SCREEN, False))
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
     monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
     levels = iter(enumerate([0.1, 0.2, peak, 0.3]))

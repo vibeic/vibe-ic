@@ -211,7 +211,7 @@ def test_shard_final_offsets_keep_native_order_and_failures(tmp_path, monkeypatc
         screen["offsets_win_s"] = {"a": 0., "b": 1e-10 + 1e-17}
     monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: mode != "low_memory")
     monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
-    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (screen, False))
+    monkeypatch.setattr(glitch, "shared_screen_tier", lambda *args: (screen, False))
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
     monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
     calls = {}
@@ -452,7 +452,7 @@ def test_full_pad_windows_preserve_the_deciding_retry(tmp_path, monkeypatch, mod
         screen["offsets_win_s"] = {"a": 0., "b": 2e-9}
     monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: mode != "low_memory")
     monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
-    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (screen, False))
+    monkeypatch.setattr(glitch, "shared_screen_tier", lambda *args: (screen, False))
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
     monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
     case = dict(_case(), bound_v=1.8, margin_v=1., pad_sink_nets=["a"])
@@ -543,7 +543,7 @@ def test_the_decision_tier_runs_the_candidate_first_and_ref_b_decides_the_rest(t
     spef, slews = _windows()
     monkeypatch.setattr(glitch, "_offset_headroom", lambda workers, peaks: True)
     monkeypatch.setattr(glitch, "declared_guards", lambda: TEST_ONLY)
-    monkeypatch.setattr(glitch, "screen_tier", lambda *args: (dict(SCREEN), False))
+    monkeypatch.setattr(glitch, "shared_screen_tier", lambda *args: (dict(SCREEN), False))
     monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
     monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
     reference = {"tmax": "2p", "options": glitch.REFERENCE_OPTIONS}
@@ -630,7 +630,7 @@ def test_hold_scenarios_screen_and_place_samples_independently(tmp_path, monkeyp
             samples[int("hold_scenario" in case)].append(offsets["b"])
         return _level(0.1, LEGAL)
 
-    monkeypatch.setattr(glitch, "screen_tier", screen)
+    monkeypatch.setattr(glitch, "shared_screen_tier", screen)
     monkeypatch.setattr(glitch, "simulate_case", sample)
     pending = [({**_case(), "bound_v": 1, "margin_v": 1}, ("key", spef, [{"voltage": 1.8}], slews))]
     (_, result, _, _), = glitch.settle(pending, cell_sources=[], tech_dir=tmp_path, power="VDD", ground="VSS",
