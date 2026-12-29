@@ -222,6 +222,9 @@ def allowed(level, sweep, edges, wide, charged, lead, reach=math.inf):
     near peak. sweep: [(aggressor, move in steps, {receiver: V})]; edges, wide: _reaches(); `charged`: droops() of the
     aggressors without own decks, added; `lead`: the receiver the climb raises. The sweep is read with and without the
     moves past a window's edge, and the larger allowance counts."""
+    # A deck can report extra probes with no droop estimate. Fall back to individual sweeps.
+    if any(not level.keys() <= volts.keys() for volts in charged.values()):
+        return None
     views = []
     # A peak just beyond REACH_STEPS must not allow less than one just inside, which bounds the others' moves too.
     for limits, reach in ((edges, reach), (wide, reach), (edges, REACH_STEPS), (wide, REACH_STEPS)):

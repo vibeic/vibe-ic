@@ -1006,7 +1006,7 @@ def test_weak_aggressors_are_charged_their_droop_instead_of_being_moved():
         assert _run(top / share, band=BAND, charge=True)["verdict"] == _run(top / share, band=BAND)["verdict"]
 
 
-def _charged(weak, droop, margin=1.0, slip=False):
+def _charged(weak, droop, margin=1.0, slip=False, extra=False):
     """decide() on a strong aggressor s and four weak ones, 1 V margin, windows of 900 ps both ways; each weak one is
     charged `droop` V. weak(k, x): what weak k adds at x ps from its linear peak."""
     nets, count = ["s", "w0", "w1", "w2", "w3"], []
@@ -1019,7 +1019,10 @@ def _charged(weak, droop, margin=1.0, slip=False):
         if slip and all(abs(x[f"w{k}"]) > 8 for k in range(4)):  # the common deck never lands
             crossings["w2"] += 6e-12 * (-1) ** len(count)
         level = 0.55 - 1e-5 * x["s"] ** 2 + sum(weak(k, x[f"w{k}"]) for k in range(4))
-        return {"receivers_level_v": {"u/A": level}, "receivers_v": {}, "aggressor_crossings_s": crossings,
+        levels = {"u/A": level}
+        if extra:
+            levels["probe/D"] = level
+        return {"receivers_level_v": levels, "receivers_v": {}, "aggressor_crossings_s": crossings,
                 "passes": []}
     start = {"targets": dict.fromkeys(spans, 0.0), "range": {net: (-899e-12, 899e-12) for net in nets}, "always": True}
     found = search.decide(
@@ -1209,3 +1212,13 @@ def test_fresh_legal_violation_precedes_saved_witness(tmp_path):
     assert found["offsets_s"] == starts[1]["targets"]
     assert found["result"]["receivers_level_v"] == {"u/A": 1.2}
     assert calls == [starts[1]["targets"]]
+
+def test_charged_sweep_with_extra_deck_probe():
+    def weak(k, x):
+        return 0.05 - 5e-6 * x * x
+
+    for margin in (1.0, 0.7):
+        plain = _charged(weak, 0.02, margin)
+        probed = _charged(weak, 0.02, margin, extra=True)
+        assert probed["verdict"] == plain["verdict"]
+        assert probed["level_v"]["u/A"] == plain["level_v"]["u/A"]
