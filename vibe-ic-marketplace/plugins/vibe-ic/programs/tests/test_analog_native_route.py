@@ -297,3 +297,143 @@ def test_missing_signal_via_rating_reports_affected_transition():
     assert route.signal_via_lef(tech, None, [group]) == tech
     assert group["unrated_transitions"] == [["M1", "M2"]]
     assert "vias" not in group
+
+
+def test_rail_current_is_separate_from_local_access_current():
+    layers = [{"name": "A", "dc_density": 1, "width": .1}, {"name": "B", "dc_density": 2, "width": .2}]
+    rule = route.supply_rule(1.2, layers, ["A", "B"], 1, 2, lambda i, w: w / 2, local_current_ma=.4)
+    assert rule == {"A": {"width_um": .4, "space_um": .2}, "B": {"width_um": .6, "space_um": .3}}
+    with pytest.raises(route.RouteRefused):
+        route.supply_rule(1., layers, ["A", "B"], 2, 2, lambda i, w: .2, local_current_ma=.4)
+    for bad in [0, -1, True, float("nan")]:
+        with pytest.raises(route.RouteRefused):
+            route.supply_rule(1., layers, ["A", "B"], 1, 2, lambda i, w: .2, local_current_ma=bad)
+
+
+def test_only_selected_rail_keeps_full_width():
+    cfg = {**ROUTING, "routing_layers": [1, 2]}
+    group = {"name": "SUPPLY", "nets": ["vp", "vn"], "rule": {"M1": {"width_um": .5, "space_um": .2}},
+             "full_width_nets": ["vp"]}
+    args = ("top", "a", "b", "site", {}, ["M1", "M2"], (10, 10), [], [], "M2", cfg, [group])
+    text = route.route_tcl(*args)
+    assert text.count("set_routing_auto_taper") == 1
+    assert text.index("assign_ndr") < text.index("set_routing_auto_taper -net vp -disable") < text.index("global_route ")
+    group["full_width_nets"] = ["other"]
+    with pytest.raises(route.RouteRefused):
+        route.route_tcl(*args)
+
+
+def _access_builder():
+    kdb = pytest.importorskip("klayout.db")
+    layers = ["M1", "M2", "M3", "M4", "M5", "M6"]
+    cuts = ["V1", "V2", "V3", "V4", "V5"]
+    return route.MacroBuilder(kdb, [], {s: (i, 0) for i, s in enumerate(layers + cuts, 1)},
+                              layers, cuts, {"space_dbu": 200})
+
+
+def test_continuous_access_joins_stack_pads_and_keeps_all_cuts():
+    b = _access_builder()
+    stem = {"top_via_um": .42, "island_um": .62, "lower_via_um": .19, "top_pad_um": .4}
+    rail = b.rail("p", 0, 130000, dict(ROUTING["rail"], continuous_access=True), stem, (4, 5, 6))
+    cell = b.layout.cell(rail["name"])
+    assert len(b.instances[0][1]) == 1
+    assert cell.shapes(b.out("V4")).size() == cell.shapes(b.out("V5")).size() == rail["stacks"] == 3
+    metal = b.kdb.Region(cell.begin_shapes_rec(b.out("M4"))).merged()
+    assert metal.count() == 1 and metal.bbox().width() == 1640
+
+
+def test_collinear_access_stays_with_one_device_and_avoids_other_metal():
+    b = _access_builder()
+    k = b.kdb
+    cell = b.layout.create_cell("bank")
+    metal = cell.shapes(b.out("M2"))
+    pins = {}
+    for key, y in [("a__t0", 0), ("a__t1", 1000), ("b__t0", 2000)]:
+        box = k.Box(500, y, 700, y + 300)
+        metal.insert(box)
+        pins[key] = ("out", {"M2": [box]})
+    obstruction = metal.insert(k.Box(0, 500, 1200, 700))
+    with pytest.raises(route.RouteRefused):
+        b.join_contacts(cell, 1200, pins, {"out": 500})
+    metal.erase(obstruction)
+    b.join_contacts(cell, 1200, pins, {"out": 500})
+    assert set(pins) == {"a__t0", "b__t0"}
+    joined = k.Region(cell.begin_shapes_rec(b.out("M2"))).merged()
+    assert joined.count() == 2 and joined.bbox().width() >= 500
+
+
+@pytest.mark.parametrize("size", [200, 1000])
+def test_bar_can_equal_contact_width_or_span_both_sides(size):
+    b = _access_builder()
+    cell = b.layout.create_cell("bank")
+    pins = {}
+    for i, y in enumerate([0, 1000]):
+        box = b.kdb.Box(500, y, 700, y + 300)
+        cell.shapes(b.out("M2")).insert(box)
+        pins[f"a__t{i}"] = ("out", {"M2": [box]})
+    b.join_contacts(cell, 1200, pins, {"out": size})
+    assert len(pins) == 1
+    assert b.kdb.Region(cell.begin_shapes_rec(b.out("M2"))).merged().bbox().width() == size
+
+
+@pytest.mark.parametrize("rated,shape", [(420, 200), (200, 420)])
+def test_bar_respects_class_and_parallel_spacing(rated, shape):
+    b = _access_builder()
+    b.rules["contact_spacing"] = {"out": rated}
+    b.rules["shape_spacing"] = lambda bar, other: shape
+    cell = b.layout.create_cell("bank")
+    pins = {}
+    for i, y in enumerate([0, 2000]):
+        box = b.kdb.Box(0, y, 200, y + 300)
+        cell.shapes(b.out("M2")).insert(box)
+        pins[f"a__t{i}"] = ("out", {"M2": [box]})
+    cell.shapes(b.out("M2")).insert(b.kdb.Box(800, 800, 1100, 1500))
+    with pytest.raises(route.RouteRefused):
+        b.join_contacts(cell, 1200, pins, {"out": 500})
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+def test_contact_spacing_preserves_stricter_neighbors_in_either_order(order):
+    b = _access_builder()
+    b.rules["contact_spacing"] = {"a": 420, "b": 210}
+    cell = b.layout.create_cell("bank")
+    pins = {}
+    for net in order:
+        x, ys = (500, [0, 3000]) if net == "a" else (1300, [1000, 2000])
+        for i, y in enumerate(ys):
+            box = b.kdb.Box(x, y, x + 200, y + 300)
+            cell.shapes(b.out("M2")).insert(box)
+            pins[f"{net}__t{i}"] = (net, {"M2": [box]})
+    b.join_contacts(cell, 2000, pins, {"a": 500, "b": 500})
+    assert set(pins) == {"a__t0", "b__t0"}
+    a = max(box.right for box in pins["a__t0"][1]["M2"])
+    b_left = min(box.left for box in pins["b__t0"][1]["M2"])
+    assert b_left - a >= 420
+
+
+def test_nonjoining_supply_still_requires_its_own_clearance():
+    b = _access_builder()
+    classes = [{"name": "SUPPLY", "nets": ["p", "n"], "rule": {"M2": {"space_um": .42}}},
+               {"name": "SIGNAL", "nets": ["out"], "rule": {"M2": {"space_um": .21}}}]
+    b.rules["contact_spacing"] = route.contact_spacing(classes, "M2")
+    cell = b.layout.create_cell("bank")
+    pins = {}
+    for key, net, x, y in [("a__t0", "p", 500, 1200), ("b__t0", "out", 1300, 1000),
+                           ("b__t1", "out", 1300, 2000)]:
+        box = b.kdb.Box(x, y, x + 200, y + 300)
+        cell.shapes(b.out("M2")).insert(box)
+        pins[key] = (net, {"M2": [box]})
+    b.join_contacts(cell, 2000, pins, {"out": 500})
+    assert set(pins) == {"a__t0", "b__t0"}
+    assert min(box.left for box in pins["b__t0"][1]["M2"]) >= 700 + 420
+
+
+def test_dual_voltage_rail_offsets_preserve_each_declared_supply():
+    ports = {"low": {"use": "power"}, "high": {"use": "power"},
+             "return": {"use": "ground"}, "sense": {"use": "signal"}}
+    assert route.rail_offsets(["low", "return"], ports, 1900, 1640) == [0, 3540]
+    assert route.rail_offsets(["low", "high", "return"], ports, 1900, 1640) == [0, 3540, 7080]
+    with pytest.raises(route.RouteRefused, match="ROUTE_RAILS"):
+        route.rail_offsets(["low", "high", "sense"], ports, 1900, 1640)
+    with pytest.raises(route.RouteRefused, match="ROUTE_RAILS"):
+        route.rail_offsets(["low"], ports, 1900, 1640)

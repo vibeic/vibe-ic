@@ -6,6 +6,15 @@ macros of the PDK's own device cells with every terminal a macro pin. Each colum
 of an upper-plane bank becomes a macro overlapping them. OpenROAD's global and
 detailed routers connect the pins, and KLayout merges routed DEF with macro GDS
 through the PDK's own layer map. Sign-off stays with the native A12 and A13 steps.
+
+Optional routing inputs: rail.continuous_access connects the stack pads on the
+routed layer. rail.trunk_current_ma sizes the supply trunk and its preferred
+via arrays. rail.local_current_ma is a separate routing budget for first-layer
+wires of the supply rails, including shared segments. Use it only if the first
+layer is routed and its entire current demand is known. Neither
+changes electrical limits. rail.full_width_nets selects rails that must retain
+their width to the pin. A rated signal class can request join_collinear to
+connect aligned contacts of a single device before routing.
 """
 from __future__ import annotations
 
@@ -222,13 +231,19 @@ def signal_pin_sites(signal: Sequence[str], far_edge: Sequence[str], start: floa
 
 
 def supply_rule(current_ma: float, lef_layers: Sequence[dict], routing: Sequence[str], low: int, high: int,
-                space_um) -> dict:
+                space_um, *, local_current_ma=None) -> dict:
     """Wire width per routed layer from the declared current and the LEF's current density."""
+    if local_current_ma is not None and (type(local_current_ma) not in (int, float)
+                                         or not math.isfinite(local_current_ma) or local_current_ma <= 0):
+        raise RouteRefused("LOCAL_CURRENT", "local_current_ma must be positive and finite")
+    if local_current_ma is not None and low != 1:
+        raise RouteRefused("LOCAL_CURRENT", "local_current_ma requires the first routing layer")
     density = {layer["name"]: layer.get("dc_density") for layer in lef_layers}
     minimum = {layer["name"]: layer.get("width") for layer in lef_layers}
     rule = {}
     for index, name in enumerate(routing[low - 1:high], low):
-        width = max(math.ceil(current_ma / density[name] * 200) / 200, minimum[name] or 0)
+        load = local_current_ma if local_current_ma is not None and index == 1 else current_ma
+        width = max(math.ceil(load / density[name] * 200) / 200, minimum[name] or 0)
         rule[name] = {"width_um": width, "space_um": space_um(index, width)}
     return rule
 
@@ -244,6 +259,15 @@ def spaced_rule(lef_layers: Sequence[dict], routing: Sequence[str], low: int, hi
     width = {layer["name"]: layer["width"] for layer in lef_layers}
     return {name: {"width_um": width[name], "space_um": round(space_um(index, width[name]) * factor, 3)}
             for index, name in enumerate(routing[low - 1:high], low)}
+
+
+def rail_offsets(nets: Sequence[str], ports: dict, width: int, space: int) -> List[int]:
+    """One track per net in port order, including the second voltage domain."""
+    if len(nets) != 2:
+        uses = [ports[n].get("use") for n in nets]
+        if len(nets) != 3 or uses.count("power") != 2 or uses.count("ground") != 1:
+            raise RouteRefused("ROUTE_RAILS", f"expected a rail pair or two supplies and ground, got {nets}")
+    return [i * (width + space) for i in range(len(nets))]
 
 
 def strap_gaps(columns: int, pairs: int) -> List[int]:
@@ -262,6 +286,17 @@ def site_name(lef_text: str) -> Optional[str]:
     """The first SITE a LEF defines; the floorplanner needs one before it is removed."""
     found = re.search(r"^\s*SITE\s+(\S+)\s*$", lef_text, re.M)
     return found.group(1) if found else None
+
+
+def contact_spacing(net_classes, layer):
+    """Required clearances of all neighboring pins, including supply contacts."""
+    gaps = {}
+    for group in net_classes:
+        if layer in group["rule"]:
+            gap = math.ceil(group["rule"][layer]["space_um"] * DBU_PER_UM)
+            for net in group["nets"]:
+                gaps[net] = max(gaps.get(net, 0), gap)
+    return gaps
 
 
 def signal_widths(net_classes, layer):
@@ -385,6 +420,10 @@ def route_tcl(top: str, tech_lef: str, cell_lef: str, site: str,
         vias = " -via {" + " ".join(net_class["vias"]) + "}" if net_class.get("vias") else ""
         lines.append(f"create_ndr -name {net_class['name']}{vias} -spacing {{{spaces}}} -width {{{widths}}}")
         lines += [f"assign_ndr -ndr {net_class['name']} -net {net}" for net in net_class["nets"]]
+        full = net_class.get("full_width_nets", [])
+        if not isinstance(full, list) or any(n not in net_class["nets"] for n in full):
+            raise RouteRefused("FULL_WIDTH_NET", "full_width_nets must name members of the routing class")
+        lines += [f"set_routing_auto_taper -net {net} -disable" for net in full]
     for index, adjustment in zip(range(low, high + 1), (0.7, 0.3, 0.2, 0.2)):
         lines.append(f"set_global_routing_layer_adjustment {routing[index - 1]} {adjustment}")
     lines += [
@@ -524,6 +563,63 @@ class MacroBuilder:
                 raise RouteRefused("MIN_AREA_NO_ROOM", f"polygon {b} cannot reach the deck's minimum area")
         return extra
 
+    def join_contacts(self, cell, width, pins, widths):
+        """Connect one device's collinear contacts on the second routing layer."""
+        kdb, layer = self.kdb, self.routing[1]
+        groups = {}
+        for key, (net, shapes) in pins.items():
+            if net in widths and layer in shapes:
+                device, _, _ = key.rpartition("__t")
+                groups.setdefault((device, net), []).append(key)
+        gaps = self.rules.get("contact_spacing", {})
+        # Reserve the stricter class first, even if its contacts bracket a shorter neighbor.
+        for device, net in sorted(groups, key=lambda item: (-gaps.get(item[1], 0), item)):
+            keys = groups[device, net]
+            if len(keys) < 2:
+                continue
+            boxes = [box for key in keys for box in pins[key][1][layer]]
+            if len({b.center().x for b in boxes}) != 1:
+                continue
+            region = kdb.Region()
+            for box in boxes:
+                region.insert(box)
+            bounds, size = region.bbox(), widths[net]
+            other = kdb.Region(cell.begin_shapes_rec(self.out(layer))) - region
+            clear = max(self.rules["space_dbu"], gaps.get(net, 0))
+            # Pins include bars already emitted for earlier devices. Both nets' spacing applies.
+            keepout = other.sized(clear)
+            for neighbor, layers in pins.values():
+                gap = gaps.get(neighbor, 0)
+                if gap > clear:
+                    for box in layers.get(layer, []):
+                        keepout.insert(box.enlarged(gap, gap))
+            spacing = self.rules.get("shape_spacing")
+            # Try full coverage, then all legal grid positions with at least one grid of overlap.
+            first = max(size, max(b.left for b in boxes) + GRID)
+            last = min(width, min(b.right for b in boxes) + size - GRID)
+            first = ((first + GRID - 1) // GRID) * GRID
+            middle = (bounds.center().x + size // 2) // GRID * GRID
+            preferred = [bounds.right, bounds.left + size, middle, first, last]
+            for right in dict.fromkeys([*preferred, *range(first, last + 1, GRID)]):
+                if not first <= right <= last or right % GRID:
+                    continue
+                bar = kdb.Box(right - size, bounds.bottom, right, bounds.top)
+                if not (keepout & kdb.Region(bar)).is_empty():
+                    continue
+                if spacing and any(not (kdb.Region(p) & kdb.Region(bar.enlarged(gap, gap))).is_empty()
+                                   for p in other.each() if (gap := spacing(bar, p.bbox())) > clear):
+                    continue
+                joined = (region + kdb.Region(bar)).merged()
+                if joined.count() != 1:
+                    continue
+                cell.shapes(self.out(layer)).insert(bar)
+                pins[keys[0]] = (net, {layer: self._rects(joined)})
+                for key in keys[1:]:
+                    del pins[key]
+                break
+            else:
+                raise RouteRefused("CONTACT_ACCESS", f"No clear conductor for {device} on {net}")
+
     def device_macro(self, name: str, members: Sequence[dict], gap: int) -> dict:
         """One macro of devices packed left to right, every terminal a pin."""
         kdb = self.kdb
@@ -573,6 +669,8 @@ class MacroBuilder:
             obs.setdefault(cut, kdb.Region())
             obs[low] += (low_all - pinned_low).transformed(shift)
             obs[cut] += cut_all.sized(150).sized(-150).transformed(shift)
+        if self.rules.get("joined_widths"):
+            self.join_contacts(cell, width, pins, self.rules["joined_widths"])
         self.write_lef(name, width, height, pins,
                        {low: self._rects(obs[low]),
                         cut: [p.bbox() for p in obs[cut].merged().each()], second: []})
@@ -664,6 +762,13 @@ class MacroBuilder:
                 um(cx - island), um(stack_y - island), um(cx + island), um(stack_y + island)))
             pin = self._stack(cell, cx, stack_y, stem["lower_via_um"], stem["top_pad_um"], lower_cut, pad_layer)
             pins[f"{net}_s{k}"] = (net, {pad_layer: [pin]})
+        if cfg.get("continuous_access") is True:
+            pads = [shapes[pad_layer][0] for _, shapes in pins.values()]
+            bar = kdb.Box(0, min(p.bottom for p in pads), width, max(p.top for p in pads))
+            if any(p.left < 0 or p.right > width or p.bottom < 0 or p.top > height for p in pads):
+                raise RouteRefused("RAIL_ACCESS", "stack pads exceed the rail footprint")
+            cell.shapes(self.out(pad_layer)).insert(bar)
+            pins = {f"{net}_s0": (net, {pad_layer: [bar]})}
         self.write_lef(name, width, height, pins, {})
         return {"name": name, "w": width, "h": height, "x": x, "y": y, "plane": "rail", "devices": [],
                 "net": net, "stacks": count}
