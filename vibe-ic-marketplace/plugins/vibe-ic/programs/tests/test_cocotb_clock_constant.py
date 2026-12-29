@@ -426,3 +426,57 @@ async def second(dut):
                    for log in directory.rglob("command_*.log"))
     else:
         assert result["native_steps"][0]["status"] == "PASS", result
+
+
+@pytest.mark.parametrize("period,settle,passes", [
+    (28, 20, True), (28, 23, False), (28, 48, False),
+    (10, 7, True), (48, 37, True), (48, 39, False),
+])
+def test_manual_receiver_at_sdc_deadline(tmp_path, period, settle, passes):
+    if not all(shutil.which(n) for n in ("iverilog", "vvp", "cocotb-config")):
+        pytest.skip("Icarus and cocotb required")
+    project, directory = tmp_path / "project", tmp_path / "run"
+    directory.mkdir()
+    delay = round(settle - period / 5 - .5, 3)
+    state, config = gls_fixture(project, cocotb=True, iopath=f"({delay}:{delay}:{delay})")
+    netlist = Path(state["nl"])
+    netlist.write_text(netlist.read_text().replace("input a", "input clk, input a"))
+    sdc = project / "clock.sdc"
+    sdc.write_text(f"create_clock -name ref -period {period} [get_ports clk]\n"
+                   f"set_input_delay {period/5} -clock [get_clocks ref] [get_ports {{a}}]\n"
+                   f"set_output_delay {period/5} -clock [get_clocks ref] [get_ports {{y}}]\n")
+    state["sdc"] = str(sdc)
+    bench = project / "phase2/stage1/sim/tb_unit.py"
+    bench.write_text(f"""import cocotb
+from cocotb.triggers import Timer, ReadOnly
+from cocotb.utils import get_sim_time
+
+@cocotb.test()
+async def receive(dut):
+    dut.clk.value = 0
+    dut.a.value = 0
+    await Timer(80, unit="ns")
+    for i in range(3):
+        start = get_sim_time(unit="ps")
+        dut.clk.value = 1
+        dut.a.value = 1
+        await Timer(5, unit="ns")
+        dut.clk.value = 0
+        await Timer(3, unit="ns")
+        await ReadOnly()
+        elapsed = get_sim_time(unit="ps") - start
+        print("OUTPUT_SAMPLE_PS", elapsed)
+        assert elapsed == {period * 800}
+        assert int(dut.y.value) == 1, "receiver saw old output"
+        await Timer(2, unit="ns")
+""")
+    original = bench.read_bytes()
+    result = gls(project, directory, {}, Commands(directory), state=state, config=config)
+    assert original == bench.read_bytes()
+    logs = "\n".join(p.read_text(errors="replace") for p in directory.rglob("command_*.log"))
+    assert f"OUTPUT_SAMPLE_PS {period * 800}" in logs, logs[-2500:]
+    if passes:
+        assert result["native_steps"][0]["status"] == "PASS", result
+    else:
+        assert result["native_steps"][0]["status"] != "PASS"
+        assert "receiver saw old output" in logs
