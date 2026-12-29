@@ -367,7 +367,8 @@ async def second(dut):
 
 
 @pytest.mark.parametrize("period", [28, 48])
-def test_adjacent_driver_calls_continue_clock_within_one_case(tmp_path, period):
+@pytest.mark.parametrize("gap_ps", [0, 1])
+def test_adjacent_driver_calls_continue_clock_within_one_case(tmp_path, period, gap_ps):
     if not all(shutil.which(name) for name in ("iverilog", "vvp", "cocotb-config")):
         pytest.skip("Icarus and cocotb required")
     project, directory = tmp_path / "project", tmp_path / "run"
@@ -405,6 +406,8 @@ async def drive(dut):
 async def first(dut):
     start = get_sim_time(unit="ps")
     await drive(dut)
+    if {gap_ps}:
+        await Timer({gap_ps}, unit="ps")
     await drive(dut)
     assert get_sim_time(unit="ps") - start == {period * 16500}
 
@@ -417,4 +420,9 @@ async def second(dut):
     original = bench.read_bytes()
     result = gls(project, directory, {}, Commands(directory), state=state, config=config)
     assert original == bench.read_bytes()
-    assert result["native_steps"][0]["status"] == "PASS", result
+    if gap_ps:
+        assert result["native_steps"][0]["status"] != "PASS"
+        assert any("Late input launch on a" in log.read_text(errors="replace")
+                   for log in directory.rglob("command_*.log"))
+    else:
+        assert result["native_steps"][0]["status"] == "PASS", result

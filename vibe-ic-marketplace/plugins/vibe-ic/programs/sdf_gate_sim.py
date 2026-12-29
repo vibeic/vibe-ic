@@ -2759,7 +2759,10 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str]):
                                             for s in before for n in ast.walk(s))
                                 and any(isinstance(s, ast.For) and cycle(s.body)
                                         for s in loop.body[loop.body.index(block) + 1:])):
-                            startup[loop] = adjacent
+                            drivers = {ast.unparse(n.value) for n in ast.walk(block)
+                                       if isinstance(n, ast.Attribute) and n.attr == pin}
+                            if len(drivers) == 1:
+                                startup[loop] = adjacent, drivers.pop()
             delta = half - original
             if all((delta > 0 if n in sampled else Decimal(str(n.value)) + delta > 0) for n in last):
                 for n in last:
@@ -2779,13 +2782,27 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str]):
         lines = source.splitlines(keepends=True)
         for index, start, end, value in sorted(set(edits), reverse=True):
             lines[index] = lines[index][:start] + value.encode() + lines[index][end:]
-        for loop, wait in startup.items():
+        for loop, (wait, driver) in startup.items():
             flag = f"_flow_initial_half_{loop.lineno}".encode()
             if flag in source or wait.lineno != wait.end_lineno:
                 continue
             at = loop.lineno - 1
             indent = lines[at][:loop.col_offset]
-            lines[at] = indent + flag + b" = True\n" + lines[at]
+            # A helper may be called again immediately within one test.
+            # Consume the startup half only when the physical rising edge
+            # is due now. Keep the bridge's launch and overlap checks intact.
+            prefix = flag.decode()
+            period_ps = Decimal(period) * 1000
+            code = [f"{prefix} = True"]
+            if period_ps == int(period_ps):
+                code.extend([
+                    f"if hasattr({driver}, 'flow_launch') and str({driver}.{pin}.value) == '0':",
+                    f"    from cocotb.utils import get_sim_time as {prefix}_time",
+                    f"    {prefix}_edge = float({driver}.flow_launch.value)",
+                    f"    {prefix} = ({prefix}_edge < 0 or {prefix}_time(unit='ps')"
+                    f" != round({prefix}_edge * 1000) + {int(period_ps)})",
+                ])
+            lines[at] = b"".join(indent + line.encode() + b"\n" for line in code) + lines[at]
             at = wait.lineno - 1
             indent = lines[at][:wait.col_offset]
             lines[at] = (indent + b"if " + flag + b":\n" + indent + b"    " + flag
