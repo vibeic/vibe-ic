@@ -154,7 +154,7 @@ def test_native_fill_stays_in_l_shaped_die_not_bbox(whole_die):
     assert added.width_check(140).is_empty() and added.space_check(140).is_empty()
 
 
-@pytest.mark.parametrize("x,y", [(100, 0), (0, 300), (300, 100)])
+@pytest.mark.parametrize("x,y", [(100, 0), (0, 300), (300, 100), (50, 150), (350, 250)])
 def test_off_phase_room_accepts_legal_square(x, y):
     pya = pytest.importorskip("pya")
     layout = pya.Layout()
