@@ -2140,12 +2140,24 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                 if sdc and arm.owns_timing:
                     from sdc_constraints import without_reset_window
                     clocks = native.declared_sdc_clocks(Path(sdc), [Path(sdf).read_text()])
-                    if len(clocks["clocks_s"]) == 1:
-                        arrivals = native.bench_input_delays("`timescale 1ns/1ps", clocks,
+                    periods = {name: format(Decimal(str(value)) / Decimal("1e-9"), "f")
+                               for name, value in clocks["clocks_s"].items()}
+                    clock_settings = native.cocotb_clock_settings(bench, periods) if periods else {}
+                    if len(periods) == 1 and not clock_settings:
+                        delays = native.bench_input_delays("`timescale 1ns/1ps", clocks,
                             without_reset_window(Path(sdc).read_text(), project))
-                        if arrivals:
-                            wrapper = "`timescale 1ns/1ps\n" + wrapper
-                            row["input_arrivals"] = arrivals
+                        observation = {}
+                        # Only a bound driver defines the launch edge for the bridge.
+                        if native.bind_literal_cocotb_clock(bench, work, periods, sdc=Path(sdc),
+                                                           observation=observation, arrivals=delays):
+                            row["clock_driver_retimed"] = True
+                            if observation:
+                                row["manual_output_sample"] = observation
+                            if delays:
+                                arrivals = delays
+                                wrapper = "`timescale 1ns/1ps\n" + wrapper
+                                row["input_arrivals"] = arrivals
+                                native.mark_cocotb_case_starts(bench, work)
                 wrapper, row["input_driver_bridges"] = native.bridge_bench_inputs(
                     wrapper, top, "dut", driver_inputs, signal_text, arrivals,
                     launch_clock=next(iter(clocks["clocks_s"])) if arrivals else None)
@@ -2160,21 +2172,7 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
             module = shlex.quote(bench.stem).replace("$", "$$")
             if clocks:
                 if clocks["clocks_s"]:
-                    periods = {name: format(Decimal(str(value)) / Decimal("1e-9"), "f")
-                               for name, value in clocks["clocks_s"].items()}
-                    observation = {}
-                    try:
-                        row["clock_driver_retimed"] = native.bind_literal_cocotb_clock(
-                            bench, work, periods, sdc=Path(sdc), observation=observation)
-                    except ValueError as exc:
-                        row["detail"] = str(exc)
-                        return lambda: (row, reports, commands)
-                    if observation:
-                        row["manual_output_sample"] = observation
-                    if arrivals:
-                        native.mark_cocotb_case_starts(bench, work)
                     manual_clock = native.manual_cocotb_clock(bench, periods)
-                    clock_settings = native.cocotb_clock_settings(bench, periods)
                     entry = work / "flow_clocked_suite.py"
                     entry.write_text("from decimal import Decimal\nfrom importlib import import_module\n"
                         f"suite = import_module({bench.stem!r})\nperiods = {periods!r}\n"

@@ -2600,7 +2600,7 @@ def mark_cocotb_case_starts(bench: Path, work: Path):
 
 
 def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str], *,
-                              sdc: Optional[Path] = None, observation=None):
+                              sdc: Optional[Path] = None, observation=None, arrivals=None):
     """Bind literal Clock(dut.pin, period, unit=...) in a simulation-local copy only.
 
     Keep the unbound-clock observation path so the actual waveform decides.
@@ -2819,6 +2819,10 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str], 
                         edits.append((tail.lineno - 1, tail.col_offset, end, value))
                         continue
                     edits.append((n.lineno - 1, n.col_offset, n.end_col_offset, format(value, "f")))
+    # A clock declaration alone does not authorize replacing an inline
+    # Clock literal. Keep unbound suites on the waveform observation path.
+    if arrivals is not None and not arrivals and not observation:
+        return False
     if edits:
         lines = source.splitlines(keepends=True)
         for index, start, end, value in sorted(set(edits), reverse=True):
