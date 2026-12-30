@@ -2599,6 +2599,23 @@ def mark_cocotb_case_starts(bench: Path, work: Path):
     local.write_bytes(b"".join(lines))
 
 
+def drives_cocotb_clock(bench: Path, pin: str) -> bool:
+    """A manual driver may already have its intended period and need no edit."""
+    import ast
+
+    levels = set()
+    for node in ast.walk(ast.parse(bench.read_bytes())):
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.value, ast.Constant) and node.value.value in (0, 1)):
+            continue
+        target = node.targets[0]
+        if (isinstance(target, ast.Attribute) and target.attr == "value"
+                and isinstance(target.value, ast.Attribute) and target.value.attr == pin
+                and ast.unparse(target.value.value) in ("dut", "self.dut")):
+            levels.add(node.value.value)
+    return levels == {0, 1}
+
+
 def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str], *,
                               sdc: Optional[Path] = None, observation=None, arrivals=None):
     """Bind literal Clock(dut.pin, period, unit=...) in a simulation-local copy only.

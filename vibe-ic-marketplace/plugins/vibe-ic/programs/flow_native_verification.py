@@ -2147,17 +2147,17 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         delays = native.bench_input_delays("`timescale 1ns/1ps", clocks,
                             without_reset_window(Path(sdc).read_text(), project))
                         observation = {}
-                        # Only a bound driver defines the launch edge for the bridge.
                         if native.bind_literal_cocotb_clock(bench, work, periods, sdc=Path(sdc),
                                                            observation=observation, arrivals=delays):
                             row["clock_driver_retimed"] = True
                             if observation:
                                 row["manual_output_sample"] = observation
-                            if delays:
-                                arrivals = delays
-                                wrapper = "`timescale 1ns/1ps\n" + wrapper
-                                row["input_arrivals"] = arrivals
-                                native.mark_cocotb_case_starts(bench, work)
+                        if delays and (row.get("clock_driver_retimed") or
+                                       native.drives_cocotb_clock(bench, next(iter(periods)))):
+                            arrivals = delays
+                            wrapper = "`timescale 1ns/1ps\n" + wrapper
+                            row["input_arrivals"] = arrivals
+                            native.mark_cocotb_case_starts(bench, work)
                 wrapper, row["input_driver_bridges"] = native.bridge_bench_inputs(
                     wrapper, top, "dut", driver_inputs, signal_text, arrivals,
                     launch_clock=next(iter(clocks["clocks_s"])) if arrivals else None)
