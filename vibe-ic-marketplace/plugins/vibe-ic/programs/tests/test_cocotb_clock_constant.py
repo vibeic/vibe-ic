@@ -432,7 +432,8 @@ async def second(dut):
     (28, 20, True), (28, 23, False), (28, 48, False),
     (10, 7, True), (48, 37, True), (48, 39, False),
 ])
-def test_manual_receiver_at_sdc_deadline(tmp_path, period, settle, passes):
+@pytest.mark.parametrize("early_exit", [False, True])
+def test_manual_receiver_at_sdc_deadline(tmp_path, period, settle, passes, early_exit):
     if not all(shutil.which(n) for n in ("iverilog", "vvp", "cocotb-config")):
         pytest.skip("Icarus and cocotb required")
     project, directory = tmp_path / "project", tmp_path / "run"
@@ -447,6 +448,7 @@ def test_manual_receiver_at_sdc_deadline(tmp_path, period, settle, passes):
                    f"set_output_delay {period/5} -clock [get_clocks ref] [get_ports {{y}}]\n")
     state["sdc"] = str(sdc)
     bench = project / "phase2/stage1/sim/tb_unit.py"
+    tail = "        if bool(i):\n            break\n" if early_exit else ""
     bench.write_text(f"""import cocotb
 from cocotb.triggers import Timer, ReadOnly
 from cocotb.utils import get_sim_time
@@ -469,7 +471,7 @@ async def receive(dut):
         assert elapsed == {period * 800}
         assert int(dut.y.value) == 1, "receiver saw old output"
         await Timer(2, unit="ns")
-""")
+{tail}""")
     original = bench.read_bytes()
     result = gls(project, directory, {}, Commands(directory), state=state, config=config)
     assert original == bench.read_bytes()
