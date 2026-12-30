@@ -55,6 +55,15 @@ def phases(pitch, grid):
     return [(0, 0), (half, 0), (0, half), (half, half)]
 
 
+def fill_origins(pitch, grid):
+    """Refine the original lattice twice without displacing earlier squares."""
+    origins = phases(pitch, grid)
+    for parts in (4, 8):
+        offsets = sorted({snap_up(i * pitch // parts, grid) % pitch for i in range(parts)})
+        origins.extend((x, y) for y in offsets for x in offsets if (x, y) not in origins)
+    return origins
+
+
 def cut_positions(low, high, origin, pitch, side, period):
     """Coordinates that split the room every `period` lattice steps.
 
@@ -195,9 +204,13 @@ def fill_layer(layout, top, spec, grid):
     square = layout.create_cell(f"{top.name}_topup_{spec['name']}_square")
     square.shapes(target).insert(pya.Box(0, 0, side, side))
     footprint = pya.Box(0, 0, side, side)
-    placed = pya.Region()
-    for ox, oy in phases(pitch, grid):
-        room = (zone - blocked - placed.sized(space, space, 5)).merged()
+    room = (zone - blocked).merged()
+    # A square needs a centre with at least half a side free. Keep a dbu
+    # of slack so exact fits survive erosion. Clip back to the legal room.
+    inset = max(side // 2 - 1, 0)
+    for i, (ox, oy) in enumerate(fill_origins(pitch, grid)):
+        if i in (4, 16) and inset:
+            room &= room.sized(-inset).sized(inset)
         if room.is_empty():
             break
         area = room.bbox()
@@ -206,13 +219,18 @@ def fill_layer(layout, top, spec, grid):
             cuts.insert(pya.Box(x, area.bottom, x + 1, area.top))
         for y in cut_positions(area.bottom, area.top, oy, pitch, side, 32):
             cuts.insert(pya.Box(area.left, y, area.right, y + 1))
-        room = room - cuts
-        before = cell.child_instances()
-        cell.fill_region(room, square.cell_index(), footprint, pya.Vector(pitch, 0),
-                         pya.Vector(0, pitch), pya.Point(ox, oy))
-        if cell.child_instances() == before:
+        # Subtract only this pass. The cuts split a single lattice and
+        # must not become keepouts for subsequent origins.
+        batch = layout.create_cell(f"{cell.name}_p{i}")
+        batch.fill_region(room - cuts, square.cell_index(), footprint, pya.Vector(pitch, 0),
+                          pya.Vector(0, pitch), pya.Point(ox, oy))
+        if not batch.child_instances():
+            layout.delete_cell(batch.cell_index())
             continue
-        placed = pya.Region(cell.begin_shapes_rec(target)).merged()
+        added = pya.Region(batch.begin_shapes_rec(target))
+        room -= added.sized(space, space, 5)
+        cell.insert(pya.CellInstArray(batch.cell_index(), pya.Trans()))
+    placed = pya.Region(cell.begin_shapes_rec(target)).merged()
     if not (placed - zone).is_empty():
         raise ValueError("native top-up fill left the permitted DIEAREA/window")
     top.insert(pya.CellInstArray(cell.cell_index(), pya.Trans()))

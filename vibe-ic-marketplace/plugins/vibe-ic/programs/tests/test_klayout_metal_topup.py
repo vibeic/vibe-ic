@@ -152,3 +152,24 @@ def test_native_fill_stays_in_l_shaped_die_not_bbox(whole_die):
     assert (pya.Region(top.begin_shapes_rec(layout.find_layer(100,0))) ^
             pya.Region(extra)).is_empty()
     assert added.width_check(140).is_empty() and added.space_check(140).is_empty()
+
+
+@pytest.mark.parametrize("x,y", [(100, 0), (0, 300), (300, 100), (50, 150), (350, 250)])
+def test_off_phase_room_accepts_legal_square(x, y):
+    pya = pytest.importorskip("pya")
+    layout = pya.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("unit")
+    # A narrow opening between keepouts fits one minimum square on grid.
+    spec = {"name": "metal", "layer": [10, 20], "fill_datatype": 99,
+            "width_um": .14, "area_um2": .0676, "space_um": .14,
+            "die_um": [0, 0, 1, 1], "whole_die": True,
+            "keepout_boxes_um": [[l / 1000, b / 1000, r / 1000, t / 1000]
+                                 for l, b, r, t in [(0, 0, x, 1000), (0, 0, 1000, y),
+                                                     (x + 260, 0, 1000, 1000),
+                                                     (0, y + 260, 1000, 1000)]
+                                 if l < r and b < t]}
+    report = topup.fill_layer(layout, top, spec, 5)
+    assert report["squares"] == 1
+    placed = pya.Region(top.begin_shapes_rec(layout.find_layer(10, 99)))
+    assert placed.bbox() == pya.Box(x, y, x + 260, y + 260)
