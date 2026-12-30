@@ -3553,7 +3553,8 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
     vdd = core_supply(libs)
     lines = [f"* PDK cell DC characteristics", f".include {models_path}", f".include {cells_path}", BINNING,
              f"VSUP vdd 0 {vdd}", "VIN vin 0 0"]
-    instances, curves = [], []  # (instance line, its probed nodes); (cell, pin, (instance, column), node, tie)
+    instances, curves = [], []
+    storage = {}
     insensitive, considered = {}, set()
     for cell_name, pin in sorted(receivers):
         entry = devices.get(cell_name.lower())
@@ -3594,6 +3595,8 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
                 external = mapped[ports.index(node)] if node in ports else f"{name}.{node}"
                 curves.append((cell_name, pin, (len(instances), len(probes)), node, tie))
                 probes.append(external)
+            if cell["state"]:
+                storage[len(instances)] = [(ports.index(p), value) for p, value in tie.items()]
             instances.append((f"{name} {' '.join(mapped)} {cell_name}", probes))
     try:
         holding, held = hold_resistance(libs, cells_path, models_path, devices, drivers, power, ground,
@@ -3641,14 +3644,85 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
                 raise RuntimeError(f"ngspice DC characterization {direction} sweep is unreadable: {exc}") from exc
         return rows
 
+    def recrosses(ys):
+        sides = [y >= vdd / 2 for y in ys]
+        return sum(a != b for a, b in zip(sides, sides[1:])) > 1
+
+    def ramp(args):
+        # DC can repeatedly pick different equilibria of the same storage loop, even
+        # when both endpoints agree. Follow one continuous trajectory instead. Exercise
+        # each other input in turn before settling back to the specified vector, so a
+        # clock or enable can load the stage regardless of its active polarity.
+        index, direction, pulse = args
+        instance, probes = instances[index]
+        folder = directory / f"dc_{index}"
+        deck = folder / f"ramp_{direction}_{pulse}.sp"
+        wave = deck.with_suffix(".txt")
+        start, end = (0, vdd) if direction == "up" else (vdd, 0)
+        circuit = lines[:-1] + [f"VIN vin 0 PWL(0 {start} 10n {start} 110n {end})"]
+        if pulse is not None:
+            port, bit = storage[index][pulse]
+            fields = instance.split()
+            fields[port + 1] = "pre"
+            instance = " ".join(fields)
+            a, b = bit * vdd, (1 - bit) * vdd
+            circuit.append(f"VPRE pre 0 PWL(0 {a} 2n {a} 2.1n {b} 5n {b} 5.1n {a})")
+        vectors = " ".join(f"v({p})" for p in probes)
+        dt = 1e-7 / points
+        deck.write_text("\n".join([*circuit, instance, ".control", "set num_threads=1", "set wr_singlescale",
+                                   "set numdgt=15", f"tran {dt} 110n 0 {dt}",
+                                   "let vibeic_sample = vector(length(v(vin)))",
+                                   f"wrdata {wave} v(vin) {vectors} vibeic_sample", "quit", ".endc", ".end", ""]))
+        wave.unlink(missing_ok=True)
+        process = run(["ngspice", "-b", deck], cwd)
+        counts = _native_row_counts(process) if process is not None and not process.returncode else []
+        if len(counts) != 1:
+            raise RuntimeError(f"ngspice storage ramp did not complete ({deck})")
+        try:
+            rows = _read_wrdata(wave, len(probes) + 1, counts[0], 0, 110e-9)
+            curve = [(v[0], v[1:]) for t, v in rows if t >= 10e-9]
+            if (len(curve) < 5 or abs(curve[0][0] - start) > step or abs(curve[-1][0] - end) > step
+                    or any((b[0] - a[0]) * (end - start) <= 0 for a, b in zip(curve, curve[1:]))):
+                raise ValueError("incomplete or non-monotonic ramp")
+            return curve
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"ngspice storage ramp is unreadable ({deck}): {exc}") from exc
+
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(instances)))) as pool:
-        sweeps = list(pool.map(sweep, range(len(instances))))  # one failed deck fails the cell
+        sweeps = list(pool.map(sweep, range(len(instances))))
+        # Revisit the same stage across all vectors: a flat DC solution can hide
+        # its transition in a different stored state. Keep clean DC measurements.
+        unstable = {(cell, pin, node) for cell, pin, (i, col), node, _ in curves if i in storage
+                    for rows in sweeps[i].values() if recrosses([v[col] for _, v in rows])}
+        retry = sorted({i for cell, pin, (i, _), node, _ in curves if (cell, pin, node) in unstable})
+        jobs = [(i, direction, pulse) for i in retry for direction in sweeps[i]
+                for pulse in [None, *range(len(storage[i]))]]
+        ramps = {}
+        for (index, _, _), rows in zip(jobs, pool.map(ramp, jobs)):
+            ramps.setdefault(index, []).append(rows)
     margins, detail = {}, {"curves": len(curves), "valid": 0, "pins": {}, "sweeps": sorted(sweeps[0])}
-    for (cell_name, pin, (index, column), node, tie), rows in ((c, r) for c in curves for r in sweeps[c[2][0]].values()):
-        xs, ys = [x for x, _ in rows], [values[column] for _, values in rows]
+
+    def transfers():
+        for cell_name, pin, (index, column), node, tie in curves:
+            key = f"{cell_name}/{pin}"
+            record = detail["pins"].setdefault(key, {"vil": None, "vih": None, "curves": 0, "nodes": set()})
+            retry_node = (cell_name, pin, node) in unstable
+            for rows in sweeps[index].values():
+                ys = [v[column] for _, v in rows]
+                if retry_node and recrosses(ys):
+                    record["dc_recrossings"] = record.get("dc_recrossings", 0) + 1
+                    continue
+                yield record, node, [x for x, _ in rows], ys
+            if retry_node:
+                for rows in ramps[index]:
+                    ys = [v[column] for _, v in rows]
+                    if recrosses(ys):
+                        raise RuntimeError(f"storage ramp still recrosses at {key} {node} {tie}")
+                    record["storage_ramps"] = record.get("storage_ramps", 0) + 1
+                    yield record, node, [x for x, _ in rows], ys
+
+    for record, node, xs, ys in transfers():
         points_ = unity_gain_points(xs, ys, vdd)
-        key = f"{cell_name}/{pin}"
-        record = detail["pins"].setdefault(key, {"vil": None, "vih": None, "curves": 0, "nodes": set()})
         record["curves"] += 1
         if points_ is None:
             continue

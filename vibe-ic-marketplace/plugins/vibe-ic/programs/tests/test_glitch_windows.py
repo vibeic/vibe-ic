@@ -1554,3 +1554,34 @@ def test_decision_shared_launch_retains_each_peak_and_measured_skew(last, verdic
     assert {round(x["a"] * 1e12) for x in calls[1:]} >= expected
     assert all(x["a"] == x["b"] for x in calls[1:])
     assert [x["offsets_s"] for x in result["samples"]] == calls
+
+
+@pytest.mark.parametrize("same_ends,threshold", [(False, 2.5), (True, 2.5), (False, 4.9)])
+def test_storage_dc_recrossings_need_a_continuous_transfer(tmp_path, same_ends, threshold):
+    """Spurious DC state flips near a rail, including a sweep ending back where it started."""
+    devices = {"eflop": (["D", "DE", "CLK", "Q", "VDD", "VSS"], _flop_devices()["eflop"][1][:2])}
+    libs = [{"voltage": 5.0, "cells": {"eflop": _plain_flop()}, "time_s": 1e-9}]
+
+    def run(argv, cwd):
+        deck = Path(argv[-1]).read_text()
+        waves = re.findall(r"wrdata (\S+) (.*)", deck)
+        for wave, columns in waves:
+            rows = []
+            if "tran " in deck:
+                down = "down" in wave
+                for i in range(441):
+                    x = 5 * max(0, i - 40) / 400
+                    if down:
+                        x = 5 - x
+                    rows.append([i * 0.25e-9, x, 5 if x < threshold else 0, i])
+            else:
+                for i in range(401):
+                    x = 5 * (400 - i if "down" in wave else i) / 400
+                    rows.append([x, 5 if (not same_ends and x < 2.5) or 4.8 <= x < 4.95 else 0, i])
+            Path(wave).write_text("".join(" ".join(map(str, row)) + "\n" for row in rows))
+        counts = f"No. of Data Rows : {len(rows)}\n" * len(waves)
+        return SimpleNamespace(returncode=0, stdout=counts, stderr="")
+
+    margins, _, _ = glitch.characterize(libs, "c.sp", "m.sp", devices, {("eflop", "D")}, set(),
+                                        "VDD", "VSS", tmp_path, run, tmp_path, points=400)
+    assert margins["eflop", "D", "high"] == pytest.approx(5 - threshold, abs=0.03)
