@@ -3659,7 +3659,8 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
         deck = folder / f"ramp_{direction}_{pulse}.sp"
         wave = deck.with_suffix(".txt")
         start, end = (0, vdd) if direction == "up" else (vdd, 0)
-        circuit = lines[:-1] + [f"VIN vin 0 PWL(0 {start} 10n {start} 1010n {end})"]
+        # Trapezoidal ringing after the preload can trigger the first-step guard at a settled rail.
+        circuit = lines[:-1] + [".option method=gear", f"VIN vin 0 PWL(0 {start} 10n {start} 1010n {end})"]
         if pulse is not None:
             port, bit = storage[index][pulse]
             fields = instance.split()
