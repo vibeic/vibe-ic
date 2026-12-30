@@ -2730,7 +2730,7 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str], 
                     # Split the stretch around a receiver read, preserving both
                     # clock edges and the launch side of the cycle.
                     for level, group in zip(levels, intervals):
-                        if len(group) < 2 or group[-1] in sampled:
+                        if len(group) < 2:
                             continue
                         left, right = group[-2:]
                         between = [n for stmt in body if left.lineno < stmt.lineno < right.lineno
@@ -2799,22 +2799,25 @@ def bind_literal_cocotb_clock(bench: Path, work: Path, periods: Dict[str, str], 
             delta = half - original
             if all((delta > 0 if n in sampled else Decimal(str(n.value)) + delta > 0) for n in last):
                 for n in last:
-                    if n in sampled:
-                        tail, wait, flag = sampled[n]
-                        indent = source.splitlines()[tail.lineno - 1][:tail.col_offset].decode()
-                        timer = wait.value.value.func.id
-                        unit = next(k.arg for k in wait.value.value.keywords if k.arg in {"unit", "units"})
-                        value = (f"{flag} = True if ({ast.unparse(tail.test)}) else False\n"
-                                 f"{indent}await {timer}({delta:f}, {unit}='ns')\n{indent}if {flag}")
-                        end = source.splitlines()[tail.lineno - 1].index(b":", tail.test.end_col_offset)
-                        edits.append((tail.lineno - 1, tail.col_offset, end, value))
-                        continue
                     value = Decimal(str(n.value)) + delta
                     if n in split:
                         left, before, value = split[n]
                         edits.append((left.lineno - 1, left.col_offset, left.end_col_offset, format(before, "f")))
                         if observation is not None:
                             observation.update(deadline, sdc=str(sdc))
+                    # A conditional exit samples after the original last wait.
+                    # Only the unused part of the phase goes after that check.
+                    extension = value - Decimal(str(n.value))
+                    if n in sampled and extension > 0:
+                        tail, wait, flag = sampled[n]
+                        indent = source.splitlines()[tail.lineno - 1][:tail.col_offset].decode()
+                        timer = wait.value.value.func.id
+                        unit = next(k.arg for k in wait.value.value.keywords if k.arg in {"unit", "units"})
+                        value = (f"{flag} = True if ({ast.unparse(tail.test)}) else False\n"
+                                 f"{indent}await {timer}({extension:f}, {unit}='ns')\n{indent}if {flag}")
+                        end = source.splitlines()[tail.lineno - 1].index(b":", tail.test.end_col_offset)
+                        edits.append((tail.lineno - 1, tail.col_offset, end, value))
+                        continue
                     edits.append((n.lineno - 1, n.col_offset, n.end_col_offset, format(value, "f")))
     if edits:
         lines = source.splitlines(keepends=True)
