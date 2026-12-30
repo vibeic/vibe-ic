@@ -99,3 +99,21 @@ def test_native_critical_pin_disagreement_remains_an_error(tmp_path):
     }}))
     with pytest.raises(route.RouteCheckError, match="D42_NATIVE_METRIC_DISAGREEMENT"):
         route._consume(tmp_path, rows, configs, {})
+
+
+@pytest.mark.parametrize("metrics, status, value", [
+    ({"route__drc_errors": 0, "route__drc_errors_final": 3}, "FAIL", 3),
+    ({"route__drc_errors": 1, "route__drc_errors_final": 0}, "PASS", 0),
+    ({"route__drc_errors": 0, "route__drc_errors_final": None}, "NOT_MEASURED", None),
+    ({"route__drc_errors": 2}, "FAIL", 2),
+    ({"route__drc_errors": 0}, "PASS", 0),
+    ({}, "NOT_MEASURED", None),
+])
+def test_route_limit_reads_the_verification_after_the_last_repair(metrics, status, value):
+    import flow_engine
+    steps = json.loads((Path(flow_engine.__file__).parents[1] / "flow/steps.json").read_text())
+    rows = steps if isinstance(steps, list) else steps["steps"]
+    step = next(row for row in rows if row["name"] == "routed_candidate_physical_checks")
+    checks = [{**c, "when": "always"} for c in step["checks"] if c["metric"] == "route__drc_errors"]
+    results = flow_engine.measure(checks, metrics, {}, {})
+    assert checks and all((r["status"], r["value"], r["limit"]) == (status, value, 0) for r in results)

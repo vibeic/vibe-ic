@@ -1752,6 +1752,11 @@ def measure(checks: list, metrics: dict, config: dict, features: dict,
         if not matches:
             matches = {check["metric"]: None}
         for name, value in matches.items():
+            if name == "route__drc_errors" and "route__drc_errors_final" in metrics:
+                # The router writes this key inside its loop. The count of its
+                # whole-design verification after the last repair is the result.
+                check = {**check, "in_loop_value": value, "value_from": "route__drc_errors_final"}
+                value = metrics["route__drc_errors_final"]
             points = metrics.get(name.removesuffix("_pct") + "_points")
             if (re.fullmatch(r"coverage_(line|toggle|branch)_pct", name)
                     and type(points) is int and points == 0):
