@@ -3659,7 +3659,7 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
         deck = folder / f"ramp_{direction}_{pulse}.sp"
         wave = deck.with_suffix(".txt")
         start, end = (0, vdd) if direction == "up" else (vdd, 0)
-        circuit = lines[:-1] + [f"VIN vin 0 PWL(0 {start} 10n {start} 110n {end})"]
+        circuit = lines[:-1] + [f"VIN vin 0 PWL(0 {start} 10n {start} 1010n {end})"]
         if pulse is not None:
             port, bit = storage[index][pulse]
             fields = instance.split()
@@ -3668,9 +3668,10 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
             a, b = bit * vdd, (1 - bit) * vdd
             circuit.append(f"VPRE pre 0 PWL(0 {a} 2n {a} 2.1n {b} 5n {b} 5.1n {a})")
         vectors = " ".join(f"v({p})" for p in probes)
-        dt = 1e-7 / points
+        # Keep the DC input resolution over a microsecond to limit propagation delay bias.
+        dt = 1e-6 / points
         deck.write_text("\n".join([*circuit, instance, ".control", "set num_threads=1", "set wr_singlescale",
-                                   "set numdgt=15", f"tran {dt} 110n 0 {dt}",
+                                   "set numdgt=15", f"tran {dt} 1010n 0 {dt}",
                                    "let vibeic_sample = vector(length(v(vin)))",
                                    f"wrdata {wave} v(vin) {vectors} vibeic_sample", "quit", ".endc", ".end", ""]))
         wave.unlink(missing_ok=True)
@@ -3679,7 +3680,7 @@ def characterize(libs, cells_path, models_path, devices, receivers, drivers, pow
         if len(counts) != 1:
             raise RuntimeError(f"ngspice storage ramp did not complete ({deck})")
         try:
-            rows = _read_wrdata(wave, len(probes) + 1, counts[0], 0, 110e-9)
+            rows = _read_wrdata(wave, len(probes) + 1, counts[0], 0, 1010e-9)
             curve = [(v[0], v[1:]) for t, v in rows if t >= 10e-9]
             if (len(curve) < 5 or abs(curve[0][0] - start) > step or abs(curve[-1][0] - end) > step
                     or any((b[0] - a[0]) * (end - start) <= 0 for a, b in zip(curve, curve[1:]))):

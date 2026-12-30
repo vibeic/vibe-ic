@@ -1569,11 +1569,11 @@ def test_storage_dc_recrossings_need_a_continuous_transfer(tmp_path, same_ends, 
             rows = []
             if "tran " in deck:
                 down = "down" in wave
-                for i in range(441):
-                    x = 5 * max(0, i - 40) / 400
+                for i in range(405):
+                    x = 5 * max(0, i - 4) / 400
                     if down:
                         x = 5 - x
-                    rows.append([i * 0.25e-9, x, 5 if x < threshold else 0, i])
+                    rows.append([i * 2.5e-9, x, 5 if x < threshold else 0, i])
             else:
                 for i in range(401):
                     x = 5 * (400 - i if "down" in wave else i) / 400
