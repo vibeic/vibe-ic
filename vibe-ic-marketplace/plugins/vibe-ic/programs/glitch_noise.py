@@ -5445,15 +5445,19 @@ def _split_io_screen(case, spef, libs, ports, chords, folder, run, slews, timing
 def shared_screen_tier(case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach, responses=None, *,
                        large_combined_solver="sparse"):
     """screen_tier() on the linear network solved once for all aggressors (glitch_linear_screen). The ngspice decks
-    decide, as before, where that solution fails or clears a receiver by less than SCREEN_SPLIT_BAND of its values. A
-    value over a limit refuses at once: that only sends the case to the transistor decks."""
+    decide, as before, where that solution fails. A value over a limit, or under it by less than SCREEN_SPLIT_BAND of
+    its values, refuses at once: that only sends the case to the transistor decks."""
     context, found = (case, spef, libs, ports, chords, folder, run, slews, timing, guards, reach), []
     screen, cleared = _screen_tier(*context, found, shared=True)
     models = [screen, *([screen["measured_screen"]] if screen.get("measured_screen") else [])]
     # The measured loads move the peaks: only the aligned sum counts there, as in screen_tier().
     judged = [screen, *({**model, "U_win_v": None} for model in models[1:])]
-    if not any(model.get("error") for model in models) and (not cleared or all(
-            _within_split_band(case, model, spef, guards, reach) for model in judged)):
+    spare = cleared and all(_within_split_band(case, model, spef, guards, reach) for model in judged)
+    # A pad cell has no transistor decision here, so only its near case still asks the ngspice screen.
+    if not any(model.get("error") for model in models) and (not cleared or spare or not screen.get("io_sink_nets")):
+        if cleared and not spare:
+            screen["near_limit"] = True
+        cleared = spare
         for model in models:
             model["split_band"] = SCREEN_SPLIT_BAND
         if responses is not None:
@@ -6453,7 +6457,25 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         return {**simulate_deck(full_load_case(case, close), context, number, deck_dir / "full_load", submit_idle),
                 "simple_deck_level_v": result["receivers_level_v"]}
 
-    def run_scenario(case, context, number, deck_dir, submit_idle, deadline, found, view_seconds, shadow_enabled):
+    def run_scenario(*args):
+        """The verdict of one scenario. A case the shared screen clears only narrowly is decided by its transistor
+        decks; where those measure no level at all the ngspice screen is asked, as it was before the shared one."""
+        ask_screen = []
+        try:
+            result = decide_scenario(*args, ask_screen)
+        except NotSettled:  # raised on a level a deck did measure
+            raise
+        except Exception:
+            cleared = ask_screen and ask_screen[0]()
+            if not cleared:
+                raise
+            return cleared
+        if ask_screen and result.get("receiver_max_v") is None and not result.get("standard_b"):
+            return ask_screen[0]() or result
+        return result
+
+    def decide_scenario(case, context, number, deck_dir, submit_idle, deadline, found, view_seconds, shadow_enabled,
+                        ask_screen):
         key, spef, libs, slews = context
         place, cells_path, models_path, ports = found
         execute = bounded(unbounded_run, deadline)
@@ -6554,16 +6576,30 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
         reach = HOLD_DEVIATION * core_supply(libs)
         screen, screen_responses = None, []
         if guards is not None and distributed and len(case["aggressors"]) > 1:
-            screen, cleared = shared_screen_tier(
-                case, spef, libs, ports, (holding_chords or {}).get(id(spef), {}), deck_dir / "screen", run, slews,
-                timing, guards, reach, screen_responses, **solver_options)
-            if cleared:
+            chords = (holding_chords or {}).get(id(spef), {})
+
+            def screen_pass(screen):
                 return {"standard_b": {"tier": "screen", "verdict": "PASS", "guards": guards,
                                        "screen_v": {f"{r['inst']}/{r['pin']}": screen_value(screen, r["node"])
                                                     for r in case["receivers"]},
                                        "screen": {k: v for k, v in screen.items() if k not in ("U_all_v", "U_win_v")},
                                        "decks": 0},
                         "passes": [], "stage_seconds": timing}
+
+            def ngspice_screen():
+                if any(search["violation"] for search in earlier):
+                    return None
+                native, cleared = screen_tier(case, spef, libs, ports, chords, deck_dir / "near_limit_screen", run,
+                                              slews, timing, guards, reach, **solver_options)
+                return screen_pass(native) if cleared else None
+
+            screen, cleared = shared_screen_tier(
+                case, spef, libs, ports, chords, deck_dir / "screen", run, slews,
+                timing, guards, reach, screen_responses, **solver_options)
+            if cleared:
+                return screen_pass(screen)
+            if screen.get("near_limit"):
+                ask_screen.append(ngspice_screen)
         if two_stage and not distributed:
             def candidate(model_path, candidate_run=run):
                 return simulate_case(case, spef, libs, cells_path, model_path, power, ground, ports,

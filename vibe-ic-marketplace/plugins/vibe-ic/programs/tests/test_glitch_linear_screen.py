@@ -187,22 +187,19 @@ def _tier(tmp_path, monkeypatch, margin):
     return screen, cleared, decks, responses
 
 
-def test_only_a_value_just_within_its_limit_runs_the_ngspice_decks(tmp_path, monkeypatch):
+def test_a_value_just_within_its_limit_goes_to_the_transistor_decks(tmp_path, monkeypatch):
     case, spef, libs, ports, _, _ = _setup(tmp_path)
     value = glitch.full_network_screen(case, spef, libs, ports, {"aggr": {"low": 40.0}}, tmp_path, None, {},
                                        shared=True)["U_all_v"]["u_rcv:A"]
     limit = value / 0.85  # the margin whose declared limit is exactly this value
     for factor, near in ((1.10, False), (1.03, True), (1.001, True), (0.999, False), (0.90, False)):
         screen, cleared, decks, responses = _tier(tmp_path, monkeypatch, limit * factor)
-        assert bool(decks) == near and cleared == (factor == 1.10)
-        if near:
-            assert screen["error"]  # the decks were asked, and this runner answers none
-        else:
-            (h, dt, lag), = responses  # the legal search starts from the same solution
-            assert set(h) == set(lag) == {"aggr", "padnet"} and dt == screen["dt_s"]
-            assert screen["screen_decks"] == "none: one shared factorisation" and screen["offsets_all_s"]
-            assert screen["split_band"] == glitch.SCREEN_SPLIT_BAND  # a later rejudge applies it again
-            assert ("measured_screen" in screen) == cleared
+        assert not decks and cleared == (factor == 1.10) and bool(screen.get("near_limit")) == near
+        (h, dt, lag), = responses  # the legal search starts from the same solution
+        assert set(h) == set(lag) == {"aggr", "padnet"} and dt == screen["dt_s"]
+        assert screen["screen_decks"] == "none: one shared factorisation" and screen["offsets_all_s"]
+        assert screen["split_band"] == glitch.SCREEN_SPLIT_BAND  # a later rejudge applies it again
+        assert ("measured_screen" in screen) == (cleared or near)
 
 
 def test_a_case_near_the_limit_that_its_measured_loads_refuse_runs_no_deck(tmp_path, monkeypatch):
@@ -254,14 +251,16 @@ NEAR = 0.83  # clears the limit of 0.85, but not with SCREEN_SPLIT_BAND to spare
 
 @pytest.mark.parametrize("io", [False, True])
 @pytest.mark.parametrize("liberty, measured, window, expected", [
-    (0.5, 0.5, None, "clear"), (NEAR, 0.5, None, "decks"), (0.5, NEAR, None, "decks"), (NEAR, 0.9, None, "refuse"),
+    (0.5, 0.5, None, "clear"), (NEAR, 0.5, None, "near"), (0.5, NEAR, None, "near"), (NEAR, 0.9, None, "refuse"),
     (0.9, 0.5, None, "refuse"), (0.5, 0.9, None, "refuse"), (None, 0.5, None, "decks"), (0.5, None, None, "decks"),
-    (0.9, 0.5, 0.5, "clear"), (0.9, 0.5, NEAR, "decks"), (0.9, 0.5, 0.9, "refuse"),
-    (0.5, 0.9, 0.1, "refuse"), (0.5, NEAR, 0.1, "decks")])
+    (0.9, 0.5, 0.5, "clear"), (0.9, 0.5, NEAR, "near"), (0.9, 0.5, 0.9, "refuse"),
+    (0.5, 0.9, 0.1, "refuse"), (0.5, NEAR, 0.1, "near")])
 def test_both_load_models_must_clear_with_the_band_to_spare(tmp_path, monkeypatch, io, liberty, measured, window, expected):
     """`window`: what both models' aligned-by-window values are: they count for the Liberty loads of a core case alone."""
     if io and window and liberty != 0.5:
         expected = "refuse"
+    if io and expected == "near":  # a pad cell has no transistor decision
+        expected = "decks"
     decks = []
 
     def screen(case, *args, shared=False, **options):
@@ -281,6 +280,48 @@ def test_both_load_models_must_clear_with_the_band_to_spare(tmp_path, monkeypatc
     found, cleared = glitch.shared_screen_tier(
         case, {"nets": {"v": {"driver": {"node": "root"}}}}, [{"receiver_capacitance": {"measured": True}}], {}, {},
         tmp_path, None, {"_measured": {"a": (1, 1)}}, {}, GUARDS, 2.0)
-    assert (cleared, bool(decks)) == {"clear": (True, False), "decks": (False, True), "refuse": (False, False)}[expected]
+    assert (cleared, bool(decks)) == {"clear": (True, False), "decks": (False, True), "refuse": (False, False),
+                                      "near": (False, False)}[expected]
+    assert bool(found.get("near_limit")) == (expected == "near")
     if cleared:
         assert found["split_band"] == found["measured_screen"]["split_band"] == glitch.SCREEN_SPLIT_BAND
+
+
+@pytest.mark.parametrize("decided, clears, verdict, asked", [
+    ("PASS", True, "PASS", 0), ("above", True, "FAIL", 0), ("NOT_MEASURED", True, "PASS", 1),
+    ("NOT_MEASURED", False, "NOT_MEASURED", 1), ("raises", True, "PASS", 1),
+    ("unsettled", True, "NOT_MEASURED", 0)])
+def test_a_near_case_its_transistor_decks_cannot_measure_asks_the_ngspice_screen(tmp_path, monkeypatch, decided, clears,
+                                                                                 verdict, asked):
+    calls, values = [], {"U_all_v": {"r": 0.5}}
+
+    def ngspice(*args, **options):
+        calls.append(args)
+        return dict(values), clears
+    level = {"PASS": 0.2, "above": 1.2}.get(decided)
+
+    def simulate(case, *args, offsets=None, **options):
+        if decided == "raises":
+            raise KeyError("no model")
+        if decided == "unsettled":
+            raise glitch.NotSettled("the receiver is outside its margin")
+        if level is None:
+            return {"error": "no deck", "passes": []}
+        return {"receivers_level_v": {"u1/A": level}, "receivers_v": {"u1/A": level}, "receiver_max_v": level,
+                "aggressor_crossings_s": offsets or {"a": 0.0, "b": 0.0}, "shifts": {}, "passes": []}
+    monkeypatch.setattr(glitch, "declared_guards", lambda: GUARDS)
+    monkeypatch.setattr(glitch, "shared_screen_tier", lambda *args, **options: ({**values, "near_limit": True}, False))
+    monkeypatch.setattr(glitch, "screen_tier", ngspice)
+    monkeypatch.setattr(glitch, "deck_gap", lambda *args: None)
+    monkeypatch.setattr(glitch, "stepped_aggressors", lambda *args: set())
+    monkeypatch.setattr(glitch, "io_pad_aggressors", lambda *args: set())
+    monkeypatch.setattr(glitch, "simulate_case", simulate)
+    case = {"net": "v", "state": "low", "aggressors": [{"net": "a", "ramp_s": 1e-10}, {"net": "b", "ramp_s": 1e-10}],
+            "bound_v": 2.0, "margin_v": 1.0, "endpoint_gaps": {"a": {}},
+            "receivers": [{"node": "r", "margin_v": 1.0, "inst": "u1", "pin": "A", "cell": "x",
+                           "state_changing_input": False}]}
+    spef = {"nets": {"v": {"driver": {"node": "root", "cell": "x", "pin": "Y"}, "sinks": []}}}
+    glitch.settle([(case, ("key", spef, [{"voltage": 5.0}], {}))], cell_sources=[], tech_dir=tmp_path, power="VDD",
+                  ground="VSS", folder=tmp_path / "work", run=None, seconds=None, workers=1,
+                  prepared_views={"key": (tmp_path, None, None, {})})
+    assert (case["verdict"], bool(calls)) == (verdict, bool(asked)), case.get("reason")
