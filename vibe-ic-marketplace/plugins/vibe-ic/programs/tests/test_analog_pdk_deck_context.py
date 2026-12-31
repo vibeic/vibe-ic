@@ -507,3 +507,24 @@ def test_split_diode_ports_do_not_change_mos_library_selection(tmp_path, monkeyp
         before.model_lib, before.device_map['nmos'], before.device_terminals['nmos'])
     assert after.device_terminals['diode'] == 2
     assert (str(alternate), 'tt') in after.deck_loads
+
+
+def test_separate_hv_roles_require_four_terminal_models(tmp_path):
+    core, high = tmp_path / 'core.lib', tmp_path / 'high.lib'
+    core.write_text('.lib tt\n.subckt sg13_lv_nmos d g s b\n.ends\n'
+                    '.subckt sg13_lv_pmos d g s b\n.ends\n.endl tt\n')
+    high.write_text('.lib tt\n.subckt sg13_hv_nmos d g s b\n.ends\n'
+                    '.subckt sg13_hv_pmos d g s b\n.ends\n.endl tt\n')
+    res = dict(source='project_custom_pdk', family='ihp-sg13g2',
+               spice_libs=[str(core), str(high)])
+    roles = ('nmos', 'pmos', 'nmos_hv', 'pmos_hv')
+    ctx = APDC.custom_family_context(res, required=roles)
+    assert ctx.status == 'OK', ctx.work_items
+    assert {lib for lib, section in ctx.deck_loads} == {str(core), str(high)}
+    for mos in ('nmos', 'pmos'):
+        assert ctx.device_map[mos] == 'sg13_lv_' + mos
+        assert ctx.device_map[mos + '_hv'] == 'sg13_hv_' + mos
+    high.write_text(high.read_text().replace('sg13_hv_pmos d g s b', 'sg13_hv_pmos d g s'))
+    bad = APDC.custom_family_context(res, required=roles)
+    assert 'pmos_hv' not in bad.device_map
+    assert bad.status != 'OK'
