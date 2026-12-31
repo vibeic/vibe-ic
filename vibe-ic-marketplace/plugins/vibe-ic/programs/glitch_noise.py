@@ -1651,9 +1651,28 @@ def drive_plan(cell, pin_name, target, *, toggle, fixed=None, also=()):
         return None
     flops = [s for k, s in cell["state"].items() if k != "_names" and isinstance(s, dict)
              and s.get("kind") == "ff"]
-    if any(isinstance(s, dict) and s.get("kind") == "latch" for s in cell["state"].values()):
-        return None
     names = cell["state"].get("_names", [[]])
+    if any(isinstance(s, dict) and s.get("kind") == "latch" for s in cell["state"].values()):
+        # A single transparent D latch can hold either rail or launch a data
+        # edge with its gate held open. Keep the actual transistor cell.
+        if (also or flops or len(names) != 1 or len(names[0]) not in (1, 2) or len(inputs) != 2
+                or pin["direction"] != "output" or pin.get("three_state") or pin["function"] not in names[0]
+                or len(set(names[0])) != len(names[0]) or set(names[0]).intersection(inputs)
+                or any(cell["pins"][p]["direction"] != "input" for p in inputs)):
+            return None
+        latch = cell["state"][names[0][0]]
+        data = latch.get("data_in")
+        if data not in inputs or set(latch) != {"kind", "data_in", "enable"}:
+            return None
+        gate, = set(inputs) - {data}
+        if latch["enable"] not in (gate, "!" + gate):
+            return None
+        active = int(latch["enable"] == gate)
+        level = target ^ (pin["function"] != names[0][0])
+        if tied.get(gate, active) != active or (data in tied and (toggle or tied[data] != level)):
+            return None
+        return {"before": {data: level ^ toggle, gate: active}, "after": {data: level, gate: active},
+                "clock": None, "sequential": True}
     if also:
         outputs = [cell["pins"][p] for p in (pin_name, *also)]
         if (not toggle or cell["state"] or any(p["direction"] != "output" or p.get("three_state")
@@ -2150,9 +2169,10 @@ def deck(case, spef, libs, cells_path, models_path, power, ground, ports, *, t_s
                         continue  # the pad cell that holds the victim: its other outputs and bidirectional pins stay free
                     lines.append(source(f"{name}_{port}", 0, plan["static"].get(port, 0), None, rail=rail(port)))
                 elif port in plan.get("before", {}):
-                    switch = 1.8e-9 if plan.get("sequential") else at
+                    # Only clocked plans preload data before the launch edge.
+                    switch = 1.8e-9 if plan.get("clock") else at
                     lines.append(source(f"{name}_{port}", plan["before"][port], plan["after"][port], switch,
-                                        None if plan.get("sequential") else ramp, rail=rail(port)))
+                                        None if plan.get("clock") else ramp, rail=rail(port)))
         lines.append(f"X{name} {' '.join(nodes)} {cell_name}")
 
     for net in wired:

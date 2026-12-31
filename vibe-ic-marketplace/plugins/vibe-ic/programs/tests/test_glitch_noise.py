@@ -2282,3 +2282,27 @@ def test_macro_tie_neighbour_requires_single_proven_constant(tmp_path, loads, st
     assert parsed["nets"]["aggr"]["driver"]["cell"] == "CHILD"
     assert all(c["total_f"] == pytest.approx(c["ground_f"] + sum(a["cc_f"] for a in c["aggressors"]),
                                              abs=1e-21) for c in victim)
+
+
+@pytest.mark.parametrize("enable,active", [("!G", 0), ("G", 1)])
+@pytest.mark.parametrize("function,target", [("IQ", 0), ("IQ", 1), ("IQN", 0), ("IQN", 1)])
+def test_transparent_latch_drive(tmp_path, enable, active, function, target):
+    text = LIBERTY % {"vil": 0, "vih": 5}
+    path = tmp_path / "latch.lib"
+    path.write_text(text.replace('ff (IQ, IQN) { clocked_on : "CLK" ; next_state : "D" ; clear : "!RN" ; }',
+                                 f'latch (IQ, IQN) {{ enable : "{enable}" ; data_in : "D" ; }}')
+                    .replace('pin (RN) { direction : input ; capacitance : 0.003 ; }', '')
+                    .replace("pin (CLK)", "pin (G)").replace('function : "IQ"', f'function : "{function}"'))
+    cell = glitch.read_liberty(path)["cells"]["DFF"]
+    level = target if function == "IQ" else 1 - target
+    for toggle in (False, True):
+        plan = glitch.drive_plan(cell, "Q", target, toggle=toggle)
+        assert plan and plan["clock"] is None
+        assert plan["after"] == {"D": level, "G": active}
+        assert plan["before"] == {"D": level ^ toggle, "G": active}
+        assert glitch.drive_plan(cell, "Q", target, toggle=toggle, fixed={"G": 1 - active}) is None
+    assert glitch.drive_plan(cell, "Q", target, toggle=True, fixed={"D": level}) is None
+    assert glitch.drive_plan(cell, "Q", target, toggle=False, fixed={"D": 1 - level}) is None
+    assert glitch.drive_plan(cell, "Q", target, toggle=False, fixed={"D": level, "G": active})
+    cell["state"]["IQ"]["clear"] = "!G"
+    assert glitch.drive_plan(cell, "Q", target, toggle=True) is None
