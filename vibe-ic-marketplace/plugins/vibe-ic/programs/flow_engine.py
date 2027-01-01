@@ -920,6 +920,22 @@ def routed_activity_input(project: Path, netlist_digest: str | None, tool: dict)
                 if legacy or not edited:
                     break
                 offset = plan.index(restart["step"]) + 1
+                # A local resume copies the completed prefix, then planned() starts
+                # its own repeat counter at two. Only that same prefix can restart.
+                checkpoint = project / "local_route" / "result.json"
+                if checkpoint.is_file():
+                    try:
+                        prior = read_json(checkpoint)
+                    except (OSError, ValueError):
+                        return False
+                    split = names.index(restart["producer"])
+                    previous = prior.get("native_steps") if isinstance(prior, dict) else None
+                    if (not isinstance(previous, list) or prior.get("status") != "PASS"
+                            or previous[:split] != calls[:split] or len(previous) <= split
+                            or not isinstance(previous[split], dict)
+                            or previous[split].get("name") != restart["producer"]):
+                        return False
+                    round_number = 1
                 restart = None
             else:
                 offset += len(block)

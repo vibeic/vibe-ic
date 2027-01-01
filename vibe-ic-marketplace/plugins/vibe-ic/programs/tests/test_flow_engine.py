@@ -2784,3 +2784,36 @@ def test_parent_slot_native_hierarchy(tmp_path, case):
                          "unused_integer_override", "matching_record")
     assert features["parent_checks_pad_esd"] is delegates
     assert ("VibeIC.EsdTopology" in steps) is not delegates
+
+
+@pytest.mark.parametrize("case", ["resume", "missing_parent", "different_prefix", "gap", "continuous"])
+def test_routed_activity_local_repair_numbering(tmp_path, case):
+    producer = tmp_path / "steps/post_route_timing_repair"
+    netlist = tmp_path / "current.v"
+    netlist.write_text("module example; endmodule\n")
+    state = {"nl": str(netlist)}
+    digest = engine.power_netlist_sha256(tmp_path, state)
+    tool = {"steps": ["Repair", "Edit", "OpenROAD.STAPostPNR"],
+            "repeat_while_changed": {"steps": ["Repair"], "metric": "changed",
+                                     "restart_after": {"step": "Edit", "producer": "Edit", "metric": "edited"}}}
+
+    def call(name, **extra):
+        return dict(name=name, ran=True, exit_code=0, status="PASS", **extra)
+
+    prefix = [call("Repair", reports="repair", metrics={"changed": 1}),
+              call("Repair", reports="repair_round2", metrics={"changed": 1}),
+              call("Repair", reports="repair_round3", metrics={"changed": 0})]
+    edit = call("Edit", metrics={"edited": 1})
+    sta = call("OpenROAD.STAPostPNR")
+    if case not in ("missing_parent", "continuous"):
+        prior = deepcopy(prefix)
+        if case == "different_prefix":
+            prior[1]["reports"] = "other"
+        engine.write_json(tmp_path / "local_route/result.json",
+                          {"status": "PASS", "native_steps": [*prior, edit, sta]})
+    suffix = {"continuous": 4, "gap": 3}.get(case, 2)
+    close = call("Repair", reports=f"repair_round{suffix}", metrics={"changed": 0})
+    engine.write_json(producer / "state_out.json", state)
+    engine.write_json(producer / "result.json", {"tool_exit_code": 0, "power_netlist_sha256": digest,
+                                                "native_steps": [*prefix, edit, close, sta]})
+    assert engine.routed_activity_input(tmp_path, digest, tool) == (case in ("resume", "continuous"))
