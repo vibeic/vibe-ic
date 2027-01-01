@@ -2807,7 +2807,8 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                         for _, (corner, _, bench) in batch)
             continue
         tasks = [prepare_case(corner, sdf, bench, index) for index, (corner, sdf, bench) in batch]
-        with ThreadPoolExecutor(max_workers=min(container_cpus(), len(tasks))) as pool:
+        # An Icarus case is one single-threaded process, so the cases take the whole container grant.
+        with ThreadPoolExecutor(max_workers=min(container_cpus(thread_budget=compiled_simulator), len(tasks))) as pool:
             for row, case_reports, case_commands in pool.map(lambda task: task(), tasks):
                 rows.append(row)
                 reports.extend(case_reports)
