@@ -97,3 +97,61 @@ def test_new_driver_crossing_requires_a_change_of_side(rising, values, expected)
     case = {"aggressors": [{"net": "a"}]}
     hits = g._aggressor_crossings(rows, case, [], 1, 0, interpolate=True, rising=rising, strict={"a"})
     assert hits.get("a") == expected
+
+
+@pytest.mark.parametrize("high", [False, True])
+@pytest.mark.parametrize("full", [False, True])
+def test_held_clock_gate_preloads_before_aggressors(high, full):
+    pins = {"T": {"direction": "input", "clock": True, "arcs": []},
+            "E": {"direction": "input", "arcs": [{"related": "T", "type": t}
+                                                 for t in ("setup_rising", "hold_rising")]},
+            "Q": {"direction": "output", "arcs": [{"related": "T", "type": "combinational"}]}}
+    cell = {"state": {"_unsupported": "statetable"}, "pins": pins}
+    libs = [{"voltage": 1, "cells": {"gate": cell}}]
+    ports = {"gate": list(pins)}
+    case = {"endpoint_gaps": full, "net": "v", "state": "high" if high else "low", "aggressors": []}
+    v = dict(res=[], caps=[], sinks=[], pairs=[], complete=True, ports=[],
+             driver={"node": "v", "inst": "u", "cell": "gate", "pin": "Q"})
+    spef = {"nets": {"v": v}, "node_net": {}}
+    assert g.deck_gap(case, spef, libs, ports) is None
+    text, _, _ = g.deck(case, spef, libs, "c", "m", "power", "ground", ports, t_switch=6e-9, shifts={})
+    assert "vdrv_E 0 1" in text
+    clock = next(line for line in text.splitlines() if " vdrv_T " in line)
+    if high:
+        wave = [float(x) for x in clock.split("PWL(")[1].rstrip(")").split()]
+        assert wave[:4] == [0, 0, 0.5e-9, 0] and wave[4] < 6e-9 and wave[5:] == [1]
+    else:
+        assert float(clock.split()[-1]) == 0
+    case["receivers"] = [{"inst": "r", "pin": "A", "margin_v": 0.2}]
+    v["sinks"] = [{"inst": "r", "pin": "A", "node": "s"}]
+    with pytest.raises(g.NotSettled):
+        g._check_settled(case, spef, libs, [int(not high), int(high)], ["n_v", "n_s"], 1, "power", "ground")
+    pins["E"]["arcs"].clear()
+    assert g.deck_gap(case, spef, libs, ports)
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_split_real_outputs_only_when_needed(held):
+    pins = {p: {"direction": "input", "arcs": []} for p in "ABC"}
+    pins.update(P={"direction": "output", "function": "A^B^C", "arcs": []},
+                M={"direction": "output", "function": "(A&B)|(B&C)|(A&C)", "arcs": []})
+    libs = [{"voltage": 1, "cells": {"adder": {"pins": pins, "state": {}},
+                                      "tie": {"pins": {"Y": {"function": "0", "direction": "output", "arcs": []}}}}}]
+    ports = {"adder": list(pins)}
+    nets = {p: dict(res=[], caps=[], sinks=[], pairs=[], complete=True, ports=[]) for p in "vPM"}
+    nets["v"]["driver"] = {"node": "v", "declared_ohm": {"low": 10}}
+    for p in "PM":
+        nets[p]["driver"] = {"node": p, "inst": "u", "cell": "adder", "pin": p}
+    victim, others = ("P", "M") if held else ("v", "PM")
+    nets["t"] = {"driver": {"cell": "tie", "pin": "Y"}}
+    spef = {"nets": nets, "node_net": {} if held else {"u:B": "t"}}
+    case = {"endpoint_gaps": True, "net": victim, "state": "low", "aggressors": [{"net": p} for p in others]}
+    nets[victim]["pairs"] = [(victim, p, p, 1e-15) for p in others]
+    assert g.deck_gap(case, spef, libs, ports) is None
+    text, _, probes = g.deck(case, spef, libs, "c", "m", "power", "ground", ports, t_switch=6e-9, shifts={})
+    cells = [line for line in text.splitlines() if line.startswith("X") and line.endswith(" adder")]
+    assert len(cells) == 2
+    for p in "PM":
+        assert sum("n_" + p in line.split() for line in cells) == 1
+    assert len(probes) == len(others) and text.count("CC_") == len(others)
+    assert "asrc_" not in text
