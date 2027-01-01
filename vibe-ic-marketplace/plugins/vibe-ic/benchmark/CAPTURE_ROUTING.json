@@ -649,7 +649,7 @@
     "phase3.signal_integrity_glitch": {
       "description": "Glitch-noise decision of a quiet victim: samples, legal alignment search, receiver margin and guard bands.",
       "bucket_A_program": "programs/glitch_noise.py",
-      "bucket_A_related": ["programs/glitch_legal_search.py"],
+      "bucket_A_related": ["programs/glitch_legal_search.py", "programs/glitch_noise_model.py"],
       "bucket_B_skill_file": "skills/sta-review/SKILL.md"
     },
     "test.tester_pattern_replay": {

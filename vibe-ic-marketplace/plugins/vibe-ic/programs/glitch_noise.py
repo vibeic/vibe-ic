@@ -3163,9 +3163,15 @@ def simulate_case(case, spef, libs, cells_path, models_path, power, ground, port
     the coupling capacitors: no pad is faster. Such a deck can clear a receiver and never fail one (_decide). The
     library's edge is no substitute: sky130's gpiov2 circuit is steeper than its own Liberty at the smallest load.
     The near-step deck finds its own shifts: those of a circuit deck contain the pad's delay, which a step has not.
+    `numerics` with a "noise_model" asks the cell noise model instead of a deck (glitch_noise_model).
     With `one_pad_model` this raises PadCircuitIncomplete instead, so that the caller puts every sample of the case on
     the step. `near_step` nets are steps from the start. The model is recorded on the result ("aggressor_model"), on
     its passes and in the deck."""
+    if model := (options.get("numerics") or {}).get("noise_model"):
+        import glitch_noise_model
+        return glitch_noise_model.simulate(case, spef, libs, cells_path, models_path, power, ground, ports, directory,
+                                           run, args[0] if args else options.get("slews"), options.get("offsets"), model)
+
     def deck_run(place, **chosen):
         return _simulate_case(case, spef, libs, cells_path, models_path, power, ground, ports, place, run, cwd, *args,
                               **chosen)
@@ -4866,7 +4872,9 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
 #                  the candidate band max(2 x candidate_error_v, 1 % of the margin)
 #                  (candidate_standard_b_decides). A candidate PASS inside the band, any candidate FAIL or
 #                  NOT_MEASURED, and an incomplete candidate deck (never retried) are decided by the REF-B
-#                  decks exactly as above. A candidate decision names the candidate as decided_by, with
+#                  decks exactly as above. Before both, where the PDK has a calibrated MARGIN_FRACTION, the same
+#                  samples run on the cell noise model (glitch_noise_model) under the same rule, its band being that
+#                  fraction of the margin. A candidate decision names the candidate as decided_by, with
 #                  each receiver's level, band and clearance.
 # Limits are unchanged: the receiver INPUT level (quiet level plus bump) against its margin.
 GUARD_CONVENTION = "distributed_glitch_guard_bands"
@@ -6242,11 +6250,19 @@ def candidate_decides(case, result, two_stage):
     return True
 
 
+def _candidate_band(two_stage, margin):
+    """The room a cheaper judgement must leave a receiver: the noise model's calibrated fraction of the margin, or for
+    the candidate numerics max(2 x candidate_error_v, 1 % of the margin)."""
+    if "margin_fraction" in two_stage:
+        return two_stage["margin_fraction"] * margin
+    return max(2 * two_stage["candidate_error_v"], 0.01 * margin)
+
+
 def candidate_standard_b_clearance(case, result, two_stage, guards):
     """{receiver: {level_v, guard_v, band_v, clearance_v}} of a candidate-numerics standard B decision that may decide
     (TWO_STAGE "decision_tier"), else None. It may decide only a PASS with every sample complete and no retry;
     clearance_v = margin - (highest sampled level + declared alignment guard + residual of the legal search, if one
-    decided), band_v = max(2 x candidate_error_v, 1 % of the margin)."""
+    decided), band_v = _candidate_band()."""
     record = result.get("standard_b") or {}
     if record.get("tier") != "decision" or record.get("verdict") != "PASS" or not case["receivers"]:
         return None
@@ -6262,7 +6278,7 @@ def candidate_standard_b_clearance(case, result, two_stage, guards):
             return None
         guard = _align_guard(guards, margin)
         out[key] = {"level_v": level[key], "guard_v": guard,
-                    "band_v": max(2 * two_stage["candidate_error_v"], 0.01 * margin),
+                    "band_v": _candidate_band(two_stage, margin),
                     "clearance_v": margin - (level[key] + guard + residual.get(key, 0.0))}
     return out
 
@@ -6396,10 +6412,16 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
         if not within(standard["screen_v"], screen.get("split_band")) or not within(loads, measured.get("split_band")):
             return None, "above the screen's limit"
         return {**result, "standard_b": {**standard, "guards": guards, "screen_guards": ran}}, ""
-    candidate = two_stage is not None and result.get("numerics") == two_stage["candidate"]
+    judged_by = two_stage
+    if result.get("numerics") == "noise_model":
+        if margins != old:
+            return None, "the noise model's receiver loads follow the margins"
+        judged_by = {"margin_fraction": standard["model_margin_fraction"]}
+    candidate = judged_by is not two_stage or (
+        two_stage is not None and result.get("numerics") == two_stage["candidate"])
     if standard.get("legal_search"):
         import glitch_legal_search
-        band = lambda m: max(2 * two_stage["candidate_error_v"], 0.01 * m) if two_stage else 0.0
+        band = lambda m: _candidate_band(judged_by, m) if judged_by else 0.0
         residual, why = glitch_legal_search.holds_again(standard["legal_search"], old, margins, guards, band)
         if residual is None:
             return None, why
@@ -6414,9 +6436,9 @@ def decided_again(case, before, result, two_stage, guards, same_loads):
             return None, "highest sampled level + alignment guard is above the margin"
     result = {**result, "standard_b": {**standard, "guards": guards}}
     if candidate:
-        if not candidate_standard_b_decides(case, result, two_stage, guards):
+        if not candidate_standard_b_decides(case, result, judged_by, guards):
             return None, "inside the candidate numerics' band"
-        result["standard_b"]["candidate"] = candidate_standard_b_clearance(case, result, two_stage, guards)
+        result["standard_b"]["candidate"] = candidate_standard_b_clearance(case, result, judged_by, guards)
     return result, ""
 
 
@@ -6846,8 +6868,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 begin += [start for found in earlier for start in found["best"]]
                 journal = (legal_search.Journal(Path(legal_journal), case, libs, numerics, f"{number:04d}", (
                     PAD_STEP if pads else "circuit") if io_pads else None)
-                           if legal_journal is not None else None)
-                band = ((lambda margin: max(2 * two_stage["candidate_error_v"], 0.01 * margin)) if two_stage else None)
+                           if legal_journal is not None and "noise_model" not in (numerics or {}) else None)
+                judged_by = numerics if "noise_model" in (numerics or {}) else two_stage
+                band = (lambda margin: _candidate_band(judged_by, margin)) if judged_by else None
                 found = legal_search.decide(case, *spans, begin, legal_deck, shifts, legal, guards, samples, journal,
                                             each, band, lambda start, targets: legal_search.droops(
                                                 start, targets, responses[0], case["receivers"],
@@ -6875,6 +6898,31 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                             timing[key] += elapsed
             return aligned, result, stepped, models
 
+        if distributed and screen is not None and not screen.get("error") and not io_pads \
+                and not screen.get("io_sink_nets") and case.get("driver"):
+            # The cell noise model first: like the candidate numerics below it decides only a standard B PASS, one that
+            # clears every margin by the alignment guard plus the model's calibrated error. Everything else, and every
+            # position it cannot describe, is decided by the transistor decks as before.
+            import glitch_noise_model
+            fraction = glitch_noise_model.MARGIN_FRACTION.get(Path(tech_dir).parent.parent.name)
+            if fraction is not None:
+                model = {"noise_model": glitch_noise_model.Model(), "margin_fraction": fraction}
+                try:
+                    _, trial, _, _ = aligned_and_decision(model, deck_dir / "noise_model", retry=False)
+                    if not candidate_standard_b_decides(case, trial, model, guards):
+                        trial = None
+                except NotSettled:
+                    raise
+                except Exception:  # the decks below measure what the model could not
+                    trial = None
+                if trial is not None:
+                    disclosed = {**trial["standard_b"], "decided_by": "noise_model", "decks": 0,
+                                 "model_margin_fraction": fraction,
+                                 "candidate": candidate_standard_b_clearance(case, trial, model, guards)}
+                    return {**trial, "standard_b": disclosed, "numerics": "noise_model", "stage_seconds": timing,
+                            "passes": [{**item, "attempt": "noise_model_" + item["attempt"]}
+                                       for item in trial.get("passes", ())]}
+                earlier.clear()  # its alignments and violations are no measurement
         if distributed and two_stage and two_stage.get("decision_tier") and screen is not None \
                 and not screen.get("error"):
             # The candidate numerics first (TWO_STAGE "decision_tier"): they decide only a standard B PASS that clears
