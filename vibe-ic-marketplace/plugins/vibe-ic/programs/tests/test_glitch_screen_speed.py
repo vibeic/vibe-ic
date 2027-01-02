@@ -263,13 +263,22 @@ def test_the_vectorised_wave_reader_equals_the_pure_python_interpolation(tmp_pat
     path = tmp_path / "wave.txt"
     path.write_text("\n".join(" ".join(f"{x!r}" for x in row) for row in rows) + "\n")
     got = glitch._read_screen_wave(path, 3, start, dt, count, end)
-    assert got.tolist() == _old_grid(rows, start, dt, count)
+    at = _old_grid(rows, start, dt, count + 1)
+    inside = [[row for row in rows if start + i * dt <= row[0] < start + (i + 1) * dt] for i in range(count)]
+    assert got.tolist() == [[max(line[i], line[i + 1], *(row[c + 1] for row in inside[i])) for i in range(count)]
+                            for c, line in enumerate(at)]
     short = tmp_path / "short.txt"
     short.write_text("\n".join(" ".join(f"{x!r}" for x in row) for row in rows[:-5]) + "\n")
     with pytest.raises(ValueError, match="ended early"):
         glitch._read_screen_wave(short, 3, start, dt, count, end)
     with pytest.raises(ValueError, match="wrong width"):
         glitch._read_screen_wave(path, 2, start, dt, count, end)
+
+
+def test_a_peak_between_two_grid_times_reaches_the_screen(tmp_path):
+    path = tmp_path / "wave.txt"
+    path.write_text("0 0\n1 0\n1.4 0\n1.5 0.5\n1.6 0\n2 0\n4 0\n")
+    assert glitch._read_screen_wave(path, 1, 0.0, 1.0, 3, 4.0).tolist() == [[0.0, 0.5, 0.0]]
 
 
 # --- the screen's post-processing -------------------------------------------------------------------------------

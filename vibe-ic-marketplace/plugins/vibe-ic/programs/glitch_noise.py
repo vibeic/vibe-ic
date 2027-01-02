@@ -5195,20 +5195,26 @@ def _full_network_screen(case, spef, libs, ports, chords, folder, run, slews, ti
 
 
 def _read_screen_wave(path, columns, start, dt, count, end):
-    """The deck's wrdata file onto the screen's grid u = i * dt: array (columns, count). The linear interpolation
-    of the screen's definition, between the two rows that bracket each grid time."""
+    """The deck's wrdata file onto the screen's grid u = i * dt: array (columns, count), each the highest value
+    until the next grid time. A slow neighbour widens the grid, and a fast one can peak between two of its times;
+    ngspice's own rows there carry that peak. The values at the grid times are interpolated."""
     import numpy as np
     rows = np.loadtxt(path, ndmin=2)
     if rows.shape[1] != columns + 1 or not np.isfinite(rows).all():
         raise ValueError("wrong width or non-finite sample")
     if len(rows) < 2 or rows[-1, 0] < end * (1 - 1e-6):
         raise ValueError("the screen deck ended early")
-    grid = np.array([start + i * dt for i in range(count)])
+    grid = np.array([start + i * dt for i in range(count + 1)])
     j = np.clip(np.searchsorted(rows[:, 0], grid, side="right") - 1, 0, len(rows) - 2)
     t0, t1 = rows[j, 0], rows[j + 1, 0]
     live = (grid > t0) & (t1 > t0)
     x = np.where(live, np.minimum(1.0, (grid - t0) / np.where(live, t1 - t0, 1.0)), 0.0)
-    return rows[j, 1:].T + (rows[j + 1, 1:].T - rows[j, 1:].T) * x
+    at = rows[j, 1:].T + (rows[j + 1, 1:].T - rows[j, 1:].T) * x
+    table = np.maximum(at[:, :-1], at[:, 1:])
+    interval = np.searchsorted(grid, rows[:, 0], side="right") - 1
+    inside = (interval >= 0) & (interval < count)
+    np.maximum.at(table.T, interval[inside], rows[inside, 1:])
+    return table
 
 
 def _screen_facts(setup, elements, columns):
