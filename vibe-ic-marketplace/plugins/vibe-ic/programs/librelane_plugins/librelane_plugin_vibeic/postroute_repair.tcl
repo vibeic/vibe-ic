@@ -360,7 +360,7 @@ proc vic_targeted_cap_buffer {} {
         set name "vic_prr_cap_${serial}"
         while {[$::block findInst $name] ne "NULL"} { incr serial; set name "vic_prr_cap_${serial}" }
         if {[catch {insert_buffer -buffer_cell $master -net [get_nets $net_name] \
-                -load_pins [get_pins $group] -buffer_name $name \
+                -load_pins [vic_exact_pins $group] -buffer_name $name \
                 -net_name "${name}_net" -location $location} err]} {
             error "PRR_TARGETED_CAP_INSERT_FAILED: $net_name: $err"
         }

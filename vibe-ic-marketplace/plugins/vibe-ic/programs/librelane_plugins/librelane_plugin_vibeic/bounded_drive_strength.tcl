@@ -9,6 +9,24 @@
 # ordinary legalization, ECO route, RCX, STA, antenna and adoption checks judge
 # the resulting candidate.
 
+# The load pins of an inserted buffer, each by its exact OpenDB path. get_pins takes a pattern and loses the pins of
+# instances with an escaped bus index, so a buffer was skipped or given only part of its loads.
+proc vic_exact_pins {paths} {
+    return [lmap path $paths {
+        set pin [sta::find_pin $path]
+        if {$pin in {"" NULL}} { error "no pin $path" }
+        set pin
+    }]
+}
+
+# An antenna diode is a load without a function: a buffer in front of it alone repairs nothing.
+proc vic_is_diode {iterm} {
+    set master [[$iterm getInst] getMaster]
+    return [expr {[$master getType] eq "CORE_ANTENNACELL" ||
+                  ([info exists ::env(DIODE_CELL)] &&
+                   [$master getName] eq [lindex [split $::env(DIODE_CELL) "/"] 0])}]
+}
+
 # net name -> number of max-slew violator rows on that net.  Every reported row
 # must resolve back to the linked design; an incomplete census is an error, not
 # an empty/clean result.

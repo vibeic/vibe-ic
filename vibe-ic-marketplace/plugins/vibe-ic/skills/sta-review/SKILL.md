@@ -882,6 +882,16 @@ that order, and do not leave a victim out because its neighbour is spaced: the
 reroute changes neighbours. `vibeic__glitch_repair__spacing_dropped` names the
 nets that had no room for their rule; more spacing there cannot help.
 
+Read an edit back before you pay for the next step. Right after Step 63 count
+`GVR_ECO ... changed=1` against the request and read every `GVR_REFUSED` line; in the
+routed database each `vic_glitch_buffer_*` must drive the receivers you meant. A
+clean route and clean timing say nothing about either, and Step 70 finds it a day later.
+
+Plan a batch by the wire length it reopens, not by the number of nets. On one sky130
+route 159 spaced nets stayed at hundreds of violations, 66 nets of 1.7 mm in all were
+clean in one pass, and 60 nets with 17 mm stalled. Space the short nets first. Give a
+long trunk with many aggressors a repeater near its middle: it needs no free track.
+
 After a repair, read `glitch_linear_peaks.json` of the row before its simulations
 end: it names every net's linear peak over its margin on the new route. A reroute
 moves neighbours, so nets that were quiet before can stand at the top. The list is

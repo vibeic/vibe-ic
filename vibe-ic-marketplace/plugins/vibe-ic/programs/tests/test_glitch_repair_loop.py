@@ -379,6 +379,47 @@ def test_repair_finds_an_escaped_victim_by_its_opendb_name(tmp_path):
     assert out == ["NET:u_core.memory_adapter.bsel\\[1\\]", "NET:plain_net", "NET:bus\\[3\\]", "NET:flat[2]", "NULL"]
 
 
+def test_a_repeater_takes_escaped_bus_loads_and_never_a_diode(tmp_path):
+    """get_pins lost the loads of instances with an escaped bus index, and the farthest load may be an antenna diode."""
+    import shutil
+    import subprocess
+    tclsh = shutil.which("tclsh") or shutil.which("tclsh8.6")
+    if tclsh is None:
+        pytest.skip("no tclsh")
+
+    def proc(name, file):
+        text = (PLUGIN / file).read_text()
+        start = text.index(f"proc {name} ")
+        return text[start:text.index("\n}\n", start) + 3]
+    script = tmp_path / "t.tcl"
+    script.write_text(
+        'set ::env(SYNTH_BUFFER_CELL) buf_2/A/X\nset ::env(DIODE_CELL) diode_2/DIODE\n'
+        '# instance: name master type x pin\n'
+        'set ::cells {drv {buf_1 CORE 0 X} {u.r\\[3\\]} {nand CORE 50 A} ant {diode_2 CORE 90 DIODE} '
+        'ant2 {other CORE_ANTENNACELL 95 D}}\n'
+        'proc obj {kind name method args} { lassign [dict get $::cells $name] master type x pin\n'
+        '  switch $method { getMaster - getMTerm - getInst { return [list obj $method $name] }\n'
+        '    getIoType { return [expr {$name eq "drv" ? "OUTPUT" : "INPUT"}] } isDoNotTouch { return 0 }\n'
+        '    getLocation { return [list $x 0] } getType { return $type }\n'
+        '    getName { return [expr {$kind eq "getMaster" ? $master : $kind eq "getMTerm" ? $pin : $name}] } } }\n'
+        'proc net {method args} { if {$method eq "getName"} { return n }\n'
+        '  return [lmap n [dict keys $::cells] { list obj iterm $n }] }\n'
+        'proc block {method args} { return NULL }\nset ::block block\n'
+        'proc vic_say {line} { puts $line }\nnamespace eval ord {proc dbu_to_microns {x} {return $x}}\n'
+        'namespace eval sta {proc find_net {n} {return $n}\n'
+        '  proc find_pin {p} {return [expr {$p in $::known ? "PIN:$p" : "NULL"}]}}\n'
+        'proc insert_buffer {args} { puts "INSERT [dict get $args -load_pins]" }\n'
+        # every object is a command prefix here, so let Tcl expand it
+        'proc unknown {args} { uplevel 1 [list {*}[lindex $args 0] {*}[lrange $args 1 end]] }\n'
+        + proc("vic_exact_pins", "bounded_drive_strength.tcl") + proc("vic_is_diode", "bounded_drive_strength.tcl")
+        + proc("vic_buffer_victim", "glitch_repair.tcl") +
+        'foreach known [list [list {u.r\\[3\\]/A}] {}] {\n'
+        '  set ::known $known; puts "changed=[vic_buffer_victim net {obj inst drv} 2 1]" }\n')
+    out = subprocess.run([tclsh, str(script)], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert out == ["INSERT {PIN:u.r\\[3\\]/A}", "changed=1",
+                   "GVR_REFUSED buffer: no pin u.r\\[3\\]/A", "changed=0"]
+
+
 def test_the_zero_threshold_shadow_report_is_not_the_row_report(tmp_path):
     pytest.importorskip("librelane")
     from flow_ic_checks import SHADOW_RCX_ZERO_REPORT

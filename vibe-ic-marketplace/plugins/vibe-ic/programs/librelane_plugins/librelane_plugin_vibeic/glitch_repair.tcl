@@ -75,7 +75,7 @@ proc vic_buffer_victim {net driver attempt serial} {
     set driver_xy [$driver getLocation]
     set loads [list]
     foreach it [$net getITerms] {
-        if {[[$it getMTerm] getIoType] ne "INPUT" || [[$it getInst] isDoNotTouch]} {continue}
+        if {[[$it getMTerm] getIoType] ne "INPUT" || [[$it getInst] isDoNotTouch] || [vic_is_diode $it]} {continue}
         set instance [$it getInst]
         lassign [$instance getLocation] x y
         set distance [expr {abs($x - [lindex $driver_xy 0]) + abs($y - [lindex $driver_xy 1])}]
@@ -85,8 +85,10 @@ proc vic_buffer_victim {net driver attempt serial} {
     set loads [lsort -decreasing -integer -index 0 [lsort -index 1 $loads]]
     set take [expr {$attempt == 1 ? ([llength $loads] + 1) / 2 : 1}]
     set group [lmap load [lrange $loads 0 [expr {$take - 1}]] {lindex $load 1}]
-    set pins [get_pins -quiet $group]
-    if {[llength $pins] != $take} {return 0}
+    if {[catch {vic_exact_pins $group} pins]} {
+        vic_say "GVR_REFUSED buffer: $pins"
+        return 0
+    }
     set master [lindex [split $::env(SYNTH_BUFFER_CELL) /] 0]
     set name "vic_glitch_buffer_$serial"
     if {[$::block findInst $name] ne "NULL" || [$::block findNet "${name}_net"] ne "NULL"} {
@@ -134,8 +136,10 @@ proc vic_space_victim {net attempt serial} {
     set spacings [list]
     foreach layer [[[ord::get_db] getTech] getLayers] {
         if {[$layer getType] ne "ROUTING" || [$layer getPitch] <= 0} {continue}
-        # Request the smallest extra routing-track separation for each trial.
-        set spacing [expr {[$layer getSpacing] + $attempt * [$layer getPitch]}]
+        # One more track per attempt, but not on the cell-pin layer and the one above it: pins are reached there.
+        # The same 159 edits on one sky130 route stopped at 342 routing violations this way and at 1457 with every layer.
+        set spacing [$layer getSpacing]
+        if {[$layer getRoutingLevel] >= 3} {incr spacing [expr {$attempt * [$layer getPitch]}]}
         lappend spacings [$layer getName] [ord::dbu_to_microns $spacing]
     }
     if {![llength $spacings]} {return 0}
@@ -241,6 +245,7 @@ foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
         incr edit_errors
         set changed 0
     }
+    if {!$changed} {vic_say "GVR_REFUSED $method net=$net_name attempt=$attempt: nothing was changed"}
     vic_say "GVR_ECO $method net=$net_name attempt=$attempt changed=$changed"
     incr edited $changed
 }
