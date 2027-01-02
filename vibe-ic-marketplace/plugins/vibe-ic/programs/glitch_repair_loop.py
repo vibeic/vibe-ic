@@ -138,7 +138,7 @@ def _reentry_work(project, window, work):
 def _carried(saved) -> dict:
     """What holds for every request on this route: the nets that lost a spacing rule in an earlier one ask for none
     again, and a route that is only edited (keep_route) stays so."""
-    return {key: saved[key] for key in ("spacing_dropped", "keep_route") if saved.get(key)}
+    return {key: saved[key] for key in ("spacing_dropped", "keep_route", "avoid") if saved.get(key)}
 
 
 def begin(project: Path, window: list[str]) -> None:
@@ -546,7 +546,7 @@ def request_for_reentry(project: Path, results: dict, rows: list[str]) -> bool:
     now["spacing_dropped_before"] = list(saved.get("spacing_dropped") or [])
     dropped = sorted({*now["spacing_dropped_before"], *(
         edit["target"] for edit in now["edits"] if edit["method"] == "spacing" and _dropped(now, edit["target"]))})
-    keep = {"keep_route": True} if saved.get("keep_route") else {}
+    keep = {key: saved[key] for key in ("keep_route", "avoid") if saved.get(key)}
     kept = {"applied": applied, **({"spacing_dropped": dropped} if dropped else {}), **keep} if applied else {}
     if not now["excess_v"] or now["unrepairable"]:
         if applied and saved != kept:
@@ -582,7 +582,7 @@ def after_check(project: Path, results: dict, rows: list[str]) -> bool:
 
     def issue(pending):
         # Until the next producer actually runs, the last repair still drives the check.
-        for key in ("applied", "keep_route"):  # keep_route: every pass edits the same finished route
+        for key in ("applied", "keep_route", "avoid"):  # keep_route: every pass edits the same finished route
             if key in request:
                 pending[key] = request[key]
         write_json(project / REQUEST_REL, pending)

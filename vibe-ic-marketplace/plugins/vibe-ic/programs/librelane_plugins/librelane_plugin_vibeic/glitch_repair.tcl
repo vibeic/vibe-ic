@@ -215,17 +215,36 @@ proc vic_space_victim {net attempt serial} {
 
 set_dont_touch_objects
 # The footprints that removing the fillers frees. Old cells stay locked while every edit fits into them.
-set ::vic_sites [dict create]
-foreach inst [$::block getInsts] {
-    if {[[$inst getMaster] getType] eq "CORE_SPACER"} {
-        dict set ::vic_sites [$inst getName] \
-            [list {*}[$inst getLocation] [[$inst getMaster] getWidth] [[$inst getMaster] getHeight]]
+proc vic_collect_sites {} {
+    set ::vic_sites [dict create]
+    foreach inst [$::block getInsts] {
+        if {[[$inst getMaster] getType] eq "CORE_SPACER"} {
+            dict set ::vic_sites [$inst getName] \
+                [list {*}[$inst getLocation] [[$inst getMaster] getWidth] [[$inst getMaster] getHeight]]
+        }
+    }
+    remove_fillers
+    foreach filler [dict keys $::vic_sites] {
+        if {[$::block findInst $filler] ne "NULL"} {dict unset ::vic_sites $filler}
     }
 }
-remove_fillers
-foreach filler [dict keys $::vic_sites] {
-    if {[$::block findInst $filler] ne "NULL"} {dict unset ::vic_sites $filler}
+vic_collect_sites
+# An intermediate route may precede fill insertion. Use the configured cells to find legal gaps.
+if {![dict size $::vic_sites]} {
+    foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
+        if {$method ne "buffer"} {continue}
+        set masters [list]
+        foreach key {DECAP_CELLS FILL_CELLS} {
+            if {[info exists ::env($key)]} {lappend masters {*}$::env($key)}
+        }
+        if {[llength $masters]} {
+            filler_placement $masters
+            vic_collect_sites
+        }
+        break
+    }
 }
+vic_say "[dict size $::vic_sites] free site(s), window(s) to avoid: {$::env(VIBEIC_GVR_AVOID)} um"
 set ::vic_keep_cells 1
 set before [vic_sizing_state]
 set swapped 0
@@ -295,7 +314,7 @@ foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
     set source_type [vic_port_source $net]
     if {!( $method eq "spacing" && [vic_fixed_source $source_type $drivers] ) &&
         ($source_type ne "none" || [llength $drivers] != 1 ||
-         ($method ne "spacing" && [$driver isDoNotTouch]) || [[$driver getMaster] getType] ne "CORE")} {
+         ($method ni {spacing buffer} && [$driver isDoNotTouch]) || [[$driver getMaster] getType] ne "CORE")} {
         vic_say "GVR_REFUSED $method net=$net_name: no editable core driver"
         continue
     }

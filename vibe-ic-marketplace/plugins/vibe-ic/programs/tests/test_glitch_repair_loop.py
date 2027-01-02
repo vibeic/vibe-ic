@@ -429,6 +429,22 @@ def test_a_repeater_takes_escaped_bus_loads_and_never_a_diode(tmp_path):
                    f"GVR_REFUSED buffer: no pin {pin}", "0:0"]
 
 
+def test_the_windows_to_avoid_reach_the_native_edit(tmp_path, monkeypatch):
+    """A request passes begin() before the repair reads it; 1.53.90 lost `avoid` there."""
+    pytest.importorskip("librelane")
+    from librelane_plugins.librelane_plugin_vibeic.glitch_repair import GlitchVictimRepair, ResizerStep
+    loop._write(tmp_path / loop.REQUEST_REL, {
+        "victims": {}, "edits": [{"method": "buffer", "target": "n", "attempt": 1}], "keep_route": True,
+        "avoid": [[250, 450, 350, 500]]})
+    loop.begin(tmp_path, ROWS)
+    seen = {}
+    monkeypatch.setattr(GlitchVictimRepair, "config", {"DESIGN_DIR": tmp_path}, raising=False)
+    monkeypatch.setattr(GlitchVictimRepair, "extract_env", lambda self, kw: (kw, {}))
+    monkeypatch.setattr(ResizerStep, "run", lambda self, state, env, **kw: seen.update(env) or ({}, {}))
+    GlitchVictimRepair.run(object.__new__(GlitchVictimRepair), None)
+    assert seen["VIBEIC_GVR_AVOID"] == "250.0 450.0 350.0 500.0" and request(tmp_path)["avoid"]
+
+
 def test_a_repeater_takes_the_nearest_free_site_outside_the_crowded_window(tmp_path):
     import shutil
     import subprocess
@@ -1138,7 +1154,7 @@ def test_a_request_on_a_repaired_route_keeps_its_route_flag(tmp_path):
     request = tmp_path / loop.REQUEST_REL
     request.parent.mkdir(parents=True)
     saved = {"victims": {}, "edits": [{"attempt": 1, "method": "spacing", "target": "n1", "victim": "n1"}],
-             "keep_route": True}
+             "keep_route": True, "avoid": [[0, 0, 50, 50]]}
     request.write_text(json.dumps({**saved, "trial": {}}))
     loop.begin(tmp_path, ["post_route_timing_repair", "routed_candidate_physical_checks"])
     assert json.loads(request.read_text()) == saved
@@ -1147,16 +1163,16 @@ def test_a_request_on_a_repaired_route_keeps_its_route_flag(tmp_path):
 def test_every_later_request_keeps_the_route_flag(tmp_path):
     path = tmp_path / loop.REQUEST_REL
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"victims": {}, "keep_route": True}))
+    path.write_text(json.dumps({"victims": {}, "keep_route": True, "avoid": [[0, 0, 50, 50]]}))
     assert loop.after_check(tmp_path, results(tmp_path, [("n1", 1.455)]), ROWS) is True
-    assert request(tmp_path)["keep_route"] is True
+    assert request(tmp_path)["keep_route"] is True and request(tmp_path)["avoid"]
     # The trial left no measurement: the request that regenerates the adopted design.
     assert loop.after_check(tmp_path, {}, ROWS) is True
-    assert request(tmp_path)["final"] is True and request(tmp_path)["keep_route"] is True
+    assert request(tmp_path)["final"] is True and request(tmp_path)["keep_route"] is True and request(tmp_path)["avoid"]
     # A check that runs without the row that routes.
-    path.write_text(json.dumps({"victims": {}, "keep_route": True}))
+    path.write_text(json.dumps({"victims": {}, "keep_route": True, "avoid": [[0, 0, 50, 50]]}))
     assert loop.request_for_reentry(tmp_path, results(tmp_path, [("n1", 1.455)]), [loop.CHECK]) is True
-    assert request(tmp_path)["keep_route"] is True
+    assert request(tmp_path)["keep_route"] is True and request(tmp_path)["avoid"]
 
 
 def linear(*levels):
