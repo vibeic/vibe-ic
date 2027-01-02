@@ -891,6 +891,9 @@ Plan a batch by the wire length it reopens, not by the number of nets. On one sk
 route 159 spaced nets stayed at hundreds of violations, 66 nets of 1.7 mm in all were
 clean in one pass, and 60 nets with 17 mm stalled. Space the short nets first. Give a
 long trunk with many aggressors a repeater near its middle: it needs no free track.
+In a request by hand, `buffer` with attempt 11 (farthest half) or 12 (farthest load)
+uses the drive-8 repeater, and `size` with attempt N asks for drive N of the same
+family; `size` and `spacing` also work on a clock net, a repeater never does.
 
 After a repair, read `glitch_linear_peaks.json` of the row before its simulations
 end: it names every net's linear peak over its margin on the new route. A reroute

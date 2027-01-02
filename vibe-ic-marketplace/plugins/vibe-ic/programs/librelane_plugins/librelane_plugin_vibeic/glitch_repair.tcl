@@ -72,6 +72,9 @@ proc vic_find_net {name} {
 # Native edits, applied after the accepted upsize ranks so a trial can be
 # discarded by replaying the prior request against the same original route.
 proc vic_buffer_victim {net driver attempt serial} {
+    # An attempt above ten repeats that attempt with the drive-8 cell of the buffer family, for a long trunk.
+    set strong [expr {$attempt > 10}]
+    if {$strong} {incr attempt -10}
     set driver_xy [$driver getLocation]
     set loads [list]
     foreach it [$net getITerms] {
@@ -79,7 +82,7 @@ proc vic_buffer_victim {net driver attempt serial} {
         set instance [$it getInst]
         lassign [$instance getLocation] x y
         set distance [expr {abs($x - [lindex $driver_xy 0]) + abs($y - [lindex $driver_xy 1])}]
-        lappend loads [list $distance "[$instance getName]/[[$it getMTerm] getName]" $x $y]
+        lappend loads [list $distance "[$instance getName]/[[$it getMTerm] getName]" $x $y $it]
     }
     if {![llength $loads] || ![info exists ::env(SYNTH_BUFFER_CELL)]} {return 0}
     set loads [lsort -decreasing -integer -index 0 [lsort -index 1 $loads]]
@@ -90,6 +93,13 @@ proc vic_buffer_victim {net driver attempt serial} {
         return 0
     }
     set master [lindex [split $::env(SYNTH_BUFFER_CELL) /] 0]
+    if {$strong} {
+        set master [join [vic_drive_family $master] 8]
+        if {[[ord::get_db] findMaster $master] eq "NULL"} {
+            vic_say "GVR_REFUSED buffer: no $master in this library"
+            return 0
+        }
+    }
     set name "vic_glitch_buffer_$serial"
     if {[$::block findInst $name] ne "NULL" || [$::block findNet "${name}_net"] ne "NULL"} {
         vic_say "GVR_REFUSED buffer: $name or ${name}_net exists already, from an earlier repair of this route"
@@ -101,6 +111,20 @@ proc vic_buffer_victim {net driver attempt serial} {
                        [ord::dbu_to_microns [expr {($sink_y + $driver_y) / 2}]]]
     insert_buffer -buffer_cell $master -net [::sta::find_net [$net getName]] \
         -load_pins $pins -buffer_name $name -net_name "${name}_net" -location $location
+    # Read it back: one new cell of that master drives exactly the loads asked for. An error makes the loop refuse the pass.
+    set new_net [[lindex $loads 0 4] getNet]
+    set cells [list]
+    set moved [list]
+    foreach it [$new_net getITerms] {
+        if {[[$it getMTerm] getIoType] eq "OUTPUT"} {
+            lappend cells [[[$it getInst] getMaster] getName]
+        } else {
+            lappend moved "[[$it getInst] getName]/[[$it getMTerm] getName]"
+        }
+    }
+    if {$cells ne [list $master] || [lsort $moved] ne [lsort $group]} {
+        error "the new buffer is $cells driving $moved, asked for $master driving $group"
+    }
     return 1
 }
 
@@ -208,7 +232,8 @@ set serial 0
 foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
     incr serial
     set net [vic_find_net $net_name]
-    if {$net eq "NULL" || [$net isSpecial] || [$net getSigType] ne "SIGNAL" || [$net isDoNotTouch]} {
+    if {$net eq "NULL" || [$net isSpecial] || [$net isDoNotTouch] ||
+        !([$net getSigType] eq "SIGNAL" || ([$net getSigType] eq "CLOCK" && $method in {size spacing}))} {
         vic_say "GVR_REFUSED $method net=$net_name: not an editable signal"
         continue
     }
@@ -231,6 +256,15 @@ foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
         switch -- $method {
             buffer { set changed [vic_buffer_victim $net $driver $attempt $serial] }
             spacing { set changed [vic_space_victim $net $attempt $serial] }
+            size {
+                # The attempt is the drive number within the same cell family, as a request by hand chose it.
+                set name [join [vic_drive_family [[$driver getMaster] getName]] $attempt]
+                set master [[ord::get_db] findMaster $name]
+                if {$master ne "NULL" && $name ne [[$driver getMaster] getName]} {
+                    $driver swapMaster $master
+                    set changed [expr {[[$driver getMaster] getName] eq $name}]
+                }
+            }
             weaken {
                 set weaker [vic_drive_masters $driver 0]
                 if {[llength $weaker]} {

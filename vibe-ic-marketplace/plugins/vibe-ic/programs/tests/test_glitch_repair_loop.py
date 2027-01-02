@@ -399,25 +399,33 @@ def test_a_repeater_takes_escaped_bus_loads_and_never_a_diode(tmp_path):
         'ant2 {other CORE_ANTENNACELL 95 D}}\n'
         'proc obj {kind name method args} { lassign [dict get $::cells $name] master type x pin\n'
         '  switch $method { getMaster - getMTerm - getInst { return [list obj $method $name] }\n'
-        '    getIoType { return [expr {$name eq "drv" ? "OUTPUT" : "INPUT"}] } isDoNotTouch { return 0 }\n'
-        '    getLocation { return [list $x 0] } getType { return $type }\n'
+        '    getIoType { return [expr {$name in {drv b} ? "OUTPUT" : "INPUT"}] } isDoNotTouch { return 0 }\n'
+        '    getLocation { return [list $x 0] } getType { return $type } getNet { return new }\n'
         '    getName { return [expr {$kind eq "getMaster" ? $master : $kind eq "getMTerm" ? $pin : $name}] } } }\n'
+        'proc new {method args} { return [lmap n $::after { list obj iterm $n }] }\n'
+        'proc db {method args} { return [expr {[lindex $args 0] in {buf_2 buf_8} ? [lindex $args 0] : "NULL"}] }\n'
         'proc net {method args} { if {$method eq "getName"} { return n }\n'
         '  return [lmap n [dict keys $::cells] { list obj iterm $n }] }\n'
         'proc block {method args} { return NULL }\nset ::block block\n'
-        'proc vic_say {line} { puts $line }\nnamespace eval ord {proc dbu_to_microns {x} {return $x}}\n'
+        'proc vic_say {line} { puts $line }\nnamespace eval ord {proc dbu_to_microns {x} {return $x}; proc get_db {} {return db}}\n'
         'namespace eval sta {proc find_net {n} {return $n}\n'
         '  proc find_pin {p} {return [expr {$p in $::known ? "PIN:$p" : "NULL"}]}}\n'
-        'proc insert_buffer {args} { puts "INSERT [dict get $args -load_pins]" }\n'
+        'proc insert_buffer {args} { puts "INSERT [dict get $args -load_pins] [dict get $args -buffer_cell]"; dict set ::cells b [list [dict get $args -buffer_cell] CORE 25 X] }\n'
         # every object is a command prefix here, so let Tcl expand it
         'proc unknown {args} { uplevel 1 [list {*}[lindex $args 0] {*}[lrange $args 1 end]] }\n'
         + proc("vic_exact_pins", "bounded_drive_strength.tcl") + proc("vic_is_diode", "bounded_drive_strength.tcl")
-        + proc("vic_buffer_victim", "glitch_repair.tcl") +
-        'foreach known [list [list {u.r\\[3\\]/A}] {}] {\n'
-        '  set ::known $known; puts "changed=[vic_buffer_victim net {obj inst drv} 2 1]" }\n')
+        + proc("vic_drive_family", "bounded_drive_strength.tcl") + proc("vic_buffer_victim", "glitch_repair.tcl") +
+        'set clean $::cells\n'
+        'foreach {known attempt after} [list [list {u.r\\[3\\]/A}] 2 [list b {u.r\\[3\\]}] '
+        '[list {u.r\\[3\\]/A}] 12 [list b {u.r\\[3\\]}] [list {u.r\\[3\\]/A}] 2 [list b {u.r\\[3\\]} ant] '
+        '{} 2 {}] {\n  set ::cells $clean; set ::known $known; set ::after $after\n'
+        '  puts [catch {vic_buffer_victim net {obj inst drv} $attempt 1} r]:$r }\n')
     out = subprocess.run([tclsh, str(script)], capture_output=True, text=True, check=True).stdout.splitlines()
-    assert out == ["INSERT {PIN:u.r\\[3\\]/A}", "changed=1",
-                   "GVR_REFUSED buffer: no pin u.r\\[3\\]/A", "changed=0"]
+    pin = "u.r\\[3\\]/A"
+    assert out == [f"INSERT {{PIN:{pin}}} buf_2", "0:1", f"INSERT {{PIN:{pin}}} buf_8", "0:1",
+                   f"INSERT {{PIN:{pin}}} buf_2",
+                   f"1:the new buffer is buf_2 driving {{{pin}}} ant/DIODE, asked for buf_2 driving {{{pin}}}",
+                   f"GVR_REFUSED buffer: no pin {pin}", "0:0"]
 
 
 def test_the_zero_threshold_shadow_report_is_not_the_row_report(tmp_path):
