@@ -2522,8 +2522,13 @@ def gls(project, directory, tool, commands, *, state, config, first_stage_select
                     driver_inputs = (binding["input_ports"] if binding and binding.get("input_ports") else
                         {port.name: port.width for port in ports
                          if port.direction == "input" and port.name in input_delays})
+                    bound_clocks = (row.get("clock") or {}).get("clocks") or []
+                    waits = any(sample.get("bench_default") not in (None, "negedge") for sample in (row.get("output_samples") or {}).values()
+                                if isinstance(sample, dict))
                     tb_text, row["input_driver_bridges"] = native.bridge_bench_inputs(
-                        tb_text, top, instance, driver_inputs, signal_text, input_delays)
+                        tb_text, top, instance, driver_inputs, signal_text, input_delays,
+                        sampled_clock=(bound_clocks[0]["signal"], f'{2 * float(bound_clocks[0]["bench_half_period"]):.9g}')
+                        if waits and len(bound_clocks) == 1 else None)
                     tb_text, row["unobserved_output_connections"] = native.connect_unobserved_outputs(
                         tb_text, top, instance, signal_text)
                     if clock_trace and not set(clocks["clocks_s"]) <= {

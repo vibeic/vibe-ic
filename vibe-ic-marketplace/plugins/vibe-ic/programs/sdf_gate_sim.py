@@ -2156,9 +2156,14 @@ def connect_missing_functional_inputs(tb_text: str, dut_module: str, dut_instanc
 
 def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
                         inputs: Dict[str, int], netlist_text: str,
-                        input_delays: Optional[Dict[str, str]] = None, *, launch_clock=None
-                        ) -> Tuple[str, Dict[str, str]]:
-    """Drive a native input boundary from its existing functional stimulus."""
+                        input_delays: Optional[Dict[str, str]] = None, *, launch_clock=None,
+                        sampled_clock=None) -> Tuple[str, Dict[str, str]]:
+    """Drive a native input boundary from its existing functional stimulus.
+
+    `sampled_clock` (bench signal, period in bench units): the bench waits for an output's deadline
+    before it goes on. An input it changes after that wait would arrive just past the next edge, before
+    the SDC lets any input move; the driver launches it at that edge instead.
+    """
     from _specrtl_common import parse_rtl_ports
 
     _, ports = parse_rtl_ports(netlist_text, dut_module)
@@ -2174,6 +2179,9 @@ def bridge_bench_inputs(tb_text: str, dut_module: str, dut_instance: str,
 reg flow_case_toggle = 0;
 always @(flow_case_toggle) flow_case_start = $realtime;
 always @(posedge {launch_clock}) flow_launch = $realtime;""")
+    elif sampled_clock and input_delays:
+        declarations.append(f"""realtime flow_launch = -1;
+always @(posedge {sampled_clock[0]}) flow_launch = $realtime;""")
     for port, width in inputs.items():
         if port not in physical:
             continue
@@ -2206,6 +2214,16 @@ always @({connection[2].strip()}) begin
   else
     {wire} <= {connection[2].strip()};
 end""")
+        elif delay and sampled_clock:
+            source = connection[2].strip()
+            declarations.append(f"""wire {dimensions}{wire};
+reg {dimensions}{wire}_launched;
+initial begin #0; {wire}_launched = {source}; end
+always @({source}) begin
+  if (flow_launch >= 0 && $realtime - flow_launch + {input_delays[port]} >= {sampled_clock[1]}) @(posedge {sampled_clock[0]});
+  {wire}_launched = {source};
+end
+assign {delay}{wire} = {wire}_launched;""")
         else:
             declarations.append(f"wire {dimensions}{wire};\nassign {delay}{wire} = {connection[2].strip()};")
         connections = pattern.sub(lambda match: match[1] + wire + match[3], connections, count=1)

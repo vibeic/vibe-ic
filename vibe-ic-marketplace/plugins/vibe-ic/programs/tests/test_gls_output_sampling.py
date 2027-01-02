@@ -238,3 +238,43 @@ endmodule
     assert result['metrics']['sdf_delays_applied'] > 0, diagnostic
     assert result['metrics']['sdf_annotation_errors'] == 0, diagnostic
     assert all(path.read_bytes() == body for path, body in originals.items())
+
+
+def test_an_input_changed_after_an_output_deadline_is_launched_at_the_next_edge(tmp_path):
+    """The bench reads at the deadline and only then lowers its request: 20.72 + 1 + 5.18 ns is 1 ns past the next edge."""
+    import shutil
+    import subprocess
+
+    import pytest
+    from sdf_gate_sim import bridge_bench_inputs
+    if not shutil.which("iverilog"):
+        pytest.skip("iverilog is not installed")
+    tb = """`timescale 1ns/1ps
+module bench;
+ reg clk = 0, cs = 0;
+ always #12.95 clk = ~clk;
+ chip dut (.clk(clk), .cs(cs));
+ initial begin
+  @(posedge clk); cs <= #1 1;
+  @(posedge clk); #20.72 cs <= #1 0;
+  repeat (2) @(posedge clk);
+  $finish;
+ end
+endmodule
+"""
+    chip = """`timescale 1ns/1ps
+module chip(input wire clk, input wire cs);
+ realtime edge_at = 0;
+ always @(posedge clk) edge_at = $realtime;
+ always @(cs) if (edge_at > 0) $display("%b %.2f", cs, $realtime - edge_at);
+endmodule
+"""
+    seen = {}
+    for name, clock in (("plain", None), ("sampled", ("clk", "25.9"))):
+        text, _ = bridge_bench_inputs(tb, "chip", "dut", {"cs": 1}, chip, {"cs": "5.18"}, sampled_clock=clock)
+        (tmp_path / f"{name}.v").write_text(text + chip)
+        subprocess.run(["iverilog", "-g2012", "-o", tmp_path / name, tmp_path / f"{name}.v"], check=True)
+        out = subprocess.run(["vvp", tmp_path / name], capture_output=True, text=True, check=True).stdout
+        seen[name] = [line.split() for line in out.splitlines() if line[:2] in ("0 ", "1 ")]
+    assert seen["plain"] == [["1", "6.18"], ["0", "1.00"]]
+    assert seen["sampled"] == [["1", "6.18"], ["0", "5.18"]]
