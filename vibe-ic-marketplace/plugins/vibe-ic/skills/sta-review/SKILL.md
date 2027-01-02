@@ -897,10 +897,12 @@ family; `size` and `spacing` also work on a clock net, a repeater never does.
 
 Stay out of a full spot. When a repair stalls, the log names the 50 um window with most
 violations. Put it in the request as `"avoid": [[x1, y1, x2, y2]]` (um): no new buffer
-is placed there. Leave out the nets whose old or new wires cross it, and repair those
-later with the whole new branch outside. On that same route 84 repeaters stalled at
-hundreds of violations, three quarters of them in one window; the 51 clear of it
-routed clean at once.
+is placed there, and global routing takes the reopened nets around it. On that same route
+33 repeaters stood at 418 violations after nine iterations, most of them in one window,
+though not one driver sat in it: the wires only passed through. With the window closed
+the same edits were below 100 after seven. Look at where the nets start and end before
+you drop an edit; one that ends inside still enters, so give it a stronger driver
+(`size`) instead of a repeater outside, which adds a second pass.
 
 To edit a route that already passed Step 63, move its directory
 `steps/post_route_timing_repair` to `local_route` and set `"keep_route": true`: only the

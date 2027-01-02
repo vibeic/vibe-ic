@@ -445,6 +445,26 @@ def test_the_windows_to_avoid_reach_the_native_edit(tmp_path, monkeypatch):
     assert seen["VIBEIC_GVR_AVOID"] == "250.0 450.0 350.0 500.0" and request(tmp_path)["avoid"]
 
 
+@pytest.mark.parametrize("step", ("GlobalRoutingAfterGlitchRepair", "GlobalRoutingAfterRuleRepair"))
+@pytest.mark.parametrize("windows", ([], [[250, 450, 350, 500]]))
+def test_reopened_nets_are_routed_around_the_windows_to_avoid(tmp_path, monkeypatch, windows, step):
+    pytest.importorskip("librelane")
+    from librelane_plugins.librelane_plugin_vibeic import glitch_repair, postroute_sizing
+    GlobalRouting = glitch_repair.GlobalRouting
+    routing = getattr(postroute_sizing if step.endswith("RuleRepair") else glitch_repair, step)
+    loop._write(tmp_path / loop.REQUEST_REL, {"victims": {}, "avoid": windows})
+    (tmp_path / "log").write_text("")
+    seen = {}
+    monkeypatch.setattr(routing, "config", {"DESIGN_DIR": tmp_path}, raising=False)
+    monkeypatch.setattr(routing, "extract_env", lambda self, kw: (kw, {}))
+    monkeypatch.setattr(routing, "get_log_path", lambda self: tmp_path / "log")
+    monkeypatch.setattr(GlobalRouting, "run", lambda self, state, **kw: seen.update(
+        kw.get("env") or {}, script=Path(self.get_script_path()).name) or ({}, {}))
+    routing.run(object.__new__(routing), None)
+    assert seen == ({"VIBEIC_GVR_AVOID": "250.0 450.0 350.0 500.0", "script": "glitch_repair_grt.tcl"}
+                    if windows else {"script": "grt.tcl"})
+
+
 def test_a_repeater_takes_the_nearest_free_site_outside_the_crowded_window(tmp_path):
     import shutil
     import subprocess

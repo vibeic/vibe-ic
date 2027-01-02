@@ -206,6 +206,32 @@ set ::env(VIBEIC_PRR_LIMIT_SIZING_LEAKAGE) 1
     assert all("-max_utilization 80" in line for line in timing)
 
 
+@pytest.mark.parametrize("keep, slack, fixed, margins", [
+    (1, -0.065, 1, "0"), (1, -0.065, 0, "0 1.295"), (1, 0.001, 0, ""), (0, -0.065, 0, "1.295")])
+def test_a_kept_route_repairs_only_real_setup_violations_first(keep, slack, fixed, margins):
+    """The optimizer margin turned 2 violating endpoints of a finished route into 95 and reopened 102 nets."""
+    if not shutil.which("tclsh"):
+        pytest.skip("Tcl is required to execute the real post-route command construction")
+    source = require_repo("vibe-ic-marketplace", "plugins", "vibe-ic", "programs",
+                          "librelane_plugins", "librelane_plugin_vibeic", "postroute_sizing.tcl").read_text()
+    body = source[source.index("if {!$rules_only || [worst_slack -max] < 0}"):
+                  source.index("if {!$rules_only || [worst_slack -min] < 0}")]
+    script = f"""
+proc worst_slack arg {{return $::slack}}
+proc append_if_exists_argument args {{}}
+proc log_cmd {{cmd args}} {{
+    lappend ::margins [lindex $args [expr {{[lsearch -exact $args -setup_margin] + 1}}]]
+    if {{{fixed}}} {{set ::slack 0.061}}
+}}
+array set ::env {{VIBEIC_PRR_SETUP_MARGIN 1.295 VIBEIC_PRR_SETUP_SEQUENCE default
+    VIBEIC_PRR_SETUP_MAX_BUFFER_PCT 10 VIBEIC_PRR_KEEP_ROUTE {keep}}}
+set rules_only 1; set slack {slack}; set margins {{}}
+{body}
+puts $margins
+"""
+    assert subprocess.run(["tclsh"], input=script, text=True, capture_output=True, check=True).stdout.strip() == margins
+
+
 def test_native_optional_recovery_variables_compile_without_eda(tmp_path):
     pytest.importorskip("librelane")
     from librelane.common import GenericDict

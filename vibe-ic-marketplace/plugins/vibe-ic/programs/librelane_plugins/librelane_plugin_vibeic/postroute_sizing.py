@@ -7,10 +7,10 @@ from librelane.config import Variable
 from librelane.state import DesignFormat
 from librelane.steps import Step, StepException
 from librelane.steps.openroad import (
-    RCX, DetailedRouting, FillInsertion, GlobalRouting, ResizerStep,
+    RCX, DetailedRouting, FillInsertion, ResizerStep,
 )
 
-from .glitch_repair import keeps_route
+from .glitch_repair import GlobalRoutingAroundWindows, keeps_route
 from .postroute_repair import PostRouteRepair
 
 
@@ -86,9 +86,11 @@ class PostRouteSizing(ResizerStep):
     design_rules_only = False
 
     def run(self, state_in, **kwargs):
-        if not self.design_rules_only and keeps_route(self.config.get("DESIGN_DIR")):
+        keep = keeps_route(self.config.get("DESIGN_DIR"))
+        if not self.design_rules_only and keep:
             return {}, {self.change_metric: 0}
         kwargs, env = self.extract_env(kwargs)
+        env["VIBEIC_PRR_KEEP_ROUTE"] = str(int(keep))
         env["VIBEIC_ROUTED_SPEFS"] = self.value_to_tcl(state_in[DesignFormat.SPEF])
         env["VIBEIC_PRR_CHANGE_METRIC"] = self.change_metric
         env["VIBEIC_PRR_DESIGN_RULES_ONLY"] = str(int(self.design_rules_only))
@@ -120,7 +122,7 @@ class RoutedDesignRuleRepair(PostRouteSizing):
 
 
 @Step.factory.register()
-class GlobalRoutingAfterRuleRepair(GlobalRouting):
+class GlobalRoutingAfterRuleRepair(GlobalRoutingAroundWindows):
     id = "Vibeic.GlobalRoutingAfterRuleRepair"
     name = "Global routing of the reopened nets"
 

@@ -95,14 +95,22 @@ if {!$rules_only} {
 
 if {!$rules_only || [worst_slack -max] < 0} {
     set setup_args [list -setup -verbose \
-        -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN) \
         -max_buffer_percent $::env(VIBEIC_PRR_SETUP_MAX_BUFFER_PCT)]
     if {$::env(VIBEIC_PRR_SETUP_SEQUENCE) ne "default"} {
         lappend setup_args -sequence $::env(VIBEIC_PRR_SETUP_SEQUENCE)
     }
     append_if_exists_argument setup_args VIBEIC_PRR_SETUP_REPAIR_TNS_PCT -repair_tns
     append_if_exists_argument setup_args VIBEIC_PRR_MAX_UTIL_PCT -max_utilization
-    log_cmd repair_timing {*}$setup_args
+    # On a kept route first repair only negative setup slack. Retry with the
+    # configured optimization margin if actual setup violations remain.
+    set local_first [expr {$rules_only && [info exists ::env(VIBEIC_PRR_KEEP_ROUTE)]
+        && $::env(VIBEIC_PRR_KEEP_ROUTE) && $::env(VIBEIC_PRR_SETUP_MARGIN) > 0}]
+    if {$local_first} {
+        log_cmd repair_timing {*}$setup_args -setup_margin 0
+    }
+    if {!$local_first || [worst_slack -max] < 0} {
+        log_cmd repair_timing {*}$setup_args -setup_margin $::env(VIBEIC_PRR_SETUP_MARGIN)
+    }
 }
 
 if {!$rules_only || [worst_slack -min] < 0} {

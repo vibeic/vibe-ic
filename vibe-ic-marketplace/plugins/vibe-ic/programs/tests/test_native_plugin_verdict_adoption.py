@@ -113,6 +113,7 @@ def test_routed_rule_repair_needs_its_own_edit_flag(monkeypatch, prior):
     from librelane_plugin_vibeic.postroute_sizing import RoutedDesignRuleRepair
 
     repair = object.__new__(RoutedDesignRuleRepair)
+    monkeypatch.setattr(RoutedDesignRuleRepair, "config", {}, raising=False)
     key = repair.change_metric
     state = State({"spef": {"*": LLPath("route.spef")}}, metrics={} if prior is None else {key: prior})
     views = {DesignFormat.ODB: LLPath("repaired.odb"), DesignFormat.NETLIST: LLPath("repaired.v")}

@@ -53,6 +53,11 @@ def keeps_route(design_dir) -> bool:
     return _request(design_dir).get("keep_route") is True
 
 
+def avoid_windows(request: dict) -> str:
+    """The request's crowded windows as one Tcl list of x1 y1 x2 y2 in um."""
+    return " ".join(str(float(value)) for window in request.get("avoid") or [] for value in window)
+
+
 def _victims(request):
     return {str(net): int(rank) for net, rank in (request.get("victims") or {}).items()
             if int(rank) > 0}
@@ -111,7 +116,7 @@ class GlitchVictimRepair(ResizerStep):
             f"{edit['method']} {{{edit['target']}}} {int(edit['attempt'])}" for edit in edits
         )
         # Windows [x1, y1, x2, y2] in um, already full of wires, that no new buffer may sit in.
-        env["VIBEIC_GVR_AVOID"] = " ".join(str(float(value)) for window in request.get("avoid") or [] for value in window)
+        env["VIBEIC_GVR_AVOID"] = avoid_windows(request)
         env["VIBEIC_GVR_CHANGE_METRIC"] = CHANGED
         views, metrics = super().run(state_in, env=env, **kwargs)
         # Keep the ranks and the ordered edits actually tried, refusals included, for a rebuild
@@ -128,8 +133,28 @@ class GlitchVictimRepair(ResizerStep):
         return views, metrics
 
 
+class GlobalRoutingAroundWindows(GlobalRouting):
+    """Global routing of reopened nets, closed to them in the request's crowded windows.
+
+    Most of them only pass through such a window. A net that ends inside still enters, which the
+    router counts as congestion; the detailed router's DRC decides.
+    """
+
+    windows = ""
+
+    def get_script_path(self):
+        return str(Path(__file__).with_name("glitch_repair_grt.tcl")) if self.windows else super().get_script_path()
+
+    def run(self, state_in, **kwargs):
+        self.windows = avoid_windows(_request(self.config.get("DESIGN_DIR")))
+        if self.windows:
+            kwargs, env = self.extract_env(kwargs)
+            kwargs["env"] = {**env, "VIBEIC_GVR_AVOID": self.windows}
+        return super().run(state_in, **kwargs)
+
+
 @Step.factory.register()
-class GlobalRoutingAfterGlitchRepair(GlobalRouting):
+class GlobalRoutingAfterGlitchRepair(GlobalRoutingAroundWindows):
     id = "Vibeic.GlobalRoutingAfterGlitchRepair"
     name = "Global routing of the nets the glitch repair reopened"
 
