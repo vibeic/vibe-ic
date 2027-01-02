@@ -4874,8 +4874,8 @@ def window_resolve(case, aligned, simulate, spef, slews, waveforms=None, reach=m
 #                  NOT_MEASURED, and an incomplete candidate deck (never retried) are decided by the REF-B
 #                  decks exactly as above. Before both, where the PDK has a calibrated MARGIN_FRACTION, the same
 #                  samples run on the cell noise model (glitch_noise_model) under the same rule, its band being that
-#                  fraction of the margin. A candidate decision names the candidate as decided_by, with
-#                  each receiver's level, band and clearance.
+#                  fraction of the margin; samples inside the band leave the decision to the legal search. A candidate
+#                  decision names the candidate as decided_by, with each receiver's level, band and clearance.
 # Limits are unchanged: the receiver INPUT level (quiet level plus bump) against its margin.
 GUARD_CONVENTION = "distributed_glitch_guard_bands"
 _CONVENTIONS = Path(__file__).resolve().parent.parent / "flow" / "rtl_conventions.json"
@@ -5711,10 +5711,11 @@ def _linear_offsets(screen, centres):
 
 
 def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen, guards, *, simulate_pair=None,
-                        search=None, must_search=False):
+                        search=None, must_search=False, band=None):
     """Decision tier for a case _distributed_window() left unresolved (see the block comment). search(legal, shifts,
     samples) runs glitch_legal_search for a case that only samples outside the arrival windows keep from passing, and
-    (`must_search`) for one the candidate numerics searched without deciding: their highest alignments count here."""
+    (`must_search`) for one the candidate numerics searched without deciding: their highest alignments count here.
+    band(margin): the room a PASS by these samples alone needs beyond the guard; with less, the search decides."""
     legal, legality = _legality(case, spef, slews)
     wider = _measured_legality(case, spef, slews)
     if wider is not None:
@@ -5766,7 +5767,8 @@ def standard_b_decision(case, aligned, unresolved, simulate, spef, slews, screen
         bump = {key: max(s[2]["receivers_v"][key] for s in samples) for key in keys}
         record["max_level_v"] = level
         if not must_search and all(
-                level[key] + _align_guard(guards, r["margin_v"]) <= r["margin_v"] for key, r in keys.items()):
+                level[key] + _align_guard(guards, r["margin_v"]) + (band(r["margin_v"]) if band else 0.0)
+                <= r["margin_v"] for key, r in keys.items()):
             worst = max(samples, key=lambda s: max(s[2]["receivers_level_v"][k] / keys[k]["margin_v"] for k in keys))
             return {**worst[2], "receivers_level_v": level, "receivers_v": bump,
                     "receiver_level_max_v": max(level.values()), "receiver_max_v": max(bump.values()),
@@ -6886,7 +6888,9 @@ def settle(pending, *, cell_sources, tech_dir, power, ground, folder, run, secon
                 if screen is not None and not screen.get("error") and result.get("reason") == "distributed_window_unresolved":
                     result = standard_b_decision(case, aligned, result, final, spef, slews, screen, guards,
                                                  simulate_pair=pair if submit_idle and not scheduled else None,
-                                                 search=search, must_search=bool(earlier))
+                                                 search=search, must_search=bool(earlier),
+                                                 band=(lambda margin: _candidate_band(numerics, margin))
+                                                 if "noise_model" in (numerics or {}) else None)
             finally:
                 if scheduled:
                     # A legal centre violation decides immediately. Drain unused work before

@@ -631,7 +631,7 @@ def test_the_start_at_a_saved_deck_stays_in_the_windows_of_its_own_cycle():
 GUARD = {**GUARDS, "authority": "test", "declaration": "test"}
 
 
-def _decision(levels, outcome, slews=None):
+def _decision(levels, outcome, slews=None, band=None):
     """standard_b_decision on four samples (level, legal) and a search that returns `outcome`."""
     case, slews = {**_case(1.0), "endpoint_gaps": {"a": {}}}, slews or _slews()
     centre = {net: sum(span) / 2 for net, span in SPANS.items()}
@@ -647,7 +647,7 @@ def _decision(levels, outcome, slews=None):
     samples = iter(replies[2:])
     unresolved = {"alignment": {"timed_sample": replies[1]}, "reason": "distributed_window_unresolved"}
     result = glitch.standard_b_decision(case, replies[0], unresolved, lambda *_: next(samples), SPEF, slews, screen,
-                                        GUARD, search=run)
+                                        GUARD, search=run, band=band)
     glitch._decide(case, result)
     return case, calls
 
@@ -684,6 +684,14 @@ def test_the_search_decides_a_case_only_samples_outside_the_windows_hold_back(ve
 def test_every_other_case_keeps_its_decision_without_a_search(levels, verdict):
     case, calls = _decision(levels, _outcome("PASS", 0.1))
     assert case["verdict"] == verdict and not calls
+
+
+@pytest.mark.parametrize("room, searched", [(0.02, 0), (0.15, 1)])
+def test_illegal_samples_inside_the_band_leave_a_pass_to_the_search(room, searched):
+    levels = [(0.8, False), (0.6, True), (0.9, False), (0.7, True)]
+    case, calls = _decision(levels, _outcome("PASS", 0.72), band=lambda margin: room * margin)
+    assert case["verdict"] == "PASS" and len(calls) == searched
+    assert case["standard_b"]["max_level_v"] == {"u1/A": 0.72 if searched else 0.9}
 
 
 def test_the_candidate_numerics_count_the_search_residual_in_their_band():
