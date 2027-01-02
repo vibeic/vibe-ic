@@ -895,6 +895,18 @@ In a request by hand, `buffer` with attempt 11 (farthest half) or 12 (farthest l
 uses the drive-8 repeater, and `size` with attempt N asks for drive N of the same
 family; `size` and `spacing` also work on a clock net, a repeater never does.
 
+Stay out of a full spot. When a repair stalls, the log names the 50 um window with most
+violations. Put it in the request as `"avoid": [[x1, y1, x2, y2]]` (um): no new buffer
+is placed there. Leave out the nets whose old or new wires cross it, and repair those
+later with the whole new branch outside. On that same route 84 repeaters stalled at
+hundreds of violations, three quarters of them in one window; the 51 clear of it
+routed clean at once.
+
+To edit a route that already passed Step 63, move its directory
+`steps/post_route_timing_repair` to `local_route` and set `"keep_route": true`: only the
+requested nets are opened again. Without `local_route` the earlier repairs of the row run
+first and open wires nobody asked about.
+
 After a repair, read `glitch_linear_peaks.json` of the row before its simulations
 end: it names every net's linear peak over its margin on the new route. A reroute
 moves neighbours, so nets that were quiet before can stand at the top. The list is

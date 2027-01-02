@@ -71,6 +71,34 @@ proc vic_find_net {name} {
 
 # Native edits, applied after the accepted upsize ranks so a trial can be
 # discarded by replaying the prior request against the same original route.
+# The freed filler footprint nearest to a point (given doubled) that holds the master, clear of the request's `avoid`
+# windows. Returns its lower left corner, or nothing.
+proc vic_free_site {master twice_x twice_y} {
+    set cell [[ord::get_db] findMaster $master]
+    set width [$cell getWidth]
+    set height [$cell getHeight]
+    set best ""
+    dict for {filler area} $::vic_sites {
+        lassign $area x y w h
+        if {$w < $width || $h != $height} {continue}
+        set blocked 0
+        foreach {x1 y1 x2 y2} $::env(VIBEIC_GVR_AVOID) {
+            if {$x <= [ord::microns_to_dbu $x2] && $x + $width >= [ord::microns_to_dbu $x1] &&
+                $y <= [ord::microns_to_dbu $y2] && $y + $height >= [ord::microns_to_dbu $y1]} {set blocked 1}
+        }
+        if {$blocked} {continue}
+        set cost [expr {abs(2 * $x - $twice_x) + abs(2 * $y - $twice_y)}]
+        if {$best eq "" || $cost < $least} {
+            set best $filler
+            set least $cost
+        }
+    }
+    if {$best eq ""} {return [list]}
+    set site [lrange [dict get $::vic_sites $best] 0 1]
+    dict unset ::vic_sites $best
+    return $site
+}
+
 proc vic_buffer_victim {net driver attempt serial} {
     # An attempt above ten repeats that attempt with the drive-8 cell of the buffer family, for a long trunk.
     set strong [expr {$attempt > 10}]
@@ -109,6 +137,16 @@ proc vic_buffer_victim {net driver attempt serial} {
     lassign $driver_xy driver_x driver_y
     set location [list [ord::dbu_to_microns [expr {($sink_x + $driver_x) / 2}]] \
                        [ord::dbu_to_microns [expr {($sink_y + $driver_y) / 2}]]]
+    # A free site leaves every old cell, and so every other route, where it is.
+    set site [vic_free_site $master [expr {$sink_x + $driver_x}] [expr {$sink_y + $driver_y}]]
+    if {[llength $site]} {
+        set location [lmap value $site {ord::dbu_to_microns $value}]
+    } elseif {[llength $::env(VIBEIC_GVR_AVOID)]} {
+        vic_say "GVR_REFUSED buffer: no free site outside the windows to avoid"
+        return 0
+    } else {
+        set ::vic_keep_cells 0
+    }
     insert_buffer -buffer_cell $master -net [::sta::find_net [$net getName]] \
         -load_pins $pins -buffer_name $name -net_name "${name}_net" -location $location
     # Read it back: one new cell of that master drives exactly the loads asked for. An error makes the loop refuse the pass.
@@ -176,7 +214,19 @@ proc vic_space_victim {net attempt serial} {
 }
 
 set_dont_touch_objects
+# The footprints that removing the fillers frees. Old cells stay locked while every edit fits into them.
+set ::vic_sites [dict create]
+foreach inst [$::block getInsts] {
+    if {[[$inst getMaster] getType] eq "CORE_SPACER"} {
+        dict set ::vic_sites [$inst getName] \
+            [list {*}[$inst getLocation] [[$inst getMaster] getWidth] [[$inst getMaster] getHeight]]
+    }
+}
 remove_fillers
+foreach filler [dict keys $::vic_sites] {
+    if {[$::block findInst $filler] ne "NULL"} {dict unset ::vic_sites $filler}
+}
+set ::vic_keep_cells 1
 set before [vic_sizing_state]
 set swapped 0
 set refused 0
@@ -245,7 +295,7 @@ foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
     set source_type [vic_port_source $net]
     if {!( $method eq "spacing" && [vic_fixed_source $source_type $drivers] ) &&
         ($source_type ne "none" || [llength $drivers] != 1 ||
-         [$driver isDoNotTouch] || [[$driver getMaster] getType] ne "CORE")} {
+         ($method ne "spacing" && [$driver isDoNotTouch]) || [[$driver getMaster] getType] ne "CORE")} {
         vic_say "GVR_REFUSED $method net=$net_name: no editable core driver"
         continue
     }
@@ -286,7 +336,25 @@ foreach {method net_name attempt} $::env(VIBEIC_GVR_EDITS) {
 utl::metric_integer vibeic__glitch_repair__fallback_edits $edited
 utl::metric_integer vibeic__glitch_repair__edit_errors $edit_errors
 if {!$swapped && !$edited} { vic_finish 0 0 $refused }
-if {[catch {source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl} err]} {
+set locked [list]
+if {$::vic_keep_cells && !$swapped} {
+    foreach cell [lindex $before 0] {
+        set inst [$::block findInst [lindex $cell 0]]
+        if {[[$inst getMaster] getName] ne [lindex $cell 1]} {
+            # A resized cell needs room: then placement may move its neighbours, as before.
+            foreach other $locked {$other setPlacementStatus PLACED}
+            set locked [list]
+            break
+        }
+        if {[$inst getPlacementStatus] eq "PLACED"} {
+            $inst setPlacementStatus LOCKED
+            lappend locked $inst
+        }
+    }
+}
+set unplaced [catch {source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl} err]
+foreach inst $locked {$inst setPlacementStatus PLACED}
+if {$unplaced} {
     vic_say "GVR_REFUSED: the resized drivers have no legal placement: $err"
     vic_finish 0 0 [expr {$refused + $swapped}]
 }

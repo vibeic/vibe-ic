@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from librelane.state import DesignFormat
@@ -109,6 +110,8 @@ class GlitchVictimRepair(ResizerStep):
         env["VIBEIC_GVR_EDITS"] = " ".join(
             f"{edit['method']} {{{edit['target']}}} {int(edit['attempt'])}" for edit in edits
         )
+        # Windows [x1, y1, x2, y2] in um, already full of wires, that no new buffer may sit in.
+        env["VIBEIC_GVR_AVOID"] = " ".join(str(float(value)) for window in request.get("avoid") or [] for value in window)
         env["VIBEIC_GVR_CHANGE_METRIC"] = CHANGED
         views, metrics = super().run(state_in, env=env, **kwargs)
         # Keep the ranks and the ordered edits actually tried, refusals included, for a rebuild
@@ -137,6 +140,17 @@ class GlobalRoutingAfterGlitchRepair(GlobalRouting):
         return views, {**metrics, SPACING_DROPPED: dropped, SPACING_DROPPED_COUNT: len(dropped)}
 
 
+def hotspot(drc: str) -> str:
+    """Where the violations of a route crowd: its fullest 50 um tile. A note for the next request, never a verdict."""
+    tiles = Counter()
+    for box in re.findall(r"(?m)^\s*bbox = \(([^,]+), ([^)]+)\)", drc):
+        tiles[tuple(int(float(value) // 50) * 50 for value in box)] += 1
+    if not tiles:
+        return ""
+    (x, y), count = tiles.most_common(1)[0]
+    return f"GVR: {count} of {sum(tiles.values())} violations lie in the window [{x}, {y}, {x + 50}, {y + 50}] um"
+
+
 @Step.factory.register()
 class DetailedRoutingAfterGlitchRepair(DetailedRouting):
     id = "Vibeic.DetailedRoutingAfterGlitchRepair"
@@ -145,7 +159,12 @@ class DetailedRoutingAfterGlitchRepair(DetailedRouting):
 
     def run(self, state_in, **kwargs):
         self.dropped = state_in.metrics.get(SPACING_DROPPED) or []
-        return super().run(state_in, **kwargs)
+        try:
+            return super().run(state_in, **kwargs)
+        finally:
+            for report in Path(self.step_dir).glob("*.drc"):
+                if note := hotspot(report.read_text(errors="replace")):
+                    print(note, flush=True)
 
     def get_script_path(self):
         stock = super().get_script_path()

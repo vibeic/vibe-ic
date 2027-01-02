@@ -1255,10 +1255,33 @@ class NativeChain:
         accepted_input = None
         input_evidence = None
 
+        # A request that keeps a finished route starts from it: the caller moves that row's passed directory to
+        # local_route. The steps before the repair would otherwise run again and reopen wires nobody asked about.
+        start_at = 0
+        checkpoint = self.project / "local_route"
+        producer = restart.get("producer")
+        if producer in tool.get("steps", []) and checkpoint.is_dir():
+            from librelane_plugins.librelane_plugin_vibeic.glitch_repair import keeps_route
+            if keeps_route(self.project):
+                from librelane.state import State
+                prior = read_json(checkpoint / "result.json")
+                start_at = tool["steps"].index(producer)
+                previous = prior.get("native_steps") or []
+                split = next((i for i, call in enumerate(previous) if call["name"] == producer), None)
+                if prior.get("status") != "PASS" or split is None:
+                    raise ValueError("local_route holds no passed result of this row")
+                if [call["name"] for call in previous[:start_at]] != tool["steps"][:start_at]:
+                    raise ValueError("local_route was made by other steps before the repair")
+                self.state = State.loads((checkpoint / "state_out.json").read_text().replace(
+                    f"/steps/{directory.name}/", "/local_route/"))
+                result.native_steps.extend(previous[:split])
+                result.metrics.update(dict(self.state.metrics))
+                print("Repair continues from the finished route", self.state[DesignFormat.ODB], flush=True)
+
         def planned():
             limit = repeat.get("rounds")
             round_number = 2
-            for name in tool.get("steps", []):
+            for name in tool.get("steps", [])[start_at:]:
                 yield name, 1
                 # Start the same scoped repair on the new SPEFs only after an
                 # actual ECO. Keep numbering its reports across both sequences.

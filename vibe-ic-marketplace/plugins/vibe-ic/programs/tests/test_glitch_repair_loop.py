@@ -415,6 +415,7 @@ def test_a_repeater_takes_escaped_bus_loads_and_never_a_diode(tmp_path):
         'proc unknown {args} { uplevel 1 [list {*}[lindex $args 0] {*}[lrange $args 1 end]] }\n'
         + proc("vic_exact_pins", "bounded_drive_strength.tcl") + proc("vic_is_diode", "bounded_drive_strength.tcl")
         + proc("vic_drive_family", "bounded_drive_strength.tcl") + proc("vic_buffer_victim", "glitch_repair.tcl") +
+        'proc vic_free_site {args} { return {} }\nset ::env(VIBEIC_GVR_AVOID) {}\n'
         'set clean $::cells\n'
         'foreach {known attempt after} [list [list {u.r\\[3\\]/A}] 2 [list b {u.r\\[3\\]}] '
         '[list {u.r\\[3\\]/A}] 12 [list b {u.r\\[3\\]}] [list {u.r\\[3\\]/A}] 2 [list b {u.r\\[3\\]} ant] '
@@ -426,6 +427,35 @@ def test_a_repeater_takes_escaped_bus_loads_and_never_a_diode(tmp_path):
                    f"INSERT {{PIN:{pin}}} buf_2",
                    f"1:the new buffer is buf_2 driving {{{pin}}} ant/DIODE, asked for buf_2 driving {{{pin}}}",
                    f"GVR_REFUSED buffer: no pin {pin}", "0:0"]
+
+
+def test_a_repeater_takes_the_nearest_free_site_outside_the_crowded_window(tmp_path):
+    import shutil
+    import subprocess
+    tclsh = shutil.which("tclsh") or shutil.which("tclsh8.6")
+    if tclsh is None:
+        pytest.skip("no tclsh")
+    text = (PLUGIN / "glitch_repair.tcl").read_text()
+    start = text.index("proc vic_free_site ")
+    script = tmp_path / "t.tcl"
+    script.write_text(
+        "namespace eval ord {proc get_db {} {return db}; proc microns_to_dbu {x} {return [expr {int($x * 1000)}]}}\n"
+        "proc db {args} {return cell}\nproc cell {method} {return [expr {$method eq {getWidth} ? 400 : 2720}]}\n"
+        + text[start:text.index("\n}\n", start) + 3] +
+        "set free {narrow {5000 0 300 2720} near {6000 0 500 2720} far {9000 0 400 2720}}\n"
+        "foreach avoid {{} {5 0 6.1 3} {0 0 50 50}} {\n  set ::vic_sites $free; set ::env(VIBEIC_GVR_AVOID) $avoid\n"
+        "  puts [list [vic_free_site buf 10000 0] [dict size $::vic_sites]] }\n")
+    out = subprocess.run([tclsh, str(script)], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert out == ["{6000 0} 2", "{9000 0} 2", "{} 3"]
+
+
+def test_a_stalled_route_names_its_fullest_window():
+    pytest.importorskip("librelane")
+    from librelane_plugins.librelane_plugin_vibeic.glitch_repair import hotspot
+    box = "violation type: Short\n\tsrcs: net:a net:b\n\tbbox = ({}, 466.9) - (262.5, 467.0) on Layer met1\n"
+    assert hotspot("".join(box.format(x) for x in (262.3, 299.9, 310.0))) == (
+        "GVR: 2 of 3 violations lie in the window [250, 450, 300, 500] um")
+    assert hotspot("") == ""
 
 
 def test_the_zero_threshold_shadow_report_is_not_the_row_report(tmp_path):
